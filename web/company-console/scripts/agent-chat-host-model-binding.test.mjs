@@ -30,7 +30,11 @@ async function firstTurnEvent(t, activeModelResponse) {
   });
   globalThis.fetch = async (input) => {
     const url = String(input instanceof Request ? input.url : input);
-    assert.match(url, new RegExp(`/api/company/companies/${companyId}/models/active$`), `unexpected upstream call ${url}`);
+    assert.match(
+      url,
+      new RegExp(`/api/company/companies/${companyId}/models/active$`),
+      `unexpected upstream call ${url}`,
+    );
     return activeModelResponse();
   };
   const events = [];
@@ -56,12 +60,23 @@ const json = (status, body) => () =>
 test("a refused active-model read reports the upstream status, not a model contradiction", async (t) => {
   const event = await firstTurnEvent(
     t,
-    json(401, { code: "principal_token_invalid", error: "invalid, expired, revoked, or inactive principal token" }),
+    json(401, {
+      code: "principal_token_invalid",
+      error: "invalid, expired, revoked, or inactive principal token",
+    }),
   );
   assert.equal(event.type, "error");
   assert.equal(event.http_status, 401, "a refused principal must reach the caller as 401, not 409");
-  assert.match(event.message, /returned HTTP 401 \(principal_token_invalid\)/, `message should name the refusal: ${event.message}`);
-  assert.doesNotMatch(event.message, /contradiction/, "a failed read is not evidence of a model mismatch");
+  assert.match(
+    event.message,
+    /returned HTTP 401 \(principal_token_invalid\)/,
+    `message should name the refusal: ${event.message}`,
+  );
+  assert.doesNotMatch(
+    event.message,
+    /contradiction/,
+    "a failed read is not evidence of a model mismatch",
+  );
 });
 
 test("a genuinely different adopted model is still a contradiction", async (t) => {

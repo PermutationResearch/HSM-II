@@ -18,14 +18,12 @@
 // tsc dist build must copy it (tests run from src via tsx, where it resolves
 // directly).
 
-import { type ChildProcess } from 'node:child_process';
-import { prepareSandboxLaunch, SandboxProcess } from './sandbox-process.js';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { type ChildProcess } from "node:child_process";
+import { prepareSandboxLaunch, SandboxProcess } from "./sandbox-process.js";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-import {
-  type KernelSandboxDecision,
-} from './kernel-sandbox.js';
+import { type KernelSandboxDecision } from "./kernel-sandbox.js";
 
 /** Protocol line-content cap, matching the Rust core's MAX_PROTOCOL_LINE_BYTES. */
 export const MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024;
@@ -53,9 +51,9 @@ export class CodeModeHostError extends Error {}
 export class CodeModeHost {
   private readonly child: ChildProcess;
   private readonly process: SandboxProcess;
-  private confirmedSandboxAttestation: KernelSandboxDecision['attestation'] | undefined;
-  private readonly readiness: Promise<KernelSandboxDecision['attestation']>;
-  private resolveReadiness!: (attestation: KernelSandboxDecision['attestation']) => void;
+  private confirmedSandboxAttestation: KernelSandboxDecision["attestation"] | undefined;
+  private readonly readiness: Promise<KernelSandboxDecision["attestation"]>;
+  private resolveReadiness!: (attestation: KernelSandboxDecision["attestation"]) => void;
   private rejectReadiness!: (error: Error) => void;
   private readinessSettled = false;
   private buffer: Buffer = Buffer.alloc(0);
@@ -78,8 +76,7 @@ export class CodeModeHost {
     const nodeBin = options.nodeBin ?? process.execPath;
     this.maxPendingFrames = options.maxPendingFrames ?? MAX_PENDING_PROTOCOL_FRAMES;
     this.maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_PROTOCOL_BYTES;
-    this.terminationTimeoutMs =
-      options.terminationTimeoutMs ?? CODE_MODE_TERMINATION_TIMEOUT_MS;
+    this.terminationTimeoutMs = options.terminationTimeoutMs ?? CODE_MODE_TERMINATION_TIMEOUT_MS;
     this.readiness = new Promise((resolve, reject) => {
       this.resolveReadiness = resolve;
       this.rejectReadiness = reject;
@@ -89,13 +86,13 @@ export class CodeModeHost {
     // promise for the session registry's fail-closed await.
     void this.readiness.catch(() => {});
     const runtimeFile = realpathSync(
-      fileURLToPath(new URL('./code-mode-runtime.mjs', import.meta.url)),
+      fileURLToPath(new URL("./code-mode-runtime.mjs", import.meta.url)),
     );
     const workspaceRoot = realpathSync(options.workspaceRoot);
     const workerArgs = [
-      '--permission',
-      '--no-addons',
-      '--max-old-space-size=256',
+      "--permission",
+      "--no-addons",
+      "--max-old-space-size=256",
       // NOTE: no --disallow-code-generation-from-strings — see module header.
       `--allow-fs-read=${runtimeFile}`,
       runtimeFile,
@@ -109,18 +106,16 @@ export class CodeModeHost {
       argv: workerArgs,
       workspaceRoot,
       entryFile: runtimeFile,
-      profile: 'code-mode',
+      profile: "code-mode",
       platform: options.platform,
     });
-    const linuxConfirmation = decision.attestation.mechanism === 'landlock-seccomp';
+    const linuxConfirmation = decision.attestation.mechanism === "landlock-seccomp";
     this.process = new SandboxProcess(decision, {
       cwd: workspaceRoot,
       // Never pass request-controlled loader/launcher environment. Code-mode
       // cells receive capabilities through the protocol, not ambient env.
-      env: { PATH: process.env.PATH ?? '' },
-      stdio: linuxConfirmation
-        ? ['pipe', 'pipe', 'pipe', 'pipe']
-        : ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH ?? "" },
+      stdio: linuxConfirmation ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
     });
     this.child = this.process.child;
     void this.process.ready().then(
@@ -130,31 +125,33 @@ export class CodeModeHost {
         void this.terminate().catch(() => {});
       },
     );
-    this.child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
+    this.child.stdout?.on("data", (chunk: Buffer) => this.onData(chunk));
     // Always drain stderr. Model console output is intentionally not part of
     // the protocol, and an unread pipe would let a noisy cell deadlock itself.
-    this.child.stderr?.on('data', () => {});
-    this.child.stdin?.on('error', (error: Error) => {
+    this.child.stderr?.on("data", () => {});
+    this.child.stdin?.on("error", (error: Error) => {
       this.fail(new CodeModeHostError(`host stdin failed: ${error.message}`));
       void this.terminate().catch(() => {});
     });
-    this.child.on('error', (error) => this.fail(new CodeModeHostError(`host spawn failed: ${error.message}`)));
-    this.child.on('close', () => this.onClose());
+    this.child.on("error", (error) =>
+      this.fail(new CodeModeHostError(`host spawn failed: ${error.message}`)),
+    );
+    this.child.on("close", () => this.onClose());
     this.leaseTimer = setTimeout(() => {
-      this.fail(new CodeModeHostError('code-mode host exceeded its absolute session lease'));
+      this.fail(new CodeModeHostError("code-mode host exceeded its absolute session lease"));
       void this.terminate().catch(() => {});
     }, options.maxSessionMs ?? MAX_CODE_MODE_SESSION_MS);
     this.leaseTimer.unref();
   }
 
   /** Resolves only after the platform boundary is observable at runtime. */
-  ready(): Promise<KernelSandboxDecision['attestation']> {
+  ready(): Promise<KernelSandboxDecision["attestation"]> {
     return this.readiness;
   }
 
-  get sandboxAttestation(): KernelSandboxDecision['attestation'] {
+  get sandboxAttestation(): KernelSandboxDecision["attestation"] {
     if (!this.confirmedSandboxAttestation) {
-      throw new CodeModeHostError('sandbox attestation is not confirmed');
+      throw new CodeModeHostError("sandbox attestation is not confirmed");
     }
     return this.confirmedSandboxAttestation;
   }
@@ -164,7 +161,7 @@ export class CodeModeHost {
     if (this.failure) throw this.failure;
     const stdin = this.child.stdin;
     if (this.ended || !stdin || stdin.destroyed || stdin.writableEnded || !stdin.writable) {
-      throw new CodeModeHostError('code-mode host stdin is closed');
+      throw new CodeModeHostError("code-mode host stdin is closed");
     }
     const encoded = `${JSON.stringify(message)}\n`;
     stdin.write(encoded);
@@ -226,13 +223,13 @@ export class CodeModeHost {
       const newline = this.buffer.indexOf(0x0a);
       if (newline < 0) {
         if (this.buffer.length >= MAX_PROTOCOL_LINE_BYTES) {
-          this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
+          this.fail(new CodeModeHostError("code-mode protocol line exceeded 8 MiB"));
           void this.terminate().catch(() => {});
         }
         return;
       }
       if (newline >= MAX_PROTOCOL_LINE_BYTES) {
-        this.fail(new CodeModeHostError('code-mode protocol line exceeded 8 MiB'));
+        this.fail(new CodeModeHostError("code-mode protocol line exceeded 8 MiB"));
         void this.terminate().catch(() => {});
         return;
       }
@@ -245,7 +242,7 @@ export class CodeModeHost {
           this.pendingLines.length >= this.maxPendingFrames ||
           this.pendingBytes + line.length > this.maxPendingBytes
         ) {
-          this.fail(new CodeModeHostError('code-mode host exceeded its pending protocol quota'));
+          this.fail(new CodeModeHostError("code-mode host exceeded its pending protocol quota"));
           void this.terminate().catch(() => {});
           return;
         }
@@ -260,12 +257,12 @@ export class CodeModeHost {
     clearTimeout(this.leaseTimer);
     this.ended = true;
     if (!this.readinessSettled) {
-      this.fail(new CodeModeHostError('code-mode host closed before sandbox confirmation'));
+      this.fail(new CodeModeHostError("code-mode host closed before sandbox confirmation"));
     }
     // Leftover bytes without a newline mirror the Rust decoder's
     // ended-mid-line failure; a clean end resolves null (EOF).
     if (!this.failure && this.buffer.length > 0) {
-      this.fail(new CodeModeHostError('code-mode host ended mid-line'));
+      this.fail(new CodeModeHostError("code-mode host ended mid-line"));
       return;
     }
     for (const waiter of this.waiters.splice(0)) waiter.resolve(null);
@@ -282,7 +279,7 @@ export class CodeModeHost {
     for (const resolve of this.failureWaiters.splice(0)) resolve(error);
   }
 
-  private confirmReady(attestation: KernelSandboxDecision['attestation']): void {
+  private confirmReady(attestation: KernelSandboxDecision["attestation"]): void {
     if (this.readinessSettled) return;
     this.readinessSettled = true;
     this.confirmedSandboxAttestation = attestation;

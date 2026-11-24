@@ -108,9 +108,20 @@ import {
   extractChatCompletionText,
   isOpenAiCompatibleBackend,
 } from "@/app/lib/agent-chat-provider.mjs";
-import { openRouterStreamDeltaToText, normalizeChatCompletionMessageContent } from "@/app/lib/llm-text-content";
+import {
+  openRouterStreamDeltaToText,
+  normalizeChatCompletionMessageContent,
+} from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
-import { isBooleanValue, isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+import {
+  isBooleanValue,
+  isJsonValue,
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 import {
   AgentChatStreamBudgetError,
   appendAgentChatResponseText,
@@ -122,9 +133,10 @@ const MAX_PROVIDER_RETRY_WAIT_MS = 30_000;
 
 function providerRetryDelayMs(retryAfterHeader: string | null, attempt: number): number {
   const retryAfterSeconds = Number.parseInt(retryAfterHeader ?? "", 10);
-  const requested = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-    ? retryAfterSeconds * 1000
-    : MIN_PROVIDER_RETRY_WAIT_MS;
+  const requested =
+    Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? retryAfterSeconds * 1000
+      : MIN_PROVIDER_RETRY_WAIT_MS;
   return Math.min(
     Math.max(requested, MIN_PROVIDER_RETRY_WAIT_MS) * attempt,
     MAX_PROVIDER_RETRY_WAIT_MS * 2,
@@ -160,7 +172,6 @@ async function emitExecutionLanePhase(
   return dispatch;
 }
 
-
 import { evaluateStrictActionPolicy } from "@/app/lib/strict-security";
 import {
   buildTemporalPassTwoUserMessage,
@@ -173,7 +184,11 @@ import {
   TEMPORAL_PASS2_SYSTEM_SUFFIX,
   verifyTemporalGrounding,
 } from "@/app/lib/agent-chat-temporal";
-import { evaluateChatSafety, safetyDecisionEvent, safetyReplyText } from "@/app/lib/chat-safety-policy";
+import {
+  evaluateChatSafety,
+  safetyDecisionEvent,
+  safetyReplyText,
+} from "@/app/lib/chat-safety-policy";
 import { safetyCompletionForBackend } from "@/app/lib/chat-safety-runtime";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { cacheLayoutEnabled, layoutTurnMessages } from "@/app/lib/agent-chat-prompt-layout.mjs";
@@ -250,15 +265,25 @@ function parseCompanionHistoryResponse(value: JsonValue | null): {
   const messages = Array.isArray(context.messages)
     ? context.messages.flatMap((raw): CompanionTranscriptMessage[] => {
         const message = asObject(raw);
-        if (!message || (message.role !== "user" && message.role !== "assistant") || !isStringValue(message.text)) {
+        if (
+          !message ||
+          (message.role !== "user" && message.role !== "assistant") ||
+          !isStringValue(message.text)
+        ) {
           return [];
         }
-        return [{
-          role: message.role,
-          actor: isStringValue(message.actor) ? message.actor : message.role === "user" ? "operator" : "companion",
-          text: message.text,
-          at: isStringValue(message.at) ? message.at : "",
-        }];
+        return [
+          {
+            role: message.role,
+            actor: isStringValue(message.actor)
+              ? message.actor
+              : message.role === "user"
+                ? "operator"
+                : "companion",
+            text: message.text,
+            at: isStringValue(message.at) ? message.at : "",
+          },
+        ];
       })
     : [];
   return {
@@ -275,16 +300,21 @@ async function requestCompanionHistory(
   payload: JsonObject,
   signal?: AbortSignal,
 ): Promise<JsonObject> {
-  const response = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/companion-history`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const response = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/companion-history`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
   const raw = await response.json().catch(() => ({}));
   const body = asObject(raw);
   if (!response.ok || !body) {
-    const detail = isStringValue(body?.error) ? body.error : `Company OS returned ${response.status}`;
+    const detail = isStringValue(body?.error)
+      ? body.error
+      : `Company OS returned ${response.status}`;
     throw new Error(`companion history unavailable: ${detail}`);
   }
   return body;
@@ -303,12 +333,18 @@ async function requestCompanionHistory(
 const COMPANION_HISTORY_BLOCK_BYTES = 6_000;
 const COMPACT_CONTEXT_BYTES = 12_000;
 
-function renderCompanionHistoryBlock(history: CompanionHistory, maxBytes = COMPANION_HISTORY_BLOCK_BYTES): string {
-  const preamble = "## Companion history\nUse this history for continuity and relevant preferences. It records past dialogue; the current request governs this turn.\n\n";
+function renderCompanionHistoryBlock(
+  history: CompanionHistory,
+  maxBytes = COMPANION_HISTORY_BLOCK_BYTES,
+): string {
+  const preamble =
+    "## Companion history\nUse this history for continuity and relevant preferences. It records past dialogue; the current request governs this turn.\n\n";
   const recentHeader = "### Recent verbatim messages\n";
   const recentBudget = Math.max(
     0,
-    Math.floor((maxBytes - transcriptByteLength(preamble) - transcriptByteLength(recentHeader)) * 0.6),
+    Math.floor(
+      (maxBytes - transcriptByteLength(preamble) - transcriptByteLength(recentHeader)) * 0.6,
+    ),
   );
   const recentLines: string[] = [];
   let recentChars = 0;
@@ -333,19 +369,21 @@ function renderCompanionHistoryBlock(history: CompanionHistory, maxBytes = COMPA
   const summaryHeader = history.summaryContext.trim() ? "### Compressed earlier history\n" : "";
   const summaryRoom = Math.max(
     0,
-    maxBytes
-      - transcriptByteLength(preamble)
-      - transcriptByteLength(recentHeader)
-      - transcriptByteLength(recent)
-      - transcriptByteLength(summaryHeader)
-      - 4,
+    maxBytes -
+      transcriptByteLength(preamble) -
+      transcriptByteLength(recentHeader) -
+      transcriptByteLength(recent) -
+      transcriptByteLength(summaryHeader) -
+      4,
   );
   const summary = takeUtf8Suffix(history.summaryContext.trim(), summaryRoom);
   return [
     preamble.trimEnd(),
     summary ? `${summaryHeader}${summary}` : "",
     recent ? `${recentHeader}${recent}` : "",
-  ].filter(Boolean).join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 type CompactContextSection = { name: string; bytes: number; tier: 0 | 1 | 2 };
@@ -364,9 +402,12 @@ function buildWorkerCompactContext(params: {
     { name: "companion_history", text: historyText, tier: 0 as const },
     ...params.extraSections.map((section) => ({ ...section, tier: 1 as const })),
   ].filter((section) => section.text.trim().length > 0);
-  const text = takeUtf8Prefix([...inputs.map((section) => section.text), params.compact.compactText]
-    .filter(Boolean)
-    .join("\n\n---\n\n"), COMPACT_CONTEXT_BYTES);
+  const text = takeUtf8Prefix(
+    [...inputs.map((section) => section.text), params.compact.compactText]
+      .filter(Boolean)
+      .join("\n\n---\n\n"),
+    COMPACT_CONTEXT_BYTES,
+  );
   const encoder = transcriptEncoder;
   return {
     bytes: encoder.encode(text).byteLength,
@@ -423,7 +464,8 @@ type CompanyEmailManagement = {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
-  const error = signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted");
+  const error =
+    signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted");
   error.name = "AbortError";
   throw error;
 }
@@ -439,7 +481,9 @@ function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<voi
     const onAbort = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"));
+      reject(
+        signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"),
+      );
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -548,7 +592,9 @@ async function selectCompanySkillForTurn(params: {
         signal,
       },
     );
-    const recommendation = await readJsonCapped<JsonValue>(recommendationResponse).catch(() => null);
+    const recommendation = await readJsonCapped<JsonValue>(recommendationResponse).catch(
+      () => null,
+    );
     if (!recommendationResponse.ok || !isRecordValue(recommendation)) {
       logBestEffortFailure("Company Skill selection", `status ${recommendationResponse.status}`);
       return { mode, status: "selection_failed", abstained: true };
@@ -558,35 +604,42 @@ async function selectCompanySkillForTurn(params: {
       ? selectedCompanySkill(recommendation.selectedSkills[0])
       : null;
     if (abstained || !selectedSkill) return { mode, status: "abstained", abstained: true };
-    if (mode === "recommend") return {
-      mode,
-      status: "recommended",
-      abstained: false,
-      selectedSkill,
-    };
+    if (mode === "recommend")
+      return {
+        mode,
+        status: "recommended",
+        abstained: false,
+        selectedSkill,
+      };
 
     const skillsResponse = await fetch(
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/company-skills`,
       { cache: "no-store", signal },
     );
     const skillsPayload = await readJsonCapped<JsonValue>(skillsResponse).catch(() => null);
-    const rows = isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills)
-      ? skillsPayload.skills
-      : [];
+    const rows =
+      isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills)
+        ? skillsPayload.skills
+        : [];
     const loaded = rows.find((row) => {
       if (!isRecordValue(row)) return false;
       const metadata = isRecordValue(row.metadata) ? row.metadata : null;
-      return row.id === selectedSkill.id
-        && row.slug === selectedSkill.slug
-        && row.version === selectedSkill.version
-        && row.content_sha256 === selectedSkill.contentSha256
-        && row.lifecycle === "promoted"
-        && metadata?.trust_state === "trusted"
-        && metadata.enabled !== false
-        && isStringValue(row.body);
+      return (
+        row.id === selectedSkill.id &&
+        row.slug === selectedSkill.slug &&
+        row.version === selectedSkill.version &&
+        row.content_sha256 === selectedSkill.contentSha256 &&
+        row.lifecycle === "promoted" &&
+        metadata?.trust_state === "trusted" &&
+        metadata.enabled !== false &&
+        isStringValue(row.body)
+      );
     });
     if (!skillsResponse.ok || !isRecordValue(loaded) || !isStringValue(loaded.body)) {
-      logBestEffortFailure("Company Skill auto-load verification", `status ${skillsResponse.status}`);
+      logBestEffortFailure(
+        "Company Skill auto-load verification",
+        `status ${skillsResponse.status}`,
+      );
       return { mode, status: "selection_failed", abstained: true };
     }
     return {
@@ -648,7 +701,10 @@ async function readActiveCompanyModel(companyId: string): Promise<JsonValue> {
     );
   }
   if (payload === undefined) {
-    throw new HostModelBindingUnverifiedError(`host_model_binding_unverified: GET ${path} returned an unreadable body`, 502);
+    throw new HostModelBindingUnverifiedError(
+      `host_model_binding_unverified: GET ${path} returned an unreadable body`,
+      502,
+    );
   }
   return payload;
 }
@@ -773,7 +829,10 @@ type OperationalTodoItem = {
 };
 
 function isOperationalTodoStatus<T>(value: T): value is T & OperationalTodoItem["status"] {
-  return isStringValue(value) && ["pending", "in_progress", "completed", "cancelled"].some((status) => status === value);
+  return (
+    isStringValue(value) &&
+    ["pending", "in_progress", "completed", "cancelled"].some((status) => status === value)
+  );
 }
 
 type OperationalSubagentTask = {
@@ -802,15 +861,20 @@ type OperationalStateAccumulator = {
   bridge_proxy: BridgeProxyState;
 };
 
-const OPERATOR_WORKER_TIMEOUT_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_WORKER_TIMEOUT_SEC ?? "300", 10) || 300, 60),
-  3600,
-) * 1000;
-const OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS = Math.min(OPERATOR_WORKER_TIMEOUT_MS + 60_000, 900_000);
+const OPERATOR_WORKER_TIMEOUT_MS =
+  Math.min(
+    Math.max(Number.parseInt(process.env.HSM_OPERATOR_WORKER_TIMEOUT_SEC ?? "300", 10) || 300, 60),
+    3600,
+  ) * 1000;
+const OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS = Math.min(
+  OPERATOR_WORKER_TIMEOUT_MS + 60_000,
+  900_000,
+);
 const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
   Math.max(
     Number.parseInt(
-      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ??
+        String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
       10,
     ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
     300_000,
@@ -820,7 +884,8 @@ const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
 const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
   Math.max(
     Number.parseInt(
-      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ??
+        String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
       10,
     ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
     5000,
@@ -828,7 +893,11 @@ const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS ?? "30000", 10) || 30000, 5000),
+  Math.max(
+    Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS ?? "30000", 10) ||
+      30000,
+    5000,
+  ),
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 // Build-heavy skills (cargo check, npm build) can take 2-3 min.
@@ -840,11 +909,12 @@ const BUILD_HEAVY_SKILLS = new Set([
   "web-clone",
 ]);
 
-type AgentChatSlashCommand =
-  | { kind: "skill"; skillSlug: string }
-  | { kind: "help" };
+type AgentChatSlashCommand = { kind: "skill"; skillSlug: string } | { kind: "help" };
 
-function parseAgentChatSlashCommand(text: string, knownSlugs: string[]): AgentChatSlashCommand | null {
+function parseAgentChatSlashCommand(
+  text: string,
+  knownSlugs: string[],
+): AgentChatSlashCommand | null {
   const t = text.trim();
   if (!t.startsWith("/")) return null;
   const body = t.slice(1).trim();
@@ -885,11 +955,15 @@ function makeOperationalAccumulator(): OperationalStateAccumulator {
   };
 }
 
-function captureOperationalStateFromRuntime(payload: JsonObject, acc: OperationalStateAccumulator): void {
+function captureOperationalStateFromRuntime(
+  payload: JsonObject,
+  acc: OperationalStateAccumulator,
+): void {
   const eventType = isStringValue(payload.event_type) ? payload.event_type : "";
   const toolName = isStringValue(payload.tool_name) ? payload.tool_name : "";
   const now = new Date().toISOString();
-  const toolCompleted = eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_end";
+  const toolCompleted =
+    eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_end";
   if (eventType === "tool_start" || toolCompleted || eventType === "tool_error") {
     acc.bridge_proxy.call_count += 1;
     acc.bridge_proxy.last_tool = toolName || acc.bridge_proxy.last_tool;
@@ -926,14 +1000,18 @@ function captureOperationalStateFromRuntime(payload: JsonObject, acc: Operationa
   }
   if (toolName === "CallMcpTool") {
     acc.bridge_proxy.mode = "proxy";
-    acc.bridge_proxy.last_mcp_server = isStringValue(input?.server) ? input.server : acc.bridge_proxy.last_mcp_server;
-    acc.bridge_proxy.last_mcp_tool =
-      isStringValue(input?.toolName) ? input.toolName : acc.bridge_proxy.last_mcp_tool;
+    acc.bridge_proxy.last_mcp_server = isStringValue(input?.server)
+      ? input.server
+      : acc.bridge_proxy.last_mcp_server;
+    acc.bridge_proxy.last_mcp_tool = isStringValue(input?.toolName)
+      ? input.toolName
+      : acc.bridge_proxy.last_mcp_tool;
     acc.bridge_proxy.updated_at = now;
   }
   if (eventType === "tool_error") {
-    acc.bridge_proxy.last_error =
-      isStringValue(payload.message) ? payload.message : acc.bridge_proxy.last_error;
+    acc.bridge_proxy.last_error = isStringValue(payload.message)
+      ? payload.message
+      : acc.bridge_proxy.last_error;
   }
 }
 
@@ -950,7 +1028,11 @@ function truncateSnapshot<T>(input: T): string | null {
 
 function extractPathFromInput(input: JsonObject | null): string | null {
   if (!input) return null;
-  const raw = isStringValue(input.path) ? input.path : isStringValue(input.file_path) ? input.file_path : "";
+  const raw = isStringValue(input.path)
+    ? input.path
+    : isStringValue(input.file_path)
+      ? input.file_path
+      : "";
   const p = raw.trim().replace(/^\.\/+/, "");
   return p.length > 0 ? p : null;
 }
@@ -1023,7 +1105,9 @@ async function patchRunArtifactsMeta(
 ): Promise<void> {
   if (!runId || !artifacts) return;
   try {
-    const runRes = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`);
+    const runRes = await fetch(
+      `${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`,
+    );
     if (!runRes.ok) return;
     const runJson = asObject(await runRes.json().catch(() => ({})));
     const currentMeta = asObject(asObject(runJson?.run)?.meta) ?? {};
@@ -1041,11 +1125,16 @@ async function patchRunArtifactsMeta(
   }
 }
 
-const UUID_V4_OR_COMPAT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_V4_OR_COMPAT_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type AgentChatCoordinationResult = {
   sent: boolean;
-  reason?: "not_verified_terminal" | "unresolved_company_scope" | "channel_refused" | "message_refused";
+  reason?:
+    | "not_verified_terminal"
+    | "unresolved_company_scope"
+    | "channel_refused"
+    | "message_refused";
 };
 
 /**
@@ -1069,21 +1158,30 @@ export async function mirrorVerifiedAgentChatRunToCoordination(params: {
 }): Promise<AgentChatCoordinationResult> {
   const { companyId, taskId, runId, skillSlug, status, finalized, executionVerified } = params;
   if (!finalized || !executionVerified) return { sent: false, reason: "not_verified_terminal" };
-  if (!UUID_V4_OR_COMPAT_RE.test(companyId) || !UUID_V4_OR_COMPAT_RE.test(taskId) || !runId || !UUID_V4_OR_COMPAT_RE.test(runId)) {
+  if (
+    !UUID_V4_OR_COMPAT_RE.test(companyId) ||
+    !UUID_V4_OR_COMPAT_RE.test(taskId) ||
+    !runId ||
+    !UUID_V4_OR_COMPAT_RE.test(runId)
+  ) {
     return { sent: false, reason: "unresolved_company_scope" };
   }
   try {
-    const channelResponse = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-channels`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "named", name: "agent-chat" }),
-    });
+    const channelResponse = await fetch(
+      `${UPSTREAM}/api/company/companies/${companyId}/agent-channels`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "named", name: "agent-chat" }),
+      },
+    );
     if (!channelResponse.ok) return { sent: false, reason: "channel_refused" };
     const channelPayload = asObject(await channelResponse.json().catch(() => ({})));
     const channel = asObject(channelPayload?.channel);
     const channelIdValue = channel?.id;
     const channelId = isStringValue(channelIdValue) ? channelIdValue : null;
-    if (!channelId || !UUID_V4_OR_COMPAT_RE.test(channelId)) return { sent: false, reason: "channel_refused" };
+    if (!channelId || !UUID_V4_OR_COMPAT_RE.test(channelId))
+      return { sent: false, reason: "channel_refused" };
 
     const message = [
       `AgentChat worker handoff for ${skillSlug}.`,
@@ -1350,46 +1448,46 @@ async function streamAgentChatFromResponse(
       const { done, value } = await reader.read();
       if (done) break;
       buf = appendAgentChatStreamBuffer(buf, dec.decode(value, { stream: true }));
-    const lines = buf.split("\n");
-    buf = lines.pop() ?? "";
-    for (const line of lines) {
-      const t = line.trim();
-      try {
-        let piece = "";
-        if (isOpenAiCompatibleBackend(backend)) {
-          if (!t.startsWith("data:")) continue;
-          const data = t.slice(5).trim();
-          if (data === "[DONE]") continue;
-          const j = asObject(JSON.parse(data));
-          if (!j) throw new Error("stream payload is not a JSON object");
-          if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
-          // Capture usage from final chunk (OpenRouter sends it with finish_reason)
-          if (isRecordValue(j.usage)) {
-            const u = j.usage;
-            usage = {
-              prompt_tokens: isNumberValue(u.prompt_tokens) ? u.prompt_tokens : 0,
-              completion_tokens: isNumberValue(u.completion_tokens) ? u.completion_tokens : 0,
-              total_tokens: isNumberValue(u.total_tokens) ? u.total_tokens : 0,
-            };
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const t = line.trim();
+        try {
+          let piece = "";
+          if (isOpenAiCompatibleBackend(backend)) {
+            if (!t.startsWith("data:")) continue;
+            const data = t.slice(5).trim();
+            if (data === "[DONE]") continue;
+            const j = asObject(JSON.parse(data));
+            if (!j) throw new Error("stream payload is not a JSON object");
+            if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
+            // Capture usage from final chunk (OpenRouter sends it with finish_reason)
+            if (isRecordValue(j.usage)) {
+              const u = j.usage;
+              usage = {
+                prompt_tokens: isNumberValue(u.prompt_tokens) ? u.prompt_tokens : 0,
+                completion_tokens: isNumberValue(u.completion_tokens) ? u.completion_tokens : 0,
+                total_tokens: isNumberValue(u.total_tokens) ? u.total_tokens : 0,
+              };
+            }
+            const choices = Array.isArray(j.choices) ? j.choices : [];
+            const ch0 = asObject(choices[0]);
+            piece = openRouterStreamDeltaToText(ch0?.delta);
+          } else {
+            const j = asObject(JSON.parse(t));
+            if (!j) continue;
+            if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
+            const message = asObject(j.message);
+            piece = normalizeChatCompletionMessageContent(message?.content);
           }
-          const choices = Array.isArray(j.choices) ? j.choices : [];
-          const ch0 = asObject(choices[0]);
-          piece = openRouterStreamDeltaToText(ch0?.delta);
-        } else {
-          const j = asObject(JSON.parse(t));
-          if (!j) continue;
-          if (isStringValue(j.model) && j.model.trim()) observedModel = j.model.trim();
-          const message = asObject(j.message);
-          piece = normalizeChatCompletionMessageContent(message?.content);
+          if (piece) {
+            full = appendAgentChatResponseText(full, piece);
+            await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
+          }
+        } catch (error) {
+          if (error instanceof AgentChatStreamBudgetError) throw error;
+          /* skip malformed chunk */
         }
-        if (piece) {
-          full = appendAgentChatResponseText(full, piece);
-          await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
-        }
-      } catch (error) {
-        if (error instanceof AgentChatStreamBudgetError) throw error;
-        /* skip malformed chunk */
-      }
       }
     }
   } finally {
@@ -1459,9 +1557,13 @@ async function streamAgentChatFromResponse(
       // receipt field explicit and null rather than inferring a price locally.
       cost_usd: null,
     };
-    if (backend.hostModelBinding) Object.assign(usageEvent, bindingEventFields(backend.hostModelBinding));
+    if (backend.hostModelBinding)
+      Object.assign(usageEvent, bindingEventFields(backend.hostModelBinding));
     if (contextSections?.length) {
-      usageEvent.context_window_usage = buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null);
+      usageEvent.context_window_usage = buildContextWindowUsage(
+        contextSections,
+        usage?.prompt_tokens ?? null,
+      );
     }
     await write(usageEvent);
   }
@@ -1471,7 +1573,10 @@ async function streamAgentChatFromResponse(
   return full;
 }
 
-export function validateObservedHostModel(binding: HostModelBinding, observedModel: string | null): void {
+export function validateObservedHostModel(
+  binding: HostModelBinding,
+  observedModel: string | null,
+): void {
   if (!observedModel || observedModel.trim().length === 0) {
     throw new Error("host-bound provider did not report a model identity");
   }
@@ -1499,16 +1604,16 @@ async function streamBoundRuntimeCompletion(
   const payload = await readJsonCapped<JsonObject>(res).catch(() => null);
   if (!payload) throw new Error("Company Runtime returned an invalid completion payload");
   const binding = backend.hostModelBinding;
-  if (!binding) throw new Error("Company Runtime completion is missing its admitted host model binding");
-  validateObservedHostModel(
-    binding,
-    isStringValue(payload.model) ? payload.model : null,
-  );
+  if (!binding)
+    throw new Error("Company Runtime completion is missing its admitted host model binding");
+  validateObservedHostModel(binding, isStringValue(payload.model) ? payload.model : null);
   const usageValue = isRecordValue(payload.usage) ? payload.usage : null;
   const usage: ChatUsage | null = usageValue
     ? {
         prompt_tokens: isNumberValue(usageValue.prompt_tokens) ? usageValue.prompt_tokens : 0,
-        completion_tokens: isNumberValue(usageValue.completion_tokens) ? usageValue.completion_tokens : 0,
+        completion_tokens: isNumberValue(usageValue.completion_tokens)
+          ? usageValue.completion_tokens
+          : 0,
         total_tokens: isNumberValue(usageValue.total_tokens) ? usageValue.total_tokens : 0,
       }
     : null;
@@ -1535,7 +1640,10 @@ async function streamBoundRuntimeCompletion(
       cost_usd: costUsd,
     };
     if (contextSections?.length) {
-      usageEvent.context_window_usage = buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null);
+      usageEvent.context_window_usage = buildContextWindowUsage(
+        contextSections,
+        usage?.prompt_tokens ?? null,
+      );
     }
     await write(usageEvent);
   }
@@ -1556,7 +1664,8 @@ async function streamAgentChat(params: {
   onUsage?: (usage: ChatUsage) => void;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage, signal } = params;
+  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage, signal } =
+    params;
   throwIfAborted(signal);
   // The Rust Company Runtime can prove a bound model only on a complete
   // response. Use its non-streaming contract and synthesize the same NDJSON
@@ -1600,8 +1709,22 @@ async function streamAgentChat(params: {
         if (retryRes.ok && retryRes.body) {
           // Replace res reference — continue with retry response
           return boundCompanyRuntime
-            ? streamBoundRuntimeCompletion(retryRes, backend, write, contextSections, onUsage, signal)
-            : streamAgentChatFromResponse(retryRes, backend, write, contextSections, onUsage, signal);
+            ? streamBoundRuntimeCompletion(
+                retryRes,
+                backend,
+                write,
+                contextSections,
+                onUsage,
+                signal,
+              )
+            : streamAgentChatFromResponse(
+                retryRes,
+                backend,
+                write,
+                contextSections,
+                onUsage,
+                signal,
+              );
         }
         if (retryRes.status === 429) await cancelResponseBody(retryRes);
         if (retryRes.status !== 429) {
@@ -1609,7 +1732,9 @@ async function streamAgentChat(params: {
           throw new Error(`LLM ${retryRes.status}: ${errText}`);
         }
       }
-      throw new Error(`LLM 429: rate limited after ${maxRetries} retries (free-tier model: ${backend.model})`);
+      throw new Error(
+        `LLM 429: rate limited after ${maxRetries} retries (free-tier model: ${backend.model})`,
+      );
     }
     const errText = (await readTextCapped(res).catch(() => "")) || res.statusText;
     throw new Error(`LLM ${res.status}: ${errText}`);
@@ -1774,11 +1899,11 @@ export async function executeAgentChatTurnImplementation(
   const emit = write;
   write = async (line) => {
     if (
-      line.type === "done"
-      && line.ok === true
-      && isStringValue(line.reply)
-      && !isWorkerDispatchRoutingStubText(line.reply)
-      && durableHistory
+      line.type === "done" &&
+      line.ok === true &&
+      isStringValue(line.reply) &&
+      !isWorkerDispatchRoutingStubText(line.reply) &&
+      durableHistory
     ) {
       try {
         await requestCompanionHistory(durableHistory.companyId, {
@@ -1823,9 +1948,12 @@ export async function executeAgentChatTurnImplementation(
       type: "error",
       code: "host_model_authority_invalid",
       message,
-      http_status: error instanceof HostModelBindingUnverifiedError
-        ? error.httpStatus
-        : message.includes("required") ? 400 : 409,
+      http_status:
+        error instanceof HostModelBindingUnverifiedError
+          ? error.httpStatus
+          : message.includes("required")
+            ? 400
+            : 409,
     });
     return;
   }
@@ -1914,7 +2042,8 @@ export async function executeAgentChatTurnImplementation(
     await write({
       type: "error",
       code: "companion_history_identity_unavailable",
-      message: "This companion is not available in the company roster, so its durable history cannot be opened.",
+      message:
+        "This companion is not available in the company roster, so its durable history cannot be opened.",
       http_status: 409,
     });
     return;
@@ -1922,13 +2051,17 @@ export async function executeAgentChatTurnImplementation(
 
   const turnId = crypto.randomUUID();
   try {
-    const stored = await requestCompanionHistory(companyId, {
-      operation: "append_user",
-      companion_agent_id: agentRegistryId,
-      turn_id: turnId,
-      text: rawLastOperatorText,
-      idempotency_key: `${turnId}:user`,
-    }, signal);
+    const stored = await requestCompanionHistory(
+      companyId,
+      {
+        operation: "append_user",
+        companion_agent_id: agentRegistryId,
+        turn_id: turnId,
+        text: rawLastOperatorText,
+        idempotency_key: `${turnId}:user`,
+      },
+      signal,
+    );
     const parsed = parseCompanionHistoryResponse(stored);
     if (!parsed || parsed.messages.at(-1)?.role !== "user") {
       throw new Error("Company OS returned no appended operator turn");
@@ -2024,7 +2157,9 @@ export async function executeAgentChatTurnImplementation(
     lastOperatorText = [
       rawLastOperatorText,
       renderCompanyEmailWorkerPolicy(rawLastOperatorText, emailManagement),
-    ].filter(Boolean).join("\n\n");
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   const sentinelCommand = parseSentinelReputationCommand(rawLastOperatorText);
@@ -2062,7 +2197,11 @@ export async function executeAgentChatTurnImplementation(
   try {
     throwIfAborted(signal);
     const { buildAgentChatRuntimeSnapshot } = await import("@/app/lib/agent-chat-runtime");
-    const upstream = (process.env.HSM_CONSOLE_URL ?? process.env.HSM_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
+    const upstream = (
+      process.env.HSM_CONSOLE_URL ??
+      process.env.HSM_URL ??
+      "http://127.0.0.1:3847"
+    ).replace(/\/+$/, "");
     const runtime = await buildAgentChatRuntimeSnapshot(upstream);
     await write({
       type: "runtime",
@@ -2098,7 +2237,9 @@ export async function executeAgentChatTurnImplementation(
     }
   }
 
-  const strictFlow = companyId ? await buildStrictToolFlowTrace(companyId, lastOperatorText, signal) : null;
+  const strictFlow = companyId
+    ? await buildStrictToolFlowTrace(companyId, lastOperatorText, signal)
+    : null;
   throwIfAborted(signal);
 
   return executeDetectedSkillTurn({
@@ -2174,11 +2315,8 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       phase: "skill_dispatch_runtime",
       live_companion_stream: !!companionBackend,
     });
-    const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
-      write,
-      companyId,
-      lastOperatorText,
-    );
+    const { sources: notebookSources, block: notebookContextBlock } =
+      await emitNotebookContextForTurn(write, companyId, lastOperatorText);
     const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
       await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
     const ser = createSerializedNdjsonWriter(write);
@@ -2189,74 +2327,81 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       UPSTREAM,
       ser,
       async () => {
-      await emitExecutionLanePhase(write, {
-        cookieHeader,
-        powerMode,
-        skillSlug: detectedSkill,
-        prompt: lastOperatorText,
-      });
-      throwIfAborted(signal);
-      const dispatchPromise = dispatchSkillToWorker({
-        companyId,
-        taskId,
-        persona,
-        skillSlug: detectedSkill,
-        powerMode,
-        cookieHeader,
-        hostModelBinding,
-        signal,
-        externalSystem: "worker-dispatch",
-        persistAgentNote: true,
-        waitForTelemetryMs: BUILD_HEAVY_SKILLS.has(detectedSkill)
-          ? Math.max(240_000, OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS)
-          : OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS,
-        requireWorkerEvidence: true,
-        terminalOnTelemetryTimeout: forceWorkerDispatch === true,
-        runSummary: `Skill turn via agent loop runtime: ${detectedSkill}`,
-        extraMeta: {
-          trigger: "operator_chat",
-          operator_message: lastOperatorText.slice(0, 600),
-          loop_state: "running",
-          strict_tool_flow: strictFlow,
-          tool_execution_policy: policy,
-          compact_context: buildWorkerCompactContext({
-            history: companionHistory,
-            compact,
-            extraSections: [
-              { name: "notebook_sources", text: notebookContextBlock },
-              { name: "reference_atlas", text: referenceAtlasContextBlock },
-            ],
-          }),
-          notebook_context: notebookContextBlock.slice(0, 12_000),
-          notebook_source_count: notebookSources.length,
-          reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
-          reference_atlas_item_count: referenceAtlasItems.length,
-          host_model_binding: hostModelBinding,
-        },
-      });
-      if (companionBackend) {
-        const companion = streamAgentChat({
-          backend: companionBackend,
-          messages: [
-            { role: "system", content: workerCompanionSystemPrompt(persona, "skill", detectedSkill) },
-            {
-              role: "user",
-              content: [notebookContextBlock, referenceAtlasContextBlock, lastOperatorText.slice(0, 8000)]
-                .filter(Boolean)
-                .join("\n\n---\n\n"),
-            },
-          ],
-          maxTokens: 640,
-          temperature: 0.45,
-          write: ser,
-          onUsage: recordUsage,
+        await emitExecutionLanePhase(write, {
+          cookieHeader,
+          powerMode,
+          skillSlug: detectedSkill,
+          prompt: lastOperatorText,
+        });
+        throwIfAborted(signal);
+        const dispatchPromise = dispatchSkillToWorker({
+          companyId,
+          taskId,
+          persona,
+          skillSlug: detectedSkill,
+          powerMode,
+          cookieHeader,
+          hostModelBinding,
           signal,
-        }).catch(() => "");
-        const [, r] = await Promise.all([companion, dispatchPromise]);
-        result = r;
-      } else {
-        result = await dispatchPromise;
-      }
+          externalSystem: "worker-dispatch",
+          persistAgentNote: true,
+          waitForTelemetryMs: BUILD_HEAVY_SKILLS.has(detectedSkill)
+            ? Math.max(240_000, OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS)
+            : OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS,
+          requireWorkerEvidence: true,
+          terminalOnTelemetryTimeout: forceWorkerDispatch === true,
+          runSummary: `Skill turn via agent loop runtime: ${detectedSkill}`,
+          extraMeta: {
+            trigger: "operator_chat",
+            operator_message: lastOperatorText.slice(0, 600),
+            loop_state: "running",
+            strict_tool_flow: strictFlow,
+            tool_execution_policy: policy,
+            compact_context: buildWorkerCompactContext({
+              history: companionHistory,
+              compact,
+              extraSections: [
+                { name: "notebook_sources", text: notebookContextBlock },
+                { name: "reference_atlas", text: referenceAtlasContextBlock },
+              ],
+            }),
+            notebook_context: notebookContextBlock.slice(0, 12_000),
+            notebook_source_count: notebookSources.length,
+            reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
+            reference_atlas_item_count: referenceAtlasItems.length,
+            host_model_binding: hostModelBinding,
+          },
+        });
+        if (companionBackend) {
+          const companion = streamAgentChat({
+            backend: companionBackend,
+            messages: [
+              {
+                role: "system",
+                content: workerCompanionSystemPrompt(persona, "skill", detectedSkill),
+              },
+              {
+                role: "user",
+                content: [
+                  notebookContextBlock,
+                  referenceAtlasContextBlock,
+                  lastOperatorText.slice(0, 8000),
+                ]
+                  .filter(Boolean)
+                  .join("\n\n---\n\n"),
+              },
+            ],
+            maxTokens: 640,
+            temperature: 0.45,
+            write: ser,
+            onUsage: recordUsage,
+            signal,
+          }).catch(() => "");
+          const [, r] = await Promise.all([companion, dispatchPromise]);
+          result = r;
+        } else {
+          result = await dispatchPromise;
+        }
       },
       (payload) => {
         recordRuntimeUsage(payload);
@@ -2273,7 +2418,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       await write({
         type: "error",
         message: r && r.ok === false ? r.error : "dispatch failed",
-        run_id: r ? r.runId ?? undefined : undefined,
+        run_id: r ? (r.runId ?? undefined) : undefined,
         http_status: r && r.ok === false ? r.httpStatus : undefined,
         execution_mode: r && r.ok === false ? r.executionMode : undefined,
         worker_evidence: r && r.ok === false ? r.workerEvidence : undefined,
@@ -2297,12 +2442,16 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       },
     });
     const finalizedSummary =
-      isStringValue(result.summary) && result.summary.trim().length > 0 ? result.summary.trim() : "";
-    const skillReply = result.status === "waiting"
-      ? finalizedSummary || `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
-      : result.finalized
-        ? finalizedSummary || `Completed \`${detectedSkill}\` in worker agent runtime.`
-      : `Dispatched \`${detectedSkill}\` to worker runtime. Waiting for completion evidence.`;
+      isStringValue(result.summary) && result.summary.trim().length > 0
+        ? result.summary.trim()
+        : "";
+    const skillReply =
+      result.status === "waiting"
+        ? finalizedSummary ||
+          `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
+        : result.finalized
+          ? finalizedSummary || `Completed \`${detectedSkill}\` in worker agent runtime.`
+          : `Dispatched \`${detectedSkill}\` to worker runtime. Waiting for completion evidence.`;
     if (
       result.finalized &&
       result.status !== "waiting" &&
@@ -2311,7 +2460,8 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
     ) {
       await write({
         type: "error",
-        message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
+        message:
+          "Worker run finished without verified tool evidence; refusing optimistic completion.",
         run_id: result.runId,
         http_status: 409,
         execution_mode: result.executionMode,
@@ -2338,11 +2488,11 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       // with the agent run, task ledger, and dialogue store.
       authority: "agent_run_task_dialogue",
     });
-      await write({
-        type: "done",
-        ok: true,
-        outcome: classifyAgentChatOutcome(result),
-        reply: skillReply,
+    await write({
+      type: "done",
+      ok: true,
+      outcome: classifyAgentChatOutcome(result),
+      reply: skillReply,
       at: new Date().toISOString(),
       run_id: result.runId,
       skill: detectedSkill,
@@ -2477,7 +2627,9 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
           !economicsResult.confirmationRequired,
         requires_confirmation: economicsResult.confirmationRequired ?? false,
         missing_inputs: economicsResult.needsInput ?? false,
-        numeric_sources: isJsonValue(economicsResult.numericSources) ? economicsResult.numericSources : [],
+        numeric_sources: isJsonValue(economicsResult.numericSources)
+          ? economicsResult.numericSources
+          : [],
         scenario_id: economicsResult.scenarioId,
         scenario_run_id: economicsResult.runId,
         scenario_report_id: economicsResult.reportId,
@@ -2578,12 +2730,18 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
         budgetBytes: 5200,
       });
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
-      const optimizeRunId = await createAgentRun(companyId, agentRegistryId, taskId, "optimize_anything", {
-        externalSystem: "optimize-chat",
-        executionMode: "pending",
-        summary: `Optimize command: ${lastOperatorText.slice(0, 140)}`,
-        hostModelBinding,
-      });
+      const optimizeRunId = await createAgentRun(
+        companyId,
+        agentRegistryId,
+        taskId,
+        "optimize_anything",
+        {
+          externalSystem: "optimize-chat",
+          executionMode: "pending",
+          summary: `Optimize command: ${lastOperatorText.slice(0, 140)}`,
+          hostModelBinding,
+        },
+      );
       if (!optimizeRunId) {
         await write({ type: "error", message: "Failed to create optimize run", http_status: 502 });
         return;
@@ -2619,8 +2777,17 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
         result: isStringValue(optObj?.result) ? optObj.result : undefined,
       };
       if (!optRes.ok) {
-        await finalizeAgentRun(companyId, optimizeRunId, `Optimize failed: ${optJson.error ?? optRes.statusText}`, "error");
-        await write({ type: "error", message: optJson.error ?? "optimize failed", http_status: 502 });
+        await finalizeAgentRun(
+          companyId,
+          optimizeRunId,
+          `Optimize failed: ${optJson.error ?? optRes.statusText}`,
+          "error",
+        );
+        await write({
+          type: "error",
+          message: optJson.error ?? "optimize failed",
+          http_status: 502,
+        });
         return;
       }
 
@@ -2727,9 +2894,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
     });
     const promotedLane = shouldPromoteChatToWorker(turnPlan, lastOperatorText);
     if (promotedLane) {
-      await write(
-        turnUpgradedPayload(turnPlan, promotedLane, "chat_promotion_actionable"),
-      );
+      await write(turnUpgradedPayload(turnPlan, promotedLane, "chat_promotion_actionable"));
       turnPlan = {
         ...turnPlan,
         lane: promotedLane,
@@ -2751,14 +2916,13 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
       process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" ||
       process.env.HSM_OPERATOR_CLAUDE_CODE_MODE === "1";
     const semanticRoute =
-      semanticRouterEnabled &&
-      workerFirstMode
-          ? await classifySemanticTurnRoute({
-              backend: chatBackend,
-              notes,
-              lastOperatorText,
-              signal,
-            })
+      semanticRouterEnabled && workerFirstMode
+        ? await classifySemanticTurnRoute({
+            backend: chatBackend,
+            notes,
+            lastOperatorText,
+            signal,
+          })
         : null;
     // Hard file/workspace signals — these override a conversational semantic result because
     // the semantic router cannot see the workspace context and may under-classify file queries.
@@ -2779,7 +2943,8 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
               ? true
               : hardFileActionableIntent && semanticRoute.confidence < 0.75,
             executionIntent:
-              (semanticRoute.actionable || (hardFileActionableIntent && semanticRoute.confidence < 0.75))
+              semanticRoute.actionable ||
+              (hardFileActionableIntent && semanticRoute.confidence < 0.75)
                 ? true
                 : baseRoute.executionIntent,
             reason: semanticRoute.actionable
@@ -2789,8 +2954,13 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
                 : "semantic_conversational",
           }
         : baseRoute;
-    let { routeWorker, executionIntent, codingIntent, quickToolIntent, reason: workerRouteReason } =
-      routeDecision;
+    let {
+      routeWorker,
+      executionIntent,
+      codingIntent,
+      quickToolIntent,
+      reason: workerRouteReason,
+    } = routeDecision;
     await write({
       type: "turn_plan",
       plan: turnPlan,
@@ -2815,7 +2985,9 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
       const skipCompanionForCodingTurn =
         !companionWithCoding && (executionIntent || codingIntent) && !skillsCatalogQ;
       const companionBackend =
-        companionOptOut || !workerCompanionEnabled || skipCompanionForCodingTurn ? null : chatBackend;
+        companionOptOut || !workerCompanionEnabled || skipCompanionForCodingTurn
+          ? null
+          : chatBackend;
       await write({
         type: "phase",
         phase: "operator_chat_worker",
@@ -2828,15 +3000,12 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
         companion_skipped_for_coding: skipCompanionForCodingTurn,
         route_reason: workerRouteReason,
       });
-    const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
-      write,
-      companyId,
-      lastOperatorText,
-    );
-    const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
-      await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
+      const { sources: notebookSources, block: notebookContextBlock } =
+        await emitNotebookContextForTurn(write, companyId, lastOperatorText);
+      const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
+        await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
 
-    const policy = deriveToolExecutionPolicy(agentAdapterConfig);
+      const policy = deriveToolExecutionPolicy(agentAdapterConfig);
       const compact = await buildCompactedContextBundle({
         companyId,
         taskId,
@@ -2853,82 +3022,86 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
         UPSTREAM,
         ser,
         async () => {
-        const quickToolMode = operatorChatQuickToolPromptMode({
-          quickToolIntent,
-          routeReason: workerRouteReason,
-        });
-        await emitExecutionLanePhase(write, {
-          cookieHeader,
-          powerMode,
-          skillSlug: "operator-chat",
-          prompt: lastOperatorText,
-        });
-        const dispatchPromise = dispatchSkillToWorker({
-          companyId,
-          taskId,
-          persona,
-          skillSlug: "operator-chat",
-          externalSystem: "worker-dispatch-chat",
-          persistAgentNote: true,
-          waitForTelemetryMs:
-            executionIntent || codingIntent || quickToolIntent
-              ? OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS
-              : OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS,
-          requireWorkerEvidence: true,
-          terminalOnTelemetryTimeout: forceWorkerDispatch === true,
-          forceWorkerDispatch: forceWorkerDispatch === true,
-          hostModelBinding,
-          signal,
-          runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
-          extraMeta: {
-            trigger: "operator_chat",
-            operator_message: lastOperatorText.slice(0, 1000),
-            intent: executionIntent || codingIntent ? "execution" : "analysis",
-            loop_state: "running",
-            strict_tool_flow: strictFlow,
-            tool_execution_policy: policy,
-            quick_tool_mode: quickToolMode,
-            compact_context: buildWorkerCompactContext({
-              history: companionHistory,
-              compact,
-              extraSections: [
-                { name: "notebook_sources", text: notebookContextBlock },
-                { name: "reference_atlas", text: referenceAtlasContextBlock },
-              ],
-            }),
-            notebook_context: notebookContextBlock.slice(0, 12_000),
-            notebook_source_count: notebookSources.length,
-            reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
-            reference_atlas_item_count: referenceAtlasItems.length,
-            host_model_binding: hostModelBinding,
-          },
-        });
-        if (companionBackend) {
-          const companion = streamAgentChat({
-            backend: companionBackend,
-            messages: [
-              {
-                role: "system",
-                content: workerCompanionSystemPrompt(persona, "operator_execution", null),
-              },
-              {
-                role: "user",
-                content: [notebookContextBlock, referenceAtlasContextBlock, lastOperatorText.slice(0, 8000)]
-                  .filter(Boolean)
-                  .join("\n\n---\n\n"),
-              },
-            ],
-            maxTokens: 768,
-            temperature: 0.45,
-            write: ser,
-            onUsage: recordUsage,
+          const quickToolMode = operatorChatQuickToolPromptMode({
+            quickToolIntent,
+            routeReason: workerRouteReason,
+          });
+          await emitExecutionLanePhase(write, {
+            cookieHeader,
+            powerMode,
+            skillSlug: "operator-chat",
+            prompt: lastOperatorText,
+          });
+          const dispatchPromise = dispatchSkillToWorker({
+            companyId,
+            taskId,
+            persona,
+            skillSlug: "operator-chat",
+            externalSystem: "worker-dispatch-chat",
+            persistAgentNote: true,
+            waitForTelemetryMs:
+              executionIntent || codingIntent || quickToolIntent
+                ? OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS
+                : OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS,
+            requireWorkerEvidence: true,
+            terminalOnTelemetryTimeout: forceWorkerDispatch === true,
+            forceWorkerDispatch: forceWorkerDispatch === true,
+            hostModelBinding,
             signal,
-          }).catch(() => "");
-          const [, r] = await Promise.all([companion, dispatchPromise]);
-          result = r;
-        } else {
-          result = await dispatchPromise;
-        }
+            runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
+            extraMeta: {
+              trigger: "operator_chat",
+              operator_message: lastOperatorText.slice(0, 1000),
+              intent: executionIntent || codingIntent ? "execution" : "analysis",
+              loop_state: "running",
+              strict_tool_flow: strictFlow,
+              tool_execution_policy: policy,
+              quick_tool_mode: quickToolMode,
+              compact_context: buildWorkerCompactContext({
+                history: companionHistory,
+                compact,
+                extraSections: [
+                  { name: "notebook_sources", text: notebookContextBlock },
+                  { name: "reference_atlas", text: referenceAtlasContextBlock },
+                ],
+              }),
+              notebook_context: notebookContextBlock.slice(0, 12_000),
+              notebook_source_count: notebookSources.length,
+              reference_atlas_context: referenceAtlasContextBlock.slice(0, 12_000),
+              reference_atlas_item_count: referenceAtlasItems.length,
+              host_model_binding: hostModelBinding,
+            },
+          });
+          if (companionBackend) {
+            const companion = streamAgentChat({
+              backend: companionBackend,
+              messages: [
+                {
+                  role: "system",
+                  content: workerCompanionSystemPrompt(persona, "operator_execution", null),
+                },
+                {
+                  role: "user",
+                  content: [
+                    notebookContextBlock,
+                    referenceAtlasContextBlock,
+                    lastOperatorText.slice(0, 8000),
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n---\n\n"),
+                },
+              ],
+              maxTokens: 768,
+              temperature: 0.45,
+              write: ser,
+              onUsage: recordUsage,
+              signal,
+            }).catch(() => "");
+            const [, r] = await Promise.all([companion, dispatchPromise]);
+            result = r;
+          } else {
+            result = await dispatchPromise;
+          }
         },
         (payload) => {
           recordRuntimeUsage(payload);
@@ -2945,7 +3118,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
         await write({
           type: "error",
           message: r && r.ok === false ? r.error : "dispatch failed",
-          run_id: r ? r.runId ?? undefined : undefined,
+          run_id: r ? (r.runId ?? undefined) : undefined,
           http_status: r && r.ok === false ? r.httpStatus : undefined,
           execution_mode: r && r.ok === false ? r.executionMode : undefined,
           worker_evidence: r && r.ok === false ? r.workerEvidence : undefined,
@@ -2985,7 +3158,8 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
       ) {
         await write({
           type: "error",
-          message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
+          message:
+            "Worker run finished without verified tool evidence; refusing optimistic completion.",
           run_id: result.runId,
           http_status: 409,
           execution_mode: result.executionMode,
@@ -3063,7 +3237,11 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
 
   const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
 
-  await write({ type: "phase", phase: `${chatBackend.label}_llm`, chat_backend: chatBackend.label });
+  await write({
+    type: "phase",
+    phase: `${chatBackend.label}_llm`,
+    chat_backend: chatBackend.label,
+  });
   const thin = isThinHarnessModel(chatBackend.model);
   if (thin) {
     await write({ type: "phase", phase: "thin_harness", model: chatBackend.model });
@@ -3077,10 +3255,19 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   // latest operator message instead.
   const cacheLayout = cacheLayoutEnabled();
   const turnContext: string[] = [];
-  const promptArgs = [persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptSections, {
-    task: lastOperatorText,
-    harness: hostModelBinding.provider,
-  }] as const;
+  const promptArgs = [
+    persona,
+    companyId,
+    detectedSkill,
+    taskId,
+    "operator_chat",
+    thin,
+    promptSections,
+    {
+      task: lastOperatorText,
+      harness: hostModelBinding.provider,
+    },
+  ] as const;
   const system = await Promise.race([
     (cacheLayout
       ? buildSystemPromptSplit(...promptArgs).then(({ stable, perTurn }) => {
@@ -3088,12 +3275,10 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
           return stable;
         })
       : buildSystemPrompt(...promptArgs)
-    ).then(
-      (text) => {
-        promptAssembled = true;
-        return text;
-      },
-    ),
+    ).then((text) => {
+      promptAssembled = true;
+      return text;
+    }),
     new Promise<string>((resolve) =>
       setTimeout(
         () =>
@@ -3114,9 +3299,11 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       "task llm-context fetch",
     );
     const taskContext = asObject(taskCtxData);
-    const addon = isStringValue(taskContext?.combined_system_addon) ? taskContext.combined_system_addon : "";
+    const addon = isStringValue(taskContext?.combined_system_addon)
+      ? taskContext.combined_system_addon
+      : "";
     // Thin mode: dramatically tighten enrichment caps so the model has headroom
-    const addonCap   = thin ? 600  : 2800;
+    const addonCap = thin ? 600 : 2800;
     const compact = addon ? `## Task LLM Context (Compacted)\n${addon.slice(0, addonCap)}` : "";
     if (compact && cacheLayout) {
       turnContext.push(compact);
@@ -3159,7 +3346,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   }
 
   let messages = notes.map((note) => ({
-    role: note.actor === "operator" ? "user" as const : "assistant" as const,
+    role: note.actor === "operator" ? ("user" as const) : ("assistant" as const),
     content: note.text,
   }));
 
@@ -3173,7 +3360,8 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       ...messages.slice(0, -1),
       { role: "user", content: latestAnswerPrompt || lastOperatorText },
     ];
-    const directAnswer = "## Direct Answer Request\nAnswer the latest operator request. Use earlier companion history when it supplies a relevant preference or resolves an explicit reference; do not resume unrelated tasks. Preserve requested formatting exactly, including bullet counts and short-answer constraints.";
+    const directAnswer =
+      "## Direct Answer Request\nAnswer the latest operator request. Use earlier companion history when it supplies a relevant preference or resolves an explicit reference; do not resume unrelated tasks. Preserve requested formatting exactly, including bullet counts and short-answer constraints.";
     if (cacheLayout) {
       turnContext.push(directAnswer);
     } else {
@@ -3342,7 +3530,9 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     // Meta-harness / evaluate_turn.py treat `finalized` as complete operator turn.
     // Conversational path previously omitted this flag → false finalize_rate despite a valid reply.
     finalized: true,
-    execution_mode: temporalTwoPassUsed ? "conversational_llm_temporal_two_pass" : "conversational_llm",
+    execution_mode: temporalTwoPassUsed
+      ? "conversational_llm_temporal_two_pass"
+      : "conversational_llm",
     temporal_two_pass: temporalTwoPassUsed,
     ...bindingEventFields(hostModelBinding),
     run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),

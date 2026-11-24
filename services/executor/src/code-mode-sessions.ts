@@ -17,30 +17,30 @@
 // own wait budget so a quiet cell returns `pending` instead of holding the
 // socket open indefinitely.
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID } from "node:crypto";
 
-import { CodeModeHost, MAX_CODE_MODE_SESSION_MS } from './code-mode-host.js';
+import { CodeModeHost, MAX_CODE_MODE_SESSION_MS } from "./code-mode-host.js";
 import {
   abortExecutionBoundary,
   beginExecutionBoundary,
   finishExecutionBoundary,
   type ActiveExecutionBoundary,
-} from './execution-boundary.js';
-import { ExecutionEvidenceStore } from './execution-evidence.js';
+} from "./execution-boundary.js";
+import { ExecutionEvidenceStore } from "./execution-evidence.js";
 import {
   readCleanup,
   readOutcome,
   requiresReconciliation,
   toolResult,
   unresolvedToolEvidence,
-} from './execution-outcome.js';
+} from "./execution-outcome.js";
 import {
   KernelJudgeClient,
   classifyUnexpectedKernelStop,
   type KernelJudge,
   type KernelStopClassification,
-} from './kernel-judge.js';
-import { validateSandboxUserCode } from './sandbox.js';
+} from "./kernel-judge.js";
+import { validateSandboxUserCode } from "./sandbox.js";
 
 /** Idle sessions are reaped so a crashed driver cannot leak host processes. */
 const SESSION_IDLE_MS = 10 * 60 * 1000;
@@ -49,7 +49,7 @@ const MAX_SESSIONS = 32;
 interface Session {
   id: string;
   host: CodeModeHost;
-  sandbox: CodeModeHost['sandboxAttestation'];
+  sandbox: CodeModeHost["sandboxAttestation"];
   workspaceRoot: string;
   lastUsed: number;
   createdAt: number;
@@ -68,21 +68,24 @@ interface Session {
 
 export interface CreatedCodeModeSession {
   sessionId: string;
-  sandbox: CodeModeHost['sandboxAttestation'];
-  evidenceBoundary: 'per_cell';
+  sandbox: CodeModeHost["sandboxAttestation"];
+  evidenceBoundary: "per_cell";
 }
 
 export interface FinishedCodeModeEvidence {
   executionId: string;
-  status: 'finished';
+  status: "finished";
   toolResultCount: number;
-  sandbox?: CodeModeHost['sandboxAttestation'];
+  sandbox?: CodeModeHost["sandboxAttestation"];
 }
 
 export class CodeModeSessionError extends Error {
-  constructor(message: string, readonly stop?: KernelStopClassification) {
+  constructor(
+    message: string,
+    readonly stop?: KernelStopClassification,
+  ) {
     super(message);
-    this.name = 'CodeModeSessionError';
+    this.name = "CodeModeSessionError";
   }
 }
 
@@ -93,29 +96,35 @@ export class CodeModeSessionRegistry {
 
   constructor(
     private readonly evidence = new ExecutionEvidenceStore(),
-    private readonly hostFactory: (workspaceRoot: string) => CodeModeHost =
-      (workspaceRoot) => new CodeModeHost({ workspaceRoot }),
+    private readonly hostFactory: (workspaceRoot: string) => CodeModeHost = (workspaceRoot) =>
+      new CodeModeHost({ workspaceRoot }),
     private readonly judge: KernelJudge = KernelJudgeClient.fromEnv(),
   ) {}
 
   /** Spawns a sandboxed host and returns its session id. */
   async create(workspaceRoot: string): Promise<CreatedCodeModeSession> {
     if (this.sessions.size + this.pendingHosts.size + this.creating >= MAX_SESSIONS) {
-      throw new CodeModeSessionError('code-mode session capacity exhausted');
+      throw new CodeModeSessionError("code-mode session capacity exhausted");
     }
     this.creating += 1;
     const id = randomUUID();
     let host: CodeModeHost;
-    try { host = this.hostFactory(workspaceRoot); }
-    catch (error) { this.creating -= 1; throw error; }
-    let sandbox: CodeModeHost['sandboxAttestation'];
+    try {
+      host = this.hostFactory(workspaceRoot);
+    } catch (error) {
+      this.creating -= 1;
+      throw error;
+    }
+    let sandbox: CodeModeHost["sandboxAttestation"];
     try {
       sandbox = await host.ready();
     } catch (error) {
       this.pendingHosts.set(id, host);
       try {
         if (await host.terminate()) this.pendingHosts.delete(id);
-      } catch { /* Keep the host tracked for a later cleanup attempt. */ }
+      } catch {
+        /* Keep the host tracked for a later cleanup attempt. */
+      }
       throw error;
     } finally {
       this.creating -= 1;
@@ -135,7 +144,7 @@ export class CodeModeSessionRegistry {
     return {
       sessionId: id,
       sandbox,
-      evidenceBoundary: 'per_cell',
+      evidenceBoundary: "per_cell",
     };
   }
 
@@ -143,37 +152,33 @@ export class CodeModeSessionRegistry {
   send(id: string, message: unknown): void {
     const session = this.require(id);
     if (session.execution?.reconciliationRequired) {
-      throw new CodeModeSessionError('legacy code-mode tool evidence: reconciliation required');
+      throw new CodeModeSessionError("legacy code-mode tool evidence: reconciliation required");
     }
     const frame = message as { type?: unknown; cell_id?: unknown; source?: unknown };
-    if (frame.type === 'execute') {
+    if (frame.type === "execute") {
       if (session.execution) {
-        throw new CodeModeSessionError('a code-mode cell is already active');
+        throw new CodeModeSessionError("a code-mode cell is already active");
       }
       if (!Number.isSafeInteger(frame.cell_id) || Number(frame.cell_id) < 1) {
-        throw new CodeModeSessionError('invalid code-mode cell id');
+        throw new CodeModeSessionError("invalid code-mode cell id");
       }
       if (Number(frame.cell_id) <= session.lastCellId) {
-        throw new CodeModeSessionError('code-mode cell id must increase');
+        throw new CodeModeSessionError("code-mode cell id must increase");
       }
-      if (typeof frame.source !== 'string') {
-        throw new CodeModeSessionError('code-mode execute source is required');
+      if (typeof frame.source !== "string") {
+        throw new CodeModeSessionError("code-mode execute source is required");
       }
       try {
         validateSandboxUserCode(frame.source, `code-mode-${frame.cell_id}.js`);
       } catch {
         throw new CodeModeSessionError(
-          'sandbox policy rejected code; use injected tools for external effects',
+          "sandbox policy rejected code; use injected tools for external effects",
         );
       }
       const executionId = `code-mode:${id}:${frame.cell_id}`;
       // Bind the session's kernel-sandbox attestation to this cell's durable
       // evidence, so the per-cell record shows how the worker was confined.
-      const boundary = beginExecutionBoundary(
-        executionId,
-        this.evidence,
-        session.sandbox,
-      );
+      const boundary = beginExecutionBoundary(executionId, this.evidence, session.sandbox);
       session.execution = {
         boundary,
         cellId: Number(frame.cell_id),
@@ -191,9 +196,9 @@ export class CodeModeSessionRegistry {
       }
       return;
     }
-    if (frame.type !== 'tool_result' || !session.execution) {
+    if (frame.type !== "tool_result" || !session.execution) {
       throw new CodeModeSessionError(
-        'code-mode sessions accept only execute or active-cell tool_result frames',
+        "code-mode sessions accept only execute or active-cell tool_result frames",
       );
     }
     const result = message as {
@@ -208,30 +213,32 @@ export class CodeModeSessionRegistry {
       result.cell_id !== session.execution.cellId ||
       !Number.isSafeInteger(result.id) ||
       Number(result.id) < 1 ||
-      typeof result.success !== 'boolean'
+      typeof result.success !== "boolean"
     ) {
       session.execution.reconciliationRequired = true;
-      throw new CodeModeSessionError('invalid active-cell tool_result frame');
+      throw new CodeModeSessionError("invalid active-cell tool_result frame");
     }
     const callId = Number(result.id);
     const tool = session.execution.pendingTools.get(callId);
     if (!tool) {
       session.execution.reconciliationRequired = true;
-      throw new CodeModeSessionError('unknown active-cell tool_result id');
+      throw new CodeModeSessionError("unknown active-cell tool_result id");
     }
-    if (result.evidence_schema !== 'hsm.code_mode_tool_result.v2') {
+    if (result.evidence_schema !== "hsm.code_mode_tool_result.v2") {
       this.evidence.finishToolCall(
         session.execution.boundary.executionId,
         session.execution.boundary.token,
         tool,
-        'rust_governed_registry',
+        "rust_governed_registry",
         result.success,
-        'unspecified',
+        "unspecified",
         callId,
       );
       session.execution.pendingTools.delete(callId);
       session.execution.reconciliationRequired = true;
-      throw new CodeModeSessionError('legacy code-mode tool evidence schema: reconciliation required');
+      throw new CodeModeSessionError(
+        "legacy code-mode tool evidence schema: reconciliation required",
+      );
     }
     const outcome = readOutcome(result.outcome);
     const cleanup = readCleanup(result.cleanup);
@@ -240,35 +247,39 @@ export class CodeModeSessionRegistry {
         session.execution.boundary.executionId,
         session.execution.boundary.token,
         tool,
-        'rust_governed_registry',
-        { status: 'unknown' },
-        'unconfirmed',
+        "rust_governed_registry",
+        { status: "unknown" },
+        "unconfirmed",
         callId,
       );
       session.execution.pendingTools.delete(callId);
       session.execution.reconciliationRequired = true;
-      throw new CodeModeSessionError('invalid typed code-mode tool evidence: reconciliation required');
+      throw new CodeModeSessionError(
+        "invalid typed code-mode tool evidence: reconciliation required",
+      );
     }
-    const typed = toolResult(tool, 'rust_governed_registry', outcome, cleanup);
+    const typed = toolResult(tool, "rust_governed_registry", outcome, cleanup);
     if (typed.success !== result.success) {
       this.evidence.finishToolCall(
         session.execution.boundary.executionId,
         session.execution.boundary.token,
         tool,
-        'rust_governed_registry',
-        { status: 'unknown' },
-        'unconfirmed',
+        "rust_governed_registry",
+        { status: "unknown" },
+        "unconfirmed",
         callId,
       );
       session.execution.pendingTools.delete(callId);
       session.execution.reconciliationRequired = true;
-      throw new CodeModeSessionError('contradictory typed code-mode tool evidence: reconciliation required');
+      throw new CodeModeSessionError(
+        "contradictory typed code-mode tool evidence: reconciliation required",
+      );
     }
     this.evidence.finishToolCall(
       session.execution.boundary.executionId,
       session.execution.boundary.token,
       tool,
-      'rust_governed_registry',
+      "rust_governed_registry",
       outcome,
       cleanup,
       callId,
@@ -276,10 +287,14 @@ export class CodeModeSessionRegistry {
     session.execution.pendingTools.delete(callId);
     if (requiresReconciliation(typed) || unresolvedToolEvidence(typed)) {
       session.execution.reconciliationRequired = true;
-      throw new CodeModeSessionError('code-mode tool evidence: reconciliation required');
+      throw new CodeModeSessionError("code-mode tool evidence: reconciliation required");
     }
-    try { session.host.sendLine(message); }
-    catch (error) { session.execution.reconciliationRequired = true; throw error; }
+    try {
+      session.host.sendLine(message);
+    } catch (error) {
+      session.execution.reconciliationRequired = true;
+      throw error;
+    }
   }
 
   /**
@@ -303,13 +318,14 @@ export class CodeModeSessionRegistry {
   }> {
     const session = this.require(id);
     if (session.execution?.reconciliationRequired) {
-      throw new CodeModeSessionError('legacy code-mode tool evidence: reconciliation required');
+      throw new CodeModeSessionError("legacy code-mode tool evidence: reconciliation required");
     }
-    if (session.polling) throw new CodeModeSessionError('code-mode session already has an active poll');
+    if (session.polling)
+      throw new CodeModeSessionError("code-mode session already has an active poll");
     session.polling = true;
     let timer: NodeJS.Timeout | undefined;
-    const pending = new Promise<'pending'>((resolve) => {
-      timer = setTimeout(() => resolve('pending'), waitMs);
+    const pending = new Promise<"pending">((resolve) => {
+      timer = setTimeout(() => resolve("pending"), waitMs);
     });
     try {
       if (!session.pendingRead) {
@@ -317,11 +333,12 @@ export class CodeModeSessionRegistry {
       }
       const read = session.pendingRead;
       const outcome = await Promise.race([read, pending]);
-      if (session.poisoned) throw new CodeModeSessionError('code-mode session is poisoned; cleanup required');
-      if (outcome === 'pending') return { pending: true };
+      if (session.poisoned)
+        throw new CodeModeSessionError("code-mode session is poisoned; cleanup required");
+      if (outcome === "pending") return { pending: true };
       if (session.pendingRead === read) session.pendingRead = undefined;
       if (outcome === null) {
-        const stop = await this.recordUnexpectedStop(session, 'host_eof');
+        const stop = await this.recordUnexpectedStop(session, "host_eof");
         if (session.execution) {
           abortExecutionBoundary(session.execution.boundary, this.evidence);
           session.execution = undefined;
@@ -329,20 +346,20 @@ export class CodeModeSessionRegistry {
         this.sessions.delete(id);
         return { eof: true, ...(stop ? { stop } : {}) };
       }
-      const line = JSON.parse((outcome as Buffer).toString('utf8')) as {
+      const line = JSON.parse((outcome as Buffer).toString("utf8")) as {
         type?: unknown;
         id?: unknown;
         name?: unknown;
       };
-      if (line.type === 'tool_call') {
+      if (line.type === "tool_call") {
         if (
           !session.execution ||
           !Number.isSafeInteger(line.id) ||
           Number(line.id) < 1 ||
-          typeof line.name !== 'string' ||
+          typeof line.name !== "string" ||
           session.execution.pendingTools.has(Number(line.id))
         ) {
-          throw new CodeModeSessionError('invalid code-mode tool_call frame');
+          throw new CodeModeSessionError("invalid code-mode tool_call frame");
         }
         this.evidence.beginToolCall(
           session.execution.boundary.executionId,
@@ -352,22 +369,22 @@ export class CodeModeSessionRegistry {
         );
         session.execution.pendingTools.set(Number(line.id), line.name);
       }
-      if ((line.type === 'done' || line.type === 'error') && session.execution) {
+      if ((line.type === "done" || line.type === "error") && session.execution) {
         if (session.execution.pendingTools.size > 0) {
-          throw new CodeModeSessionError('cell finished with unresolved tool calls');
+          throw new CodeModeSessionError("cell finished with unresolved tool calls");
         }
         const boundary = session.execution.boundary;
         const evidence = finishExecutionBoundary(boundary, this.evidence, {
-          outcome: { status: line.type === 'done' ? 'succeeded' : 'failed' },
-          cleanup: 'not_required',
-          phase: 'finished',
+          outcome: { status: line.type === "done" ? "succeeded" : "failed" },
+          cleanup: "not_required",
+          phase: "finished",
         });
         session.execution = undefined;
         return {
           line,
           evidence: {
             executionId: boundary.executionId,
-            status: 'finished',
+            status: "finished",
             toolResultCount: evidence.toolResults.length,
             ...(evidence.sandbox ? { sandbox: evidence.sandbox } : {}),
           },
@@ -376,12 +393,13 @@ export class CodeModeSessionRegistry {
       return { line };
     } catch (error) {
       session.poisoned = true;
-      const stop = await this.recordUnexpectedStop(session, 'protocol_failure');
-      try { await this.abortSession(id); } catch { /* Retain poisoned host for cleanup. */ }
-      throw new CodeModeSessionError(
-        error instanceof Error ? error.message : String(error),
-        stop,
-      );
+      const stop = await this.recordUnexpectedStop(session, "protocol_failure");
+      try {
+        await this.abortSession(id);
+      } catch {
+        /* Retain poisoned host for cleanup. */
+      }
+      throw new CodeModeSessionError(error instanceof Error ? error.message : String(error), stop);
     } finally {
       if (timer) clearTimeout(timer);
       session.polling = false;
@@ -408,15 +426,25 @@ export class CodeModeSessionRegistry {
     let reaped = 0;
     for (const [id, host] of this.pendingHosts) {
       try {
-        if (await host.terminate()) { this.pendingHosts.delete(id); reaped += 1; }
-      } catch { /* Keep it tracked for the next sweep. */ }
+        if (await host.terminate()) {
+          this.pendingHosts.delete(id);
+          reaped += 1;
+        }
+      } catch {
+        /* Keep it tracked for the next sweep. */
+      }
     }
     for (const [id, session] of this.sessions) {
       if (
-        session.poisoned || now - session.lastUsed > SESSION_IDLE_MS ||
+        session.poisoned ||
+        now - session.lastUsed > SESSION_IDLE_MS ||
         now - session.createdAt > MAX_CODE_MODE_SESSION_MS
       ) {
-        try { if (await this.abortSession(id)) reaped += 1; } catch { /* Retry later. */ }
+        try {
+          if (await this.abortSession(id)) reaped += 1;
+        } catch {
+          /* Retry later. */
+        }
       }
     }
     return reaped;
@@ -429,7 +457,8 @@ export class CodeModeSessionRegistry {
   private require(id: string): Session {
     const session = this.sessions.get(id);
     if (!session) throw new CodeModeSessionError(`unknown code-mode session: ${id}`);
-    if (session.poisoned) throw new CodeModeSessionError('code-mode session is poisoned; cleanup required');
+    if (session.poisoned)
+      throw new CodeModeSessionError("code-mode session is poisoned; cleanup required");
     if (Date.now() - session.createdAt > MAX_CODE_MODE_SESSION_MS) {
       session.poisoned = true;
       void this.abortSession(id).catch(() => {});
@@ -459,13 +488,13 @@ export class CodeModeSessionRegistry {
    */
   private async recordUnexpectedStop(
     session: Session,
-    reasonCode: 'host_eof' | 'protocol_failure',
+    reasonCode: "host_eof" | "protocol_failure",
   ): Promise<KernelStopClassification | undefined> {
     const execution = session.execution;
     if (!execution) return undefined;
     try {
       const stop = await classifyUnexpectedKernelStop(this.judge, {
-        kernel: 'javascript',
+        kernel: "javascript",
         reasonCode,
       });
       this.evidence.recordJudgeReceipt(

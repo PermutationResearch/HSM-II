@@ -11,15 +11,15 @@ the ordering argument, not on the attribution.
 
 ## Where each change stands
 
-| # | Change | State at `ba4a7d996` |
-|---|---|---|
-| 7 | Pin the harness version | Done in `f5dbc8bd6`: a SHA-256 over the package's runtime files, the git head and a dirty flag, stored with every turn trace and every routing-eval report |
-| 2 | Stable prompt order | Shipped in `ba4a7d996`: instructions and tool map are marked frozen and go first (Claude: as the system prompt with dynamic sections excluded). Not measured on the routing suite; the baseline run hit a provider limit |
-| 3 | `cache_control` | Not settable through the CLI providers. Cache reads and writes are logged per call since `d8c990eff` |
-| 4 | Move the 18 "Use <tool>" directives out of the prompt | Open. 18 distinct `Use <name>` phrases in `core/local-research-agent.mjs` |
-| 5 | Repair only the failing sentence | Repair already runs one low-effort call per failing sentence (`8478e67eb`). What is missing is evidence that repair pays for itself |
-| 6 | Separate Trenches / Pinechart / THELMA scorecards | Open |
-| 1 | Charts by `evidence_id` | Open |
+| #   | Change                                                | State at `ba4a7d996`                                                                                                                                                                                                     |
+| --- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 7   | Pin the harness version                               | Done in `f5dbc8bd6`: a SHA-256 over the package's runtime files, the git head and a dirty flag, stored with every turn trace and every routing-eval report                                                               |
+| 2   | Stable prompt order                                   | Shipped in `ba4a7d996`: instructions and tool map are marked frozen and go first (Claude: as the system prompt with dynamic sections excluded). Not measured on the routing suite; the baseline run hit a provider limit |
+| 3   | `cache_control`                                       | Not settable through the CLI providers. Cache reads and writes are logged per call since `d8c990eff`                                                                                                                     |
+| 4   | Move the 18 "Use <tool>" directives out of the prompt | Open. 18 distinct `Use <name>` phrases in `core/local-research-agent.mjs`                                                                                                                                                |
+| 5   | Repair only the failing sentence                      | Repair already runs one low-effort call per failing sentence (`8478e67eb`). What is missing is evidence that repair pays for itself                                                                                      |
+| 6   | Separate Trenches / Pinechart / THELMA scorecards     | Open                                                                                                                                                                                                                     |
+| 1   | Charts by `evidence_id`                               | Open                                                                                                                                                                                                                     |
 
 The eval also gained `--repeat N` and per-case token counts in `f5dbc8bd6`. So the instruments exist. What is missing
 is a stored baseline taken with them.
@@ -40,6 +40,7 @@ isolated probe. Change 5 gets a cost figure to weigh against.
 ## Proposed sequence
 
 **1. Take the baseline.**
+
 - Run the full 75-case routing eval with `--repeat 3` (5 if provider limits allow) on the parent of `ba4a7d996`.
   Record per-case accuracy, the spread, and input tokens per correctly routed case.
 - No full 75-case run has ever been recorded. Earlier single runs varied by several points (one run at 0.482, cause
@@ -47,11 +48,13 @@ isolated probe. Change 5 gets a cost figure to weigh against.
 - Cost: about 225 to 375 routed cases per provider.
 
 **2. Judge change 2, already shipped, against that baseline.**
+
 - Same suite and repeats at `ba4a7d996`. The code fingerprint tells the two runs apart.
 - Pass condition: accuracy within noise, and a step 0 cache read far above 3,704.
 - If accuracy drops, the reorder is the first suspect. Revert it rather than tune around it.
 
 **3. Answer-correctness grade before any answer-side change.**
+
 - The routing eval scores tool choice, not answers. Changes 5 and 1 act on answers, so they need a grade the routing
   eval cannot give.
 - `GOLDEN_TASKS` is empty and only the owner writes rubrics. This step is the owner's, or it is skipped and the
@@ -59,12 +62,14 @@ isolated probe. Change 5 gets a cost figure to weigh against.
 - A small fixed set would do: the 25 Haiku questions with owner pass/fail per answer.
 
 **4. Ablate repair (change 5, reframed).**
+
 - Compare three arms on the step 3 set: repair as today, no repair (failing sentences removed or marked), and one
   whole-answer re-prompt.
 - Score correctness per input token. Only if repair wins is narrowing its scope worth doing.
 - The Haiku run says it is not free: 23% of input, and half the answers still partial afterwards.
 
 **5. Ablate change 4.**
+
 - Move the 18 directives into tool descriptions or the loaded group's text. Run the routing suite with the same
   repeats.
 - Keep the change only if accuracy holds within noise and input tokens drop.
@@ -73,11 +78,13 @@ isolated probe. Change 5 gets a cost figure to weigh against.
   change 2 addresses, and change 2 does not reach it.
 
 **6. Change 3, only if the provider changes.**
+
 - With CLI providers the lever is the prefix order (step 2), not markers.
 - `cache_control` becomes real only with the HTTP API (review section 9, item 5). Decide that from step 2's cache
   figures, not before.
 
 **7. Changes 1 and 6 last.** Both need their own evals, and neither has one yet.
+
 - **Change 1 (charts by `evidence_id`)** needs a check that a chart shows the right series. Today the visible card
   faults are which card attaches and how big it is (the off-topic Polymarket card, the 3,327 px trade.xyz card), not
   rows retyped into context. That fault has not been measured.
@@ -101,11 +108,11 @@ isolated probe. Change 5 gets a cost figure to weigh against.
 - **Outcome:** codex2 hit its usage limit during the fourth run, so 2 base runs and 1 new run finished. The default
   Codex account is limited until Nov 12, 15:36.
 
-| Run | Tool correct | Errors (limit or timeout) | Input tokens | Cached | Input per correct tool |
-|---|---|---|---|---|---|
-| base 1 | 70 of 75 | 0 | 2.65M | 27% | 37.9k |
-| new 1 | 64 of 74 | 1 | 2.57M | 49% | 40.1k |
-| base 2 | 65 of 67 | 8 | 2.42M | 62% | 37.3k |
+| Run    | Tool correct | Errors (limit or timeout) | Input tokens | Cached | Input per correct tool |
+| ------ | ------------ | ------------------------- | ------------ | ------ | ---------------------- |
+| base 1 | 70 of 75     | 0                         | 2.65M        | 27%    | 37.9k                  |
+| new 1  | 64 of 74     | 1                         | 2.57M        | 49%    | 40.1k                  |
+| base 2 | 65 of 67     | 8                         | 2.42M        | 62%    | 37.3k                  |
 
 **Reading so far (ambiguous; one new run is not a spread):**
 
@@ -126,6 +133,7 @@ Reports: `~/.market-desk/evals/routing-codex2-2026-11-10T07-34-25-182Z.json` (ba
 ## Step 1 and 2 on Claude Haiku, medium effort (2026-11-10, 02:55 to 03:27)
 
 Setup:
+
 - Same pinned checkouts and alternation as the Codex attempt, 3 full runs per arm, all 6 completed.
 - Haiku was forced with a wrapper adding `--model claude-haiku-5-5 --effort medium`; the routing eval itself passes no
   effort.
@@ -133,12 +141,13 @@ Setup:
   its schema allows, and the eval counts the argument error as a miss. The 25-chat run showed the same Haiku habit. So
   every run scores at most 74 of 75.
 
-| Arm | Tool correct (3 runs) | Group correct | Input per run | Cache reads | Cache writes | Input per correct tool | Run time |
-|---|---|---|---|---|---|---|---|
-| base `3e55e8e45` | 69, 69, 67 | 74, 74, 73 | 2.28M to 2.40M | 28 to 30% | 1.65M to 1.68M | 33.0k to 35.8k | 298, 321, 304 s |
-| new `ba4a7d996` | 67, 68, 68 | 72, 74, 74 | 2.74M to 2.90M | 80% | 0.56M to 0.57M | 40.9k to 42.7k | 339, 348, 323 s |
+| Arm              | Tool correct (3 runs) | Group correct | Input per run  | Cache reads | Cache writes   | Input per correct tool | Run time        |
+| ---------------- | --------------------- | ------------- | -------------- | ----------- | -------------- | ---------------------- | --------------- |
+| base `3e55e8e45` | 69, 69, 67            | 74, 74, 73    | 2.28M to 2.40M | 28 to 30%   | 1.65M to 1.68M | 33.0k to 35.8k         | 298, 321, 304 s |
+| new `ba4a7d996`  | 67, 68, 68            | 72, 74, 74    | 2.74M to 2.90M | 80%         | 0.56M to 0.57M | 40.9k to 42.7k         | 339, 348, 323 s |
 
 **Accuracy: within noise.**
+
 - Tool accuracy averages 0.911 for base and 0.902 for new, under one case apart. The ranges overlap, and group
   accuracy is the same.
 - Questions flip within an arm: new's first run missed 5 questions its other two runs got right.
@@ -148,6 +157,7 @@ Setup:
 writes per call fell from about 11.9k to about 3.9k.
 
 **Raw input rose about 20% and runs were slower, for one cause.**
+
 - 50 of 225 new case results had more than 24k input per model call, against 15 of 225 on base. Those cases carry
   about 1.04M extra tokens over three runs, against 0.32M on base.
 - Captured CLI output (3 cases, 2 tries per arm) shows why. On new, Haiku sometimes emits a native `tool_use` for a
@@ -174,6 +184,7 @@ new `…08-05-55-424Z`, `…08-17-04-122Z`, `…08-27-31-020Z`.
 ## Change 2 was reverted on Opus evidence (`b41b45324`, 03:16)
 
 The other session ran the same comparison on the default Claude model (Opus 5), 3 runs per arm:
+
 - tool accuracy fell from 0.933 to 0.947 before to 0.867 to 0.892 after, outside noise, so it reverted the change;
 - it recorded a rule (`web/research/AGENTS.md`) to retry caching through the API's `cache_control`, keeping the
   instructions where they were.
@@ -200,15 +211,16 @@ question, outside the cached system prompt: request a listed tool in `tool_calls
 you reply, never a research tool; otherwise answer in `content`. A test proved the sentence is last (red without it).
 Full 75-case suite, Opus 5 (`claude-opus-5[1m]`), CLI 2.1.220, concurrency 2, same case set and critic.
 
-| arm | runs | tool accuracy | input per correct route |
-|---|---|---|---|
-| base `70fd60759` | 4 | 0.947, 0.947, 0.947, 0.947 | 44,562 to 47,111 |
-| prefix + tail | 3 | 0.907, 0.880, 0.893 | 36,636 to 39,675 |
+| arm              | runs | tool accuracy              | input per correct route |
+| ---------------- | ---- | -------------------------- | ----------------------- |
+| base `70fd60759` | 4    | 0.947, 0.947, 0.947, 0.947 | 44,562 to 47,111        |
+| prefix + tail    | 3    | 0.907, 0.880, 0.893        | 36,636 to 39,675        |
 
 `--compare` verdict: accuracy and input per correct both differ beyond run-to-run range. The 15:10 base run (1.0) used
 a different case set and is excluded; the 17:21 base run came from another session, interleaved with this arm.
 
 Misses: base 16 over 4 runs (4 per run), tail 24 over 3 runs (8 per run).
+
 - **No tool chosen: 12 of the tail arm's 24 misses** (`chain-hodl` 3/3, `recall`, `improve`, `freeze`, `health`,
   `calibration`, `chain-sopr`, `chain-mvrvz`). Base had 1. The restated rule did not stop Opus answering directly.
 - **A new wrong tool:** `rule-search` chose `series_label_stats` in 3 of 3 tail runs; base missed it once, with
@@ -230,10 +242,10 @@ Reports (`~/.market-desk/evals/`): base `routing-claude-2026-11-10T15-26-38-260Z
 The arm is `e2535772f` ("tool guidance rides on its tool; always-on instructions keep the rules"), now on the pushed
 branch `research/tool-guidance-unproven`. Base is `70fd60759`.
 
-| arm | usable runs | tool accuracy | input per correct route |
-|---|---|---|---|
-| base `70fd60759` | 1 full (plus 30 of 75 cases in a second) | 0.947 | 46,665 |
-| arm `e2535772f` | 1 full | 0.973 | 35,529 |
+| arm              | usable runs                              | tool accuracy | input per correct route |
+| ---------------- | ---------------------------------------- | ------------- | ----------------------- |
+| base `70fd60759` | 1 full (plus 30 of 75 cases in a second) | 0.947         | 46,665                  |
+| arm `e2535772f`  | 1 full                                   | 0.973         | 35,529                  |
 
 One pair is not evidence: repeats on unchanged code moved accuracy by up to 2.7 points today (see the tables above).
 The remaining runs are blocked on provider quota, not code. The Claude subscription answers "Claude request failed;
