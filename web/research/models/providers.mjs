@@ -103,15 +103,20 @@ const scrub = (text, key) => String(text).split(key).join('[key]').replace(/\S*\
 const cachedPart = details => (Number.isFinite(details?.cached_tokens) ? { cached_input_tokens: details.cached_tokens } : {});
 const fromChatMessage = (m, stop) => ({ role: 'assistant', content: m?.content || '', tool_calls: (m?.tool_calls || []).map(c => ({ function: { name: c.function?.name, arguments: parseArgs(c.function?.arguments) } })), ...(stop ? {_stop: stop} : {}) });
 
-export function createProviders({ env = process.env, fetchImpl = fetch } = {}) {
+// creditsGateway (2026-11-23): a hosted desk reaches every provider through the gateway's model proxy, which answers 402
+// when the account's Research Chat credits run out; that is said plainly, with no provider name. A turn's id, when
+// given, rides as x-research-turn so the gateway can group the turn's charges.
+export function createProviders({ env = process.env, fetchImpl = fetch, creditsGateway = false } = {}) {
   const effortFor = options => (['low', 'medium', 'high', 'xhigh', 'max'].includes(options?.effort) ? options.effort : 'medium');
 
   /** One POST to a key provider's API; `auth(key)` gives its auth headers. Returns the parsed body of a 2xx reply. */
-  async function post(name, path, auth, body, signal) {
+  async function post(name, path, auth, body, { signal, turnId } = {}) {
     const p = PROVIDER_INFO[name], key = env[p.keyEnv];
     if (!key) throw new Error(`${p.label} needs a key: save one under API keys, or set ${p.keyEnv}`);
-    const response = await fetchImpl(`${String(env[p.baseEnv] || p.base).replace(/\/+$/, '')}${path}`, { method: 'POST', signal, headers: { 'content-type': 'application/json', ...auth(key) }, body: JSON.stringify(body) });
+    const turn = typeof turnId === 'string' && /^[\w.:-]{1,100}$/.test(turnId) ? { 'x-research-turn': turnId } : {};
+    const response = await fetchImpl(`${String(env[p.baseEnv] || p.base).replace(/\/+$/, '')}${path}`, { method: 'POST', signal, headers: { 'content-type': 'application/json', ...turn, ...auth(key) }, body: JSON.stringify(body) });
     const data = await response.json().catch(() => ({}));
+    if (creditsGateway && response.status === 402) throw new Error('Out of Research Chat credits: top up to keep researching.');
     if (response.status === 401) throw new Error(`${p.label} refused the key (HTTP 401): check it under API keys, or in ${p.keyEnv}`);
     if (!response.ok) throw new Error(`${p.label} returned HTTP ${response.status}: ${scrub(typeof data.error === 'string' ? data.error : data.error?.message || '', key).slice(0, 200)}`);
     return data;
@@ -119,7 +124,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch } = {}) {
 
   async function responses(name, input, options = {}) {
     const p = PROVIDER_INFO[name];
-    const body = await post(name, '/responses', key => ({ authorization: `Bearer ${key}` }), toResponsesRequest(input, { model: env[p.modelEnv] || p.model, effort: effortFor(options) }), options.signal);
+    const body = await post(name, '/responses', key => ({ authorization: `Bearer ${key}` }), toResponsesRequest(input, { model: env[p.modelEnv] || p.model, effort: effortFor(options) }), options);
     if (body.usage) options.onUsage?.({ provider: name, input_tokens: body.usage.input_tokens, ...cachedPart(body.usage.input_tokens_details), output_tokens: body.usage.output_tokens });
     const reply = fromResponses(body);
     if (reply.content) options.onDelta?.(reply.content);
@@ -132,7 +137,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch } = {}) {
       // Server-side refusal fallback ("default" routing): a declined turn re-runs on the model Anthropic picks for that
       // category instead of stopping. Set RESEARCH_ANTHROPIC_FALLBACKS=0 to turn it off.
       const fallback = env.RESEARCH_ANTHROPIC_FALLBACKS !== '0';
-      const response = await post('anthropic', '/messages', key => ({ 'x-api-key': key, 'anthropic-version': '2026-10-21', ...(fallback ? { 'anthropic-beta': 'server-side-fallback-2026-07-01' } : {}) }), fallback ? { ...body, fallbacks: 'default' } : body, options.signal);
+      const response = await post('anthropic', '/messages', key => ({ 'x-api-key': key, 'anthropic-version': '2026-10-21', ...(fallback ? { 'anthropic-beta': 'server-side-fallback-2026-07-01' } : {}) }), fallback ? { ...body, fallbacks: 'default' } : body, options);
       const u = response.usage, read = u?.cache_read_input_tokens ?? 0, wrote = u?.cache_creation_input_tokens ?? 0;
       // input_tokens counts only the uncached part; the record's input is the whole request, as for the Claude app.
       if (u) options.onUsage?.({ provider: 'anthropic', model: response.model ?? body.model, input_tokens: u.input_tokens + read + wrote, cached_input_tokens: read, cache_write_input_tokens: wrote, output_tokens: u.output_tokens });

@@ -85,5 +85,16 @@ This folder is the desk's side of the research chat:
   the list under the test's byte ceiling. Checks: `node --test tests/research-mcp-starter.test.mjs
   tests/research-hearth-mcp.test.mjs`.
 
+- hosted desks (hosting plan Phase 2, 2026-11-23): `RESEARCH_HOSTED=1` makes the workspace one customer's desk behind
+  Sentinel, which holds the account, the credits and every provider key (`hosted-desk.mjs`). The desk thinks only
+  through the gateway's model proxy (`RESEARCH_MODEL_GATEWAY`) on its desk token (`RESEARCH_DESK_TOKEN`), held in a
+  memory secret store and removed from the environment before anything starts; a provider key in the environment
+  stops it starting. It is served at `/<RESEARCH_GATEWAY_SECRET>/` with no token file, takes POSTs only from
+  `RESEARCH_PUBLIC_ORIGIN`, offers no plan sign-in or key saving, and drops the owner's own tools from its one tool list
+  (`withoutOwnerTools`, in place, so every view loses them). A new tool that reads the owner's machine or accounts goes
+  in `OWNER_SOURCES` or `OWNER_HOST_TOOLS`. Which public sources a hosted desk may offer is a licence decision not made
+  here yet. Checks: `node --test tests/hosted-desk.test.mjs tests/research-hosted-desk-integration.test.mjs` and
+  `node --test web/research/tests/api-key-providers.test.mjs`.
+
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.
