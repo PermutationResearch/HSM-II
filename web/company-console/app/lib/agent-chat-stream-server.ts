@@ -614,6 +614,46 @@ async function fetchJsonOrNull(url: string, context: string): Promise<JsonValue 
 }
 
 /**
+ * The adopted-model read itself failed, so a Company-adopted fallback cannot be
+ * checked. Reporting that as a contradiction would hide the real cause, such as
+ * a refused principal token, behind a model mismatch the caller cannot fix.
+ */
+class HostModelBindingUnverifiedError extends Error {
+  readonly httpStatus: number;
+
+  constructor(message: string, httpStatus: number) {
+    super(message);
+    this.httpStatus = httpStatus;
+  }
+}
+
+async function readActiveCompanyModel(companyId: string): Promise<JsonValue> {
+  const path = `/api/company/companies/${encodeURIComponent(companyId)}/models/active`;
+  let res: Response;
+  try {
+    res = await fetch(`${UPSTREAM}${path}`);
+  } catch (error) {
+    throw new HostModelBindingUnverifiedError(
+      `host_model_binding_unverified: GET ${path} failed: ${error instanceof Error ? error.message : String(error)}`,
+      502,
+    );
+  }
+  const payload = await readJsonCapped<JsonValue>(res).catch(() => undefined);
+  if (!res.ok) {
+    const code = asObject(payload ?? null)?.code;
+    throw new HostModelBindingUnverifiedError(
+      `host_model_binding_unverified: GET ${path} returned HTTP ${res.status}${isStringValue(code) ? ` (${code})` : ""}`,
+      // An authentication refusal belongs to the caller; anything else is an upstream fault.
+      res.status === 401 || res.status === 403 ? res.status : 502,
+    );
+  }
+  if (payload === undefined) {
+    throw new HostModelBindingUnverifiedError(`host_model_binding_unverified: GET ${path} returned an unreadable body`, 502);
+  }
+  return payload;
+}
+
+/**
  * Resolve the binding exactly once for a stream. The caller must provide the
  * host's immutable snapshot (including an explicit Company-adopted fallback
  * for unattended work). A missing binding is an authority failure: this
@@ -637,10 +677,7 @@ export async function resolveAgentChatHostModelBinding(
     );
   }
   if (requested.source === "company_adopted_fallback") {
-    const active = await fetchJsonOrNull(
-      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/models/active`,
-      "active Company model validation",
-    );
+    const active = await readActiveCompanyModel(companyId);
     const activeModel = asObject(active)?.active_model;
     if (!isStringValue(activeModel) || activeModel !== requested.effective_model) {
       throw new Error(
@@ -1786,7 +1823,9 @@ export async function executeAgentChatTurnImplementation(
       type: "error",
       code: "host_model_authority_invalid",
       message,
-      http_status: message.includes("required") ? 400 : 409,
+      http_status: error instanceof HostModelBindingUnverifiedError
+        ? error.httpStatus
+        : message.includes("required") ? 400 : 409,
     });
     return;
   }
