@@ -232,12 +232,17 @@ test("principal-session validation canonicalizes the upstream company id", () =>
 test("server principal reaches task-scoped Company OS mutations without widening to arbitrary paths", () => {
   const auth = read("app/lib/company-os-server-auth.ts");
   const chat = read("app/lib/agent-chat-server.ts");
+  const workerStart = read("app/lib/worker-execute-start.ts");
   assert.match(auth, /function isTaskScopedCompanyRequest/);
   assert.match(auth, /company\\\/tasks/);
   assert.match(auth, /boundCompanyRequest \|\| taskScopedRequest/);
   assert.match(auth, /session && \(boundCompanyRequest \|\| taskScopedRequest\)/);
   assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(taskId\)\}\/checkout/);
-  assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(params\.activeTaskId\)\}\/execute-worker/);
+  // The execute-worker POST lives in worker-execute-start.ts; the chat server
+  // hands it the active task and its server-principal fetch.
+  assert.match(workerStart, /\/api\/company\/tasks\/\$\{encodeURIComponent\(params\.taskId\)\}\/execute-worker/);
+  assert.match(chat, /const fetch = companyOsServerFetch;/);
+  assert.match(chat, /startWorkerExecute\(\{[^}]*taskId: params\.activeTaskId,[^}]*fetchImpl: fetch,/);
 });
 
 test("integration import prefers the browser cookie principal binding", () => {
