@@ -180,7 +180,7 @@ test("missing dependencies fail before the package checker and do not suppress l
     "b-later": { manager: "bun@1.4.4" },
   });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stderr, /a-missing has no node_modules.*bun --cwd/);
+  assert.match(result.stderr, /a-missing has no node_modules.*bun install --cwd/);
   assert.deepEqual(
     recorded.map(({ name }) => name),
     ["b-later", "b-later", "b-later"],

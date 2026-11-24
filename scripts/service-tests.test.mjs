@@ -158,7 +158,7 @@ test("missing dependencies remain a failure without preventing another package's
   const result = execute(root, [missing, invalid, noTest, join(root, "no-manifest"), valid]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /has no node_modules/);
-  assert.match(result.stderr, /bun .*install --frozen-lockfile/);
+  assert.match(result.stderr, /bun install --cwd \S+ --frozen-lockfile/);
   assert.ok(result.stderr.includes(`${invalid}:`), "invalid manifests must remain a failure");
   assert.deepEqual(
     result.events.filter((event) => event.kind === "package-start").map((event) => event.package),

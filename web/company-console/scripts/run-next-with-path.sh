@@ -31,8 +31,8 @@ case "${1:-}" in
   build|dev)
     # Bun includes dev dependencies unless --production is passed, so esbuild
     # remains available while preserving the caller's NODE_ENV for installers.
-    bun --cwd "$ROOT/../../integrations/company-os-openui" install --frozen-lockfile
-    bun --cwd "$ROOT/../../integrations/company-os-openui" run build
+    bun install --cwd "$ROOT/../../integrations/company-os-openui" --frozen-lockfile
+    bun run --cwd "$ROOT/../../integrations/company-os-openui" build
     ;;
 esac
 if [[ "${1:-}" == "dev" || "${1:-}" == "build" ]]; then
