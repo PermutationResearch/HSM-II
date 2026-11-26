@@ -45,9 +45,10 @@ const withHint = tool => ({ ...tool, description: `${tool.description}\n${STARTE
 /**
  * One client's view of `tools`: the starter set, load_tools and the groups it has loaded. `stream: false` is for a
  * server with no channel for notices (stateless HTTP): the list never changes there, so load_tools only describes a
- * group and call_tool runs its tools.
+ * group and call_tool runs its tools. `callable` says which tools call_tool may run: read-only ones unless a server that
+ * owns the consequences (the hosted service, whose writes stay in the caller's own store) says otherwise.
  */
-export function createStarterSession(tools, { all = false, stream = true } = {}) {
+export function createStarterSession(tools, { all = false, stream = true, callable: mayCall = tool => !tool.annotations || tool.annotations.readOnlyHint === true } = {}) {
   const names = tools.map(t => t.name), byName = new Map(tools.map(t => [t.name, t])), loaded = new Set(), def = loadToolsDefinition(names);
   const groups = GROUPS.filter(g => def.inputSchema.properties.groups.items.enum.includes(g.id));
   const loader = {
@@ -69,7 +70,7 @@ export function createStarterSession(tools, { all = false, stream = true } = {})
     handler: ({ name, arguments: args = {} }) => {
       const tool = byName.get(name);
       if (!tool) throw Error(`unknown tool "${name}"; call load_tools to see a group's tools`);
-      if (tool.annotations && tool.annotations.readOnlyHint !== true) throw Error(`${name} saves or changes research state, so call_tool will not run it without your client's approval step. Restart the server with RESEARCH_MCP_TOOLS=all to call it directly.`);
+      if (!mayCall(tool)) throw Error(`${name} saves or changes research state, so call_tool will not run it without your client's approval step. Restart the server with RESEARCH_MCP_TOOLS=all to call it directly.`);
       const problem = validateArguments(tool.inputSchema, args);
       if (problem) throw Error(`${problem}. ${passText(tool)}`);
       return tool.handler(args);
