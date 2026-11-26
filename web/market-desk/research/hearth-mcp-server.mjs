@@ -199,9 +199,12 @@ export function loadToken(home) {
   return { token, path };
 }
 
-/** The HTTP edge: path, bearer and Origin checks around the MCP handler. */
-export function createHearthMcpHttpServer({ server, token }) {
-  const handle = createMcpHttpHandler({ server, originAllowed: request => request.headers.origin === undefined });
+/**
+ * The HTTP edge: path, bearer and Origin checks around the MCP handler. The hosted Research MCP
+ * (hosted-mcp-server.mjs) reuses it with `respond`, its per-request replies, in place of `server`.
+ */
+export function createHearthMcpHttpServer({ server, token, respond }) {
+  const handle = createMcpHttpHandler({ server, ...(respond ? { respond } : {}), originAllowed: request => request.headers.origin === undefined });
   return createServer(async (request, response) => {
     const send = (status, body, headers = {}) => {
       response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });

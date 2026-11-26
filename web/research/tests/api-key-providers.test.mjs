@@ -68,3 +68,20 @@ for (const p of PROVIDERS) {
     assert.equal(error.message.includes(KEY), false);
   });
 }
+
+// Through a credits gateway (hosted desks, 2026-11-23): the turn's id rides as x-research-turn, and the gateway's 402
+// becomes one plain message without a provider name. A desk on its own key keeps the provider's 402 wording.
+for (const p of PROVIDERS) {
+  test(`${p.name}: a turn id rides as x-research-turn, and a credits gateway's 402 says the credits ran out`, async t => {
+    const { seen, base } = await standIn(t, req => (req.headers['x-research-turn'] === 'refuse' ? [402, { error: { message: 'Out of Research Chat credits. Top up at https://gateway.test' } }] : [200, REPLY[req.url]]));
+    const gateway = createProviders({ env: { [p.keyEnv]: KEY, [p.baseEnv]: base }, creditsGateway: true });
+    await gateway.calls[p.name](QUESTION, { turnId: 'turn-0123' });
+    assert.equal(seen[0].headers['x-research-turn'], 'turn-0123');
+    await gateway.calls[p.name](QUESTION, { turnId: 'bad id with spaces' });
+    assert.equal(seen[1].headers['x-research-turn'], undefined, 'an id outside the gateway\'s pattern is not sent');
+    const error = await gateway.calls[p.name](QUESTION, { turnId: 'refuse' }).then(() => null, e => e);
+    assert.equal(error?.message, 'Out of Research Chat credits: top up to keep researching.');
+    const ownKey = await createProviders({ env: { [p.keyEnv]: KEY, [p.baseEnv]: base } }).calls[p.name](QUESTION, { turnId: 'refuse' }).then(() => null, e => e);
+    assert.match(ownKey?.message ?? '', /returned HTTP 402/);
+  });
+}
