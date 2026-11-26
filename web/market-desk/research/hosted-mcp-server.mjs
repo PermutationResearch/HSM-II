@@ -9,9 +9,11 @@
 // What is offered is decided once at start: read-only lookups whose every declared source is served
 // (hosted-catalog.mjs), and the research runs (hosted-runs.mjs). Each account gets its own research home,
 // accounts/<id>/research.sqlite, so the experiments it saves are its own; its tools are built on its first call, and
-// the least recently used account is closed past OPEN_ACCOUNTS. Stateless HTTP has no channel for list-change notices,
-// so each message gets a fresh starter session (mcp-starter.mjs, stream: false): load_tools describes a group and
-// call_tool runs any offered lookup or run. `research/tool_classes` gives Sentinel each tool's price class.
+// the least recently used account is closed past OPEN_ACCOUNTS. Every account reads through one set of source clients
+// (createSourceClients), because all calls leave from this one server: a client per account would multiply upstream
+// requests and keep rate pacers that cannot see each other. Only an account's store is its own. Stateless HTTP has no
+// channel for list-change notices, so each message gets a fresh starter session (mcp-starter.mjs, stream: false):
+// load_tools describes a group and call_tool runs any offered lookup or run. `research/tool_classes` gives Sentinel each tool's price class.
 //
 // Settings: RESEARCH_MCP_GATEWAY_SECRET (32 to 128 letters, digits, - or _; removed from the environment at start),
 // RESEARCH_MCP_PORT (8132), RESEARCH_MCP_HOST (127.0.0.1), RESEARCH_HOSTED_SOURCES (hosted-catalog.mjs), and
@@ -21,7 +23,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deskHome } from '../desk-home.mjs';
 import { createResearchJobs } from '../research-jobs.mjs';
-import { researchTools } from '../research-mcp.mjs';
+import { createSourceClients, researchTools } from '../research-mcp.mjs';
 import { createHearthMcpHttpServer } from './hearth-mcp-server.mjs';
 import { hostedSourceIds, hostedTools } from './hosted-catalog.mjs';
 import { hostedRunTools, RUN_TOOLS, toolClasses } from './hosted-runs.mjs';
@@ -45,8 +47,8 @@ export function offeredTools(all, sourceIds) {
   return { lookups, runs, left, offered: [...lookups, ...runs] };
 }
 
-/** One research home and tool set per account, built on first use, least recently used closed past `limit`. */
-export function createHostedAccounts({ home, sourceIds, build = researchTools, open = createResearchJobs, limit = OPEN_ACCOUNTS }) {
+/** One research home and tool set per account, built on first use over the shared `clients`, least recently used closed past `limit`. */
+export function createHostedAccounts({ home, sourceIds, clients = createSourceClients(), build = jobs => researchTools(jobs, {}, clients), open = createResearchJobs, limit = OPEN_ACCOUNTS }) {
   const held = new Map();
   return {
     forAccount(account) {
@@ -97,10 +99,11 @@ async function main() {
   const secret = gatewaySecret();
   const sourceIds = hostedSourceIds(), home = deskHome();
   // The offer is the same for every account: work it out once from a tool set no account uses.
+  const clients = createSourceClients();
   const template = createResearchJobs({ dbPath: join(home, 'template', 'research.sqlite') });
-  const { lookups, runs, left } = offeredTools(researchTools(template), sourceIds);
+  const { lookups, runs, left } = offeredTools(researchTools(template, {}, clients), sourceIds);
   await template.close?.();
-  const accounts = createHostedAccounts({ home, sourceIds });
+  const accounts = createHostedAccounts({ home, sourceIds, clients });
   const respond = createHostedResearchMcp({ accounts, classes: toolClasses({ lookups, runs }) });
   const http = createHearthMcpHttpServer({ token: secret, respond });
   const port = Number(process.env.RESEARCH_MCP_PORT ?? DEFAULT_PORT), host = process.env.RESEARCH_MCP_HOST ?? '127.0.0.1';

@@ -4,6 +4,9 @@
 // A tool's sources are what the source manifests declare: the tools a source lists, and the tools it feeds. A tool no
 // manifest names has no declared source, so it is left out rather than guessed about. So are the owner's own tools
 // (hosted-desk.mjs) and every tool not marked read-only: lookups only here; research runs are offered by hosted-runs.mjs.
+// A tool that requires an `action` starts, reads and stops things by argument (watch_feed holds a live feed inside its
+// source client), so it counts as writing even where the read-only mark says otherwise: every account shares those
+// clients (hosted-mcp-server.mjs), and one account could read or stop another's feed.
 //
 // Served sources (owner, 2026-11-24): every public source. The owner's own sources never are: a hosted service cannot
 // reach the owner's machine, and serving the owner's accounts would expose them. RESEARCH_HOSTED_SOURCES narrows the
@@ -11,6 +14,7 @@
 
 import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
 import { isOwnerTool, OWNER_SOURCES } from './hosted-desk.mjs';
+import { takesAction } from './instant-lookup.mjs';
 
 /** Every source but the owner's own. */
 export const PUBLIC_SOURCES = Object.freeze(SOURCE_MANIFESTS.map(m => m.id).filter(id => !OWNER_SOURCES.includes(id)));
@@ -43,7 +47,7 @@ export function toolSources() {
 /** Why a tool is not offered, or null when it is. */
 export function hostedRefusal(tool, sourceIds) {
   if (isOwnerTool(tool?.name)) return 'owner';
-  if (tool?.annotations?.readOnlyHint !== true) return 'writes';
+  if (tool?.annotations?.readOnlyHint !== true || takesAction(tool)) return 'writes';
   const sources = toolSources().get(tool.name);
   if (!sources) return 'undeclared';
   return [...sources].every(id => sourceIds.includes(id)) ? null : 'unlisted';

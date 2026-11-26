@@ -14,8 +14,9 @@ const MAX_OPTIONAL_FIELDS = 4;
 
 // The read-only mark alone is not enough: the host marks every tool a source manifest labels as a read
 // (research-mcp.mjs markReads), including watch_feed, whose own definition says it is not one. A tool that requires
-// an `action` does several things by argument (start, read, stop), so it is never a lookup.
-const takesAction = tool => (tool.inputSchema?.required ?? []).includes('action');
+// an `action` does several things by argument (start, read, stop), so it is never a lookup (hosted-catalog.mjs applies
+// the same rule).
+export const takesAction = tool => (tool.inputSchema?.required ?? []).includes('action');
 
 /** Whether a person may run this tool directly: a read-only read of a declared data source. */
 export const isInstant = tool => !!tool && tool.annotations?.readOnlyHint === true && !!sourceManifest(tool.name) && !takesAction(tool);

@@ -105,7 +105,11 @@ This folder is the desk's side of the research chat:
   manifest names is left out. Research runs are the explicit list in `hosted-runs.mjs` (free_crypto and polymarket
   products through market-data), each with a price class (free, lookup, run) that Sentinel reads through
   `research/tool_classes`; adding a run tool means adding it there with its class. Each account gets its own
-  `accounts/<id>/research.sqlite`; ids are plain names only. Stateless HTTP carries no list-change notices, so each
+  `accounts/<id>/research.sqlite`; ids are plain names only. Every account reads through one set of source clients
+  (`createSourceClients` in `research-mcp.mjs`, 2026-11-26): calls leave from one server address, so a client per
+  account multiplied upstream requests and kept rate pacers blind to each other. A tool that requires an `action`
+  (`watch_feed`) is never offered, whatever its read-only mark says: its state lives in a shared client, so one account
+  could read or stop another's feed. Stateless HTTP carries no list-change notices, so each
   message gets a fresh starter session (`stream: false`, `call_tool` may run lookups and runs). Checks: `node --test
   tests/hosted-mcp.test.mjs tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
 

@@ -100,6 +100,35 @@ test('a run tool is callable through call_tool here, and an account id must be a
   assert.deepEqual((await respond(rpc(4, 'research/tool_classes'), {})).result, { classes: { save_threshold_experiment: 'run' } });
 });
 
+test('accounts share one set of public-source clients, so a lookup another account just made is not fetched again', async () => {
+  // Every account's calls leave from one server address: a client per account would multiply upstream requests and
+  // keep a rate pacer that cannot see the other accounts. fetch is replaced, so no data source is reached.
+  const home = mkdtempSync(join(tmpdir(), 'hosted-shared-')), real = globalThis.fetch, fetched = [];
+  globalThis.fetch = async url => {
+    fetched.push(String(url));
+    return new Response(JSON.stringify({ bitcoin: { usd: 1, usd_market_cap: 1, usd_24h_vol: 1, usd_24h_change: 0, last_updated_at: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const accounts = createHostedAccounts({ home, sourceIds: PUBLIC_SOURCES });
+  try {
+    for (const account of ['alice', 'bob']) {
+      const quotes = accounts.forAccount(account).offered.find(t => t.name === 'get_coingecko_quotes');
+      await quotes.handler({ ids: ['bitcoin'] });
+    }
+    assert.equal(fetched.filter(u => u.includes('coingecko.com')).length, 1, 'bob\'s lookup is answered from the reply alice\'s fetched');
+  } finally {
+    globalThis.fetch = real;
+    await accounts.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a tool that starts and stops things by an action argument is not a hosted lookup', () => {
+  // watch_feed holds a live feed inside its source client, which every account shares; offered, one account could
+  // read or stop another's feed.
+  const feed = { ...tool('watch_feed'), inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'read', 'stop'] } }, required: ['action'] } };
+  assert.equal(hostedRefusal(feed, PUBLIC_SOURCES), 'writes');
+});
+
 test('past the open-account limit the least recently used store is closed', async () => {
   const s = standIns();
   const accounts = createHostedAccounts({ home: '/h', sourceIds: ['market-data'], build: s.build, open: s.open, limit: 2 });

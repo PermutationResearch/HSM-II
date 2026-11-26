@@ -16,7 +16,7 @@ import { SOURCE_FACTORIES } from '../sources/index.mjs';
 
 const object = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
-export function sourceTools({ sourceContext = {}, marketData, hyperliquidCandles, kalshi, morpho, kalshiRanking, hyperliquidPerps, backpackPerps, okxLiquidations, aave, coinbase, binance, polymarketGamma, robinhoodChain, deskMcp, solana, dexscreener, defillama, nasdaq, thelma, sextant = createSextant(), pumpfun = createPumpfun() ,cexFunding=createCexFunding()}) {
+export function sourceTools({ sourceContext = {}, registry = SOURCE_FACTORIES.flatMap(create => create(sourceContext)), marketData, hyperliquidCandles, kalshi, morpho, kalshiRanking, hyperliquidPerps, backpackPerps, okxLiquidations, aave, coinbase, binance, polymarketGamma, robinhoodChain, deskMcp, solana, dexscreener, defillama, nasdaq, thelma, sextant = createSextant(), pumpfun = createPumpfun() ,cexFunding=createCexFunding()}) {
   const topMarkets=createTopMarkets({kalshiRanking}),desk=deskTools(deskMcp);
   const compare=createMarketCompare({aave,morpho,hyperliquidPerps,coinbase,binance});
   const scan=createPredictionScan({kalshi,polymarketGamma,kalshiRanking,polymarketBook:args=>marketData.polymarketBook(args)});
@@ -28,7 +28,7 @@ export function sourceTools({ sourceContext = {}, marketData, hyperliquidCandles
   const perpCall=(method,args)=>{const {reader,key}=perpVenue(args.venue);return reader[method]({...args,[key]:args.symbol})};
   const venuePair=createVenuePair({kalshi,polymarketBook:args=>marketData.polymarketBook(args),polymarketHistory:args=>marketData.polymarketHistory(args)});
   return [
-    ...SOURCE_FACTORIES.flatMap(create => create(sourceContext)),
+    ...registry,
     {name:'top_prediction_markets',description:'List the most traded prediction-market events in the last 24 hours on Polymarket (USD) and Kalshi (contracts), each with its most traded market and Yes price. Each venue is ranked on its own; volumes are in different units. Kalshi\'s ranking comes from a scan of all its open markets, refreshed at most every 15 minutes, and states its age.',inputSchema:object({venue:{type:'string',enum:['both','polymarket','kalshi']},limit:{type:'integer',minimum:1,maximum:25}}),annotations:{readOnlyHint:true,openWorldHint:true},handler:args=>topMarkets(args)},
     {name:'search_kalshi',description:'Search open Kalshi event markets (a US-regulated exchange; public data, no key) by words or a series/event ticker. Returns events with each market\'s Yes bid, ask, midpoint, last price, volume, close time and rule text, plus the best-matching series tickers to search again with. Prices are dollars per $1 contract, indicative, not calibrated probabilities.',inputSchema:object({query:{type:'string',maxLength:120},limit:{type:'integer',minimum:1,maximum:10}},['query']),annotations:{readOnlyHint:true,openWorldHint:true},handler:args=>kalshi.search(args)},
     {name:'get_kalshi_book',description:'Read the public order book for one exact Kalshi market ticker: Yes bids, and Yes asks derived from No bids. Displayed liquidity is not a fill. For how much size the book absorbs or the cost of filling an amount, use liquidity_check.',inputSchema:object({ticker:{type:'string',maxLength:80}},['ticker']),annotations:{readOnlyHint:true,openWorldHint:true},handler:args=>kalshi.book(args)},

@@ -92,7 +92,7 @@ import { createDataCatalog } from './research/data-catalog.mjs';
 import { readThelmaPipelineHealth } from './research/thelma-pipeline-health.mjs';
 import { readDailyForecast } from '../research/sources/daily-forecast/daily-forecast.mjs';
 import { createUiCatalogTool } from '../research/ui/catalog.mjs';
-import { SOURCE_MANIFESTS } from '../research/sources/index.mjs';
+import { SOURCE_FACTORIES, SOURCE_MANIFESTS } from '../research/sources/index.mjs';
 import { createStarterSession } from './research/mcp-starter.mjs';
 
 const object = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -121,7 +121,16 @@ export function researchResources() { return [{uri:WORKSPACE_URI,name:'Research 
 const LABELLED_READS=new Set(SOURCE_MANIFESTS.flatMap(m=>m.tools.filter(t=>t.label).map(t=>t.name)));
 export const markReads=list=>list.map(t=>LABELLED_READS.has(t.name)&&!t.annotations?.readOnlyHint?{...t,annotations:{...t.annotations,readOnlyHint:true}}:t);
 const THELMA_LOCAL=process.env.THELMA_LOCAL_DATA||join(homedir(),'alloiq-replica','public','data');
-export function researchTools(jobs, datasetPaths = {}, {sourceContext={},kraken=createKrakenSpot(),thalex=createThalex(),deribit=createDeribit(),greeksLive=createGreeksLiveRfq(),metric=createMetric(),bitview=createBitview(),marketData=createMarketData(),macroBoard=createMacroBoard(),hyperliquidCandles=createHyperliquidCandles(),kalshi=createKalshi(),morpho=createMorpho(),kalshiRanking=createKalshiRanking(),hyperliquidPerps=createHyperliquidPerps(),backpackPerps=createBackpackPerps(),okxLiquidations=createOkxLiquidations(),aave=createAave(),coinbase=createCoinbase(),binance=createBinance(),polymarketGamma=createPolymarketGamma(),robinhoodChain=createRobinhoodChain(),deskMcp=createDeskMcp(),solana=createSolanaToken(),dexscreener=createDexscreener(),defillama=createDefillamaProtocols(),nasdaq=createNasdaqCalendar(),thelma=createThelma({localDir:THELMA_LOCAL}),flowTools=()=>[]} = {}) {
+// The data-source clients a research-tools set reads through, each built unless the caller passes its own. A client
+// holds its cache and rate pacing, so a host serving many people (hosted-mcp-server.mjs) builds one set and shares it;
+// `registry` is the manifest sources' tools, built from `sourceContext`.
+const CLIENTS={kraken:createKrakenSpot,thalex:createThalex,deribit:createDeribit,greeksLive:createGreeksLiveRfq,metric:createMetric,bitview:createBitview,marketData:createMarketData,macroBoard:createMacroBoard,hyperliquidCandles:createHyperliquidCandles,kalshi:createKalshi,morpho:createMorpho,kalshiRanking:createKalshiRanking,hyperliquidPerps:createHyperliquidPerps,backpackPerps:createBackpackPerps,okxLiquidations:createOkxLiquidations,aave:createAave,coinbase:createCoinbase,binance:createBinance,polymarketGamma:createPolymarketGamma,robinhoodChain:createRobinhoodChain,deskMcp:createDeskMcp,solana:createSolanaToken,dexscreener:createDexscreener,defillama:createDefillamaProtocols,nasdaq:createNasdaqCalendar,thelma:()=>createThelma({localDir:THELMA_LOCAL})};
+export function createSourceClients({sourceContext={},flowTools=()=>[],registry,...given}={}){
+  const clients={sourceContext,flowTools};for(const [name,create] of Object.entries(CLIENTS))clients[name]=given[name]??create();
+  clients.registry=registry??SOURCE_FACTORIES.flatMap(create=>create(sourceContext));return clients;
+}
+export function researchTools(jobs, datasetPaths = {}, options = {}) {
+  const {sourceContext,kraken,thalex,deribit,greeksLive,metric,bitview,marketData,macroBoard,hyperliquidCandles,kalshi,morpho,kalshiRanking,hyperliquidPerps,backpackPerps,okxLiquidations,aave,coinbase,binance,polymarketGamma,robinhoodChain,deskMcp,solana,dexscreener,defillama,nasdaq,thelma,flowTools,registry}=createSourceClients(options);
   const replayCryptoPortfolio=async({id,initial_cash_usd,fee_bps})=>{
     const experiment=jobs.getThresholdExperiment(id);if(!experiment||experiment.product!=='free_crypto')throw Error('A saved free-crypto threshold experiment is required');
     const snapshot=jobs.getThresholdExperimentSnapshot(id);if(!snapshot)throw Error('Threshold snapshot unavailable');
@@ -615,7 +624,7 @@ export function researchTools(jobs, datasetPaths = {}, {sourceContext={},kraken=
     ...hip3Tools(hyperliquidPerps),
     ...metricTools(metric),
     ...bitcoinChainTools(bitview),
-    ...sourceTools({sourceContext,marketData,hyperliquidCandles,kalshi,morpho,kalshiRanking,hyperliquidPerps,backpackPerps,okxLiquidations,aave,coinbase,binance,polymarketGamma,robinhoodChain,deskMcp,solana,dexscreener,defillama,nasdaq,thelma}),
+    ...sourceTools({sourceContext,registry,marketData,hyperliquidCandles,kalshi,morpho,kalshiRanking,hyperliquidPerps,backpackPerps,okxLiquidations,aave,coinbase,binance,polymarketGamma,robinhoodChain,deskMcp,solana,dexscreener,defillama,nasdaq,thelma}),
     {name:'get_backpack_depth',title:'Backpack order book',description:'Read a public five-level Backpack book snapshot for an exact uppercase market symbol. No account or order access.',inputSchema:object({symbol:{type:'string',maxLength:40,pattern:'^[A-Z0-9_.-]{2,40}$'}},['symbol']),_meta:{ui:{resourceUri:WORKSPACE_URI}},handler:args=>marketData.backpackBook(args)},
     {name:'compare_crypto_assets',description:'Compare up to 1000 Coin Metrics Community daily PriceUSD observations per asset on shared timestamps, indexed to 100 at the first shared date. This is not a point-in-time backtest; community data is non-commercial.',inputSchema:object({asset:{type:'string',pattern:'^[a-z0-9]{2,12}$'},benchmark:{type:'string',pattern:'^[a-z0-9]{2,12}$'},limit:{type:'integer',minimum:2,maximum:1000}},['asset','benchmark']),handler:args=>compareCryptoAssets(marketData,args)},
     {name:'describe_free_crypto_metrics',description:'Read provider definitions, units and documentation for 1–4 exact Coin Metrics IDs. Definitions do not establish asset availability; use list_free_crypto_metrics for coverage. Community licensing is non-commercial.',inputSchema:object({metrics:{type:'array',minItems:1,maxItems:4,uniqueItems:true,items:{type:'string',pattern:'^[A-Za-z][A-Za-z0-9]{0,40}$'}}},['metrics']),handler:args=>marketData.coinMetricsDefinitions(args)},
