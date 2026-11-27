@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { SOURCE_MANIFESTS } from '../../research/sources/index.mjs';
 import { PUBLIC_SOURCES, hostedRefusal, hostedSourceIds, hostedTools } from '../research/hosted-catalog.mjs';
 import { OWNER_SOURCES } from '../research/hosted-desk.mjs';
-import { RUN_TOOLS, hostedRunTools, toolClasses } from '../research/hosted-runs.mjs';
+import { RUN_TOOLS, hostedRunTools } from '../research/hosted-runs.mjs';
 import { createHostedAccounts, createHostedResearchMcp, gatewaySecret } from '../research/hosted-mcp-server.mjs';
 
 const SERVER = new URL('../research/hosted-mcp-server.mjs', import.meta.url).pathname;
@@ -50,8 +50,6 @@ test('research runs are offered while market-data is served, and a renamed run t
   assert.equal(hostedRunTools(all, ['market-data']).length, Object.keys(RUN_TOOLS).length);
   assert.deepEqual(hostedRunTools(all, ['bitview']), []);
   assert.throws(() => hostedRunTools(all.slice(1), ['market-data']), /no longer have: save_threshold_experiment/);
-  const classes = toolClasses({ lookups: [tool('get_trading_halts')], runs: [tool('save_threshold_experiment', WRITE), tool('list_threshold_experiments', WRITE)] });
-  assert.deepEqual(classes, { load_tools: 'free', call_tool: 'free', get_trading_halts: 'lookup', save_threshold_experiment: 'run', list_threshold_experiments: 'free' });
 });
 
 test('the gateway secret is checked and leaves the environment', () => {
@@ -67,7 +65,7 @@ function standIns() {
   const open = ({ dbPath }) => { opened.push(dbPath); const rows = []; stores.set(dbPath, rows); return { rows, close: () => closed.push(dbPath) }; };
   const build = jobs => [
     tool('get_trading_halts'),
-    tool('save_threshold_experiment', WRITE, ({ question = '' } = {}) => { jobs.rows.push(question); return { saved: question }; }),
+    { ...tool('save_threshold_experiment', WRITE, ({ question = '' } = {}) => { jobs.rows.push(question); return { saved: question }; }), inputSchema: { type: 'object', properties: { question: { type: 'string' } }, additionalProperties: false } },
     tool('list_threshold_experiments', WRITE, () => ({ experiments: [...jobs.rows] })),
     ...Object.keys(RUN_TOOLS).filter(n => !['save_threshold_experiment', 'list_threshold_experiments'].includes(n)).map(n => tool(n, WRITE)),
   ];
@@ -79,25 +77,28 @@ test('each account saves into its own store and sees only its own experiments', 
   const accounts = createHostedAccounts({ home, sourceIds: ['nasdaq-halts', 'market-data'], build: s.build, open: s.open });
   const respond = createHostedResearchMcp({ accounts, classes: {} });
   const call = (account, name, args = {}) => respond(rpc(1, 'tools/call', { name, arguments: args }), as(account));
-  await call('alice', 'save_threshold_experiment', { question: 'alice idea' });
-  await call('bob', 'save_threshold_experiment', { question: 'bob idea' });
-  assert.deepEqual((await call('alice', 'list_threshold_experiments')).result.structuredContent, { experiments: ['alice idea'] });
-  assert.deepEqual((await call('bob', 'list_threshold_experiments')).result.structuredContent, { experiments: ['bob idea'] });
+  await call('alice', 'research_save_experiment', { family: 'threshold', question: 'alice idea' });
+  await call('bob', 'research_save_experiment', { family: 'threshold', question: 'bob idea' });
+  assert.deepEqual((await call('alice', 'research_list_experiments', { family: 'threshold' })).result.structuredContent, { experiments: ['alice idea'] });
+  assert.deepEqual((await call('bob', 'research_list_experiments', { family: 'threshold' })).result.structuredContent, { experiments: ['bob idea'] });
   assert.deepEqual(s.opened, [join(home, 'accounts', 'alice', 'research.sqlite'), join(home, 'accounts', 'bob', 'research.sqlite')]);
 });
 
-test('a run tool is callable through call_tool here, and an account id must be a plain name', async () => {
+test('a merged research tool saves through this service with no tool run by name, and an account id must be a plain name', async () => {
   const s = standIns();
   const accounts = createHostedAccounts({ home: '/srv/research', sourceIds: ['nasdaq-halts', 'market-data'], build: s.build, open: s.open });
-  const respond = createHostedResearchMcp({ accounts, classes: { save_threshold_experiment: 'run' } });
-  const viaCaller = await respond(rpc(2, 'tools/call', { name: 'call_tool', arguments: { name: 'save_threshold_experiment', arguments: { question: 'q' } } }), as('carol'));
-  assert.deepEqual(viaCaller.result.structuredContent, { saved: 'q' });
+  const respond = createHostedResearchMcp({ accounts, classes: { research_save_experiment: 'run' } });
+  const saved = await respond(rpc(2, 'tools/call', { name: 'research_save_experiment', arguments: { family: 'threshold', question: 'q' } }), as('carol'));
+  assert.deepEqual(saved.result.structuredContent, { saved: 'q' });
+  const names = (await respond(rpc(5, 'tools/list'), as('carol'))).result.tools.map(t => t.name);
+  assert.ok(names.includes('news_and_events') && !names.includes('call_tool') && !names.includes('load_tools'), names.join(' '));
+  assert.match((await respond(rpc(6, 'tools/call', { name: 'call_tool', arguments: { name: 'save_threshold_experiment' } }), as('carol'))).error.message, /unknown tool "call_tool"/);
   for (const bad of ['', '../etc', 'a/b', 'x'.repeat(65)]) {
     const reply = await respond(rpc(3, 'tools/list'), as(bad));
     assert.match(reply.error?.message ?? '', /only for an account/, JSON.stringify(bad));
   }
   assert.equal(s.opened.length, 1, 'no store is opened for a refused account');
-  assert.deepEqual((await respond(rpc(4, 'research/tool_classes'), {})).result, { classes: { save_threshold_experiment: 'run' } });
+  assert.deepEqual((await respond(rpc(4, 'research/tool_classes'), {})).result, { classes: { research_save_experiment: 'run' } });
 });
 
 test('accounts share one set of public-source clients, so a lookup another account just made is not fetched again', async () => {
@@ -156,18 +157,19 @@ test('the real service answers only its gateway and an account, offers lookups a
     assert.equal((await post(rpc(1, 'tools/list'), { authorization: `Bearer ${SECRET}`, origin: 'https://evil.example' })).status, 403);
     assert.match((await (await post(rpc(1, 'tools/list'), { authorization: `Bearer ${SECRET}` })).json()).error.message, /only for an account/);
 
-    const listed = (await (await post(rpc(2, 'tools/list'))).json()).result.tools.map(t => t.name);
-    assert.ok(listed.includes('load_tools') && listed.includes('call_tool'), 'a long list starts from the starter tools');
+    const tools = (await (await post(rpc(2, 'tools/list'))).json()).result.tools, listed = tools.map(t => t.name);
+    assert.ok(listed.length >= 30 && listed.length <= 40, `${listed.length} merged tools`);
+    assert.ok(!listed.includes('load_tools') && !listed.includes('call_tool'), 'no tool loads or runs other tools');
+    assert.ok(tools.every(t => t.title && typeof t.annotations?.readOnlyHint === 'boolean'), 'every tool has a title and a read/write label');
     const classes = (await (await post(rpc(3, 'research/tool_classes'), { authorization: `Bearer ${SECRET}` })).json()).result.classes;
-    assert.equal(classes.get_trading_halts, 'lookup');
-    assert.equal(classes.save_threshold_experiment, 'run');
-    assert.equal(classes.list_threshold_experiments, 'free');
-    for (const owner of ['fomo_tape', 'greeks_live_rfq', 'get_volatility', 'get_thelma_panel', 'save_threshold_experiment_rule', 'run_code'])
-      assert.equal(Object.hasOwn(classes, owner), false, `${owner} is not offered`);
-    const list = await (await post(rpc(4, 'tools/call', { name: 'list_threshold_experiments', arguments: {} }))).json();
+    assert.deepEqual(Object.keys(classes).sort(), [...listed].sort());
+    assert.equal(classes.news_and_events, 'lookup');
+    assert.equal(classes.research_save_experiment, 'run');
+    assert.equal(classes.research_list_experiments, 'free');
+    const list = await (await post(rpc(4, 'tools/call', { name: 'research_list_experiments', arguments: { family: 'threshold' } }))).json();
     assert.equal(list.result.isError, false, JSON.stringify(list).slice(0, 300));
     assert.ok(existsSync(join(home, 'accounts', 'acct_one', 'research.sqlite')), 'the account got its own store');
-    assert.match(output, /lookups and \d+ research-run tools from \d+ sources/);
+    assert.match(output, /\d+ tools over \d+ lookups and \d+ research-run tools from \d+ sources/);
     assert.equal(output.includes(SECRET), false, 'the secret is not printed');
   } finally {
     child.kill('SIGTERM'); if (child.exitCode === null) await once(child, 'exit');

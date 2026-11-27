@@ -9,10 +9,10 @@
 // catalog, the workspace and signal tools, and the Trenches jobs are not offered: they work on the owner's data.
 //
 // Classes:
-//   free    reads the customer's own saved experiments, or lists and loads tools: costs nothing
+//   free    reads the customer's own saved experiments: costs nothing
 //   lookup  one read of a data source (hosted-catalog.mjs)
 //   run     a research computation: a search, or a replay that re-runs the saved search to verify it
-// The class of call_tool is the class of the tool it runs; Sentinel resolves that from the arguments.
+// The merged tools served to customers (hosted-surface.mjs) each reach tools of one class, which they carry.
 
 /** Tool name → class, for every research-run tool offered. */
 export const RUN_TOOLS = Object.freeze({
@@ -49,12 +49,4 @@ export function hostedRunTools(tools, sourceIds) {
   const missing = Object.keys(RUN_TOOLS).filter(name => !byName.has(name));
   if (missing.length) throw new Error(`hosted research runs name tools the research tools no longer have: ${missing.join(', ')}`);
   return Object.keys(RUN_TOOLS).map(name => byName.get(name));
-}
-
-/** Tool name → class for everything a hosted service offers: its lookups, its runs, and the starter tools. */
-export function toolClasses({ lookups, runs }) {
-  const classes = { load_tools: 'free', call_tool: 'free' };
-  for (const tool of lookups) classes[tool.name] = 'lookup';
-  for (const tool of runs) classes[tool.name] = RUN_TOOLS[tool.name];
-  return classes;
 }

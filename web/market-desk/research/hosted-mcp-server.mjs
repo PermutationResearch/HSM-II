@@ -11,9 +11,9 @@
 // accounts/<id>/research.sqlite, so the experiments it saves are its own; its tools are built on its first call, and
 // the least recently used account is closed past OPEN_ACCOUNTS. Every account reads through one set of source clients
 // (createSourceClients), because all calls leave from this one server: a client per account would multiply upstream
-// requests and keep rate pacers that cannot see each other. Only an account's store is its own. Stateless HTTP has no
-// channel for list-change notices, so each message gets a fresh starter session (mcp-starter.mjs, stream: false):
-// load_tools describes a group and call_tool runs any offered lookup or run. `research/tool_classes` gives Sentinel each tool's price class.
+// requests and keep rate pacers that cannot see each other. Only an account's store is its own. The offered tools are
+// served as one fixed list of merged tools (hosted-surface.mjs), each with a title and a read/write label, so there is
+// nothing to load and no tool runs another by name. `research/tool_classes` gives Sentinel each tool's price class.
 //
 // Settings: RESEARCH_MCP_GATEWAY_SECRET (32 to 128 letters, digits, - or _; removed from the environment at start),
 // RESEARCH_MCP_PORT (8132), RESEARCH_MCP_HOST (127.0.0.1), RESEARCH_HOSTED_SOURCES (hosted-catalog.mjs), and
@@ -24,21 +24,21 @@ import { pathToFileURL } from 'node:url';
 import { deskHome } from '../desk-home.mjs';
 import { createResearchJobs } from '../research-jobs.mjs';
 import { createSourceClients, researchTools } from '../research-mcp.mjs';
+import { handleMcpMessage } from '../../research/core/mcp-rpc.mjs';
 import { createHearthMcpHttpServer } from './hearth-mcp-server.mjs';
 import { hostedSourceIds, hostedTools } from './hosted-catalog.mjs';
-import { hostedRunTools, RUN_TOOLS, toolClasses } from './hosted-runs.mjs';
-import { createStarterSession } from './mcp-starter.mjs';
+import { hostedRunTools } from './hosted-runs.mjs';
+import { hostedSurface, surfaceClasses } from './hosted-surface.mjs';
 
 export const HOSTED_MCP_PATH = '/mcp';
 export const DEFAULT_PORT = 8132;
-/** A list this short is sent whole; a longer one starts from the starter set. */
-export const LIST_ALL_UP_TO = 25;
 /** Accounts whose tools and store stay open at once. */
 export const OPEN_ACCOUNTS = 64;
 /** What an account id may look like; it names a folder, so nothing else is accepted. */
 export const ACCOUNT = /^[A-Za-z0-9_-]{1,64}$/;
 const SECRET = /^[A-Za-z0-9_-]{32,128}$/;
 const SERVER_INFO = Object.freeze({ name: 'research', version: '1' });
+const INSTRUCTIONS = 'Market data and research runs. Most tools name one choice argument (view, source, venue, family, check...); its values and the arguments each value takes are listed in the tool description, with * marking required ones.';
 
 /** The offered tools of one research-tools set: the served lookups and the research runs. */
 export function offeredTools(all, sourceIds) {
@@ -57,7 +57,8 @@ export function createHostedAccounts({ home, sourceIds, clients = createSourceCl
       if (entry) held.delete(account);
       else {
         const jobs = open({ dbPath: join(home, 'accounts', account, 'research.sqlite') });
-        entry = { jobs, offered: offeredTools(build(jobs), sourceIds).offered };
+        const { offered } = offeredTools(build(jobs), sourceIds);
+        entry = { jobs, offered, tools: hostedSurface(offered) };
         if (held.size >= limit) {
           const [oldest, gone] = held.entries().next().value;
           held.delete(oldest);
@@ -72,18 +73,14 @@ export function createHostedAccounts({ home, sourceIds, clients = createSourceCl
   };
 }
 
-const runOrRead = tool => tool.annotations?.readOnlyHint === true || Object.hasOwn(RUN_TOOLS, tool.name);
-
-/** Replies for each account's tools: a fresh starter session per message, so callers share no state. */
+/** Replies with each account's merged tools; callers share no state. */
 export function createHostedResearchMcp({ accounts, classes }) {
   return async function respond(message, request) {
     if (message?.method === 'research/tool_classes') return { jsonrpc: '2.0', id: message.id ?? null, result: { classes } };
     const account = String(request?.headers?.['x-research-account'] ?? '');
     if (!ACCOUNT.test(account)) return message?.id === undefined ? null : { jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'This service answers only for an account' } };
-    const { offered } = accounts.forAccount(account);
-    const session = createStarterSession(offered, { all: offered.length <= LIST_ALL_UP_TO, stream: false, callable: runOrRead });
-    const [reply] = await session.handle(message, { serverInfo: SERVER_INFO, ...(session.instructions ? { instructions: session.instructions } : {}) });
-    return reply ?? null;
+    const { tools } = accounts.forAccount(account);
+    return handleMcpMessage(message, { tools, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
   };
 }
 
@@ -104,12 +101,13 @@ async function main() {
   const { lookups, runs, left } = offeredTools(researchTools(template, {}, clients), sourceIds);
   await template.close?.();
   const accounts = createHostedAccounts({ home, sourceIds, clients });
-  const respond = createHostedResearchMcp({ accounts, classes: toolClasses({ lookups, runs }) });
+  const classes = surfaceClasses({ lookups, runs });
+  const respond = createHostedResearchMcp({ accounts, classes });
   const http = createHearthMcpHttpServer({ token: secret, respond });
   const port = Number(process.env.RESEARCH_MCP_PORT ?? DEFAULT_PORT), host = process.env.RESEARCH_MCP_HOST ?? '127.0.0.1';
   http.listen(port, host, () => {
     const { port: bound } = http.address();
-    process.stdout.write(`Research MCP (hosted): http://${host}:${bound}${HOSTED_MCP_PATH} · ${lookups.length} lookups and ${runs.length} research-run tools from ${sourceIds.length} sources · tools not offered as lookups ${JSON.stringify(left)}\n`);
+    process.stdout.write(`Research MCP (hosted): http://${host}:${bound}${HOSTED_MCP_PATH} · ${Object.keys(classes).length} tools over ${lookups.length} lookups and ${runs.length} research-run tools from ${sourceIds.length} sources · tools not offered as lookups ${JSON.stringify(left)}\n`);
   });
   const stop = () => http.close(async () => { await accounts.close(); process.exit(0); });
   process.on('SIGTERM', stop);

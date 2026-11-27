@@ -109,9 +109,13 @@ This folder is the desk's side of the research chat:
   (`createSourceClients` in `research-mcp.mjs`, 2026-11-26): calls leave from one server address, so a client per
   account multiplied upstream requests and kept rate pacers blind to each other. A tool that requires an `action`
   (`watch_feed`) is never offered, whatever its read-only mark says: its state lives in a shared client, so one account
-  could read or stop another's feed. Stateless HTTP carries no list-change notices, so each
-  message gets a fresh starter session (`stream: false`, `call_tool` may run lookups and runs). Checks: `node --test
-  tests/hosted-mcp.test.mjs tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
+  could read or stop another's feed. Customers see the offered tools merged into about 37 named tools
+  (`hosted-surface.mjs`, build plan S3, 2026-11-26), with no `load_tools` or `call_tool`: each merged tool names one
+  choice argument (`view`, `family`...) whose values run one existing tool, reaches tools of one price class and one
+  read/write label, and carries a title. Adding or renaming an offered tool means placing it in `SURFACE` (or
+  `LEFT_OUT` with a reason); the coverage test fails until it is reached exactly once. Changing merged tool text needs
+  the routing eval. Checks: `node --test tests/hosted-mcp.test.mjs tests/hosted-surface.test.mjs
+  tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
 
 Code here may import the package. The package must never import anything here: if a package module needs a host
 capability, pass it in as an argument.

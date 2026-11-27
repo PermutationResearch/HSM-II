@@ -43,23 +43,22 @@ function generatedHint(tool) {
 const withHint = tool => ({ ...tool, description: `${tool.description}\n${STARTER_HINTS[tool.name] ?? generatedHint(tool)}` });
 
 /**
- * One client's view of `tools`: the starter set, load_tools and the groups it has loaded. `stream: false` is for a
- * server with no channel for notices (stateless HTTP): the list never changes there, so load_tools only describes a
- * group and call_tool runs its tools. `callable` says which tools call_tool may run: read-only ones unless a server that
- * owns the consequences (the hosted service, whose writes stay in the caller's own store) says otherwise.
+ * One client's view of `tools`: the starter set, load_tools and the groups it has loaded. call_tool runs a read-only
+ * tool the client does not show. The hosted service serves its own merged tools instead (hosted-surface.mjs).
  */
-export function createStarterSession(tools, { all = false, stream = true, callable: mayCall = tool => !tool.annotations || tool.annotations.readOnlyHint === true } = {}) {
+export function createStarterSession(tools, { all = false } = {}) {
+  const mayCall = tool => !tool.annotations || tool.annotations.readOnlyHint === true;
   const names = tools.map(t => t.name), byName = new Map(tools.map(t => [t.name, t])), loaded = new Set(), def = loadToolsDefinition(names);
   const groups = GROUPS.filter(g => def.inputSchema.properties.groups.items.enum.includes(g.id));
   const loader = {
     name: 'load_tools',
-    description: `List more research tools: up to ${MAX_GROUPS_PER_LOAD} groups per call. The reply gives each group's scope and tools, ${stream ? 'then this server\'s tool list updates' : 'which you run with call_tool'}. Groups: ${groups.map(g => `${g.id} (${g.title})`).join(', ')}.\nUse when no listed tool fits the question. Pass groups (["options"]); optional why.`,
+    description: `List more research tools: up to ${MAX_GROUPS_PER_LOAD} groups per call. The reply gives each group's scope and tools, then this server's tool list updates. Groups: ${groups.map(g => `${g.id} (${g.title})`).join(', ')}.\nUse when no listed tool fits the question. Pass groups (["options"]); optional why.`,
     inputSchema: { ...def.inputSchema, properties: { groups: def.inputSchema.properties.groups, why: def.inputSchema.properties.why }, required: ['groups'] },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler: ({ groups: ids }) => {
       for (const id of ids) loaded.add(id);
       return { loaded: ids.map(id => { const { title, ask, not, gate, returns } = groups.find(g => g.id === id); return { id, title, ask, not, gate, returns, tools: groupLines(id, tools).map(line => `${line} ${passText(byName.get(line.slice(0, line.indexOf(':'))))}`) }; }),
-        listed: listed().length, note: stream ? 'Sent notifications/tools/list_changed. If these tools do not appear in your tool list (Codex does not refresh it), run them with call_tool.' : 'This server cannot update your tool list: run these tools with call_tool.' };
+        listed: listed().length, note: 'Sent notifications/tools/list_changed. If these tools do not appear in your tool list (Codex does not refresh it), run them with call_tool.' };
     },
   };
   const caller = {
@@ -86,8 +85,8 @@ export function createStarterSession(tools, { all = false, stream = true, callab
       const method = message?.method;
       const reply = await handleMcpMessage(message, { ...server, tools: method === 'tools/call' ? callable : listed() });
       if (!reply) return [];
-      if (method === 'initialize' && reply.result && !all && stream) reply.result.capabilities.tools.listChanged = true;
-      const changed = stream && method === 'tools/call' && message.params?.name === 'load_tools' && reply.result?.isError === false;
+      if (method === 'initialize' && reply.result && !all) reply.result.capabilities.tools.listChanged = true;
+      const changed = method === 'tools/call' && message.params?.name === 'load_tools' && reply.result?.isError === false;
       return changed ? [reply, { jsonrpc: '2.0', method: 'notifications/tools/list_changed' }] : [reply];
     },
   };
