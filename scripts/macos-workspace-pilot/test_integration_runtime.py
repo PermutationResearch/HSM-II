@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from integration_runtime import LANES, workflow_environment
+from integration_runtime import LANES, refusal_receipts, workflow_environment
 
 PASSWORD = 'ab' * 24
 SCRIPT = Path(__file__).with_name('integration_runtime.py')
@@ -23,6 +23,27 @@ def environment(kind='fresh'):
 
 
 class IntegrationBoundaryTests(unittest.TestCase):
+    def test_refusal_requires_new_scoped_reason_and_status_receipt(self):
+        task = '11111111-1111-4111-8111-111111111111'
+        receipt = {'id': '22222222-2222-4222-8222-222222222222', 'seq': 4,
+                   'event_type': 'dispatch_refused', 'payload': {
+                       'reason': 'host_only_execution_event', 'http_status': 403,
+                       'detail': {'error': 'host_only_execution_event'}}}
+        capture = {'task_id': task, 'events': [receipt]}
+        self.assertEqual(refusal_receipts(capture, task, 'host_only_execution_event', 403, 3), [receipt])
+        for change in (
+            lambda value: value.update(events=[]),
+            lambda value: value.update(task_id='another-task'),
+            lambda value: value['events'][0].update(seq=3),
+            lambda value: value['events'][0]['payload'].update(reason='another-refusal'),
+            lambda value: value['events'][0]['payload'].update(http_status=400),
+            lambda value: value['events'][0]['payload']['detail'].update(error='another-refusal'),
+        ):
+            changed = copy.deepcopy(capture)
+            change(changed)
+            with self.assertRaises(ValueError):
+                refusal_receipts(changed, task, 'host_only_execution_event', 403, 3)
+
     def test_exact_fresh_and_upgrade_verifier_contracts_are_accepted(self):
         for kind in ('fresh', 'upgrade'):
             self.assertEqual(workflow_environment(environment(kind)), (kind, 'http://127.0.0.1:21953'))
