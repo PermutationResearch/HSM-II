@@ -4,6 +4,7 @@ import { MeshPairingPanel } from "@/app/components/console/MeshPairingPanel";
 import { AppleContainerSandboxPanel } from "@/app/components/console/AppleContainerSandboxPanel";
 import { RuntimeConsolePanel } from "@/app/components/console/RuntimeConsolePanel";
 import { RuntimeDashboardPanel } from "@/app/components/console/RuntimeDashboardPanel";
+import { MacWorkspaceSecurityPanel } from "@/app/components/console/MacWorkspaceSecurityPanel";
 
 export default function WorkspaceRuntimePage() {
   return (
@@ -16,6 +17,7 @@ export default function WorkspaceRuntimePage() {
         </p>
       </div>
       <RuntimeConsolePanel />
+      <MacWorkspaceSecurityPanel />
       <AppleContainerSandboxPanel />
       <MeshPairingPanel />
       <RuntimeDashboardPanel />

@@ -2095,6 +2095,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/tasks/*/workspace-baseline-selftest",
     ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/workspace-security/policies",
+    ),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard
     // before the handler opens those own transactions.
@@ -3025,6 +3028,36 @@ async fn admit_company_mutation_guard(
         reject_mutation_if_safe_mode_tx(&mut tx, company_id).await?;
     }
     if explicit_company_id(path)?.is_some_and(|path_company| path_company != company_id) {
+        // These Mac operator paths own refusal receipts. Attribute an early
+        // cross-company refusal to the authenticated tenant, never the target.
+        if path.ends_with("/workspace-security/policies")
+            || path.ends_with("/workspace-baseline-selftest")
+        {
+            let verified = super::work_package_governance::verify_principal_token_read_only_tx(
+                &mut tx, company_id, token,
+            )
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|(id, principal)| id == principal_token_id && principal == actor);
+            let _ = tx.rollback().await;
+            let body = json!({"error":"principal token is bound to a different company",
+                "reason_code":"company_mutation_company_mismatch"});
+            if verified {
+                super::http_worker::record_governance_refusal(
+                    state,
+                    company_id,
+                    &actor,
+                    "company_mutation_refused",
+                    "macos_workspace_security",
+                    company_id.to_string(),
+                    StatusCode::FORBIDDEN,
+                    &body,
+                )
+                .await;
+            }
+            return Err((StatusCode::FORBIDDEN, Json(body)));
+        }
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "principal token is bound to a different company" })),

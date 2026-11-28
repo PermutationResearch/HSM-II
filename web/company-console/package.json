@@ -65,6 +65,7 @@
     "test:workspace-control:browser": "node --test scripts/workspace-readiness-browser.test.mjs",
     "test:agent-setup": "NODE_OPTIONS='--import ./scripts/register-tsconfig-paths.mjs' node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/agent-setup-prompt.test.mjs scripts/connect-coding-agent-link.test.mjs",
     "test:mcp-registry-trust": "NODE_OPTIONS='--import ./scripts/register-tsconfig-paths.mjs' node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/mcp-registry-trust.test.mjs",
+    "test:macos-workspace-security": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --import ./scripts/register-tsx.mjs --test scripts/macos-workspace-security-model.test.mjs scripts/macos-workspace-security-rendered.test.mjs",
     "test:operator-inventory": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/operator-inventory-model.test.mjs"
   },
   "dependencies": {

@@ -1,0 +1,20 @@
+{
+  "checks": [
+    {
+      "name": "Mac security control-plane candidate builds",
+      "kind": "build",
+      "timeout_ms": 1800000,
+      "argv": ["bash", "scripts/cargo-reliable.sh", "build", "--bin", "hsm_console"]
+    },
+    {
+      "name": "Mac security evidence and boundary checks",
+      "kind": "build",
+      "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts/macos-workspace-pilot", "-p", "test_control_plane_runtime.py"]
+    },
+    {
+      "name": "Mac desired policy and diagnostic dashboard private acceptance",
+      "kind": "runtime",
+      "argv": ["python3", "-B", "scripts/macos-workspace-pilot/control_plane_runtime.py", "--binary", "target/debug/hsm_console", "--evidence-dir", "../mac-security-control-plane-evidence"]
+    }
+  ]
+}
