@@ -2789,7 +2789,12 @@ impl ToolRegistry {
             && self.harness_context.is_none()
             && crate::company_os::model_gateway::peek_active().is_none()
             && principal.token_id.is_some()
-            && principal.on_behalf_of.is_none())
+            // Bootstrap owners retain their verified self-delegation provenance.
+            // Admission still excludes acting for a different principal.
+            && principal
+                .on_behalf_of
+                .as_deref()
+                .is_none_or(|grantor| grantor == principal.principal.as_str()))
         .then_some(scope)
     }
 
