@@ -83,6 +83,15 @@ class ControlPlaneEvidenceTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 control.validate_snapshot(changed, COMPANY, [], [raw])
 
+    def test_caller_event_identity_cannot_appear_in_diagnostic_dashboard(self):
+        value, _raw = diagnostic()
+        control.caller_event_excluded(value, RUN)
+        forged = {'eventId': RUN, 'source': 'server_diagnostic', 'kind': 'dispatch_refused',
+                  'decision': 'denied', 'reasonCode': 'workspace_baseline_selftest_disabled'}
+        value['telemetry']['events'].append(forged)
+        with self.assertRaises(ValueError):
+            control.caller_event_excluded(value, RUN)
+
     def test_desired_projection_must_match_actual_saved_policy_pins(self):
         policy = control.desired_policy(COMPANY, SHA)
         result = {'policyId': OTHER, 'policyDigest': control.policy_digest(policy)}

@@ -15,6 +15,9 @@ this work does not enable native shell dispatch or grant network access.
    receipts. Keep host sync and collector status disconnected until authenticated
    native host/report transport exists. No operator-supplied observation can
    promote itself into trusted applied-policy evidence.
+   The diagnostic view accepts only the four reserved server receipt kinds.
+   Caller-appendable `dispatch_refused` records and inherited fork copies are
+   excluded; a name prefix or actor label does not establish server provenance.
 3. Show that snapshot in System health. Distinguish desired policy, unavailable
    acknowledgements, server-only observations and missing host telemetry. Link
    actual run receipts to the existing company run story. Reads and refreshes

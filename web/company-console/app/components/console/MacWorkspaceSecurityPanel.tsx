@@ -23,7 +23,6 @@ const EVENT_LABELS = {
   workspace_baseline_tool_start: "Fixed diagnostic started",
   workspace_baseline_tool_complete: "Fixed diagnostic completed",
   workspace_baseline_terminal: "Fixed diagnostic settled",
-  dispatch_refused: "Dispatch refused",
 };
 
 export function MacWorkspaceSecurityView({ snapshot, companySelected, companySlug, loading, refreshing,

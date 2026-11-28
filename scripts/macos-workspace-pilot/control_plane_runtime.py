@@ -149,6 +149,13 @@ def validate_snapshot(snapshot, company, policies, canonical_events=()):
             'private fixture snapshot completeness mismatch')
 
 
+def caller_event_excluded(snapshot, event_id):
+    require(valid_uuid(event_id), 'caller event identity missing')
+    events = snapshot.get('telemetry', {}).get('events') if isinstance(snapshot, dict) else None
+    require(isinstance(events, list) and all(row.get('eventId') != event_id for row in events),
+            'caller-posted event was exposed as server diagnostic')
+
+
 def sql_denied(result, expected_state):
     require('control_plane_probe_ready' in result['stdout'].splitlines(), 'SQL probe did not reach protected operation')
     require(result['exit_code'] != 0 and re.search(r'\b' + expected_state + r':', result['stderr']) is not None,
@@ -314,13 +321,31 @@ def run(binary, evidence_root, source_root, environ=None):
                     'owner_persona': 'owner', 'actor': 'owner', 'requires_human': False,
                     'specification': 'Fixed pinned diagnostic only; desired policies do not activate runtime.'}, expected=201).get('task', {}).get('id')
                 require(valid_uuid(task), 'private task identity missing')
+                caller_payload = {'reason': 'workspace_baseline_selftest_disabled',
+                                  'run_id': str(uuid.uuid4()), 'call_id': str(uuid.uuid4()),
+                                  'dispatch_generation': str(uuid.uuid4())}
+                caller_response = capture('caller-posted-dispatch-refused', api.request(
+                    f'/api/company/tasks/{task}/execution-events',
+                    {'event_type': 'dispatch_refused', 'actor': 'owner', 'payload': caller_payload}))
+                caller_event = caller_response.get('event', {})
+                require(valid_uuid(caller_event.get('id')) and caller_event.get('event_type') == 'dispatch_refused' and
+                        caller_event.get('actor') == 'owner' and caller_event.get('payload') == caller_payload,
+                        'generic caller event did not persist through its existing public contract')
+                caller_event_id = caller_event['id']
+                after_caller = capture('snapshot-after-caller-event', api.request(base))
+                caller_event_excluded(after_caller, caller_event_id)
+                validate_snapshot(after_caller, company, [(policy, created)])
+                report['excluded_caller_event_id'] = caller_event_id
+                report['checks']['caller_event_not_server_diagnostic'] = True
                 baseline = collect(origin, company, bearer, owner, binary, evidence / 'baseline', source_root, task_id=task)
                 require(baseline['status'] == 'baseline_proven', 'canonical fixed diagnostic did not pass')
                 raw = json.loads((evidence / 'baseline/task_events.json').read_text())
                 canonical = [dict(row, task_id=task) for row in raw['events'] if row['event_type'] in RESERVED and
                              row.get('payload', {}).get('run_id') == baseline['identity']['run_id']]
                 require(len(canonical) == 4, 'canonical reserved receipt set incomplete')
-                validate_snapshot(capture('diagnostic-dashboard-snapshot', api.request(base)), company, [(policy, created)], canonical)
+                dashboard = capture('diagnostic-dashboard-snapshot', api.request(base))
+                caller_event_excluded(dashboard, caller_event_id)
+                validate_snapshot(dashboard, company, [(policy, created)], canonical)
                 report['baseline_report'] = str(evidence / 'baseline/baseline.json')
                 report['identity'] = baseline['identity']
                 report['governance_refusal_receipt_ids'] = sorted(seen_receipts)
@@ -328,7 +353,7 @@ def run(binary, evidence_root, source_root, environ=None):
             finally:
                 server.stop()
             report['cleanup'] = 'passed'
-            report['passed'] = len(report['checks']) == 6 and all(report['checks'].values())
+            report['passed'] = len(report['checks']) == 7 and all(report['checks'].values())
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         report['passed'] = False
         report['error'] = redact(str(error), hidden)
