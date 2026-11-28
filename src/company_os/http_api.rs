@@ -78,6 +78,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(session_projection::router())
         .merge(setup_readiness::router())
         .merge(operator_utilities::router())
+        .merge(super::workspace_baseline::router())
         .merge(papercuts::router())
         .merge(mcp_lifecycle::router())
         .merge(mcp_registry::router())

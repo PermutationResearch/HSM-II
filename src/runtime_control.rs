@@ -66,6 +66,9 @@ pub struct CompletionEvent {
     /// durable truth remain owned by Company OS receipts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_data: Option<Value>,
+    /// Closed observations from the authenticated fixed operator baseline only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_baseline: Option<company_os_core::workspace_security::WorkspaceBaselineReceiptV1>,
     /// Additive model/usage projection retained for compatibility consumers;
     /// durable Company OS receipts also store the complete binding snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,6 +144,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -180,6 +184,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -215,6 +220,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -249,6 +255,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -283,6 +290,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -325,6 +333,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: Some(output_len),
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -359,6 +368,7 @@ impl CompletionEvent {
             stream_event: None,
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -394,6 +404,7 @@ impl CompletionEvent {
             stream_event: Some(event),
             output_len: None,
             structured_data: None,
+            workspace_baseline: None,
             host_model_binding: None,
             provider: None,
             model: None,

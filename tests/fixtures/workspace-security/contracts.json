@@ -1,0 +1,216 @@
+{
+  "schema": "hsm.workspace_security.local_fixtures.v1",
+  "base": {
+    "policy": {
+      "schema": "company_os.workspace_security_policy.v1",
+      "company_id": "00000000-0000-4000-8000-000000000001",
+      "workspace_id": "00000000-0000-4000-8000-000000000002",
+      "policy_id": "00000000-0000-4000-8000-000000000007",
+      "allowed_https_hosts": [
+        "registry.npmjs.org",
+        "www.example.com"
+      ],
+      "https_port": 443,
+      "image_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "max_execution_ms": 120000,
+      "max_active_executions": 1,
+      "enforcement": {
+        "firewall_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "proxy_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "observer_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      }
+    },
+    "grant": {
+      "schema": "company_os.workspace_execution_grant.v1",
+      "identity": {
+        "company_id": "00000000-0000-4000-8000-000000000001",
+        "task_id": "00000000-0000-4000-8000-000000000003",
+        "run_id": "00000000-0000-4000-8000-000000000004",
+        "dispatch_generation": "00000000-0000-4000-8000-000000000005",
+        "workspace_id": "00000000-0000-4000-8000-000000000002",
+        "execution_id": "00000000-0000-4000-8000-000000000006"
+      },
+      "policy_digest": "sha256:fbb14b55d253becfa2797276a8de31d63654bfc54db0d34c766bf582dc3cfda8",
+      "image_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "tool_call_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "source_snapshot_digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "approval_receipt_id": "00000000-0000-4000-8000-000000000008",
+      "binding": {
+        "host_id": "00000000-0000-4000-8000-000000000009",
+        "container_id": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "client_ipv4": "172.30.241.2"
+      },
+      "issued_at_ms": 99000,
+      "expires_at_ms": 159000
+    },
+    "event": {
+      "schema": "company_os.workspace_security_event.v1",
+      "event_id": "00000000-0000-4000-8000-000000000010",
+      "source": "proxy",
+      "source_event_digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      "observed_at_ms": 100000,
+      "host_id": "00000000-0000-4000-8000-000000000009",
+      "container_id": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "identity": {
+        "company_id": "00000000-0000-4000-8000-000000000001",
+        "task_id": "00000000-0000-4000-8000-000000000003",
+        "run_id": "00000000-0000-4000-8000-000000000004",
+        "dispatch_generation": "00000000-0000-4000-8000-000000000005",
+        "workspace_id": "00000000-0000-4000-8000-000000000002",
+        "execution_id": "00000000-0000-4000-8000-000000000006"
+      },
+      "policy_digest": "sha256:fbb14b55d253becfa2797276a8de31d63654bfc54db0d34c766bf582dc3cfda8",
+      "decision": "denied",
+      "reason": "destination_denied",
+      "metadata": {
+        "process_id": 42,
+        "destination": {
+          "host": "blocked.example.com",
+          "port": 443
+        }
+      }
+    },
+    "trusted": {
+      "identity": {
+        "company_id": "00000000-0000-4000-8000-000000000001",
+        "task_id": "00000000-0000-4000-8000-000000000003",
+        "run_id": "00000000-0000-4000-8000-000000000004",
+        "dispatch_generation": "00000000-0000-4000-8000-000000000005",
+        "workspace_id": "00000000-0000-4000-8000-000000000002",
+        "execution_id": "00000000-0000-4000-8000-000000000006"
+      },
+      "policy_digest": "sha256:fbb14b55d253becfa2797276a8de31d63654bfc54db0d34c766bf582dc3cfda8",
+      "tool_call_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "source_snapshot_digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "binding": {
+        "host_id": "00000000-0000-4000-8000-000000000009",
+        "container_id": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "client_ipv4": "172.30.241.2"
+      },
+      "approval": {
+        "identity": {
+          "company_id": "00000000-0000-4000-8000-000000000001",
+          "task_id": "00000000-0000-4000-8000-000000000003",
+          "run_id": "00000000-0000-4000-8000-000000000004",
+          "dispatch_generation": "00000000-0000-4000-8000-000000000005",
+          "workspace_id": "00000000-0000-4000-8000-000000000002",
+          "execution_id": "00000000-0000-4000-8000-000000000006"
+        },
+        "tool_call_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "source_snapshot_digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "receipt_id": "00000000-0000-4000-8000-000000000008",
+        "valid_until_ms": 159000
+      },
+      "applied": {
+        "company_id": "00000000-0000-4000-8000-000000000001",
+        "workspace_id": "00000000-0000-4000-8000-000000000002",
+        "host_id": "00000000-0000-4000-8000-000000000009",
+        "policy_digest": "sha256:fbb14b55d253becfa2797276a8de31d63654bfc54db0d34c766bf582dc3cfda8",
+        "enforcement": {
+          "firewall_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "proxy_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "observer_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "reported_at_ms": 99999,
+        "firewall_ready": true,
+        "proxy_ready": true,
+        "observer_ready": true,
+        "collector_ready": true
+      },
+      "workspace_enabled": true,
+      "revoked": false,
+      "active_execution": null,
+      "image_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "now_ms": 100000
+  },
+  "expected_policy_digest": "sha256:fbb14b55d253becfa2797276a8de31d63654bfc54db0d34c766bf582dc3cfda8",
+  "contracts": [
+    {"name": "valid_policy", "kind": "policy", "patches": [], "schema_valid": true, "contract_valid": true},
+    {"name": "valid_grant", "kind": "grant", "patches": [], "schema_valid": true, "contract_valid": true},
+    {"name": "valid_event", "kind": "event", "patches": [], "schema_valid": true, "contract_valid": true},
+    {"name": "unordered_hosts", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["www.example.com", "registry.npmjs.org"]}], "schema_valid": true, "contract_valid": true},
+    {"name": "host_url", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["https://example.com"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "host_wildcard", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["*.example.com"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "host_ipv4", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["127.0.0.1"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "host_numeric_host", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["999.999.999.999"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "host_uppercase", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["WWW.example.com"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "host_empty_label", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["a..example.com"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_nil", "kind": "policy", "patches": [{"pointer": "/company_id", "value": "00000000-0000-0000-0000-000000000000"}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_port", "kind": "policy", "patches": [{"pointer": "/https_port", "value": 80}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_concurrency", "kind": "policy", "patches": [{"pointer": "/max_active_executions", "value": 2}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_duration", "kind": "policy", "patches": [{"pointer": "/max_execution_ms", "value": 120001}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_zero_duration", "kind": "policy", "patches": [{"pointer": "/max_execution_ms", "value": 0}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_duplicate", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["example.com", "example.com"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_empty", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": []}], "schema_valid": false, "contract_valid": false},
+    {"name": "policy_unknown_secret", "kind": "policy", "patches": [{"pointer": "/api_key", "value": "synthetic-not-a-secret"}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_wrong_schema", "kind": "grant", "patches": [{"pointer": "/schema", "value": "other"}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_secret", "kind": "grant", "patches": [{"pointer": "/proxy_token", "value": "synthetic-not-a-secret"}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_forged_approval", "kind": "grant", "patches": [{"pointer": "/approved", "value": true}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_bad_digest", "kind": "grant", "patches": [{"pointer": "/policy_digest", "value": "sha256:ZZ"}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_bad_ip", "kind": "grant", "patches": [{"pointer": "/binding/client_ipv4", "value": "172.030.241.2"}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_unknown_identity", "kind": "grant", "patches": [{"pointer": "/identity/administrator", "value": true}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_unsafe_integer", "kind": "grant", "patches": [{"pointer": "/expires_at_ms", "value": 9007199254740992}], "schema_valid": false, "contract_valid": false},
+    {"name": "grant_negative_lifetime", "kind": "grant", "patches": [{"pointer": "/expires_at_ms", "value": 98000}], "schema_valid": true, "contract_valid": false},
+    {"name": "grant_zero_lifetime", "kind": "grant", "patches": [{"pointer": "/expires_at_ms", "value": 99000}], "schema_valid": true, "contract_valid": false},
+    {"name": "grant_long_lifetime", "kind": "grant", "patches": [{"pointer": "/expires_at_ms", "value": 219001}], "schema_valid": true, "contract_valid": false},
+    {"name": "unattributed_event", "kind": "event", "patches": [{"pointer": "/identity", "value": null}, {"pointer": "/policy_digest", "value": null}], "schema_valid": true, "contract_valid": true},
+    {"name": "event_body", "kind": "event", "patches": [{"pointer": "/metadata/body", "value": "synthetic"}], "schema_valid": false, "contract_valid": false},
+    {"name": "event_authorization", "kind": "event", "patches": [{"pointer": "/metadata/authorization", "value": "synthetic"}], "schema_valid": false, "contract_valid": false},
+    {"name": "event_argv", "kind": "event", "patches": [{"pointer": "/argv", "value": ["synthetic"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "event_zero_pid", "kind": "event", "patches": [{"pointer": "/metadata/process_id", "value": 0}], "schema_valid": false, "contract_valid": false},
+    {"name": "event_zero_port", "kind": "event", "patches": [{"pointer": "/metadata/destination/port", "value": 0}], "schema_valid": false, "contract_valid": false},
+    {"name": "event_unknown_source", "kind": "event", "patches": [{"pointer": "/source", "value": "agent"}], "schema_valid": false, "contract_valid": false},
+    {"name": "event_bad_attribution", "kind": "event", "patches": [{"pointer": "/policy_digest", "value": null}], "schema_valid": false, "contract_valid": false},
+    {"name": "host_trailing_newline", "kind": "policy", "patches": [{"pointer": "/allowed_https_hosts", "value": ["example.com\n"]}], "schema_valid": false, "contract_valid": false},
+    {"name": "digest_trailing_newline", "kind": "grant", "patches": [{"pointer": "/policy_digest", "value": "sha256:1111111111111111111111111111111111111111111111111111111111111111\n"}], "schema_valid": false, "contract_valid": false},
+    {"name": "id_trailing_newline", "kind": "policy", "patches": [{"pointer": "/company_id", "value": "00000000-0000-4000-8000-000000000001\n"}], "schema_valid": false, "contract_valid": false}
+  ],
+  "admission": [
+    {"name": "approved_current", "patches": [], "expected": "allowed", "rebind_policy": false},
+    {"name": "disabled", "patches": [{"pointer": "/trusted/workspace_enabled", "value": false}], "expected": "workspace_disabled", "rebind_policy": false},
+    {"name": "revoked", "patches": [{"pointer": "/trusted/revoked", "value": true}], "expected": "revoked", "rebind_policy": false},
+    {"name": "occupied", "patches": [{"pointer": "/trusted/active_execution", "value": "00000000-0000-4000-8000-000000000006"}], "expected": "capacity_occupied", "rebind_policy": false},
+    {"name": "different_company_id", "patches": [{"pointer": "/grant/identity/company_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "identity_mismatch", "rebind_policy": false},
+    {"name": "different_task_id", "patches": [{"pointer": "/grant/identity/task_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "identity_mismatch", "rebind_policy": false},
+    {"name": "different_run_id", "patches": [{"pointer": "/grant/identity/run_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "identity_mismatch", "rebind_policy": false},
+    {"name": "different_dispatch_generation", "patches": [{"pointer": "/grant/identity/dispatch_generation", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "identity_mismatch", "rebind_policy": false},
+    {"name": "different_workspace_id", "patches": [{"pointer": "/grant/identity/workspace_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "identity_mismatch", "rebind_policy": false},
+    {"name": "different_execution_id", "patches": [{"pointer": "/grant/identity/execution_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "identity_mismatch", "rebind_policy": false},
+    {"name": "tampered_policy", "patches": [{"pointer": "/policy/allowed_https_hosts", "value": ["other.example.com"]}], "expected": "policy_mismatch", "rebind_policy": false},
+    {"name": "stale_policy", "patches": [{"pointer": "/trusted/policy_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "policy_mismatch", "rebind_policy": false},
+    {"name": "different_image", "patches": [{"pointer": "/grant/image_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "image_mismatch", "rebind_policy": false},
+    {"name": "different_tool_call_digest", "patches": [{"pointer": "/grant/tool_call_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "invocation_mismatch", "rebind_policy": false},
+    {"name": "different_source_snapshot_digest", "patches": [{"pointer": "/grant/source_snapshot_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "invocation_mismatch", "rebind_policy": false},
+    {"name": "different_binding_host_id", "patches": [{"pointer": "/grant/binding/host_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "binding_mismatch", "rebind_policy": false},
+    {"name": "different_binding_container_id", "patches": [{"pointer": "/grant/binding/container_id", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "binding_mismatch", "rebind_policy": false},
+    {"name": "different_binding_client_ipv4", "patches": [{"pointer": "/grant/binding/client_ipv4", "value": "172.30.241.3"}], "expected": "binding_mismatch", "rebind_policy": false},
+    {"name": "future_grant", "patches": [{"pointer": "/grant/issued_at_ms", "value": 100001}], "expected": "grant_not_current", "rebind_policy": false},
+    {"name": "expired_boundary", "patches": [{"pointer": "/grant/expires_at_ms", "value": 100000}], "expected": "grant_not_current", "rebind_policy": false},
+    {"name": "policy_shorter_than_grant", "patches": [{"pointer": "/policy/max_execution_ms", "value": 500}], "expected": "duration_exceeded", "rebind_policy": true},
+    {"name": "no_approval", "patches": [{"pointer": "/trusted/approval", "value": null}], "expected": "approval_missing", "rebind_policy": false},
+    {"name": "wrong_approval_receipt_id", "patches": [{"pointer": "/trusted/approval/receipt_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "approval_mismatch", "rebind_policy": false},
+    {"name": "wrong_approval_tool_call_digest", "patches": [{"pointer": "/trusted/approval/tool_call_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "approval_mismatch", "rebind_policy": false},
+    {"name": "wrong_approval_source_snapshot_digest", "patches": [{"pointer": "/trusted/approval/source_snapshot_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "approval_mismatch", "rebind_policy": false},
+    {"name": "wrong_approval_identity", "patches": [{"pointer": "/trusted/approval/identity/company_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "approval_mismatch", "rebind_policy": false},
+    {"name": "approval_expired", "patches": [{"pointer": "/trusted/approval/valid_until_ms", "value": 99999}], "expected": "approval_expired", "rebind_policy": false},
+    {"name": "approval_boundary", "patches": [{"pointer": "/trusted/approval/valid_until_ms", "value": 100000}], "expected": "approval_expired", "rebind_policy": false},
+    {"name": "approval_short", "patches": [{"pointer": "/trusted/approval/valid_until_ms", "value": 158999}], "expected": "approval_expired", "rebind_policy": false},
+    {"name": "no_applied_state", "patches": [{"pointer": "/trusted/applied", "value": null}], "expected": "applied_state_missing", "rebind_policy": false},
+    {"name": "applied_wrong_company_id", "patches": [{"pointer": "/trusted/applied/company_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "applied_wrong_workspace_id", "patches": [{"pointer": "/trusted/applied/workspace_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "applied_wrong_host_id", "patches": [{"pointer": "/trusted/applied/host_id", "value": "00000000-0000-4000-8000-000000000099"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "applied_wrong_policy_digest", "patches": [{"pointer": "/trusted/applied/policy_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "applied_wrong_firewall_digest", "patches": [{"pointer": "/trusted/applied/enforcement/firewall_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "applied_wrong_proxy_digest", "patches": [{"pointer": "/trusted/applied/enforcement/proxy_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "applied_wrong_observer_digest", "patches": [{"pointer": "/trusted/applied/enforcement/observer_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "applied_state_mismatch", "rebind_policy": false},
+    {"name": "stale_exact_boundary", "patches": [{"pointer": "/trusted/applied/reported_at_ms", "value": 85000}], "expected": "applied_state_stale", "rebind_policy": false},
+    {"name": "fresh_last_millisecond", "patches": [{"pointer": "/trusted/applied/reported_at_ms", "value": 85001}], "expected": "allowed", "rebind_policy": false},
+    {"name": "future_report", "patches": [{"pointer": "/trusted/applied/reported_at_ms", "value": 100001}], "expected": "applied_state_stale", "rebind_policy": false},
+    {"name": "not_firewall_ready", "patches": [{"pointer": "/trusted/applied/firewall_ready", "value": false}], "expected": "enforcement_not_ready", "rebind_policy": false},
+    {"name": "not_proxy_ready", "patches": [{"pointer": "/trusted/applied/proxy_ready", "value": false}], "expected": "enforcement_not_ready", "rebind_policy": false},
+    {"name": "not_observer_ready", "patches": [{"pointer": "/trusted/applied/observer_ready", "value": false}], "expected": "enforcement_not_ready", "rebind_policy": false},
+    {"name": "not_collector_ready", "patches": [{"pointer": "/trusted/applied/collector_ready", "value": false}], "expected": "enforcement_not_ready", "rebind_policy": false},
+    {"name": "trusted_image_mismatch", "patches": [{"pointer": "/trusted/image_digest", "value": "sha256:9999999999999999999999999999999999999999999999999999999999999999"}], "expected": "image_mismatch", "rebind_policy": false}
+  ]
+}
