@@ -205,6 +205,8 @@ def run(binary, evidence_root, source_root, environ=None):
             env.update({key: environ[key] for key in LANES})
             env.update({'HOME': str(work / 'home'), 'TMPDIR': str(work), 'HSMII_HOME': str(work / 'hsmii'),
                         'HSM_COMPANY_OS_AUTH_HOME': str(work / 'auth'), 'APP_ENV': 'development',
+                        'HSM_HARNESS_CHECKPOINT_DIR': str(work / 'checkpoints'),
+                        'HSM_HARNESS_TOOL_CHECKPOINT_DIR': str(work / 'tool-checkpoints'),
                         'HSM_COMPANY_API_BEARER_TOKEN': bearer,
                         'HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN': platform,
                         'HSM_COMPANY_OS_PLATFORM_PRINCIPAL': 'package0-integration-platform',
@@ -214,7 +216,8 @@ def run(binary, evidence_root, source_root, environ=None):
                         'HSM_COMPANY_OS_COMPANION': '1', 'HSM_CONSOLE_URL': origin,
                         'HSM_MACOS_PACKAGE0_PYTHON_PATH': str(native_interpreter()),
                         'HSM_MACOS_PACKAGE0_PYTHON_SHA256': digest(native_interpreter()), 'RUST_LOG': 'warn'})
-            for key in ('HOME', 'HSMII_HOME', 'HSM_COMPANY_OS_AUTH_HOME'):
+            for key in ('HOME', 'HSMII_HOME', 'HSM_COMPANY_OS_AUTH_HOME',
+                        'HSM_HARNESS_CHECKPOINT_DIR', 'HSM_HARNESS_TOOL_CHECKPOINT_DIR'):
                 Path(env[key]).mkdir(mode=0o700)
             api = Api(origin, bearer, platform)
             server = OwnedServer(binary, work, env, api)
