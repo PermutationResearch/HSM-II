@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::harness::macos_workspace_baseline::{self, BaselineScope, ExecutorPins};
 
-use super::{Tool, ToolOutput};
+use super::{Tool, ToolAnnotations, ToolOutput};
 
 pub(crate) const TOOL_NAME: &str = "company_workspace_baseline_selftest";
 
@@ -33,6 +33,16 @@ impl Tool for WorkspaceBaselineTool {
         json!({"type":"object","properties":{},"additionalProperties":false})
     }
 
+    fn annotations(&self) -> ToolAnnotations {
+        ToolAnnotations {
+            safety: Some("privileged".into()),
+            effect: Some("code_execution".into()),
+            permissions: vec!["subprocess:execute".into()],
+            approval: Some("runtime_policy".into()),
+            compaction: Some("pinned".into()),
+        }
+    }
+
     async fn execute(&self, parameters: Value) -> ToolOutput {
         if !parameters
             .as_object()
@@ -40,7 +50,7 @@ impl Tool for WorkspaceBaselineTool {
         {
             return ToolOutput::error("fixed baseline accepts no execution parameters");
         }
-        match macos_workspace_baseline::execute(self.scope.clone(), self.pins.clone()).await {
+        match macos_workspace_baseline::execute(self.scope, self.pins.clone()).await {
             Ok(receipt) => ToolOutput::success("fixed Mac workspace baseline completed")
                 .with_metadata(json!({"workspace_baseline": receipt})),
             Err(error) => ToolOutput::error(error),
