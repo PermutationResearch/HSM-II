@@ -177,7 +177,7 @@ fn acknowledgement_binding_refuses_impersonation_and_future_report_times() {
             "accepted {pointer}"
         );
     }
-    for time in [0, 100_101, 9_007_199_254_740_992] {
+    for time in [0_u64, 100_101, 9_007_199_254_740_992] {
         let mut wire = acknowledgement_wire(&desired);
         wire["reported_at_ms"] = json!(time);
         let result = serde_json::from_value::<MacosSyncAcknowledgementV1>(wire)
