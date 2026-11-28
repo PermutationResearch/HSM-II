@@ -15,7 +15,16 @@ export function run(argv, { cwd, env = process.env, input, timeout = 120000 } = 
   }
   return result.stdout;
 }
-const git = (cwd, ...args) => run(['git', ...args], { cwd }).trim();
+function gitTimeout(fallback) {
+  const value = process.env.HSM_INTEGRATION_GIT_TIMEOUT_MS;
+  if (value === undefined) return fallback;
+  const timeout = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isInteger(timeout) || timeout < 1000 || timeout > 3600000) {
+    throw new Error('HSM_INTEGRATION_GIT_TIMEOUT_MS must be an integer from 1000 to 3600000');
+  }
+  return timeout;
+}
+const git = (cwd, ...args) => run(['git', ...args], { cwd, timeout: gitTimeout(120000) }).trim();
 const sha = bytes => createHash('sha384').update(bytes).digest('hex');
 const json = value => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -106,7 +115,7 @@ function prepare(options) {
   const save = () => writeFileSync(join(out, 'candidate.json'), json(manifest), { mode: 0o600 });
   save();
   try {
-    run(['git', 'clone', '--quiet', '--no-hardlinks', '--no-checkout', '--', source, checkout], { timeout: 600000 });
+    run(['git', 'clone', '--quiet', '--no-hardlinks', '--no-checkout', '--', source, checkout], { timeout: gitTimeout(600000) });
     git(checkout, 'checkout', '--detach', base);
     const baseline = migrations(join(checkout, 'migrations'));
     // No commits are created; the candidate remains staged for review and hooks.
