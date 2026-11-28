@@ -45,12 +45,12 @@ test("desired policy validates exact hosts and digest identities without an appl
 });
 
 test("telemetry accepts only bounded server diagnostic receipts", () => {
-  const receipt = { eventId: company, source: "server_diagnostic", kind: "dispatch_refused", decision: "denied",
-    reasonCode: "host_only_execution_event", observedAt: "2026-11-28T12:00:00Z", taskId: other,
+  const receipt = { eventId: company, source: "server_diagnostic", kind: "workspace_baseline_tool_complete", decision: "observed",
+    reasonCode: null, observedAt: "2026-11-28T12:00:00Z", taskId: other,
     runId: null, callId: null, dispatchGeneration: null };
   const value = { ...fixture(), telemetry: { status: "server_receipts_only", events: [receipt] },
     completeness: { limit: 100, returned: 1, truncated: true } };
-  assert.equal(parseMacWorkspaceSecurity(value, company).telemetry.events[0].decision, "denied");
+  assert.equal(parseMacWorkspaceSecurity(value, company).telemetry.events[0].decision, "observed");
   for (const patch of [{ source: "proxy" }, { kind: "file_access" }, { decision: "allowed" },
     { runId: "operator-label" }, { argv: ["untrusted"] }]) {
     assert.throws(() => parseMacWorkspaceSecurity({ ...value,
@@ -58,6 +58,15 @@ test("telemetry accepts only bounded server diagnostic receipts", () => {
   }
   assert.throws(() => parseMacWorkspaceSecurity({ ...value,
     completeness: { limit: 100, returned: 0, truncated: false } }, company));
+});
+
+test("caller-posted dispatch_refused cannot become server diagnostic telemetry", () => {
+  const receipt = { eventId: company, source: "server_diagnostic", kind: "dispatch_refused", decision: "denied",
+    reasonCode: "workspace_baseline_selftest_disabled", observedAt: "2026-11-28T12:00:00Z", taskId: other,
+    runId: null, callId: null, dispatchGeneration: null };
+  const value = { ...fixture(), telemetry: { status: "server_receipts_only", events: [receipt] },
+    completeness: { limit: 100, returned: 1, truncated: false } };
+  assert.throws(() => parseMacWorkspaceSecurity(value, company), /malformed contract/);
 });
 
 test("refresh client reads the selected same-origin company and awaits completion", async () => {

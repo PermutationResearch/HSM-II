@@ -232,7 +232,7 @@ async fn snapshot(
         "SELECT id,policy,created_at,policy_digest FROM company_macos_workspace_policy_revisions WHERE company_id=$1 ORDER BY created_at DESC,id DESC LIMIT 101"
     ).bind(company).fetch_all(&mut *tx).await.map_err(|error| db_err("Mac desired policies",error))?;
     let events: Vec<(Uuid,Uuid,String,SqlxJson<Value>,DateTime<Utc>)> = sqlx::query_as(
-        "SELECT id,task_id,event_type,payload,created_at FROM task_events WHERE company_id=$1 AND (event_type IN ('workspace_baseline_admitted','workspace_baseline_tool_start','workspace_baseline_tool_complete','workspace_baseline_terminal') OR (event_type='dispatch_refused' AND payload->>'reason' LIKE 'workspace_baseline_%')) ORDER BY created_at DESC,id DESC LIMIT 101"
+        "SELECT id,task_id,event_type,payload,created_at FROM task_events WHERE company_id=$1 AND event_type IN ('workspace_baseline_admitted','workspace_baseline_tool_start','workspace_baseline_tool_complete','workspace_baseline_terminal') ORDER BY created_at DESC,id DESC LIMIT 101"
     ).bind(company).fetch_all(&mut *tx).await.map_err(|error| db_err("Mac diagnostic receipts",error))?;
     tx.rollback()
         .await

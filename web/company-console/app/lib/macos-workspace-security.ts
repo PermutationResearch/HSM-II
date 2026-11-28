@@ -17,7 +17,7 @@ export type MacSecurityEvent = {
   eventId: string;
   source: "server_diagnostic";
   kind: "workspace_baseline_admitted" | "workspace_baseline_tool_start" |
-    "workspace_baseline_tool_complete" | "workspace_baseline_terminal" | "dispatch_refused";
+    "workspace_baseline_tool_complete" | "workspace_baseline_terminal";
   decision: "observed" | "denied" | "error";
   reasonCode: string | null;
   observedAt: string;
@@ -116,7 +116,7 @@ function event(value: JsonValue): MacSecurityEvent {
   const decision = row.decision;
   if (row.source !== "server_diagnostic" ||
     (kind !== "workspace_baseline_admitted" && kind !== "workspace_baseline_tool_start" &&
-      kind !== "workspace_baseline_tool_complete" && kind !== "workspace_baseline_terminal" && kind !== "dispatch_refused") ||
+      kind !== "workspace_baseline_tool_complete" && kind !== "workspace_baseline_terminal") ||
     (decision !== "observed" && decision !== "denied" && decision !== "error")) invalid();
   return {
     eventId: identity(row.eventId), source: "server_diagnostic", kind, decision,
