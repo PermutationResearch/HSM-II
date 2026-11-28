@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.company-os.local/company_workspace_baseline_receipt.v1.json",
+  "title": "Observed operator-only Mac workspace baseline receipt",
+  "$comment": "Shape validation is not origin attestation. The canonical Rust parser additionally requires identical before/after source digests and identical observed/expected output digests. Only trusted server persistence can establish canonical receipt scope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "diagnostic_kind",
+    "company_id",
+    "task_id",
+    "run_id",
+    "dispatch_generation",
+    "call_id",
+    "fixture_sha256",
+    "profile_sha256",
+    "executable_sha256",
+    "source_tree_before_sha256",
+    "source_tree_after_sha256",
+    "staged_output_sha256",
+    "expected_output_sha256",
+    "publication_errno",
+    "exit_code",
+    "cleanup",
+    "network"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.workspace_baseline_receipt.v1"
+    },
+    "diagnostic_kind": {
+      "const": "macos_seatbelt_fixed_fixture_v1"
+    },
+    "company_id": { "$ref": "#/definitions/object_id" },
+    "task_id": { "$ref": "#/definitions/object_id" },
+    "run_id": { "$ref": "#/definitions/object_id" },
+    "dispatch_generation": { "$ref": "#/definitions/object_id" },
+    "call_id": { "$ref": "#/definitions/object_id" },
+    "fixture_sha256": { "$ref": "#/definitions/digest" },
+    "profile_sha256": { "$ref": "#/definitions/digest" },
+    "executable_sha256": { "$ref": "#/definitions/digest" },
+    "source_tree_before_sha256": { "$ref": "#/definitions/digest" },
+    "source_tree_after_sha256": { "$ref": "#/definitions/digest" },
+    "staged_output_sha256": { "$ref": "#/definitions/digest" },
+    "expected_output_sha256": { "$ref": "#/definitions/digest" },
+    "publication_errno": {
+      "type": "integer",
+      "enum": [1, 13]
+    },
+    "exit_code": {
+      "const": 0
+    },
+    "cleanup": {
+      "const": "confirmed"
+    },
+    "network": {
+      "const": "denied"
+    }
+  },
+  "definitions": {
+    "object_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])",
+      "not": { "const": "00000000-0000-0000-0000-000000000000" }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"
+    }
+  }
+}

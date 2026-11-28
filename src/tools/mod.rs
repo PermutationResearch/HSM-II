@@ -66,6 +66,7 @@ pub mod security;
 pub mod shell_tools;
 pub mod subprocess_env;
 pub mod tool_permissions;
+pub(crate) mod workspace_baseline;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
 pub use bundle::ToolBundle;

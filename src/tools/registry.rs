@@ -30,6 +30,9 @@ pub struct ToolRegistry {
     /// Immutable credential boundary snapshot. Invalid enabled configuration
     /// denies model discovery and execution rather than falling back.
     credential_boundary: Option<CredentialBoundaryConfig>,
+    /// Present only in the dedicated authenticated operator diagnostic registry.
+    /// This registry never escapes to model-facing tool discovery or dispatch.
+    operator_workspace_baseline: Option<crate::harness::macos_workspace_baseline::BaselineScope>,
     /// Tool execution timeout
     timeout: Duration,
     /// Borrowable usage snapshot retained for API compatibility.
@@ -1789,6 +1792,7 @@ impl ToolRegistry {
             tools: HashMap::new(),
             model_tool_profile: CompanyOsDeploymentProfile::from_environment().ok(),
             credential_boundary: CredentialBoundaryConfig::from_env().ok(),
+            operator_workspace_baseline: None,
             timeout: Duration::from_secs(60),
             stats: HashMap::new(),
             gate: HarnessPolicyGate::new(permissions),
@@ -1813,6 +1817,24 @@ impl ToolRegistry {
         std::env::var(name).ok()
     }
 
+    /// Build a private registry containing only the fixed operator self-test.
+    /// The HTTP owner must first perform authenticated company/task admission.
+    pub(crate) fn for_workspace_baseline_operator(
+        scope: crate::harness::macos_workspace_baseline::BaselineScope,
+        pins: crate::harness::macos_workspace_baseline::ExecutorPins,
+        permissions: ToolPermissionContext,
+    ) -> Result<Self, String> {
+        let name = super::workspace_baseline::TOOL_NAME;
+        ToolPermissionContext::from_env().check(name)?;
+        permissions.check(name)?;
+        let mut registry = Self::new_with_permissions(permissions);
+        registry.operator_workspace_baseline = Some(scope.clone());
+        registry.register(Arc::new(
+            super::workspace_baseline::WorkspaceBaselineTool::new(scope, pins),
+        ));
+        Ok(registry)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_config(&mut self, name: &'static str, value: impl Into<String>) {
         self.test_config.insert(name, value.into());
@@ -1826,6 +1848,7 @@ impl ToolRegistry {
             tools: self.tools.clone(),
             model_tool_profile: self.model_tool_profile,
             credential_boundary: self.credential_boundary.clone(),
+            operator_workspace_baseline: self.operator_workspace_baseline.clone(),
             timeout: self.timeout,
             stats: self.stats.clone(),
             gate: self.gate.clone(),
@@ -2633,14 +2656,16 @@ impl ToolRegistry {
             .or_else(super::company_os_tools::scope_principal);
         let _activity_lease = RuntimeActivityLease::acquire();
         crate::runtime_control::mark_tool_activity(&tool_name, &call_id, "start");
-        crate::runtime_control::publish_completion(
-            crate::runtime_control::CompletionEvent::tool_start_with_input(
-                &tool_name,
-                &call_id,
-                telemetry_parameters,
-                "tool started with redacted arguments".into(),
-            ),
+        let mut start_event = crate::runtime_control::CompletionEvent::tool_start_with_input(
+            &tool_name,
+            &call_id,
+            telemetry_parameters,
+            "tool started with redacted arguments".into(),
         );
+        if let Some(scope) = &self.operator_workspace_baseline {
+            start_event.company_id = Some(scope.company_id);
+        }
+        crate::runtime_control::publish_completion(start_event);
 
         // Every worker tool call is fenced at the canonical registry choke
         // point, including tools that do not have their own provider adapter.
@@ -2682,6 +2707,26 @@ impl ToolRegistry {
             bounded_company_os_result_projection(result.output.data.as_ref()).or_else(|| {
                 bounded_credential_boundary_projection(result.output.metadata.as_ref())
             });
+        if let Some(scope) = &self.operator_workspace_baseline {
+            completion.company_id = Some(scope.company_id);
+            if telemetry_success && tool_name == super::workspace_baseline::TOOL_NAME {
+                completion.workspace_baseline = result
+                    .output
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("workspace_baseline"))
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                    .filter(|receipt: &company_os_core::workspace_security::WorkspaceBaselineReceiptV1| {
+                        receipt.matches_scope(
+                            scope.company_id,
+                            scope.task_id,
+                            scope.run_id,
+                            scope.dispatch_generation,
+                            scope.call_id,
+                        ) && call_id == scope.call_id.to_string()
+                    });
+            }
+        }
         crate::runtime_control::publish_completion(completion);
         result
     }
@@ -2691,11 +2736,21 @@ impl ToolRegistry {
     }
 
     fn model_profile_permitted(&self, tool_name: &str) -> bool {
+        if self.operator_workspace_baseline.is_some() {
+            return tool_name == super::workspace_baseline::TOOL_NAME;
+        }
+        if tool_name == super::workspace_baseline::TOOL_NAME {
+            return false;
+        }
         self.model_tool_profile
             .is_some_and(|profile| profile.permits_model_tool(tool_name))
     }
 
     fn credential_boundary_permitted(&self, tool_name: &str) -> bool {
+        if self.operator_workspace_baseline.is_some() {
+            return tool_name == super::workspace_baseline::TOOL_NAME
+                && self.credential_boundary.is_some();
+        }
         self.credential_boundary
             .as_ref()
             .is_some_and(|boundary| boundary.permits_model_tool(tool_name))

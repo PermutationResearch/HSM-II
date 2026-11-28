@@ -1,0 +1,163 @@
+{
+  "schema": "hsm.macos_workspace_pilot.manifest.v1",
+  "reviewed": true,
+  "release_id": "macos-26.5.1-25F80-package0-20261128",
+  "host": {
+    "system": "Darwin",
+    "architecture": "arm64",
+    "version": "26.5.1",
+    "build": "25F80"
+  },
+  "artifacts": {
+    "scripts/macos-workspace-pilot/boundary.py": {
+      "path": "scripts/macos-workspace-pilot/boundary.py",
+      "sha256": "sha256:2c2a46ad84c478ab980e2d26805d2fb26ab6b194989d90214cd7781116bfeb12"
+    },
+    "interpreter": {
+      "path": "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python",
+      "sha256": "sha256:1ce48c41d1f0db344d15f87ef89f75e7e1125b99046b51c60998127d6d7c3768"
+    },
+    "scripts/macos-workspace-pilot/native_proof.py": {
+      "path": "scripts/macos-workspace-pilot/native_proof.py",
+      "sha256": "sha256:7e425fb7e74cd849d51295dd3cf330d1b3b7aa16fe6c52ba4494cb6de36f85a7"
+    },
+    "sandbox_exec": {
+      "path": "/usr/bin/sandbox-exec",
+      "sha256": "sha256:8857d087219f0f39d3e3c163e5d0a0aed690cc22f34b50c7eee3d74f93e69688"
+    },
+    "scripts/macos-workspace-pilot/lifecycle.py": {
+      "path": "scripts/macos-workspace-pilot/lifecycle.py",
+      "sha256": "sha256:6bb02f3bb90f521f20274395c041d94c8bb3cd58d38946e7b825e13aa1149b25"
+    },
+    "scripts/macos-workspace-pilot/lifecycle_client.py": {
+      "path": "scripts/macos-workspace-pilot/lifecycle_client.py",
+      "sha256": "sha256:f684dfbe7a938e3dbddcc3f034faa232c217af9ede71c7cc35499ab1b4f1eecc"
+    },
+    "scripts/macos-workspace-pilot/lifecycle_proof.py": {
+      "path": "scripts/macos-workspace-pilot/lifecycle_proof.py",
+      "sha256": "sha256:d1100cc752b66cddb534172d0d1490bbc68eb60860c185a40bac8b38444bd3dd"
+    },
+    "scripts/macos-workspace-pilot/proxy_proof.py": {
+      "path": "scripts/macos-workspace-pilot/proxy_proof.py",
+      "sha256": "sha256:a5cbac0e959e6f816b8b92dbe68039ffb84b996d6fd5662ae0fc2242a2d77def"
+    },
+    "squid": {
+      "path": "/opt/homebrew/opt/squid/sbin/squid",
+      "sha256": "sha256:7a4eb96dda9ff58c891d2b3c28e14d1f40b0a7187338998c80a91980e6979982"
+    },
+    "pip_certifi_ca": {
+      "path": "/opt/homebrew/lib/python3.15/site-packages/pip/_vendor/certifi/cacert.pem",
+      "sha256": "sha256:be3dfb3aaad094af795520a520b6d11c961b965821a8f06eb74dd0bfe179604f"
+    },
+    "pip_entrypoint": {
+      "path": "/opt/homebrew/lib/python3.15/site-packages/pip/__init__.py",
+      "sha256": "sha256:4ba3dbbe728e0a53a2d5da9dfdb1fdfe3db050e4978ed667ea1ff9b4a0681cd8"
+    },
+    "scripts/macos-workspace-pilot/escape_checks.py": {
+      "path": "scripts/macos-workspace-pilot/escape_checks.py",
+      "sha256": "sha256:7be1369191f31c983a548d4140179c489823c55b70f5118bc9cb25d16aeeb06d"
+    },
+    "scripts/macos-workspace-pilot/escape_probe.py": {
+      "path": "scripts/macos-workspace-pilot/escape_probe.py",
+      "sha256": "sha256:5b27650c525e08ea45abbd969a1625d3904d7889e9ff0185bcecfbf048268432"
+    },
+    "scripts/macos-workspace-pilot/package_lab.py": {
+      "path": "scripts/macos-workspace-pilot/package_lab.py",
+      "sha256": "sha256:0a5b472f19363f198a9c5a8e2e137eb88c757c533fc39615eaeac0e277035ed1"
+    },
+    "scripts/macos-workspace-pilot/package_proof.py": {
+      "path": "scripts/macos-workspace-pilot/package_proof.py",
+      "sha256": "sha256:edb6ac9884e1789679798c3af2148ba99b4a1b12946156f42a012d878a3ade17"
+    },
+    "shell": {
+      "path": "/bin/bash",
+      "sha256": "sha256:fde343ee184953c1fa1185abddeaa8be61c6acbebae4eb54db5d6b55b09a5755"
+    },
+    "tests/fixtures/macos-workspace-pilot/package-pin.json": {
+      "path": "tests/fixtures/macos-workspace-pilot/package-pin.json",
+      "sha256": "sha256:3f8e3fc4b238ac83273687eb83da9e3317c98f04ae1de64fa07454863f711a2d"
+    },
+    "scripts/linux-workspace-pilot/dns_fixture.py": {
+      "path": "scripts/linux-workspace-pilot/dns_fixture.py",
+      "sha256": "sha256:11e5c66b98492fec9fc2f222516f301363555737059d25e41cbabb8a72183dcf"
+    },
+    "scripts/macos-workspace-pilot/privileged_fixture.py": {
+      "path": "scripts/macos-workspace-pilot/privileged_fixture.py",
+      "sha256": "sha256:5e9a948230517753aaa8785400ec78b61a9ba2517b9df2b4874b8a1b2cd09ebb"
+    },
+    "scripts/macos-workspace-pilot/proxy_judge.py": {
+      "path": "scripts/macos-workspace-pilot/proxy_judge.py",
+      "sha256": "sha256:44b5c8c12d61667c8f2dace34036bf456175ed29c0d8236cdc86c6216b33d1cf"
+    },
+    "scripts/macos-workspace-pilot/proxy_probe.py": {
+      "path": "scripts/macos-workspace-pilot/proxy_probe.py",
+      "sha256": "sha256:ba36fc86b8c1c80be313480e41fa75938fc8bba7f9c9bbb152adf0f356d4fce5"
+    },
+    "baseline_attempt": {
+      "path": "/Users/cno/.codex/visualizations/2026/11/27/01a21dd3-f7ff-7083-b5b1-8215b0cad09b/macos-workspace-pilot/native-baseline-authenticated.json",
+      "sha256": "sha256:50117bd715f8595ab39503ceb062e7b2a78e6ea8f056f42be111e57abb307ac8"
+    }
+  },
+  "report_sources": {
+    "boundary": [
+      "scripts/macos-workspace-pilot/boundary.py",
+      "scripts/macos-workspace-pilot/native_proof.py"
+    ],
+    "lifecycle": [
+      "scripts/macos-workspace-pilot/boundary.py",
+      "scripts/macos-workspace-pilot/lifecycle.py",
+      "scripts/macos-workspace-pilot/lifecycle_client.py",
+      "scripts/macos-workspace-pilot/lifecycle_proof.py",
+      "scripts/macos-workspace-pilot/native_proof.py",
+      "scripts/macos-workspace-pilot/proxy_proof.py"
+    ],
+    "package_stage": [
+      "scripts/macos-workspace-pilot/boundary.py",
+      "scripts/macos-workspace-pilot/escape_checks.py",
+      "scripts/macos-workspace-pilot/escape_probe.py",
+      "scripts/macos-workspace-pilot/lifecycle.py",
+      "scripts/macos-workspace-pilot/native_proof.py",
+      "scripts/macos-workspace-pilot/package_lab.py",
+      "scripts/macos-workspace-pilot/package_proof.py",
+      "scripts/macos-workspace-pilot/proxy_proof.py"
+    ],
+    "proxy_dns": [
+      "scripts/linux-workspace-pilot/dns_fixture.py",
+      "scripts/macos-workspace-pilot/boundary.py",
+      "scripts/macos-workspace-pilot/privileged_fixture.py",
+      "scripts/macos-workspace-pilot/proxy_judge.py",
+      "scripts/macos-workspace-pilot/proxy_probe.py",
+      "scripts/macos-workspace-pilot/proxy_proof.py"
+    ],
+    "escape": [
+      "scripts/macos-workspace-pilot/boundary.py",
+      "scripts/macos-workspace-pilot/escape_checks.py",
+      "scripts/macos-workspace-pilot/escape_probe.py"
+    ]
+  },
+  "report_pins": {
+    "boundary": "sha256:c2e15abcb4204e05098ff94d94a91a24e6557d44bb166a351a5d87ea1f73dd8d",
+    "lifecycle": "sha256:7cb72873fae86b91a213f9f81a38557908e264b2a19f566512212d171e113ab3",
+    "package_stage": "sha256:86d84add92d46f16c1a0c2826ff0ad1ad86e84287de7a26d08a5f28b594352be",
+    "proxy_dns": "sha256:8b7d6438dac7e6ca94ab94c126a318effee11dca9ae9b97220a5bd1826d0a482",
+    "escape": "sha256:4c4e79cfc2de5fd5a70af2f8e7630ca369e3c973c8f0fe38f77e6ce60265161f"
+  },
+  "baseline": {
+    "scope": {
+      "company_id": "268ff679-4340-436f-84ed-8bd6f07d30ea",
+      "task_id": null,
+      "run_id": null
+    },
+    "receipt_artifacts": {
+      "smoke": null,
+      "task_events": null,
+      "run_story": null
+    }
+  },
+  "review_scope": "All five local feasibility report/source/binary/CA pins reviewed and verified. Canonical server baseline remains unsatisfied; review does not mean full acceptance.",
+  "pending": [
+    "Real native task/run/tool baseline: company task creation returned401",
+    "Existing staged backend requires unavailable Docker",
+    "Current native task receipt omits staged-publication metadata"
+  ]
+}
