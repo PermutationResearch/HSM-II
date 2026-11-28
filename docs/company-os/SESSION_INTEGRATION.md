@@ -72,6 +72,12 @@ never sweeps up uncommitted source edits. It preserves conflicting candidates
 and refuses existing output directories. Fix the source change and prepare a
 new candidate after a conflict or failed migration-history check.
 
+For a slow external drive, `HSM_INTEGRATION_GIT_TIMEOUT_MS` sets an explicit Git
+operation deadline between 1,000 and 3,600,000 milliseconds. Defaults remain two
+minutes for ordinary Git operations and ten minutes for the object copy. This
+changes only assembly waits; it does not change source-drift, database, build,
+runtime acceptance or disk-space gates. Timed-out candidates remain preserved.
+
 Published/baseline migrations are immutable. Changed, deleted, or renamed
 baseline migrations, duplicate numeric versions (including leading-zero aliases),
 and new versions older than the baseline head block preparation. Use a new

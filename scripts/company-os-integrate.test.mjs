@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -74,6 +74,30 @@ test('prepare preserves conflicting candidates for resolution', t => {
   assert.match(result.stderr, /conflict|could not apply/i);
   assert.ok(existsSync(join(f.out, 'checkout/app.txt')), 'candidate must survive failure');
   assert.match(readFileSync(join(f.out, 'checkout/app.txt'), 'utf8'), /<<<<<<< /);
+});
+
+test('prepare honors an explicit bounded Git wait for slow candidate checkouts', t => {
+  const f = fixture(t);
+  const realGit = execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8' }).trim();
+  const bin = join(f.root, 'bin');
+  mkdirSync(bin);
+  const wrapper = join(bin, 'git');
+  writeFileSync(wrapper, `#!/bin/sh\nif [ "$1" = checkout ]; then /bin/sleep 2; fi\nexec '${realGit.replaceAll("'", "'\\''")}' "$@"\n`);
+  chmodSync(wrapper, 0o700);
+  const run = (timeout, out) => spawnSync(process.execPath, [cli, 'prepare', '--base', f.base, '--out', out], {
+    cwd: f.source, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HSM_INTEGRATION_GIT_TIMEOUT_MS: timeout },
+  });
+  const short = run('1000', f.out);
+  assert.notEqual(short.status, 0, 'the explicit Git deadline must be honored');
+  assert.match(short.stderr, /ETIMEDOUT/);
+  assert.equal(JSON.parse(readFileSync(join(f.out, 'candidate.json'))).status, 'blocked');
+  const longer = join(f.root, 'longer');
+  ok(run('5000', longer));
+  assert.equal(JSON.parse(readFileSync(join(longer, 'candidate.json'))).status, 'prepared');
+  const invalid = run('0', join(f.root, 'invalid'));
+  assert.notEqual(invalid.status, 0, 'zero cannot silently disable Git timeouts');
+  assert.match(invalid.stderr, /HSM_INTEGRATION_GIT_TIMEOUT_MS/);
 });
 
 test('prepare refuses to overwrite an existing output directory', t => {
