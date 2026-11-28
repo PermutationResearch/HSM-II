@@ -101,6 +101,17 @@ function prepare(options) {
     throw new Error('candidate output must be outside the shared source checkout');
   }
   if (existsSync(out)) throw new Error(`candidate output already exists: ${out}`);
+  let gitDirectory = null;
+  if (options.gitDir) {
+    const requestedGit = resolve(options.gitDir);
+    gitDirectory = join(realpathSync(dirname(requestedGit)), basename(requestedGit));
+    const relGit = relative(source, gitDirectory);
+    if (!isAbsolute(relGit) && relGit !== '..' && !relGit.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)) {
+      throw new Error('Git directory must be outside the source checkout');
+    }
+    if (gitDirectory === out) throw new Error('Git directory must differ from candidate output');
+    if (existsSync(gitDirectory)) throw new Error(`Git directory already exists: ${gitDirectory}`);
+  }
   const base = commitRef(source, options.base);
   const picks = options.picks.map(ref => commitRef(source, ref));
   if (new Set(picks).size !== picks.length) throw new Error('duplicate --pick commits');
@@ -112,10 +123,12 @@ function prepare(options) {
   mkdirSync(out, { mode: 0o700 });
   const checkout = join(out, 'checkout');
   const manifest = { schema: 'hsm.integration_candidate.v1', status: 'preparing', source, base, picks };
+  if (gitDirectory) manifest.git_directory = gitDirectory;
   const save = () => writeFileSync(join(out, 'candidate.json'), json(manifest), { mode: 0o600 });
   save();
   try {
-    run(['git', 'clone', '--quiet', '--no-hardlinks', '--no-checkout', '--', source, checkout], { timeout: gitTimeout(600000) });
+    run(['git', 'clone', '--quiet', '--no-hardlinks', '--no-checkout',
+      ...(gitDirectory ? ['--separate-git-dir', gitDirectory] : []), '--', source, checkout], { timeout: gitTimeout(600000) });
     git(checkout, 'checkout', '--detach', base);
     const baseline = migrations(join(checkout, 'migrations'));
     // No commits are created; the candidate remains staged for review and hooks.
@@ -204,7 +217,7 @@ async function verify(options) {
 function parse(argv) {
   const [command, ...args] = argv;
   const options = { picks: [] };
-  const names = { '--base': 'base', '--out': 'out', '--candidate': 'candidate', '--checks': 'checks' };
+  const names = { '--base': 'base', '--out': 'out', '--candidate': 'candidate', '--checks': 'checks', '--git-dir': 'gitDir' };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--schema-only') options.schemaOnly = true;
     else if (args[i] === '--pick' || names[args[i]]) {
@@ -213,7 +226,7 @@ function parse(argv) {
       if (name === '--pick') options.picks.push(value); else options[names[name]] = value;
     } else throw new Error(`unknown argument: ${args[i]}`);
   }
-  const allowed = { doctor: [], prepare: ['base', 'out', 'picks'], verify: ['candidate', 'checks', 'schemaOnly'] };
+  const allowed = { doctor: [], prepare: ['base', 'out', 'picks', 'gitDir'], verify: ['candidate', 'checks', 'schemaOnly'] };
   if (allowed[command]) for (const name of Object.keys(options)) {
     if (name === 'picks' && !options.picks.length) continue;
     if (!allowed[command].includes(name)) throw new Error(`${command} does not accept ${name}`);
@@ -223,7 +236,7 @@ function parse(argv) {
 
 export async function main(argv = process.argv.slice(2)) {
   if (!argv.length || argv[0] === '--help') {
-    console.log('Usage:\n  node scripts/company-os-integrate.mjs doctor\n  node scripts/company-os-integrate.mjs prepare --base REF [--pick COMMIT ...] --out NEW_DIRECTORY\n  node scripts/company-os-integrate.mjs verify --candidate DIRECTORY (--schema-only | --checks FILE)\nSee docs/company-os/SESSION_INTEGRATION.md.');
+    console.log('Usage:\n  node scripts/company-os-integrate.mjs doctor\n  node scripts/company-os-integrate.mjs prepare --base REF [--pick COMMIT ...] --out NEW_DIRECTORY [--git-dir NEW_DIRECTORY]\n  node scripts/company-os-integrate.mjs verify --candidate DIRECTORY (--schema-only | --checks FILE)\nSee docs/company-os/SESSION_INTEGRATION.md.');
     return;
   }
   const { command, options } = parse(argv);
