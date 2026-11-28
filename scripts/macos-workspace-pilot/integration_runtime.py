@@ -31,6 +31,29 @@ RESERVED = ('workspace_baseline_admitted', 'workspace_baseline_tool_start',
             'workspace_baseline_tool_complete', 'workspace_baseline_terminal')
 
 
+def refusal_receipts(capture, task_id, reason, status, after_seq):
+    """Require a new, scoped ledger receipt for the observed HTTP refusal."""
+    if not isinstance(capture, dict) or capture.get('task_id') != task_id:
+        raise ValueError('refusal readback task scope mismatch')
+    rows = capture.get('events')
+    matched = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get('event_type') != 'dispatch_refused':
+            continue
+        payload = row.get('payload')
+        if not isinstance(payload, dict) or payload.get('reason') != reason:
+            continue
+        detail = payload.get('detail')
+        if (not isinstance(detail, dict) or detail.get('reason_code', detail.get('error')) != reason or
+                payload.get('http_status') != status or not valid_uuid(row.get('id')) or
+                type(row.get('seq')) is not int or row['seq'] <= after_seq):
+            continue
+        matched.append(row)
+    if not matched:
+        raise ValueError('refusal ledger receipt missing: ' + reason)
+    return matched
+
+
 def workflow_environment(environ):
     """Accept only the integration verifier's exact private lane contract."""
     if (environ.get('HSM_COMPANY_OS_IGNORE_ENV_FILES') != '1' or
@@ -215,16 +238,34 @@ def run(binary, evidence_root, source_root, environ=None):
                 }, expected=201).get('task', {}).get('id')
                 if not valid_uuid(task):
                     raise ValueError('private task creation did not return task identity')
+                receipt_cursor = 0
+                receipt_ids = set()
+                refusal_captures = []
+
+                def read_refusal(reason, status):
+                    nonlocal receipt_cursor
+                    capture = api.request(f'/api/company/companies/{company}/tasks/{task}/events'
+                                          f'?after_seq={receipt_cursor}&limit=2000')
+                    matched = refusal_receipts(capture, task, reason, status, receipt_cursor)
+                    ids = {row['id'] for row in matched}
+                    if receipt_ids & ids:
+                        raise ValueError('refusal ledger receipt was reused')
+                    receipt_ids.update(ids)
+                    receipt_cursor = max(row['seq'] for row in matched)
+                    refusal_captures.append(capture)
+
                 path = f'/api/company/companies/{company}/tasks/{task}/workspace-baseline-selftest'
                 disabled = api.request(path, {'request_id': str(uuid.uuid4())}, expected=403)
                 if disabled.get('reason_code') != 'workspace_baseline_selftest_disabled':
                     raise ValueError('disabled diagnostic did not refuse through its explicit gate')
+                read_refusal('workspace_baseline_selftest_disabled', 403)
                 report['checks']['disabled_by_default'] = True
                 server.stop()
                 server.start(True)
                 unknown = api.request(path, {'request_id': str(uuid.uuid4()), 'command': 'unapproved'}, expected=400)
                 if unknown.get('reason_code') != 'workspace_baseline_request_invalid':
                     raise ValueError('unknown diagnostic parameter was not rejected')
+                read_refusal('workspace_baseline_request_invalid', 400)
                 report['checks']['closed_request'] = True
                 for event_type in RESERVED:
                     refusal = api.request(f'/api/company/tasks/{task}/execution-events', {
@@ -232,6 +273,9 @@ def run(binary, evidence_root, source_root, environ=None):
                     }, expected=403)
                     if refusal.get('error') != 'host_only_execution_event':
                         raise ValueError('reserved event append did not refuse at host boundary')
+                    read_refusal('host_only_execution_event', 403)
+                save_report(evidence / 'refusal-receipts.json', redact(refusal_captures, hidden))
+                report['refusal_receipt_ids'] = sorted(receipt_ids)
                 report['checks']['all_reserved_appends_refused'] = True
                 baseline = collect(origin, company, bearer, owner, binary, evidence / 'baseline',
                                    source_root, task_id=task)
