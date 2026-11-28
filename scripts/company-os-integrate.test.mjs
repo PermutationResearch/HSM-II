@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -74,6 +74,42 @@ test('prepare preserves conflicting candidates for resolution', t => {
   assert.match(result.stderr, /conflict|could not apply/i);
   assert.ok(existsSync(join(f.out, 'checkout/app.txt')), 'candidate must survive failure');
   assert.match(readFileSync(join(f.out, 'checkout/app.txt'), 'utf8'), /<<<<<<< /);
+});
+
+test('prepare can keep an independent Git database separate from the candidate checkout', t => {
+  const f = fixture(t);
+  const pick = commit(f.source, 'app.txt', 'owned change\n');
+  const metadata = join(f.root, 'private-git');
+  writeFileSync(join(f.source, 'app.txt'), 'preserve uncommitted source\n');
+  const index = git(f.source, 'write-tree');
+  ok(f.run('prepare', '--base', f.base, '--pick', pick, '--out', f.out, '--git-dir', metadata));
+  const checkout = join(f.out, 'checkout');
+  assert.ok(lstatSync(join(checkout, '.git')).isFile(), 'Git owns the separate-directory pointer');
+  assert.equal(git(checkout, 'rev-parse', '--absolute-git-dir'), realpathSync(metadata));
+  assert.equal(readFileSync(join(checkout, 'app.txt'), 'utf8'), 'owned change\n');
+  assert.equal(readFileSync(join(f.source, 'app.txt'), 'utf8'), 'preserve uncommitted source\n');
+  assert.equal(git(f.source, 'write-tree'), index);
+  const object = f.base.slice(0, 2) + '/' + f.base.slice(2);
+  const before = statSync(join(f.source, '.git/objects', object));
+  const after = statSync(join(metadata, 'objects', object));
+  assert.notEqual(`${before.dev}:${before.ino}`, `${after.dev}:${after.ino}`, 'candidate history must not hardlink source objects');
+  assert.equal(JSON.parse(readFileSync(join(f.out, 'candidate.json'))).git_directory, realpathSync(metadata));
+});
+
+test('prepare refuses existing or source-contained separate Git directories', t => {
+  const f = fixture(t);
+  const metadata = join(f.root, 'existing-git');
+  mkdirSync(metadata);
+  writeFileSync(join(metadata, 'keep'), 'preserve');
+  const existing = f.run('prepare', '--base', f.base, '--out', f.out, '--git-dir', metadata);
+  assert.notEqual(existing.status, 0);
+  assert.match(existing.stderr, /Git directory already exists/);
+  assert.equal(readFileSync(join(metadata, 'keep'), 'utf8'), 'preserve');
+  const nested = join(f.source, 'do-not-create');
+  const inside = f.run('prepare', '--base', f.base, '--out', f.out, '--git-dir', nested);
+  assert.notEqual(inside.status, 0);
+  assert.match(inside.stderr, /Git directory must be outside the source checkout/);
+  assert.equal(existsSync(nested), false);
 });
 
 test('prepare honors an explicit bounded Git wait for slow candidate checkouts', t => {

@@ -78,6 +78,13 @@ minutes for ordinary Git operations and ten minutes for the object copy. This
 changes only assembly waits; it does not change source-drift, database, build,
 runtime acceptance or disk-space gates. Timed-out candidates remain preserved.
 
+`prepare --git-dir NEW_DIRECTORY` uses Git's separate-directory support when
+the checkout and history need different storage. Both locations must be new,
+and the Git directory must be outside the source checkout. Objects are still
+copied without hardlinks or source alternates; no shared index or branches are
+used. `candidate.json` records the Git location. Preserve both directories for
+review and verification; moving or deleting either makes the candidate unusable.
+
 Published/baseline migrations are immutable. Changed, deleted, or renamed
 baseline migrations, duplicate numeric versions (including leading-zero aliases),
 and new versions older than the baseline head block preparation. Use a new
