@@ -44,10 +44,15 @@ impl Tool for WorkspaceBaselineTool {
     }
 
     async fn execute(&self, parameters: Value) -> ToolOutput {
-        if !parameters
-            .as_object()
-            .is_some_and(|object| object.is_empty())
-        {
+        // Company tools receive these two defaults from the registry after
+        // caller-parameter validation. They cannot select this recipe's scope.
+        let valid = parameters.as_object().is_some_and(|object| {
+            object.is_empty()
+                || (object.len() == 2
+                    && object.get("company_id") == Some(&json!(self.scope.company_id))
+                    && object.get("task_id") == Some(&json!(self.scope.task_id)))
+        });
+        if !valid {
             return ToolOutput::error("fixed baseline accepts no execution parameters");
         }
         match macos_workspace_baseline::execute(self.scope, self.pins.clone()).await {
