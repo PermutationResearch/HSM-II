@@ -1637,6 +1637,14 @@ fn approval_policy_decision(
     signals: ApprovalPolicySignals,
     approval_request_id: &str,
 ) -> ToolPolicyDecision {
+    approval_policy_decision_with_operator_admission(signals, approval_request_id, None)
+}
+
+fn approval_policy_decision_with_operator_admission(
+    signals: ApprovalPolicySignals,
+    approval_request_id: &str,
+    operator: Option<crate::harness::macos_workspace_baseline::BaselineScope>,
+) -> ToolPolicyDecision {
     fn source(
         required: bool,
         source: &str,
@@ -1652,6 +1660,26 @@ fn approval_policy_decision(
         }
     }
 
+    let effect = source(
+        signals.high_stakes_effect,
+        "tool_registry.effect",
+        "high_stakes_effect_requires_approval",
+        "the derived high-stakes effect requires human approval",
+        "effect_allows_without_approval",
+        approval_request_id,
+    );
+    // Resolve only this effect's prompt: the authenticated human explicitly
+    // requested the compiled fixed recipe. Other approval sources still compose.
+    let effect = match operator {
+        Some(scope) => effect.resolve_prompt_with_approval(
+            "tool_registry.operator_workspace_baseline",
+            "fixed_fixture_operator_admitted",
+            format!("fixed operator recipe admitted for company={} task={} run={} generation={} call={}",
+                scope.company_id, scope.task_id, scope.run_id, scope.dispatch_generation, scope.call_id),
+            Some(approval_request_id.into()),
+        ),
+        None => effect,
+    };
     ToolPolicyDecision::compose([
         source(
             signals.descriptor,
@@ -1661,14 +1689,7 @@ fn approval_policy_decision(
             "descriptor_allows_without_approval",
             approval_request_id,
         ),
-        source(
-            signals.high_stakes_effect,
-            "tool_registry.effect",
-            "high_stakes_effect_requires_approval",
-            "the derived high-stakes effect requires human approval",
-            "effect_allows_without_approval",
-            approval_request_id,
-        ),
+        effect,
         source(
             signals.configured_tool,
             "tool_registry.configured_approval_list",
@@ -2746,6 +2767,30 @@ impl ToolRegistry {
             .is_some_and(|profile| profile.permits_model_tool(tool_name))
     }
 
+    fn admitted_operator_baseline(
+        &self,
+        call: &ToolCall,
+    ) -> Option<crate::harness::macos_workspace_baseline::BaselineScope> {
+        let scope = self.operator_workspace_baseline?;
+        let principal = super::company_os_tools::scope_principal()?;
+        (call.name == super::workspace_baseline::TOOL_NAME
+            && call.call_id == scope.call_id.to_string()
+            && super::company_tool_http::scope_company_id().as_deref()
+                == Some(scope.company_id.to_string().as_str())
+            && super::company_tool_http::scope_task_id().as_deref()
+                == Some(scope.task_id.to_string().as_str())
+            && call
+                .parameters
+                .as_object()
+                .is_some_and(|value| value.is_empty())
+            && call.harness_run.is_none()
+            && self.harness_context.is_none()
+            && crate::company_os::model_gateway::peek_active().is_none()
+            && principal.token_id.is_some()
+            && principal.on_behalf_of.is_none())
+        .then_some(scope)
+    }
+
     fn credential_boundary_permitted(&self, tool_name: &str) -> bool {
         if self.operator_workspace_baseline.is_some() {
             return tool_name == super::workspace_baseline::TOOL_NAME
@@ -3314,19 +3359,23 @@ impl ToolRegistry {
                 Some(&approval_scope),
                 Some(&runtime_preflight.descriptor_hash),
             );
-            let approval_decision = ToolPolicyDecision::compose([
-                firewall_decision.clone(),
-                approval_policy_decision(
-                    ApprovalPolicySignals {
-                        descriptor: approval_required_by_descriptor,
-                        high_stakes_effect: approval_required_by_effect,
-                        configured_tool: !set.is_empty() && set.contains(&call.name),
-                        low_reputation: approval_required_by_reputation,
-                        tainted_session: approval_required_by_taint,
-                    },
+            let approval_signals = ApprovalPolicySignals {
+                descriptor: approval_required_by_descriptor,
+                high_stakes_effect: approval_required_by_effect,
+                configured_tool: !set.is_empty() && set.contains(&call.name),
+                low_reputation: approval_required_by_reputation,
+                tainted_session: approval_required_by_taint,
+            };
+            let approval = match self.admitted_operator_baseline(&call) {
+                Some(scope) => approval_policy_decision_with_operator_admission(
+                    approval_signals,
                     &key,
+                    Some(scope),
                 ),
-            ]);
+                None => approval_policy_decision(approval_signals, &key),
+            };
+            let approval_decision =
+                ToolPolicyDecision::compose([firewall_decision.clone(), approval]);
             if approval_decision.disposition == ToolPolicyDisposition::Deny {
                 let reason = approval_decision
                     .decisive_evidence()
