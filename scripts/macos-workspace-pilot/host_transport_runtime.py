@@ -267,6 +267,9 @@ def exercise_host(api, origin, bearer, company, other_company, owner, other_owne
     refusal(path + '/acknowledgements', future, 400, 'macos_host_request_invalid', token, host_actor)
     spoof = dict(batch, events=[dict(fresh, observation={'kind': 'server_diagnostic', 'receipt': {}})])
     refusal(path + '/telemetry', spoof, 400, 'macos_host_request_invalid', token, host_actor)
+    extra_field = dict(batch, events=[dict(fresh, observation={
+        'kind': 'collector_heartbeat', 'command': 'forbidden'})])
+    refusal(path + '/telemetry', extra_field, 400, 'macos_host_request_invalid', token, host_actor)
     for invalid_events in ([fresh, fresh], [host_agent.new_event({'kind': 'collector_heartbeat'}) for _ in range(33)]):
         refusal(path + '/telemetry', dict(batch, events=invalid_events), 400,
                 'macos_host_request_invalid', token, host_actor)
@@ -311,6 +314,9 @@ def exercise_host(api, origin, bearer, company, other_company, owner, other_owne
             rows = sql_json(sql_probe(environ, lane, company,
                 f"SELECT coalesce(json_agg(DISTINCT company_id),'[]'::json) FROM public.{table};"))
             require(rows == [company], 'host SQL tenant read leaked or lost scope')
+            foreign_rows = sql_json(sql_probe(environ, lane, other_company,
+                f"SELECT coalesce(json_agg(DISTINCT company_id),'[]'::json) FROM public.{table};"))
+            require(foreign_rows == [], 'other tenant could read the populated host table')
     sql_denied(sql_probe(environ, 'HSM_COMPANY_OS_READ_ONLY_DATABASE_URL', company,
                         'SELECT token_hash FROM public.company_macos_host_credentials;'), '42501')
     columns = {'company_macos_host_credentials': 'created_by', 'company_macos_host_revocations': 'created_by',
