@@ -85,3 +85,21 @@ test('a merged tool runs the chosen tool without the choice, and checks that too
   await assert.rejects(() => coins.handler({ view: 'prices', ids: ['bitcoin'], query: 'x' }), /view "prices": unknown argument "query"; accepted: ids, currency/);
   assert.match(coins.description, /"search": search_coingecko_coins reads it\. \(query\*, limit\)/);
 });
+
+test('the list a client receives stays within its budget, so a call fits the desk\'s peak-context budget', () => {
+  // Every call carries the whole list (S4, 2026-11-27: at 65.5 KB the merged list cost twice the input tokens per
+  // correct pick of the starter list). 56,000 characters leaves room for the question under the 60,000 peak budget.
+  const wire = merged.map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations }));
+  const chars = JSON.stringify(wire).length;
+  assert.ok(chars <= 56_000, `the merged list is ${chars} characters`);
+});
+
+test('a long choice sentence is cut at a clause, never inside a parenthesis', () => {
+  const long = 'Read the most recent public fills for one perpetual on Hyperliquid (default; coins such as BTC, ETH, or builder markets) or Backpack: time and size. More.';
+  const [tool] = hostedSurface([
+    { name: 'search_coingecko_coins', description: long, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true }, handler: () => ({}) },
+    { name: 'get_coingecko_quotes', description: 'Short. More.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true }, handler: () => ({}) },
+  ]);
+  const line = tool.description.match(/"search": ([^"]*?) \(/)[1];
+  assert.equal(line, 'Read the most recent public fills for one perpetual on Hyperliquid…');
+});

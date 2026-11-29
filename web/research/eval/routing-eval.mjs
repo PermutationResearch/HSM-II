@@ -201,3 +201,49 @@ export async function runRoutingEval({ cases = ROUTING_CASES, tools, modelCall, 
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
   return scoreRouting(cases, results);
 }
+
+// As a client (build plan S4, 2026-11-26): a hosted MCP's customers bring their own assistant, which sees the server's
+// instructions and tool list and nothing of the desk (no loop, map or playbook). routeAsClient sends exactly that. A
+// tool the server answers itself (`server.meta`, such as load_tools) is run and its reply sent back, and the list is
+// read again before the next call, as a client does on list_changed; the first other call is the pick, read through
+// `server.resolve(name, args)` to the research tool it runs (a merged tool's choice, or the tool call_tool names), so the
+// cases above score it unchanged.
+const parseArgs = a => { if (typeof a !== 'string') return a ?? {}; try { return JSON.parse(a); } catch { return {}; } };
+
+export async function routeAsClient({ question, server, modelCall, maxSteps = 3, signal }) {
+  const messages = [...(server.instructions ? [{ role: 'system', content: server.instructions }] : []), { role: 'user', content: question }];
+  const usage = [];
+  let peak = 0;
+  const done = (tool, chosen, answered, error = null) => {
+    const sum = k => (usage.some(u => Number.isFinite(u[k])) ? usage.reduce((a, u) => a + (Number.isFinite(u[k]) ? u[k] : 0), 0) : null);
+    return { tool, chosen_tools: chosen, groups: [], answered_without_tool: !tool && answered && !error, peak_context_chars: peak, tokens: { calls: usage.length, input: sum('input_tokens'), cached: sum('cached_input_tokens'), cache_write: sum('cache_write_input_tokens'), output: sum('output_tokens') }, error };
+  };
+  try {
+    for (let step = 0; step < maxSteps; step++) {
+      const tools = (await server.tools()).map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+      peak = Math.max(peak, JSON.stringify(messages).length + JSON.stringify(tools).length);
+      const reply = await modelCall({ messages, tools }, { kind: 'step', signal, onUsage: u => usage.push(u) });
+      const calls = (reply.tool_calls ?? []).map(c => ({ name: c.function?.name ?? c.name, args: parseArgs(c.function?.arguments ?? c.arguments) }));
+      const work = calls.filter(c => !server.meta.has(c.name));
+      if (work.length) { const chosen = work.map(c => server.resolve(c.name, c.args) ?? c.name); return done(chosen[0], chosen, false); }
+      if (!calls.length) return done(null, [], typeof reply.content === 'string' && reply.content.trim() !== '');
+      messages.push({ role: 'assistant', content: reply.content || '', tool_calls: reply.tool_calls });
+      for (const c of calls) messages.push({ role: 'tool', tool_name: c.name, content: JSON.stringify(await server.answer(c.name, c.args)) });
+    }
+    return done(null, [], false);
+  } catch (e) { return done(null, [], false, e.message); }
+}
+
+/** The cases a service can answer (an expected tool it reaches), with the no-tool controls. */
+export function casesWithin(cases, reachable) {
+  return cases.filter(k => k.expect_no_tool || k.tools.some(t => reachable.has(t)));
+}
+
+/** Every case through routeAsClient, each on a fresh server from `serverFor()`, scored like the desk's routes. */
+export async function runClientRoutingEval({ cases, serverFor, modelCall, concurrency = 2, onCase = () => {} }) {
+  const results = new Array(cases.length);
+  let next = 0;
+  const worker = async () => { for (;;) { const i = next++; if (i >= cases.length) return; results[i] = await routeAsClient({ question: cases[i].question, server: serverFor(), modelCall }); onCase(cases[i], results[i]); } };
+  await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+  return scoreRouting(cases, results);
+}

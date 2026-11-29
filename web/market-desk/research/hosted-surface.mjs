@@ -77,12 +77,24 @@ export const LEFT_OUT = Object.freeze({
 const classOf = name => RUN_TOOLS[name] ?? 'lookup';
 const reached = entry => (entry.tool ? [entry.tool] : Object.values(entry.of));
 
-/** A description's first sentence, kept short. */
+/**
+ * A description's first sentence, cut at a word to SENTENCE_CHARS. Every call carries the whole list (S4, 2026-11-27:
+ * at 240 characters a choice the list was 65.5 KB and cost twice the input tokens per correct pick of the starter list),
+ * so a choice gets a short line here; its arguments keep their own descriptions in the schema.
+ */
+export const SENTENCE_CHARS = 90;
 function firstSentence(text) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
   const end = clean.search(/[.!?](\s+[A-Z(]|$)/);
   const sentence = end < 0 ? clean : clean.slice(0, end + 1);
-  return sentence.length > 240 ? `${sentence.slice(0, 237)}...` : sentence;
+  if (sentence.length <= SENTENCE_CHARS) return sentence;
+  // Cut at the last clause break that keeps at least half, else at the last word.
+  const cut = sentence.slice(0, SENTENCE_CHARS - 1), clause = Math.max(...[':', ';', ' (', ', ', ' or '].map(m => cut.lastIndexOf(m)));
+  let at = clause >= SENTENCE_CHARS / 2 ? clause : Math.max(cut.lastIndexOf(' '), SENTENCE_CHARS / 2);
+  const kept = cut.slice(0, at);
+  // A cut inside a parenthesis ends before it instead.
+  if ((kept.match(/\(/g) ?? []).length > (kept.match(/\)/g) ?? []).length) at = kept.lastIndexOf('(');
+  return `${cut.slice(0, at).replace(/[\s,;:(]+$/, '')}…`;
 }
 
 const argumentList = schema => Object.keys(schema?.properties ?? {}).map(p => ((schema.required ?? []).includes(p) ? `${p}*` : p)).join(', ');
@@ -99,7 +111,7 @@ function mergedProperty(definitions, pick) {
   if (merged.type === 'array') merged.items = same('items') && definitions[0].items ? definitions[0].items : {};
   if (definitions.every(d => Array.isArray(d.enum))) merged.enum = [...new Set(definitions.flatMap(d => d.enum))];
   const described = definitions.find(d => d.description)?.description;
-  merged.description = `${described ? `${described} ` : ''}What it accepts depends on ${pick}.`;
+  merged.description = `${described ? `${described} ` : ''}Depends on ${pick}.`;
   return merged;
 }
 
@@ -129,7 +141,7 @@ export function hostedSurface(offered) {
     const definitions = new Map();
     for (const tool of tools)
       for (const [prop, rule] of Object.entries(tool.inputSchema?.properties ?? {})) definitions.set(prop, [...(definitions.get(prop) ?? []), rule]);
-    const properties = { [entry.pick]: { type: 'string', enum: choices.map(([value]) => value), description: `Which to read or run; each choice takes the arguments listed for it (* required).` } };
+    const properties = { [entry.pick]: { type: 'string', enum: choices.map(([value]) => value), description: 'See the tool description.' } };
     for (const [prop, rules] of definitions) properties[prop] = mergedProperty(rules, entry.pick);
     const description = `${entry.about} Set ${entry.pick} to one of: ${choices.map(([value, name]) => `"${value}": ${firstSentence(byName.get(name).description)} (${argumentList(byName.get(name).inputSchema)})`).join(' ')}`;
     surface.push({
@@ -149,6 +161,13 @@ export function hostedSurface(offered) {
     });
   }
   return surface;
+}
+
+/** The research tool a call to a merged tool runs, or null when the name or choice is not one of the surface's. */
+export function resolveSurfaceCall(name, args = {}) {
+  const entry = SURFACE.find(e => e.name === name);
+  if (!entry) return null;
+  return entry.tool ?? entry.of[args?.[entry.pick]] ?? null;
 }
 
 /** Each merged tool's price class, for Sentinel (`research/tool_classes`). */

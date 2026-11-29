@@ -257,7 +257,8 @@ this package never imports the host. `tests/research-boundaries.test.mjs` enforc
   Check: `node --test web/research/tests/async-tasks.test.mjs web/research/tests/async-task-delivery.test.mjs web/research/tests/source-calls.test.mjs`, `node web/market-desk/tests/chat-visual-browser.test.mjs`.
 - **Routing changes are measured.** Changing a group's ask/not/gate, a tool description or a playbook means running
   `node web/market-desk/scripts/research/routing-eval.mjs <provider>` before and after. Fix a confusion pair where it
-  arises: the losing tool's or group's negative, or a playbook that preempts the map. Correct a case only when its
+  arises: the losing tool's or group's negative, or a playbook that preempts the map. `routeAsClient` measures the
+  hosted Research MCP the way a customer's assistant sees it, with the service's tool list and no desk loop (`--hosted`). Correct a case only when its
   expectation was wrong, with the reason in a comment. On 2026-11-08 (codex) tool accuracy went from 0.80 to 0.92 after
   the first fixes, then 1.00 on one later run.
 - **A measurement names its code and its tokens** (owner, 2026-11-10). Every turn trace (`code` column) and every

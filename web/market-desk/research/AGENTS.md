@@ -114,7 +114,8 @@ This folder is the desk's side of the research chat:
   choice argument (`view`, `family`...) whose values run one existing tool, reaches tools of one price class and one
   read/write label, and carries a title. Adding or renaming an offered tool means placing it in `SURFACE` (or
   `LEFT_OUT` with a reason); the coverage test fails until it is reached exactly once. Changing merged tool text needs
-  the routing eval. Checks: `node --test tests/hosted-mcp.test.mjs tests/hosted-surface.test.mjs
+  the routing eval as a customer's assistant sees the service: `node scripts/research/routing-eval.mjs <provider>
+  --hosted merged --repeat 3` against `--hosted starter` (the pre-merge list), compared with `--compare`. Checks: `node --test tests/hosted-mcp.test.mjs tests/hosted-surface.test.mjs
   tests/research-mcp-starter.test.mjs tests/research-hearth-mcp.test.mjs`.
 
 Code here may import the package. The package must never import anything here: if a package module needs a host

@@ -38,7 +38,8 @@ export const OPEN_ACCOUNTS = 64;
 export const ACCOUNT = /^[A-Za-z0-9_-]{1,64}$/;
 const SECRET = /^[A-Za-z0-9_-]{32,128}$/;
 const SERVER_INFO = Object.freeze({ name: 'research', version: '1' });
-const INSTRUCTIONS = 'Market data and research runs. Most tools name one choice argument (view, source, venue, family, check...); its values and the arguments each value takes are listed in the tool description, with * marking required ones.';
+/** What the service tells a client in initialize; the routing eval sends the same. */
+export const HOSTED_INSTRUCTIONS = 'Market data and research runs. Most tools name one choice argument (view, source, venue, family, check...); its values and the arguments each value takes are listed in the tool description, with * marking required ones.';
 
 /** The offered tools of one research-tools set: the served lookups and the research runs. */
 export function offeredTools(all, sourceIds) {
@@ -80,7 +81,7 @@ export function createHostedResearchMcp({ accounts, classes }) {
     const account = String(request?.headers?.['x-research-account'] ?? '');
     if (!ACCOUNT.test(account)) return message?.id === undefined ? null : { jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'This service answers only for an account' } };
     const { tools } = accounts.forAccount(account);
-    return handleMcpMessage(message, { tools, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
+    return handleMcpMessage(message, { tools, serverInfo: SERVER_INFO, instructions: HOSTED_INSTRUCTIONS });
   };
 }
 

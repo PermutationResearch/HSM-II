@@ -2,7 +2,8 @@
 // at the first data-tool call without reading data, and scoring counts confusion pairs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROUTING_CASES, routeOnce, scoreRouting } from '../../research/eval/routing-eval.mjs';
+import { ROUTING_CASES, casesWithin, routeAsClient, routeOnce, scoreRouting } from '../../research/eval/routing-eval.mjs';
+import { resolveSurfaceCall } from '../research/hosted-surface.mjs';
 import { GROUPS, groupOf, CORE_TOOLS } from '../../research/core/tool-map.mjs';
 import { researchTools } from '../research-mcp.mjs';
 
@@ -69,4 +70,56 @@ test('the agent permits every grouped tool it is given, so each group (and all f
   await runAgentTurn({ question: 'What is moving?', tools, emit: () => {}, modelCall: async ({ messages }) => { map = messages.find(m => m.role === 'system' && String(m.content).startsWith('Tool map.'))?.content ?? ''; return { content: 'Done.', tool_calls: [] }; } });
   for (const g of GROUPS) assert.match(map, new RegExp(`(^|\\n)${g.id} \\(\\d+\\)`), `group ${g.id} is missing from the map: its tools are not permitted`);
   assert.match(map, /(^|\n)flow \(4\)/, 'all four flow tools are permitted');
+});
+
+// Hosted arms (build plan S4, 2026-11-26): an MCP client's view of the hosted service, no desk loop. A scripted model
+// stands in for the real one; nothing reaches a provider.
+const fn = (name, args = {}) => ({ function: { name, arguments: JSON.stringify(args) } });
+const listing = names => names.map(name => ({ name, description: `${name} does it.`, inputSchema: { type: 'object', properties: {} } }));
+
+test('as a client, a merged pick is read back to the research tool it runs, with one model call', async () => {
+  const seen = [];
+  const r = await routeAsClient({
+    question: 'What is BTC funding?',
+    server: { instructions: 'Market data.', tools: async () => listing(['perp_market', 'market_coins']), meta: new Set(), answer: async () => null, resolve: (name, args) => (name === 'perp_market' && args.view === 'funding' ? 'get_funding' : null) },
+    modelCall: async input => { seen.push(input.tools.map(t => t.function.name)); return { content: '', tool_calls: [fn('perp_market', { view: 'funding', symbol: 'BTC' })] }; },
+  });
+  assert.equal(r.tool, 'get_funding');
+  assert.deepEqual(r.chosen_tools, ['get_funding']);
+  assert.deepEqual(seen, [['perp_market', 'market_coins']]);
+  assert.equal(scoreRouting([{ id: 'f', question: 'q', groups: ['perps'], tools: ['get_funding'] }], [r]).rows[0].tool_ok, true);
+});
+
+test('as a client of the starter list, load_tools is answered and the refreshed list is sent before the pick', async () => {
+  let loaded = false;
+  const lists = [];
+  const r = await routeAsClient({
+    question: 'What is BTC funding?',
+    server: { instructions: '', tools: async () => listing(loaded ? ['load_tools', 'call_tool', 'get_funding'] : ['load_tools', 'call_tool']), meta: new Set(['load_tools']), answer: async name => { loaded = true; return { loaded: [name] }; }, resolve: (name, args) => (name === 'call_tool' ? args.name : name) },
+    modelCall: async input => { lists.push(input.tools.map(t => t.function.name)); return lists.length === 1 ? { content: '', tool_calls: [fn('load_tools', { groups: ['perps'] })] } : { content: '', tool_calls: [fn('get_funding', { symbol: 'BTC' })] }; },
+  });
+  assert.equal(r.tool, 'get_funding');
+  assert.deepEqual(lists, [['load_tools', 'call_tool'], ['load_tools', 'call_tool', 'get_funding']]);
+});
+
+test('as a client, call_tool resolves to the tool it names, and a plain answer is a no-tool answer', async () => {
+  const server = { instructions: '', tools: async () => listing(['call_tool']), meta: new Set(), answer: async () => null, resolve: (name, args) => (name === 'call_tool' ? args.name : name) };
+  const viaCaller = await routeAsClient({ question: 'q', server, modelCall: async () => ({ content: '', tool_calls: [fn('call_tool', { name: 'get_trades', arguments: {} })] }) });
+  assert.equal(viaCaller.tool, 'get_trades');
+  const plain = await routeAsClient({ question: 'What is a replay?', server, modelCall: async () => ({ content: 'A replay re-runs a saved search.', tool_calls: [] }) });
+  assert.equal(plain.tool, null);
+  assert.equal(plain.answered_without_tool, true);
+});
+
+test('only cases the hosted service can answer, and the no-tool controls, are kept', () => {
+  const cases = [{ id: 'a', tools: ['get_funding'], groups: [] }, { id: 'b', tools: ['flow_state'], groups: [] }, { id: 'c', tools: [], groups: [], expect_no_tool: true }, { id: 'd', tools: ['get_series', 'get_funding'], groups: [] }];
+  assert.deepEqual(casesWithin(cases, new Set(['get_funding'])).map(k => k.id), ['a', 'c', 'd']);
+});
+
+test('the hosted surface reads a merged call back to the tool it runs', () => {
+  assert.equal(resolveSurfaceCall('perp_market', { view: 'funding' }), 'get_funding');
+  assert.equal(resolveSurfaceCall('research_save_experiment', { family: 'forest' }), 'save_forest_experiment');
+  assert.equal(resolveSurfaceCall('options_payoff', {}), 'options_payoff');
+  assert.equal(resolveSurfaceCall('perp_market', { view: 'nonsense' }), null);
+  assert.equal(resolveSurfaceCall('call_tool', { name: 'get_funding' }), null);
 });
