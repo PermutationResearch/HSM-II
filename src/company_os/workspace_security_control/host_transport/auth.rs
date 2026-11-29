@@ -23,12 +23,12 @@ impl Credential {
     }
 }
 
-pub(super) async fn authenticate(
-    state: &ConsoleState,
+pub(super) async fn authenticate<'a>(
+    state: &'a ConsoleState,
     company: Uuid,
     host: Uuid,
     headers: &HeaderMap,
-) -> Result<(Transaction<'static, Postgres>, Credential), ApiError> {
+) -> Result<(Transaction<'a, Postgres>, Credential), ApiError> {
     let invalid = || error(StatusCode::UNAUTHORIZED, "macos_host_credential_invalid");
     let values = headers.get_all("x-hsm-macos-host-token");
     if values.iter().count() != 1 {

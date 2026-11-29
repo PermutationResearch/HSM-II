@@ -29,13 +29,13 @@ pub(super) struct Revoke {
     credential_id: ObjectId,
 }
 
-async fn authorized(
-    state: &ConsoleState,
+async fn authorized<'a>(
+    state: &'a ConsoleState,
     company: Uuid,
     headers: &HeaderMap,
     admission: &http_ops::VerifiedMutationAdmission,
     config: Config,
-) -> Result<(Transaction<'static, Postgres>, String), ApiError> {
+) -> Result<(Transaction<'a, Postgres>, String), ApiError> {
     if admission.require_company(company).is_err() {
         return Err(refused(
             state,
