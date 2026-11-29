@@ -207,6 +207,19 @@ def exercise(api, origin, bearer, companies, server, work, source_root, capture,
     refusal(path, {'request_id': str(uuid.uuid4())}, 403, 'macos_runtime_selftest_disabled')
     report['checks']['operator_check_disabled_by_default_receipted'] = True
     server.stop()
+    server.env.update(HSM_COMPANY_WORKSPACE_RUNTIME='macos_pilot', HSM_MACOS_RUNTIME_INTEGRATION_SELFTEST='1')
+    server.start(False)
+    missing = operator_request(api, path, {'request_id': str(uuid.uuid4())}, expected=503)
+    require(missing.get('reason_code') == 'macos_runtime_configuration_missing', 'missing startup configuration code mismatch')
+    missing_rows = api.request(base + '/tasks/' + task + f'/events?after_seq={cursor}&limit=2000')
+    capture('missing-startup-configuration-refusal', {'http_status': 503, 'response': missing, 'ledger': missing_rows})
+    matched = refusal_receipts(missing_rows, task, 'macos_runtime_configuration_missing', 503, cursor)
+    require(not any(row.get('event_type') in RESERVED for row in missing_rows.get('events', [])),
+            'missing configuration reached fixed runtime admission')
+    seen.update(row['id'] for row in matched)
+    cursor = max(row['seq'] for row in matched)
+    report['checks']['startup_configuration_refusal_is_receipted_before_admission'] = True
+    server.stop()
     server.env.update(HSM_MACOS_WORKSPACE_SECURITY_CONTROL_PLANE='1', HSM_MACOS_WORKSPACE_HOST_TRANSPORT='1')
     server.start(False)
     config_path, config, _policy, _credential = enroll(api, company, origin, bearer, work / 'runtime-host', hidden)
@@ -455,7 +468,7 @@ def run(binary, evidence_root, source_root, environ=None):
             finally:
                 server.stop()
             report['cleanup'] = 'passed'
-            report['passed'] = len(report['checks']) == 22 and all(value is True for value in report['checks'].values())
+            report['passed'] = len(report['checks']) == 23 and all(value is True for value in report['checks'].values())
     except (OSError, ValueError, RuntimeError, host_agent.AgentError, subprocess.SubprocessError) as error:
         report['error'] = redact(str(error), hidden)
     finally:
