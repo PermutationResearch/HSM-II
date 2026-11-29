@@ -108,3 +108,34 @@ proxy. Descendant exec/fork, other host processes, file activity, all host egres
 and kernel/enforcement attestation remain outside this reporting scope. A live
 CONNECT tunnel may not have a completed access record yet. Authenticated host
 reports remain distinct from canonical server diagnostic receipts.
+
+## Disabled Mac runtime integration
+
+Task `hsm-09l2.9` connects the accepted host transport (gate33) and owned
+observers (gate37) to actual runtime preparation. Historical Mac package0
+acceptance26 satisfies its strict closure gates; its task is reconciled without
+altering Linux acceptance. General native command execution remains disabled:
+the existing Linux grant is not a Mac launch grant, and authenticated host
+reports do not supply missing admission authority.
+
+1. Prepare the fixed owned session before any process starts. Measure its real
+   script, SBPL profile, reviewed Squid binary and generated proxy configuration.
+   Reconcile exact scope, allowed hosts, revision and pins through fresh
+   authenticated policy sync. Retain private journals and pending deliveries.
+2. Connect an explicit trusted Mac runtime selection to the canonical
+   ToolRegistry/Bash boundary. Refuse execution before Docker/host fallback for
+   both command and argv forms, record the task refusal and ordinary completion,
+   and expose selected/disabled state honestly. Preserve the legacy default.
+3. Add one separately pinned operator integration diagnostic with normal owner,
+   task, approval, run, registry and settlement boundaries. Its HTTP request
+   accepts only a request UUID. A trusted controller receives credentials only
+   through protected stdin and exercises only the existing fixed owned fixture.
+   Preserve the old baseline recipe and namespace unchanged.
+4. Verify current prepared pins, policy/observer delivery and retirement on
+   policy revision, authorization, observer or proxy loss. Prove disabled
+   canonical execution, scope/refusal receipts, idempotency and cleanup on
+   private fresh and upgrade databases. Bind acceptance to the reviewed tree
+   and binary; preserve failed attempts. Execution remains off after local
+   verification and no operating binding is installed.
+
+Contract: [`RUNTIME_CONTRACT.md`](../../scripts/macos-workspace-pilot/RUNTIME_CONTRACT.md).
