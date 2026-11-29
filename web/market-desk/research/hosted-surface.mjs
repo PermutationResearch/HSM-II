@@ -78,11 +78,15 @@ const classOf = name => RUN_TOOLS[name] ?? 'lookup';
 const reached = entry => (entry.tool ? [entry.tool] : Object.values(entry.of));
 
 /**
- * A description's first sentence, cut at a word to SENTENCE_CHARS. Every call carries the whole list (S4, 2026-11-27:
- * at 240 characters a choice the list was 65.5 KB and cost twice the input tokens per correct pick of the starter list),
- * so a choice gets a short line here; its arguments keep their own descriptions in the schema.
+ * A description's first sentence, cut at a word to SENTENCE_CHARS. Every call carries the whole list, so a choice line
+ * stays bounded; its arguments keep their own descriptions in the schema.
+ *
+ * 2026-11-29, against the desk's 3-repeat Claude run: cutting choice lines to 90 characters saved 17% of the list but
+ * dropped tool accuracy to 0.912, while full lines (240) scored 0.947-0.965, matching the starter list, at about twice
+ * the input tokens per correct pick. The tokens come from the caller's own assistant limits, so keep full lines and
+ * treat the budget as a growth guard (tests/hosted-surface.test.mjs) rather than a routing target.
  */
-export const SENTENCE_CHARS = 90;
+export const SENTENCE_CHARS = 240;
 function firstSentence(text) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
   const end = clean.search(/[.!?](\s+[A-Z(]|$)/);

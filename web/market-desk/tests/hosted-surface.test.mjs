@@ -86,20 +86,25 @@ test('a merged tool runs the chosen tool without the choice, and checks that too
   assert.match(coins.description, /"search": search_coingecko_coins reads it\. \(query\*, limit\)/);
 });
 
-test('the list a client receives stays within its budget, so a call fits the desk\'s peak-context budget', () => {
-  // Every call carries the whole list (S4, 2026-11-27: at 65.5 KB the merged list cost twice the input tokens per
-  // correct pick of the starter list). 56,000 characters leaves room for the question under the 60,000 peak budget.
+test('the list a client receives stays within its growth guard', () => {
+  // Every call carries the whole list. The 2026-11-29 decision kept full choice lines (240 characters, 62,920 characters
+  // here) over the 90-character trim: the trim saved 17% but dropped tool accuracy to 0.912, while full lines scored
+  // 0.947-0.965, matching the starter list, at about twice the input tokens per correct pick. Those tokens come from the
+  // caller's own assistant limits, so the guard below grows only with a measured reason, not to force a routing target.
   const wire = merged.map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations }));
   const chars = JSON.stringify(wire).length;
-  assert.ok(chars <= 56_000, `the merged list is ${chars} characters`);
+  assert.ok(chars <= 64_000, `the merged list is ${chars} characters`);
 });
 
-test('a long choice sentence is cut at a clause, never inside a parenthesis', () => {
-  const long = 'Read the most recent public fills for one perpetual on Hyperliquid (default; coins such as BTC, ETH, or builder markets) or Backpack: time and size. More.';
+test('a choice sentence over the line limit is cut at a clause, never inside a parenthesis', () => {
+  const long = 'Read the most recent public fills for one perpetual on Hyperliquid or Backpack: time, size, aggressor side, price and the notional of every fill over the last twenty-four hours (builder markets such as xyz:GOLD, xyz:SILVER, xyz:OIL and xyz:GAS stay included; the default coins are BTC, ETH and SOL and the venue is named per row). More.';
   const [tool] = hostedSurface([
     { name: 'search_coingecko_coins', description: long, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true }, handler: () => ({}) },
     { name: 'get_coingecko_quotes', description: 'Short. More.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true }, handler: () => ({}) },
   ]);
   const line = tool.description.match(/"search": ([^"]*?) \(/)[1];
-  assert.equal(line, 'Read the most recent public fills for one perpetual on Hyperliquid…');
+  assert.ok(line.endsWith('…'), line);
+  assert.ok(line.length <= 240 && line.length > 120, line);
+  assert.equal(line.includes('('), false, `cut inside a parenthesis: ${line}`);
+  assert.ok(long.startsWith(line.slice(0, -1)), line);
 });
