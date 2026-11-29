@@ -1,0 +1,37 @@
+{
+  "checks": [
+    {
+      "name": "Mac observer candidate server builds through normal guards",
+      "kind": "build",
+      "timeout_ms": 3600000,
+      "argv": ["bash", "scripts/cargo-reliable.sh", "build", "--bin", "hsm_console"]
+    },
+    {
+      "name": "Observer and accepted Mac public contracts",
+      "kind": "build",
+      "timeout_ms": 3600000,
+      "argv": ["bash", "scripts/cargo-reliable.sh", "test", "-p", "company-os-core", "--test", "macos_workspace_observers", "--test", "macos_workspace_host", "--test", "macos_workspace_control", "--test", "workspace_security"]
+    },
+    {
+      "name": "Mac client and observer tests",
+      "kind": "build",
+      "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts/macos-workspace-pilot", "-p", "test_*.py"]
+    },
+    {
+      "name": "Mac observer dashboard parser and rendered checks",
+      "kind": "build",
+      "argv": ["npm", "--prefix", "web/company-console", "run", "test:macos-workspace-host-observers"]
+    },
+    {
+      "name": "Real owned Mac observers through authenticated API",
+      "kind": "runtime",
+      "timeout_ms": 240000,
+      "argv": ["python3", "-B", "scripts/macos-workspace-pilot/observer_runtime.py", "--binary", "target/debug/hsm_console", "--evidence-dir", "../mac-observer-evidence"]
+    },
+    {
+      "name": "Current actual observer API captures parse and render",
+      "kind": "runtime",
+      "argv": ["python3", "-B", "scripts/macos-workspace-pilot/observer_dashboard_replay.py", "--binary", "target/debug/hsm_console", "--evidence-dir", "../mac-observer-evidence"]
+    }
+  ]
+}

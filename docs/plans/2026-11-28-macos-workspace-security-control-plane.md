@@ -72,3 +72,39 @@ explicitly enabled for these routes. Runtime integration remains disabled
 throughout these checks. This work does not migrate or replace the operating
 Company OS database/server; any rollout uses the reviewed integration candidate
 and the repository's release process separately.
+
+## Owned process and proxy observers
+
+The user requested this reporting extension after authenticated host transport
+passed its local acceptance gate (record 33). That accepted source, evidence and
+failed attempts remain historical. Runtime integration and activation stay
+disabled throughout this work.
+
+1. Add a separately versioned observer batch and status API. Reuse the scoped
+   host credential, mutation lock, append-only event table, retry/conflict rules
+   and refusal receipts. Keep the accepted v1 ingress closed; filter its status
+   event query to its original kinds before the result limit. No migration is
+   needed for the existing JSONB event storage.
+2. Attach real producers to the existing owned feasibility session: process
+   spawn/exit from retained process handles and completed CONNECT decisions from
+   that session's Squid instance. Use a bounded private journal, measured spawn
+   executable digests and a new observer generation. Omit argv, environment,
+   paths, usernames, credentials, URL paths, headers and bodies. Do not add a
+   general launcher, system monitor, launchd service or host network settings.
+3. Extend the foreground client with optional journal attachment and a separate
+   durable observer delivery state. Preserve legacy configuration and pending
+   deliveries. Keep event identities and consumed positions through lost replies
+   and restarts. Missing, stale, malformed, replaced, truncated or oversized
+   sources produce explicit unavailable reports. Show source-specific freshness,
+   credential standing and stopped sessions separately from event history.
+4. Verify actual owned process lifecycle and Squid allow/deny observations through
+   client, authenticated API and dashboard on private fresh and upgrade databases.
+   Cover privacy, scope, idempotency/conflicts, source loss/restart, batch limits,
+   inactive credentials and unchanged v1 readers. Retain source/artifact-bound
+   evidence and require the new observer gate before considering this task done.
+
+Coverage is owned leader lifecycle and requests through the owned explicit
+proxy. Descendant exec/fork, other host processes, file activity, all host egress
+and kernel/enforcement attestation remain outside this reporting scope. A live
+CONNECT tunnel may not have a completed access record yet. Authenticated host
+reports remain distinct from canonical server diagnostic receipts.
