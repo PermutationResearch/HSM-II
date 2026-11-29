@@ -64,6 +64,7 @@ pub const REGISTERED_EVENT_SCHEMAS: &[&str] = &[
     "hsm.company_os.handoff_brief.v1",
     "hsm.company_os.host_model_binding.v1",
     "hsm.company_os.human_decision_envelope.v1",
+    "hsm.company_os.macos_runtime_integration_selftest.v1",
     "hsm.company_os.outcome_quality_verdict.v1",
     "hsm.company_os.run_capability_grant_issued.v1",
     "hsm.company_os.run_fork_gate_selection.v1",
@@ -97,6 +98,7 @@ pub const REGISTERED_EVENT_SCHEMAS: &[&str] = &[
     "hsm.company_os.workflow_frame_admit_next.v1",
     "hsm.company_os.workflow_frame_successor_preparation.v1",
     "hsm.company_os.workflow_frames.v1",
+    "hsm.company_os.workspace_baseline_selftest.v1",
     "hsm.executor_execution_evidence.v1",
     "hsm.executor_execution_evidence.v2",
 ];
@@ -173,6 +175,7 @@ mod tests {
             "src/company_os/external_adapter.rs",
             "src/company_os/http_ops.rs",
             "src/company_os/http_worker.rs",
+            "src/company_os/macos_runtime/mod.rs",
             "src/company_os/replanner.rs",
             "src/company_os/rlm_repl.rs",
             "src/company_os/run_execution_events.rs",
@@ -183,6 +186,7 @@ mod tests {
             "src/company_os/work_package_api.rs",
             "src/company_os/workflow_frames.rs",
             "src/company_os/workflow_frames/composition.rs",
+            "src/company_os/workspace_baseline/mod.rs",
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut missing = Vec::new();
