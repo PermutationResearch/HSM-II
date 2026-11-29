@@ -217,7 +217,7 @@ pub async fn append_revision_event_tx(
                WHERE successor.company_id=e.company_id AND successor.subject_type=e.subject_type
                  AND successor.subject_id=e.subject_id AND successor.origin='system'
                  AND successor.payload->>'previousEventId'=e.id::text)
-         LIMIT 1 FOR UPDATE OF e",
+         LIMIT 1",
     )
     .bind(event.company_id)
     .bind(&event.subject_type)
