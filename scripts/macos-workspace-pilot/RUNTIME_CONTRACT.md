@@ -81,6 +81,12 @@ Its proxy/workload inherit that group so cancellation, timeout and residual-chil
 cleanup stay under the existing Rust supervisor. Python orderly shutdown joins
 its held leaders and workers without signalling its own controller group. The
 standalone feasibility fixture keeps its original separate group ownership.
+Squid's fixed authentication helper creates a separate session. It is not covered
+by the controller-group membership claim: its fixed stdin loop exits on proxy
+pipe closure. The native proof identifies the actual owned helper by parent and
+kernel executable identity, then separately requires its bounded exit after both
+orderly shutdown and forced controller-group termination. This is a measured
+fixed-helper lifetime, not general descendant containment.
 
 Acceptance means the disabled control wiring passed its checks. It does not
 enable general native shell execution, issue a Mac grant or install a service.
