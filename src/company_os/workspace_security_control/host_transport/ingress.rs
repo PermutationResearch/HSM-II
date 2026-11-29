@@ -26,7 +26,7 @@ pub(super) fn now_ms() -> Result<u64, ApiError> {
     })
 }
 
-fn enabled(config: Config) -> Result<(), ApiError> {
+pub(super) fn enabled(config: Config) -> Result<(), ApiError> {
     if config.enabled {
         Ok(())
     } else {

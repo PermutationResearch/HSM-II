@@ -1,0 +1,12 @@
+diff --git a/crates/company-os-core/src/workspace_security/macos_observers.rs b/crates/company-os-core/src/workspace_security/macos_observers.rs
+--- a/crates/company-os-core/src/workspace_security/macos_observers.rs
++++ b/crates/company-os-core/src/workspace_security/macos_observers.rs
+@@ -279,7 +279,7 @@
+         MacosObserverState::Observing => {
+             let fresh =
+                 |stamp| stamp > 0 && stamp <= now_ms && now_ms - stamp <= MACOS_SYNC_FRESHNESS_MS;
+-            if fresh(observed_at_ms) && fresh(received_at_ms) {
++            if fresh(observed_at_ms) {
+                 MacosObserverStatus::Reported
+             } else {
+                 MacosObserverStatus::Stale

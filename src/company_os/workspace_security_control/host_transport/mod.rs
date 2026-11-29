@@ -2,6 +2,8 @@
 
 mod auth;
 mod ingress;
+mod observer_ingress;
+mod observer_snapshot;
 mod operator;
 mod snapshot;
 
@@ -46,6 +48,14 @@ pub(super) fn router() -> Router<ConsoleState> {
             post(ingress::telemetry),
         )
         .route(
+            "/api/company/companies/:company_id/workspace-security/hosts/:host_id/observer-events",
+            post(observer_ingress::ingest),
+        )
+        .route(
+            "/api/company/companies/:company_id/workspace-security/host-observer-status",
+            get(observer_snapshot::read),
+        )
+        .route(
             "/api/company/companies/:company_id/workspace-security/host-status",
             get(snapshot::read),
         )
@@ -70,7 +80,10 @@ pub(crate) fn host_mutation_path(path: &str) -> bool {
         && parts[1] == "workspace-security"
         && parts[2] == "hosts"
         && Uuid::parse_str(parts[3]).is_ok_and(|id| !id.is_nil())
-        && matches!(parts[4], "acknowledgements" | "telemetry")
+        && matches!(
+            parts[4],
+            "acknowledgements" | "telemetry" | "observer-events"
+        )
 }
 
 fn error(status: StatusCode, reason: &str) -> ApiError {

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/cargo-reliable.sh test --offline -p company-os-core --test macos_workspace_observers observer_coverage_requires_both_clocks_and_an_active_credential -- --exact

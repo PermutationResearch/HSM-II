@@ -40,7 +40,7 @@ pub(super) async fn read(
         "SELECT workspace_id,host_id,credential_id,acknowledgement,received_at FROM (SELECT DISTINCT ON(workspace_id,host_id) id,workspace_id,host_id,credential_id,acknowledgement,received_at FROM company_macos_host_acknowledgements WHERE company_id=$1 ORDER BY workspace_id,host_id,received_at DESC,id DESC) heads ORDER BY received_at DESC,id DESC LIMIT 101"
     ).bind(company).fetch_all(&mut *tx).await.map_err(|e| db_err("Mac host acknowledgement status", e))?;
     let event_rows: Vec<(Uuid,Uuid,Uuid,SqlxJson<Value>,DateTime<Utc>)> = sqlx::query_as(
-        "SELECT workspace_id,host_id,credential_id,event,received_at FROM company_macos_host_events WHERE company_id=$1 ORDER BY received_at DESC,id DESC LIMIT 101"
+        "SELECT workspace_id,host_id,credential_id,event,received_at FROM company_macos_host_events WHERE company_id=$1 AND event->'observation'->>'kind' IN ('collector_heartbeat','policy_cached','observation_gap') ORDER BY received_at DESC,id DESC LIMIT 101"
     ).bind(company).fetch_all(&mut *tx).await.map_err(|e| db_err("Mac host observation status", e))?;
     let truncated = rows.len() > LIMIT || event_rows.len() > LIMIT;
     let mut acks = Vec::new();

@@ -10,6 +10,7 @@ mod event;
 mod grant;
 mod macos_control;
 mod macos_host;
+mod macos_observers;
 mod policy;
 mod value;
 
@@ -31,6 +32,12 @@ pub use macos_control::{
 pub use macos_host::{
     MacosHostEvent, MacosHostEventsV1, MacosHostGapReason, MacosHostObservation,
     MACOS_HOST_EVENT_LIMIT,
+};
+pub use macos_observers::{
+    assess_macos_observer_status, MacosObserverEvent, MacosObserverEventsV1,
+    MacosObserverGapReason, MacosObserverObservation, MacosObserverSource, MacosObserverState,
+    MacosObserverStatus, MacosOwnedProcessPhase, MacosOwnedProcessRole, MacosProxyOutcome,
+    MACOS_OBSERVER_EVENT_LIMIT,
 };
 pub use policy::{EnforcementRevision, SecurityPolicy};
 pub use value::{ContractError, Digest, ExactHost, ObjectId};
