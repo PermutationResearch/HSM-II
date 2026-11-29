@@ -37,7 +37,9 @@ impl DriverPins {
     }
 
     pub(crate) fn bound_company(&self) -> Result<uuid::Uuid, &'static str> {
-        self.validate()?;
+        // Resolve only the safe enrollment scope before admission. Artifact
+        // failures belong to the admitted diagnostic's tool/terminal receipts.
+        self.validate_host_config()?;
         let bytes = std::fs::read(&self.host_config_path)
             .map_err(|_| "macos_runtime_host_configuration_invalid")?;
         let value: Value = serde_json::from_slice(&bytes)
@@ -58,6 +60,10 @@ impl DriverPins {
                 return Err("macos_runtime_integration_pin_mismatch");
             }
         }
+        self.validate_host_config()
+    }
+
+    fn validate_host_config(&self) -> Result<(), &'static str> {
         let path = &self.host_config_path;
         let metadata = path
             .symlink_metadata()
