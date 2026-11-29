@@ -69,7 +69,7 @@ try{
     assert.equal(await page.locator('.partial-venue').innerText(),'Kalshi left out: Kalshi did not answer within 8 s; its list is still loading, so ask again shortly','the card names the venue left out');
     const card=page.locator('#research-hover-card'),cardText=async()=>(await card.innerText()).replace(/\s+/g,' ');
     // Each target comes into view and the scroll settles before the pointer moves: a scroll closes an open card, by design.
-    const hoverOn=async node=>{await node.scrollIntoViewIfNeeded();await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await node.hover()};
+    const hoverOn=async node=>{if(width<=850){const inEvidence=await node.evaluate(n=>Boolean(n.closest('.desk-evidence')));await page.getByRole('button',inEvidence?{name:/^Evidence ·/}:{name:'Conversation',exact:true}).click()}await node.scrollIntoViewIfNeeded();await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await node.hover()};
     const inView=async()=>{const r=await card.boundingBox();return r.x>=0&&r.y>=0&&r.x+r.width<=width+0.5&&r.y+r.height<=900+0.5};
 
     // A market named in running text: odds, volume and source at once, then its price line from one request.

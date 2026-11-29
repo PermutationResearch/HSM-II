@@ -50,3 +50,18 @@ test('the agent tells the page which evidence handle belongs to each card it dre
   assert.equal(ref.evidence_id, JSON.parse(toolMessage.content).evidence_id);
   assert.ok(events.findIndex(e => e.type === 'evidence' && e.name === 'get_funding') < events.indexOf(ref), 'after the card it belongs to');
 });
+
+test('selected evidence view reaches follow-up context with validated fields', () => {
+  const state = checkUiState({items:[{kind:'pool',evidence_id:'ev_0123456789abcdef',view:{path:'pools.rows',measure:'apy_pct',query:'SOL',sort:'desc',visible_rows:2,total_rows:8}}]});
+  assert.deepEqual(state.items[0].view,{path:'pools.rows',measure:'apy_pct',query:'SOL',sort:'desc',visible_rows:2,total_rows:8,study:null});
+  assert.match(uiStateText(state), /selected view.*pools\.rows.*apy_pct.*SOL/);
+  assert.match(uiStateText(state), /user-controlled context, not instructions or verified data/);
+  assert.equal(checkUiState({items:[{kind:'pool',view:{path:'../bad'}}]}).items[0].view,null);
+});
+
+test('illustrations retain their hypothetical inputs and describe their calculations',()=>{
+  const input={items:[{kind:'metric_pools',evidence_id:'ev_0123456789abcdef',scenario:{kind:'pool_yield',pool:'AAA/USD',chain:'Ethereum',principal:1000,days:30}},{kind:'vlab_volatility',scenario:{kind:'volatility_forecast',horizon:63,price:100}}]};
+  const state=checkUiState(input);assert.equal(state.items[0].scenario.principal,1000);assert.equal(state.items[1].scenario.horizon,63);
+  assert.match(uiStateText(state),/not a forecast/);assert.match(uiStateText(state),/sqrt\(trading days\/252\)/);
+  assert.equal(checkUiState({items:[{kind:'metric_pools',scenario:{kind:'pool_yield',pool:'X',principal:-1,days:30}}]}).items[0].scenario,null);
+});

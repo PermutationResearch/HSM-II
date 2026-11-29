@@ -97,7 +97,18 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "module": "./coinbase.mjs",
   "provider": "https://api.exchange.coinbase.com",
   "auth": "none",
-  "tools": [],
+  "tools": [
+   {
+    "name": "coinbase_realized_jump_variation",
+    "group": "options",
+    "label": "Estimating realized jump variation"
+   },
+   {
+    "name": "coinbase_spot_volatility",
+    "group": "options",
+    "label": "Reading Coinbase spot volatility"
+   }
+  ],
   "feeds": [
    "get_series",
    "basis_check",
@@ -160,6 +171,11 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "dvol_history",
     "group": "options",
     "label": "Reading the Deribit DVOL index"
+   },
+   {
+    "name": "option_chain_exposure",
+    "group": "options",
+    "label": "Analyzing option exposure and volatility"
    }
   ],
   "feeds": [],
@@ -389,6 +405,23 @@ export const SOURCE_MANIFESTS = Object.freeze([
   ],
   "limits": "429 retried twice",
   "terms": ""
+ },
+ {
+  "id": "kraken",
+  "title": "Kraken spot prices",
+  "module": "./kraken.mjs",
+  "provider": "https://api.kraken.com/0/public/OHLC",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "kraken_spot_volatility",
+    "group": "options",
+    "label": "Reading Kraken spot volatility"
+   }
+  ],
+  "feeds": [],
+  "limits": "Kraken provides up to 720 recent OHLC bars plus the current incomplete bar; older bars cannot be paginated",
+  "terms": "public spot market data"
  },
  {
   "id": "macro-board",
@@ -680,6 +713,111 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "thalex_funding",
     "group": "options",
     "label": "Reading Thalex perpetual funding"
+   },
+   {
+    "name": "thalex_historical_pnl",
+    "group": "options",
+    "label": "Replaying historical Thalex option marks"
+   },
+   {
+    "name": "thalex_delta_hedge_replay",
+    "group": "options",
+    "label": "Replaying a modeled Thalex delta hedge"
+   },
+   {
+    "name": "thalex_subjective_valuation",
+    "group": "options",
+    "label": "Modeling a subjective Thalex option value"
+   },
+   {
+    "name": "thalex_option_risk_grid",
+    "group": "options",
+    "label": "Computing a Thalex option risk grid"
+   },
+   {
+    "name": "thalex_strategy_simulation",
+    "group": "options",
+    "label": "Simulating Thalex option expiry outcomes"
+   },
+   {
+    "name": "thalex_rolling_backtest",
+    "group": "options",
+    "label": "Replaying historical option cycles"
+   },
+   {
+    "name": "thalex_delta_follower_replay",
+    "group": "options",
+    "label": "Replaying a modeled delta follower"
+   },
+   {
+    "name": "thalex_option_pnl_attribution",
+    "group": "options",
+    "label": "Attributing historical option P&L"
+   },
+   {
+    "name": "thalex_combo_pnl_attribution",
+    "group": "options",
+    "label": "Attributing a multi-leg option position"
+   },
+   {
+    "name": "thalex_option_grid",
+    "group": "options",
+    "label": "Reading the options risk grid"
+   },
+   {
+    "name": "thalex_stop_comparison",
+    "group": "options",
+    "label": "Comparing option and stop outcomes"
+   },
+   {
+    "name": "thalex_carry_history",
+    "group": "options",
+    "label": "Reading historical futures carry"
+   },
+   {
+    "name": "thalex_volatility_history",
+    "group": "options",
+    "label": "Reading historical volatility and skew"
+   },
+   {
+    "name": "thalex_combo_greeks",
+    "group": "options",
+    "label": "Computing multi-leg option Greeks"
+   },
+   {
+    "name": "thalex_option_delta_follower",
+    "group": "options",
+    "label": "Replaying an option delta follower"
+   },
+   {
+    "name": "thalex_auto_rolling_backtest",
+    "group": "options",
+    "label": "Backtesting historical option rolls"
+   },
+   {
+    "name": "thalex_subjective_vrp",
+    "group": "options",
+    "label": "Modeling subjective option valuation"
+   },
+   {
+    "name": "thalex_backtest_parameter_sweep",
+    "group": "options",
+    "label": "Comparing option backtest parameters"
+   },
+   {
+    "name": "thalex_carry_heatmap",
+    "group": "options",
+    "label": "Comparing historical futures carry"
+   },
+   {
+    "name": "options_historical_metrics",
+    "group": "options",
+    "label": "Analyzing historical option metrics"
+   },
+   {
+    "name": "open_thalex_app",
+    "group": "options",
+    "label": "Opening interactive Thalex tool"
    }
   ],
   "feeds": [],

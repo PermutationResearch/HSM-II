@@ -49,7 +49,7 @@ const splitAt = n => Math.floor(n * 0.7);
 
 export function labelStats(rows, { horizon = 5, threshold_pct = 0, direction = 'up' } = {}) {
   const fwd = forward(rows, horizon), cut = splitAt(rows.length);
-  return { horizon, threshold_pct, direction, all: stats(fwd, threshold_pct, direction), train: stats(fwd.slice(0, cut), threshold_pct, direction), holdout: stats(fwd.slice(cut), threshold_pct, direction) };
+  return { horizon, threshold_pct, direction, all: stats(fwd, threshold_pct, direction), train: stats(fwd.slice(0, Math.max(0, cut - horizon)), threshold_pct, direction), holdout: stats(fwd.slice(cut), threshold_pct, direction) };
 }
 
 export function scoreRule(rows, { rule, horizon = 5, threshold_pct = 0, direction = 'up' } = {}) {
@@ -58,7 +58,7 @@ export function scoreRule(rows, { rule, horizon = 5, threshold_pct = 0, directio
     const base = stats(fwd.slice(from, to), threshold_pct, direction), hit = stats(fwd.slice(from, to).filter((_, k) => fires(f[from + k], conds)), threshold_pct, direction);
     return { ...hit, base_rate: base.hit_rate, base_mean_pct: base.mean_pct, lift: hit.hit_rate !== null && base.hit_rate ? round(hit.hit_rate / base.hit_rate, 3) : null };
   };
-  return { rule: conds, text: describeRule(conds), horizon, threshold_pct, direction, train: part(0, cut), holdout: part(cut, rows.length), firing_now: fires(f.at(-1), conds), split_time: rows[cut]?.time ?? null };
+  return { rule: conds, text: describeRule(conds), horizon, threshold_pct, direction, train: part(0, Math.max(0, cut - horizon)), holdout: part(cut, rows.length), firing_now: fires(f.at(-1), conds), split_time: rows[cut]?.time ?? null };
 }
 
 /** One- and two-condition threshold rules over the features, ranked on train, reported on holdout. */
@@ -108,9 +108,9 @@ export function regimes(rows, { horizon = 5 } = {}) {
   return { horizon, vol_cutoff_pct: round(cutoff, 3), current: label(f.at(-1)), regimes: [...groups.entries()].map(([name, xs]) => ({ name, share: round(xs.length / total, 3), ...stats(xs, 0, 'up') })).sort((a, b) => b.share - a.share) };
 }
 
-/** Correlation of 1-bar returns on shared timestamps (matched by day), rolling, beta and lead-lag. */
+/** Correlation of returns on shared UTC days, using the last observation of each input per day. */
 export function correlation(a, b, { window = 30 } = {}) {
-  const day = t => Math.floor(t / 86400), mapB = new Map(b.map(r => [day(r.time), r.close])), shared = a.filter(r => mapB.has(day(r.time))).map(r => ({ time: r.time, a: r.close, b: mapB.get(day(r.time)) }));
+  const day = t => Math.floor(t / 86400), daily = rows => { const map = new Map(); for (const row of rows) { const d=day(row.time), previous=map.get(d); if (!previous || row.time>previous.time) map.set(d,row); } return map; }, mapA=daily(a), mapB=daily(b), shared=[...mapA.entries()].filter(([d])=>mapB.has(d)).sort(([aDay],[bDay])=>aDay-bDay).map(([d,row])=>({time:(d+1)*86400,a:row.close,b:mapB.get(d).close}));
   const ra = shared.slice(1).map((r, i) => Math.log(r.a / shared[i].a)), rb = shared.slice(1).map((r, i) => Math.log(r.b / shared[i].b));
   const corr = (x, y) => { const mx = mean(x), my = mean(y); let sxy = 0, sxx = 0, syy = 0; for (let i = 0; i < x.length; i += 1) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; } return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null; };
   const rolling = [];

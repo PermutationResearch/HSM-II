@@ -32,7 +32,7 @@ test('features at a bar never change when later bars change', () => {
 test('label stats split by time and count only complete outcomes', () => {
   const s = labelStats(planted(300), { horizon: 5 });
   assert.equal(s.all.n, 295);
-  assert.equal(s.train.n + s.holdout.n, 295);
+  assert.equal(s.train.n + s.holdout.n, 290, 'five crossing outcomes are excluded from the split');
 });
 
 test('scoring the planted rule shows lift on holdout; the search finds a ret_5 rule and says how many it tried', () => {
@@ -90,4 +90,28 @@ test('a frozen hypothesis is graded only on bars after its freeze, and stays pen
   assert.equal(research.list().hypotheses[0].last_grade.status, 'supported');
   await assert.rejects(research.freeze({ statement: 'too short', rule: [{ feature: 'ret_5', op: '<=', value: -3 }] }), /10–500 characters/);
   await assert.rejects(research.freeze({ statement: 'A long enough statement here', rule: [{ feature: 'nope', op: '<=', value: 1 }] }), /feature must be one of/);
+});
+
+test('holdout price changes cannot change training statistics or selected rules',()=>{
+  const rows=planted(300),cut=Math.floor(rows.length*0.7),changed=rows.map((r,i)=>i<cut?r:{...r,close:r.close*(i%2?3:0.4)}),opts={horizon:5,rule:[{feature:'ret_1',op:'>',value:-100}]};
+  assert.deepEqual(labelStats(rows,opts).train,labelStats(changed,opts).train);
+  assert.deepEqual(scoreRule(rows,opts).train,scoreRule(changed,opts).train);
+  assert.deepEqual(ruleSearch(rows,opts).rules.map(r=>r.rule),ruleSearch(changed,opts).rules.map(r=>r.rule));
+});
+
+test('intraday correlation uses one completed observation per UTC day',()=>{
+  const a=Array.from({length:72},(_,i)=>({time:i*3600,close:100+i}));
+  const b=a.map(r=>({...r,close:r.close+2}));
+  assert.equal(correlation(a,b,{window:2}).shared_points,3);
+});
+
+test('stale freeze data cannot create forward grades; a degenerate base is inconclusive',async t=>{
+  const home=mkdtempSync(join(tmpdir(),'freeze-boundary-')),db=new DatabaseSync(join(home,'h.sqlite'));t.after(()=>{db.close();rmSync(home,{recursive:true,force:true})});
+  let rows=Array.from({length:120},(_,i)=>({time:i*D,close:100+i})),clock=200*D*1000;
+  const research=createSeriesResearch({db,now:()=>clock,load:async()=>({series_id:'crypto:test:X:1d',interval:'1d',rows})});
+  const h=await research.freeze({statement:'Price rises after a positive return',asset:'X',rule:[{feature:'ret_1',op:'>',value:0}],horizon:1,min_samples:5});
+  rows=Array.from({length:190},(_,i)=>({time:i*D,close:100+i}));
+  assert.equal((await research.grade({id:h.id})).out_of_sample.bars,0);
+  rows=Array.from({length:220},(_,i)=>({time:i*D,close:100+i}));clock=221*D*1000;
+  const result=await research.grade({id:h.id});assert.equal(result.out_of_sample.base_rate,1);assert.equal(result.out_of_sample.z,null);assert.equal(result.status,'inconclusive');
 });
