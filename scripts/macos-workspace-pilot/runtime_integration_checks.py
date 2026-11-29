@@ -24,6 +24,7 @@ from proxy_proof import SQUID
 from server_baseline import NoRedirect, redact, valid_uuid
 
 BACKEND = 'hsm_operator_macos_runtime_integration_v1'
+SCHEMA = 'hsm.company_os.macos_runtime_integration_selftest.v1'
 RESERVED = ('macos_runtime_integration_admitted', 'macos_runtime_integration_tool_start',
             'macos_runtime_integration_tool_complete', 'macos_runtime_integration_terminal')
 
@@ -48,11 +49,17 @@ def operator_request(api, path, body, expected=200, method=None):
 
 def create_task(api, company, title, requires_human=False):
     value = api.request(f'/api/company/companies/{company}/tasks', {
-        'title': title, 'owner_persona': 'owner', 'actor': 'owner', 'requires_human': requires_human,
+        'title': title, 'owner_persona': 'owner', 'actor': 'owner',
         'specification': 'Fixed local runtime integration diagnostic only; general execution remains disabled.',
     }, expected=201)
     task = value.get('task', {}).get('id')
     require(valid_uuid(task), 'private task identity missing')
+    if requires_human:
+        gated = api.request(f'/api/company/tasks/{task}/requires-human', {
+            'requires_human': True, 'actor': 'owner', 'reason': 'Fixed diagnostic must preserve human approval',
+        })
+        require(gated.get('task', {}).get('id') == task and gated['task'].get('requires_human') is True,
+                'private task human approval gate was not set')
     return task
 
 
@@ -276,7 +283,7 @@ def exercise(api, origin, bearer, companies, server, work, source_root, capture,
     nonce = str(uuid.uuid4())
     result = capture('runtime-selftest', operator_request(api, path, {'request_id': nonce}))
     assert_blocked(result)
-    require(result.get('backend') == BACKEND and result.get('ok') is True
+    require(result.get('schema') == SCHEMA and result.get('backend') == BACKEND and result.get('ok') is True
             and result.get('general_runtime_enabled') is False and result.get('status') == 'success',
             'fixed canonical runtime integration did not pass')
     identity = {key: result[key] for key in ('company_id', 'task_id', 'run_id', 'dispatch_generation', 'call_id')}
@@ -430,6 +437,7 @@ def run(binary, evidence_root, source_root, environ=None):
             paths.extend(path.relative_to(source_root) for path in (source_root / folder).glob(pattern))
         paths.extend(Path(name) for name in ('src/company_os/workspace_baseline/store.rs',
             'src/tools/registry.rs', 'src/tools/shell_tools.rs', 'src/harness/owned_process.rs',
+            'src/company_os/event_schema_registry.rs',
             'crates/hsm-api-contract/src/worker_events.rs', 'src/company_os/runtime_composition.rs'))
         report['source_artifacts'] = {str(path): digest(source_root / path) for path in paths}
         with tempfile.TemporaryDirectory(prefix='mac-runtime-integration-', dir='/private/tmp') as temporary:
@@ -468,7 +476,12 @@ def run(binary, evidence_root, source_root, environ=None):
             finally:
                 server.stop()
             report['cleanup'] = 'passed'
-            report['passed'] = len(report['checks']) == 23 and all(value is True for value in report['checks'].values())
+            for line in server.log.decode(errors='replace').splitlines():
+                require(not ('unregistered schema' in line and any(schema in line for schema in (
+                    SCHEMA, 'hsm.company_os.workspace_baseline_selftest.v1'))),
+                    'fixed Mac diagnostic receipt schema is unregistered')
+            report['checks']['fixed_runtime_event_schema_registered'] = True
+            report['passed'] = len(report['checks']) == 24 and all(value is True for value in report['checks'].values())
     except (OSError, ValueError, RuntimeError, host_agent.AgentError, subprocess.SubprocessError) as error:
         report['error'] = redact(str(error), hidden)
     finally:
