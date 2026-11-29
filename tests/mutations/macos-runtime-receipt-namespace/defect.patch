@@ -1,0 +1,14 @@
+diff --git a/crates/hsm-api-contract/src/worker_events.rs b/crates/hsm-api-contract/src/worker_events.rs
+--- a/crates/hsm-api-contract/src/worker_events.rs
++++ b/crates/hsm-api-contract/src/worker_events.rs
+@@ -24,10 +24,6 @@
+         "workspace_baseline_tool_start",
+         "workspace_baseline_tool_complete",
+         "workspace_baseline_terminal",
+-        "macos_runtime_integration_admitted",
+-        "macos_runtime_integration_tool_start",
+-        "macos_runtime_integration_tool_complete",
+-        "macos_runtime_integration_terminal",
+     ]
+     .iter()
+     .any(|reserved| event_type.trim().eq_ignore_ascii_case(reserved))

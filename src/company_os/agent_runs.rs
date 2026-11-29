@@ -2491,15 +2491,36 @@ async fn patch_agent_run(
             .get("result_classification")
             .and_then(Value::as_str)
             == Some("observational_nonterminal");
-    if task_id.is_some() && !observational && requested_mutation {
-        return Err((
+    if let Some(task_id) = task_id.filter(|_| !observational && requested_mutation) {
+        let body = json!({
+            "error":"generic agent-run PATCH cannot mutate a canonical task-bound run; use its canonical execution lane",
+            "code":"task_bound_run_lifecycle_writer_forbidden",
+            "current_status":current_status,
+        });
+        let mut detail = body.clone();
+        detail["run_id"] = json!(run_id);
+        detail["dispatch_generation"] = current_meta
+            .0
+            .get("dispatch_generation")
+            .cloned()
+            .unwrap_or(Value::Null);
+        // This handler owns admission. Release its authority/run locks before
+        // the canonical refusal writer opens a task-scoped transaction.
+        tx.rollback()
+            .await
+            .map_err(|error| super::db_err("release refused run mutation", error))?;
+        super::http_worker::record_dispatch_refusal_with_pool(
+            pool,
+            company_id,
+            task_id,
+            Some(actor),
+            hsm_agent_runtime::RuntimeSurface::Console,
             StatusCode::CONFLICT,
-            Json(json!({
-                "error":"generic agent-run PATCH cannot mutate a canonical task-bound run; use its canonical execution lane",
-                "code":"task_bound_run_lifecycle_writer_forbidden",
-                "current_status":current_status,
-            })),
-        ));
+            &detail,
+            None,
+        )
+        .await;
+        return Err((StatusCode::CONFLICT, Json(body)));
     }
     if task_id.is_some() && observational && requested_mutation && current_status != "running" {
         return Err((

@@ -33,6 +33,12 @@ pub struct ToolRegistry {
     /// Present only in the dedicated authenticated operator diagnostic registry.
     /// This registry never escapes to model-facing tool discovery or dispatch.
     operator_workspace_baseline: Option<crate::harness::macos_workspace_baseline::BaselineScope>,
+    operator_macos_runtime: Option<(
+        crate::harness::macos_workspace_baseline::BaselineScope,
+        uuid::Uuid,
+        uuid::Uuid,
+    )>,
+    workspace_runtime_selection: crate::company_os::macos_runtime::RuntimeSelection,
     /// Tool execution timeout
     timeout: Duration,
     /// Borrowable usage snapshot retained for API compatibility.
@@ -1645,6 +1651,20 @@ fn approval_policy_decision_with_operator_admission(
     approval_request_id: &str,
     operator: Option<crate::harness::macos_workspace_baseline::BaselineScope>,
 ) -> ToolPolicyDecision {
+    approval_policy_decision_with_fixed_operator(
+        signals,
+        approval_request_id,
+        operator,
+        "tool_registry.operator_workspace_baseline",
+    )
+}
+
+fn approval_policy_decision_with_fixed_operator(
+    signals: ApprovalPolicySignals,
+    approval_request_id: &str,
+    operator: Option<crate::harness::macos_workspace_baseline::BaselineScope>,
+    admission_source: &'static str,
+) -> ToolPolicyDecision {
     fn source(
         required: bool,
         source: &str,
@@ -1672,7 +1692,7 @@ fn approval_policy_decision_with_operator_admission(
     // requested the compiled fixed recipe. Other approval sources still compose.
     let effect = match operator {
         Some(scope) => effect.resolve_prompt_with_approval(
-            "tool_registry.operator_workspace_baseline",
+            admission_source,
             "fixed_fixture_operator_admitted",
             format!("fixed operator recipe admitted for company={} task={} run={} generation={} call={}",
                 scope.company_id, scope.task_id, scope.run_id, scope.dispatch_generation, scope.call_id),
@@ -1814,6 +1834,9 @@ impl ToolRegistry {
             model_tool_profile: CompanyOsDeploymentProfile::from_environment().ok(),
             credential_boundary: CredentialBoundaryConfig::from_env().ok(),
             operator_workspace_baseline: None,
+            operator_macos_runtime: None,
+            workspace_runtime_selection:
+                crate::company_os::macos_runtime::RuntimeSelection::from_environment(),
             timeout: Duration::from_secs(60),
             stats: HashMap::new(),
             gate: HarnessPolicyGate::new(permissions),
@@ -1856,6 +1879,72 @@ impl ToolRegistry {
         Ok(registry)
     }
 
+    /// Private owner-admitted integration recipe plus one exact never-executed Bash probe.
+    pub(crate) fn for_macos_runtime_integration_operator(
+        scope: crate::harness::macos_workspace_baseline::BaselineScope,
+        probe_call_id: uuid::Uuid,
+        command_call_id: uuid::Uuid,
+        pins: crate::company_os::macos_runtime::DriverPins,
+        principal: String,
+        bearer: String,
+    ) -> Result<Self, String> {
+        let name = crate::company_os::macos_runtime::TOOL;
+        ToolPermissionContext::from_env().check(name)?;
+        ToolPermissionContext::from_env().check("bash")?;
+        let mut registry =
+            Self::new_with_permissions(ToolPermissionContext::allow_only([name, "bash"]));
+        if registry.workspace_runtime_selection
+            != crate::company_os::macos_runtime::RuntimeSelection::MacosPilot
+        {
+            return Err("macos_runtime_selection_required".into());
+        }
+        registry.operator_macos_runtime = Some((scope, probe_call_id, command_call_id));
+        // The owned controller's shorter deadline includes process-group cleanup
+        // before the registry's whole-call timeout can publish a completion.
+        registry.timeout = Duration::from_secs(120);
+        registry.register(Arc::new(
+            super::macos_runtime_integration::MacosRuntimeIntegrationTool::new(
+                scope, pins, principal, bearer,
+            ),
+        ));
+        registry.register(Arc::new(super::shell_tools::BashTool::new()));
+        Ok(registry)
+    }
+
+    fn admitted_operator_runtime(
+        &self,
+        call: &ToolCall,
+    ) -> Option<crate::harness::macos_workspace_baseline::BaselineScope> {
+        let (scope, probe_call_id, command_call_id) = self.operator_macos_runtime?;
+        let principal = super::company_os_tools::scope_principal()?;
+        let exact_call = (call.name == crate::company_os::macos_runtime::TOOL
+            && call.call_id == scope.call_id.to_string()
+            && call
+                .parameters
+                .as_object()
+                .is_some_and(|row| row.is_empty()))
+            || (call.name == "bash"
+                && call.call_id == probe_call_id.to_string()
+                && call.parameters == json!({"argv":["/usr/bin/true"]}))
+            || (call.name == "bash"
+                && call.call_id == command_call_id.to_string()
+                && call.parameters == json!({"command":"/usr/bin/true"}));
+        (exact_call
+            && call.harness_run.is_none()
+            && self.harness_context.is_none()
+            && crate::company_os::model_gateway::peek_active().is_none()
+            && principal.token_id.is_some()
+            && principal
+                .on_behalf_of
+                .as_deref()
+                .is_none_or(|grantor| grantor == principal.principal.as_str())
+            && super::company_tool_http::scope_company_id().as_deref()
+                == Some(scope.company_id.to_string().as_str())
+            && super::company_tool_http::scope_task_id().as_deref()
+                == Some(scope.task_id.to_string().as_str()))
+        .then_some(scope)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_config(&mut self, name: &'static str, value: impl Into<String>) {
         self.test_config.insert(name, value.into());
@@ -1870,6 +1959,8 @@ impl ToolRegistry {
             model_tool_profile: self.model_tool_profile,
             credential_boundary: self.credential_boundary.clone(),
             operator_workspace_baseline: self.operator_workspace_baseline.clone(),
+            operator_macos_runtime: self.operator_macos_runtime,
+            workspace_runtime_selection: self.workspace_runtime_selection,
             timeout: self.timeout,
             stats: self.stats.clone(),
             gate: self.gate.clone(),
@@ -2613,6 +2704,15 @@ impl ToolRegistry {
 
     /// Execute a single tool call through the canonical policy, checkpoint, and deadline path.
     pub async fn execute(&mut self, call: ToolCall) -> ToolCallResult {
+        if self.operator_macos_runtime.is_some() && self.admitted_operator_runtime(&call).is_none()
+        {
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error("fixed Mac runtime diagnostic call refused"),
+                duration_ms: 0,
+                timestamp: chrono::Utc::now(),
+            };
+        }
         if !self.model_profile_permitted(&call.name) {
             return ToolCallResult {
                 call,
@@ -2686,6 +2786,9 @@ impl ToolRegistry {
         if let Some(scope) = &self.operator_workspace_baseline {
             start_event.company_id = Some(scope.company_id);
         }
+        if let Some((scope, _, _)) = self.operator_macos_runtime {
+            start_event.company_id = Some(scope.company_id);
+        }
         crate::runtime_control::publish_completion(start_event);
 
         // Every worker tool call is fenced at the canonical registry choke
@@ -2695,26 +2798,32 @@ impl ToolRegistry {
             Some(context) => context.validate_active().await.err(),
             None => None,
         };
-        let result = if let Some(reason) = lease_refusal {
-            ToolCallResult {
-                call,
-                output: ToolOutput::error(format!(
-                    "worker environment lease refused tool call: {reason}"
-                )),
-                duration_ms: 0,
-                timestamp: chrono::Utc::now(),
+        let selection = self.workspace_runtime_selection;
+        let execution = async {
+            if let Some(reason) = lease_refusal {
+                ToolCallResult {
+                    call,
+                    output: ToolOutput::error(format!(
+                        "worker environment lease refused tool call: {reason}"
+                    )),
+                    duration_ms: 0,
+                    timestamp: chrono::Utc::now(),
+                }
+            } else if let Some(principal) = principal {
+                super::company_os_tools::with_company_tool_principal(
+                    Some(principal),
+                    self.execute_inner(call),
+                )
+                .await
+            } else {
+                // Preserve a trusted outer turn scope (for example the native
+                // worker adapter) when this individual call has no envelope.
+                self.execute_inner(call).await
             }
-        } else if let Some(principal) = principal {
-            super::company_os_tools::with_company_tool_principal(
-                Some(principal),
-                self.execute_inner(call),
-            )
-            .await
-        } else {
-            // Preserve a trusted outer turn scope (for example the native
-            // worker adapter) when this individual call has no envelope.
-            self.execute_inner(call).await
         };
+        let result =
+            crate::company_os::macos_runtime::with_selection(selection, call_id.clone(), execution)
+                .await;
         crate::runtime_control::mark_tool_activity(&tool_name, &call_id, "finish");
         let (telemetry_success, telemetry_message) = result.output.completion_telemetry();
         let mut completion = crate::runtime_control::CompletionEvent::tool_completion_with_output(
@@ -2748,6 +2857,9 @@ impl ToolRegistry {
                     });
             }
         }
+        if let Some((scope, _, _)) = self.operator_macos_runtime {
+            completion.company_id = Some(scope.company_id);
+        }
         crate::runtime_control::publish_completion(completion);
         result
     }
@@ -2757,6 +2869,13 @@ impl ToolRegistry {
     }
 
     fn model_profile_permitted(&self, tool_name: &str) -> bool {
+        if self.operator_macos_runtime.is_some() {
+            return matches!(tool_name, "bash")
+                || tool_name == crate::company_os::macos_runtime::TOOL;
+        }
+        if tool_name == crate::company_os::macos_runtime::TOOL {
+            return false;
+        }
         if self.operator_workspace_baseline.is_some() {
             return tool_name == super::workspace_baseline::TOOL_NAME;
         }
@@ -2797,6 +2916,10 @@ impl ToolRegistry {
     }
 
     fn credential_boundary_permitted(&self, tool_name: &str) -> bool {
+        if self.operator_macos_runtime.is_some() {
+            return (tool_name == "bash" || tool_name == crate::company_os::macos_runtime::TOOL)
+                && self.credential_boundary.is_some();
+        }
         if self.operator_workspace_baseline.is_some() {
             return tool_name == super::workspace_baseline::TOOL_NAME
                 && self.credential_boundary.is_some();
@@ -3377,7 +3500,15 @@ impl ToolRegistry {
                     &key,
                     Some(scope),
                 ),
-                None => approval_policy_decision(approval_signals, &key),
+                None => match self.admitted_operator_runtime(&call) {
+                    Some(scope) => approval_policy_decision_with_fixed_operator(
+                        approval_signals,
+                        &key,
+                        Some(scope),
+                        "tool_registry.operator_macos_runtime_integration",
+                    ),
+                    None => approval_policy_decision(approval_signals, &key),
+                },
             };
             let approval_decision =
                 ToolPolicyDecision::compose([firewall_decision.clone(), approval]);

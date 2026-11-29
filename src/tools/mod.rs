@@ -58,6 +58,7 @@ pub(crate) mod file_revision;
 pub mod file_tools;
 pub mod harness_gate;
 pub mod integrated_executor;
+pub(crate) mod macos_runtime_integration;
 pub mod registry;
 mod rtk_output;
 pub mod scored_tool_router;

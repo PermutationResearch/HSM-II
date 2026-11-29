@@ -3,7 +3,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
@@ -170,10 +170,27 @@ pub(crate) async fn run_owned_command(
     timeout: Duration,
     output_limit: usize,
 ) -> Result<(String, String, i32), OwnedProcessError> {
+    run_owned_command_with_input(command, None, timeout, output_limit).await
+}
+
+/// Deliver a bounded private control envelope through stdin, never argv or environment.
+/// Input delivery shares the same cancellation and deadline as the owned process.
+pub(crate) async fn run_owned_command_with_input(
+    command: Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    output_limit: usize,
+) -> Result<(String, String, i32), OwnedProcessError> {
+    if input.as_ref().is_some_and(|bytes| bytes.len() > 64 * 1024) {
+        return Err(OwnedProcessError::Wait(
+            "owned process input exceeds bound".into(),
+        ));
+    }
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     let mut cancellation = OwnedProcessCancellationGuard(Some(cancel_tx));
     let supervisor = tokio::spawn(run_owned_command_inner(
         command,
+        input,
         timeout,
         output_limit,
         cancel_rx,
@@ -187,6 +204,7 @@ pub(crate) async fn run_owned_command(
 
 async fn run_owned_command_inner(
     mut command: Command,
+    input: Option<Vec<u8>>,
     timeout: Duration,
     output_limit: usize,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
@@ -199,7 +217,11 @@ async fn run_owned_command_inner(
     #[cfg(unix)]
     {
         command
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -234,7 +256,15 @@ async fn run_owned_command_inner(
                 process_group.process_id = None;
                 return Err(OwnedProcessError::Cancelled);
             }
-            waited = tokio::time::timeout(timeout, child.wait()) => waited,
+            waited = tokio::time::timeout(timeout, async {
+                if let Some(input) = input {
+                    let mut stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("owned input pipe unavailable"))?;
+                    stdin.write_all(&input).await?;
+                    stdin.shutdown().await?;
+                    drop(stdin);
+                }
+                child.wait().await
+            }) => waited,
         };
         let status = match waited {
             Ok(Ok(status)) => status,

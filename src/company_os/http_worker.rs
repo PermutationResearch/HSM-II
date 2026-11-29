@@ -4275,6 +4275,31 @@ pub(crate) async fn record_dispatch_refusal(
     let Some(pool) = st.company_db.as_ref() else {
         return;
     };
+    record_dispatch_refusal_with_pool(
+        pool,
+        company_id,
+        task_id,
+        requested_actor,
+        runtime_surface,
+        status,
+        body,
+        execution_intent,
+    )
+    .await;
+}
+
+/// The canonical refusal writer reused by scoped tool execution without a ConsoleState dependency.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_dispatch_refusal_with_pool(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    requested_actor: Option<String>,
+    runtime_surface: RuntimeSurface,
+    status: StatusCode,
+    body: &Value,
+    execution_intent: Option<Value>,
+) {
     super::execution_log::append_fire_and_forget(
         pool,
         task_id,

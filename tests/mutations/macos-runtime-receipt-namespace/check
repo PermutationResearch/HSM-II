@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/cargo-reliable.sh test --offline -p hsm-api-contract --lib worker_events::macos_runtime_integration_receipts_are_reserved_from_caller_event_append -- --exact

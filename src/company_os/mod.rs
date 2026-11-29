@@ -87,6 +87,7 @@ pub mod control_liveness;
     )
 )]
 pub mod cow_workspace;
+pub(crate) mod macos_runtime;
 pub mod mcp_discovery;
 mod mcp_lifecycle;
 mod mcp_registry;

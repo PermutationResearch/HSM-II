@@ -77,6 +77,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(setup_readiness::router())
         .merge(operator_utilities::router())
         .merge(super::workspace_baseline::router())
+        .merge(super::macos_runtime::router())
         .merge(super::workspace_security_control::router())
         .merge(papercuts::router())
         .merge(mcp_lifecycle::router())

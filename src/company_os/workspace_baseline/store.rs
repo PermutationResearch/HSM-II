@@ -11,16 +11,52 @@ use crate::harness::macos_workspace_baseline::BaselineScope;
 
 use super::{BACKEND, KIND, SCHEMA};
 
-pub(super) type ApiError = (StatusCode, Json<Value>);
+pub(crate) type ApiError = (StatusCode, Json<Value>);
 
-pub(super) struct Admitted {
+#[derive(Clone, Copy)]
+pub(crate) enum Recipe {
+    Baseline,
+    MacRuntimeIntegration,
+}
+
+impl Recipe {
+    fn values(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    ) {
+        match self {
+            Self::Baseline => (
+                SCHEMA,
+                BACKEND,
+                KIND,
+                "workspace_baseline",
+                "workspace_baseline",
+            ),
+            Self::MacRuntimeIntegration => (
+                crate::company_os::macos_runtime::SCHEMA,
+                crate::company_os::macos_runtime::BACKEND,
+                crate::company_os::macos_runtime::KIND,
+                "macos_runtime_integration",
+                "macos_runtime_integration",
+            ),
+        }
+    }
+}
+
+pub(crate) struct Admitted {
+    recipe: Recipe,
     pub scope: BaselineScope,
     pub actor: String,
     pub governance: Value,
     pub runtime_artifact_sha256: String,
 }
 
-pub(super) enum Admission {
+pub(crate) enum Admission {
     Execute(Admitted),
     Replay(Value),
 }
@@ -29,7 +65,7 @@ fn refusal(status: StatusCode, code: &str) -> ApiError {
     (status, Json(json!({"error": code, "reason_code": code})))
 }
 
-pub(super) async fn admit(
+pub(crate) async fn admit(
     pool: &PgPool,
     headers: &HeaderMap,
     admission: &http_ops::VerifiedMutationAdmission,
@@ -37,6 +73,28 @@ pub(super) async fn admit(
     request_id: Uuid,
     runtime_artifact_sha256: &str,
 ) -> Result<Admission, ApiError> {
+    admit_recipe(
+        pool,
+        headers,
+        admission,
+        task_id,
+        request_id,
+        runtime_artifact_sha256,
+        Recipe::Baseline,
+    )
+    .await
+}
+
+pub(crate) async fn admit_recipe(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    admission: &http_ops::VerifiedMutationAdmission,
+    task_id: Uuid,
+    request_id: Uuid,
+    runtime_artifact_sha256: &str,
+    recipe: Recipe,
+) -> Result<Admission, ApiError> {
+    let (schema, backend, kind, prefix, receipt_key) = recipe.values();
     let company_id = admission.company_id;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
@@ -93,14 +151,23 @@ pub(super) async fn admit(
             "workspace_baseline_task_not_found",
         ));
     }
-    let external_id = format!("workspace-baseline:{task_id}:{request_id}");
+    let external_id = format!("{}:{task_id}:{request_id}", prefix.replace('_', "-"));
     let existing: Option<(Uuid, String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT id,status,meta FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm' AND external_run_id=$3",
     ).bind(company_id).bind(task_id).bind(&external_id).fetch_optional(&mut *tx).await
         .map_err(|e| db_err("read workspace baseline retry", e))?;
     if let Some((run_id, status, meta)) = existing {
-        if meta.0.get("execution_backend").and_then(Value::as_str) != Some(BACKEND)
+        // Generic observational runs accept caller metadata. Only the protected
+        // fixed-recipe admission event establishes that this nonce ran here.
+        let protected_admission: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type=$3 AND payload->>'run_id'=$4 AND payload->>'dispatch_generation'=$5 AND payload->>'call_id'=$6)",
+        ).bind(company_id).bind(task_id).bind(format!("{prefix}_admitted"))
+            .bind(run_id.to_string()).bind(meta.0.get("dispatch_generation").and_then(Value::as_str))
+            .bind(meta.0.get("call_id").and_then(Value::as_str)).fetch_one(&mut *tx).await
+            .map_err(|e| db_err("verify fixed diagnostic admission provenance", e))?;
+        if meta.0.get("execution_backend").and_then(Value::as_str) != Some(backend)
             || meta.0.get("operator").and_then(Value::as_str) != Some(envelope.actor.as_str())
+            || !protected_admission
         {
             return Err(refusal(
                 StatusCode::CONFLICT,
@@ -110,13 +177,18 @@ pub(super) async fn admit(
         tx.commit()
             .await
             .map_err(|e| db_err("commit workspace baseline replay", e))?;
-        return Ok(Admission::Replay(json!({
-            "schema":SCHEMA,"backend":BACKEND,"diagnostic_kind":KIND,"company_id":company_id,
+        let mut replay = json!({
+            "schema":schema,"backend":backend,"diagnostic_kind":kind,"company_id":company_id,
             "task_id":task_id,"run_id":run_id,"status":status,"replayed":true,
             "dispatch_generation":meta.0.get("dispatch_generation"),"call_id":meta.0.get("call_id"),
-            "workspace_baseline":meta.0.get("workspace_baseline"),"general_runtime_enabled":false,
+            (receipt_key):meta.0.get(receipt_key),"general_runtime_enabled":false,
             "runtime_artifact_sha256":meta.0.get("runtime_artifact_sha256"),"ok":status==RunStatus::Success.as_str(),
-        })));
+        });
+        if matches!(recipe, Recipe::MacRuntimeIntegration) {
+            replay["runtimeIntegration"] = json!("blocked");
+            replay["activationAvailable"] = json!(false);
+        }
+        return Ok(Admission::Replay(replay));
     }
     let statuses: Vec<String> =
         sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND task_id=$2")
@@ -155,24 +227,25 @@ pub(super) async fn admit(
         call_id: Uuid::new_v4(),
         dispatch_generation: Uuid::new_v4(),
     };
-    let meta = json!({"schema":SCHEMA,"execution_backend":BACKEND,"diagnostic_kind":KIND,
+    let meta = json!({"schema":schema,"execution_backend":backend,"diagnostic_kind":kind,
         "request_id":request_id,"operator":envelope.actor,"dispatch_generation":scope.dispatch_generation,
         "call_id":scope.call_id,"runtime_artifact_sha256":runtime_artifact_sha256,"general_runtime_enabled":false});
     sqlx::query(
         "INSERT INTO agent_runs(id,company_id,task_id,external_system,external_run_id,status,meta,native_session_id,worker_lease_generation,worker_lease_expires_at,worker_lease_heartbeat_at) VALUES($1,$2,$3,'hsm',$4,$5,$6,$7,$8,now()+interval '5 minutes',now())",
     ).bind(scope.run_id).bind(company_id).bind(task_id).bind(external_id)
-        .bind(RunStatus::Running.as_str()).bind(SqlxJson(meta)).bind(format!("workspace-baseline:{}",scope.run_id))
+        .bind(RunStatus::Running.as_str()).bind(SqlxJson(meta)).bind(format!("{}:{}", prefix.replace('_', "-"), scope.run_id))
         .bind(scope.dispatch_generation).execute(&mut *tx).await
         .map_err(|e| db_err("create workspace baseline run", e))?;
-    execution_log::append_tx(&mut tx, task_id, company_id, "workspace_baseline_admitted", &envelope.actor,
-        json!({"schema":SCHEMA,"company_id":company_id,"task_id":task_id,"run_id":scope.run_id,"dispatch_generation":scope.dispatch_generation,
-            "call_id":scope.call_id,"request_id":request_id,"diagnostic_kind":KIND,"backend":BACKEND,
+    execution_log::append_tx(&mut tx, task_id, company_id, &format!("{prefix}_admitted"), &envelope.actor,
+        json!({"schema":schema,"company_id":company_id,"task_id":task_id,"run_id":scope.run_id,"dispatch_generation":scope.dispatch_generation,
+            "call_id":scope.call_id,"request_id":request_id,"diagnostic_kind":kind,"backend":backend,
             "governance":envelope.governance,"runtime_artifact_sha256":runtime_artifact_sha256,"general_runtime_enabled":false}))
         .await.map_err(|e| db_err("receipt workspace baseline admission", e))?;
     tx.commit()
         .await
         .map_err(|e| db_err("commit workspace baseline admission", e))?;
     Ok(Admission::Execute(Admitted {
+        recipe,
         scope,
         actor: envelope.actor,
         governance: envelope.governance,
@@ -180,15 +253,16 @@ pub(super) async fn admit(
     }))
 }
 
-pub(super) async fn persist_event(
+pub(crate) async fn persist_event(
     pool: &PgPool,
     admitted: &Admitted,
     event: crate::runtime_control::CompletionEvent,
 ) -> Result<(), ApiError> {
     let scope = admitted.scope;
+    let (_, backend, _, prefix, _) = admitted.recipe.values();
     let event_type = match event.event_type.as_str() {
-        "tool_start" => "workspace_baseline_tool_start",
-        "tool_complete" => "workspace_baseline_tool_complete",
+        "tool_start" => format!("{prefix}_tool_start"),
+        "tool_complete" => format!("{prefix}_tool_complete"),
         _ => {
             return Err(refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -211,7 +285,7 @@ pub(super) async fn persist_event(
         "dispatch_generation".into(),
         json!(scope.dispatch_generation),
     );
-    object.insert("execution_backend".into(), json!(BACKEND));
+    object.insert("execution_backend".into(), json!(backend));
     object.insert(
         "runtime_artifact_sha256".into(),
         json!(admitted.runtime_artifact_sha256),
@@ -222,7 +296,7 @@ pub(super) async fn persist_event(
         scope.task_id,
         scope.company_id,
         scope.dispatch_generation,
-        event_type,
+        &event_type,
         &admitted.actor,
         value,
     )
@@ -231,7 +305,7 @@ pub(super) async fn persist_event(
     Ok(())
 }
 
-pub(super) async fn settle(
+pub(crate) async fn settle(
     pool: &PgPool,
     admitted: &Admitted,
     success: bool,
@@ -239,6 +313,7 @@ pub(super) async fn settle(
     failure: Option<&str>,
 ) -> Result<(), ApiError> {
     let scope = admitted.scope;
+    let (schema, backend, _, prefix, receipt_key) = admitted.recipe.values();
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, scope.company_id)
         .await
         .map_err(|e| db_err("begin workspace baseline settlement", e))?;
@@ -265,12 +340,12 @@ pub(super) async fn settle(
     } else {
         RunStatus::Error
     };
-    let meta = json!({"workspace_baseline":receipt,"baseline_failure":failure,
+    let meta = json!({(receipt_key):receipt,(if matches!(admitted.recipe, Recipe::Baseline) { "baseline_failure" } else { "integration_failure" }):failure,
         "runtime_artifact_sha256":admitted.runtime_artifact_sha256,
         "general_runtime_enabled":false});
-    let terminal = json!({"schema":SCHEMA,"company_id":scope.company_id,"task_id":scope.task_id,
+    let terminal = json!({"schema":schema,"company_id":scope.company_id,"task_id":scope.task_id,
         "run_id":scope.run_id,"dispatch_generation":scope.dispatch_generation,
-        "call_id":scope.call_id,"status":status.as_str(),"success":success,"backend":BACKEND,
+        "call_id":scope.call_id,"status":status.as_str(),"success":success,"backend":backend,
         "runtime_artifact_sha256":admitted.runtime_artifact_sha256,"general_runtime_enabled":false});
     super::super::run_execution_events::append_guarded_tx(
         &mut tx,
@@ -280,12 +355,12 @@ pub(super) async fn settle(
         &super::super::run_execution_events::AppendRunEventBody {
             event_type: "execution_complete".into(),
             phase: Some(status.as_str().into()),
-            lane: Some("operator_workspace_baseline".into()),
-            backend: Some(BACKEND.into()),
+            lane: Some(format!("operator_{prefix}")),
+            backend: Some(backend.into()),
             model: None,
             tool_name: None,
             duration_ms: None,
-            error_code: (!success).then_some("workspace_baseline_failed".into()),
+            error_code: (!success).then(|| format!("{prefix}_failed")),
             fallback_reason: None,
             payload: Some(terminal.clone()),
         },
@@ -294,13 +369,18 @@ pub(super) async fn settle(
     .map_err(|e| db_err("receipt workspace baseline run terminal", e))?;
     sqlx::query("UPDATE agent_runs SET status=$4,finished_at=CASE WHEN $5 THEN now() ELSE NULL END,summary=$6,meta=meta||$7 WHERE id=$1 AND company_id=$2 AND task_id=$3")
         .bind(scope.run_id).bind(scope.company_id).bind(scope.task_id).bind(status.as_str())
-        .bind(status.is_finished()).bind(if success { "fixed Mac baseline passed" } else { "fixed Mac baseline failed" })
+        .bind(status.is_finished()).bind(match (admitted.recipe, success) {
+            (Recipe::Baseline, true) => "fixed Mac baseline passed",
+            (Recipe::Baseline, false) => "fixed Mac baseline failed",
+            (Recipe::MacRuntimeIntegration, true) => "fixed Mac runtime integration passed",
+            (Recipe::MacRuntimeIntegration, false) => "fixed Mac runtime integration failed",
+        })
         .bind(SqlxJson(meta)).execute(&mut *tx).await.map_err(|e| db_err("settle workspace baseline run", e))?;
     execution_log::append_tx(
         &mut tx,
         scope.task_id,
         scope.company_id,
-        "workspace_baseline_terminal",
+        &format!("{prefix}_terminal"),
         &admitted.actor,
         terminal,
     )

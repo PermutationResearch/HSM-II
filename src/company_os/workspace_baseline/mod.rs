@@ -1,7 +1,7 @@
 //! Operator-only fixed Mac baseline. This is not a general execution lane.
 
 mod http;
-mod store;
+pub(crate) mod store;
 
 pub(crate) use http::router;
 

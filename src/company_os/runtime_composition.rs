@@ -92,6 +92,7 @@ impl RuntimeCompositionSnapshot {
 #[must_use]
 pub fn current() -> RuntimeCompositionSnapshot {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_runtime = super::macos_runtime::RuntimeSelection::from_environment();
     let manifest = EffectiveRuntimeComposition {
         schema: SCHEMA,
         runtime_api: json!({
@@ -103,6 +104,16 @@ pub fn current() -> RuntimeCompositionSnapshot {
             "deployment_profile": deployment_profile(),
             "inventory_digest": repository_file_digest(root, "docs/company-os/RUNTIME_INVENTORY.json"),
             "env_file_list_digest": repository_file_digest(root, "config/env-files.txt"),
+            "workspace_shell": {
+                "selected_runtime": workspace_runtime.label(),
+                "execution_enabled": workspace_runtime == super::macos_runtime::RuntimeSelection::Docker,
+                "activation_available": false,
+                "reason": match workspace_runtime {
+                    super::macos_runtime::RuntimeSelection::Docker => None,
+                    super::macos_runtime::RuntimeSelection::MacosPilot => Some("native_mac_grant_and_admission_missing"),
+                    super::macos_runtime::RuntimeSelection::Invalid => Some("workspace_runtime_configuration_invalid"),
+                },
+            },
         }),
         providers: provider_projection(),
         agent_provider_paths: native_agent_provider_projection(),

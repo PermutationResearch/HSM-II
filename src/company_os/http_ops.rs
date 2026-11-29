@@ -2105,6 +2105,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "/api/company/companies/*/tasks/*/workspace-baseline-selftest",
     ),
     MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/macos-runtime-integration-selftest",
+    ),
+    MutationRoutePattern::template(
         "/api/company/companies/*/workspace-security/policies",
     ),
     MutationRoutePattern::template(
@@ -3049,6 +3052,7 @@ async fn admit_company_mutation_guard(
             || path.ends_with("/workspace-security/hosts/credentials")
             || path.ends_with("/workspace-security/hosts/credentials/revoke")
             || path.ends_with("/workspace-baseline-selftest")
+            || path.ends_with("/macos-runtime-integration-selftest")
         {
             let verified = super::work_package_governance::verify_principal_token_read_only_tx(
                 &mut tx, company_id, token,

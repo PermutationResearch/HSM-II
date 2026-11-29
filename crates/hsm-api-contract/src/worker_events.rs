@@ -24,6 +24,10 @@ pub fn is_host_only_execution_event(event_type: &str) -> bool {
         "workspace_baseline_tool_start",
         "workspace_baseline_tool_complete",
         "workspace_baseline_terminal",
+        "macos_runtime_integration_admitted",
+        "macos_runtime_integration_tool_start",
+        "macos_runtime_integration_tool_complete",
+        "macos_runtime_integration_terminal",
     ]
     .iter()
     .any(|reserved| event_type.trim().eq_ignore_ascii_case(reserved))
@@ -45,6 +49,27 @@ fn baseline_receipts_are_reserved_from_caller_event_append() {
         )));
     }
     assert!(!is_host_only_execution_event("operator_note"));
+}
+
+#[cfg(test)]
+#[test]
+fn macos_runtime_integration_receipts_are_reserved_from_caller_event_append() {
+    for event in [
+        "macos_runtime_integration_admitted",
+        "macos_runtime_integration_tool_start",
+        "macos_runtime_integration_tool_complete",
+        "macos_runtime_integration_terminal",
+    ] {
+        assert!(
+            is_host_only_execution_event(event),
+            "unreserved integration event {event}"
+        );
+        assert!(is_host_only_execution_event(&format!(
+            " {} ",
+            event.to_uppercase()
+        )));
+    }
+    assert!(!is_host_only_execution_event("macos_operator_note"));
 }
 
 /// Identity carried on every frame.

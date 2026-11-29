@@ -257,7 +257,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bash command or (preferred) argv-only: pass `argv` as [\"prog\", \"arg1\", ...]. Use with caution. 30s timeout. HSM_BASH_POLICY=strict, HSM_BASH_ARGV_ONLY=1, HSM_BASH_ARGV_ALLOWLIST=ls,git. Company runs execute commands and argv in a disposable Docker copy with the source mounted read-only; build artifacts are discarded and edits must use governed file tools. Outside Company runs, Docker is the default shell wrapper (HSM_THREAD_WORKSPACE=1); argv uses the configured host isolation. Host hardening: HSM_BASH_ISOLATE=firejail|unshare. HSM_SRT=1 fails closed for this tool until cancellable process-tree termination is available. HSM_DOCKER_BASH=0, HSM_UNSAFE_HOST_BASH=1."
+        "Execute a bash command or (preferred) argv-only: pass `argv` as [\"prog\", \"arg1\", ...]. Use with caution. 30s timeout. HSM_BASH_POLICY=strict, HSM_BASH_ARGV_ONLY=1, HSM_BASH_ARGV_ALLOWLIST=ls,git. With the default Company workspace runtime, commands and argv use a disposable Docker copy with the source mounted read-only; build artifacts are discarded and edits must use governed file tools. Selecting HSM_COMPANY_WORKSPACE_RUNTIME=macos_pilot currently refuses every shell call because native Mac execution admission is not implemented. Outside Company runs, Docker is the default shell wrapper (HSM_THREAD_WORKSPACE=1); argv uses the configured host isolation. Host hardening: HSM_BASH_ISOLATE=firejail|unshare. HSM_SRT=1 fails closed for this tool until cancellable process-tree termination is available. HSM_DOCKER_BASH=0, HSM_UNSAFE_HOST_BASH=1."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -281,6 +281,10 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        if let Some(reason) = crate::company_os::macos_runtime::shell_refusal().await {
+            return ToolOutput::error(reason).with_metadata(serde_json::json!({
+                "reason_code":reason,"runtimeIntegration":"blocked","activationAvailable":false}));
+        }
         // A worker shell call is admitted only while its exact durable
         // environment lease remains active. The per-command Docker runner
         // mounts only the task-local leased workspace writable.
