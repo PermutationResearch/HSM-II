@@ -17,6 +17,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from observer_wire import ObserverError
+
 MAX_BYTES = 256 * 1024
 CONFIG_SCHEMA = 'company_os.macos_workspace_host_client.v1'
 STATE_SCHEMA = 'company_os.macos_workspace_host_client_state.v1'
@@ -130,7 +132,9 @@ def origin(value):
 
 
 def load_config(path):
-    value = closed(private_json(path), CONFIG_KEYS, 'unsupported_configuration')
+    value = private_json(path)
+    require(isinstance(value, dict) and (set(value) == CONFIG_KEYS
+            or set(value) == CONFIG_KEYS | {'observer_journal_path'}), 'unsupported_configuration')
     require(value['schema'] == CONFIG_SCHEMA, 'unsupported_configuration')
     value['origin'] = origin(value['origin'])
     for key in (*SCOPE_KEYS, 'credential_id'):
@@ -140,6 +144,9 @@ def load_config(path):
     for key in ('profile_path', 'proxy_path'):
         require(value[key] is None or isinstance(value[key], str) and Path(value[key]).is_absolute(),
                 'absolute_path_required')
+    if 'observer_journal_path' in value:
+        require(isinstance(value['observer_journal_path'], str)
+                and Path(value['observer_journal_path']).is_absolute(), 'absolute_path_required')
     private_directory(value['state_dir'])
     return value
 
@@ -305,6 +312,10 @@ def run_once(config_path):
         phase = 'upload'
         try:
             flush(transport, state, state_path, config['credential_id'])
+            observing = set()
+            if 'observer_journal_path' in config:
+                from observer_delivery import deliver
+                observing = deliver(config, transport, private_json, atomic_json)
             phase = 'fetch'
             value = transport.request('/policy')
             closed(value, {'schema', 'scope', 'credentialId', 'policy', 'policyDigest',
@@ -314,9 +325,11 @@ def run_once(config_path):
                     and value['scope'] == expected_scope and value['credentialId'] == config['credential_id'],
                     'policy_response_scope_invalid')
             policy = value['policy']
-            events = [new_event({'kind': 'collector_heartbeat'}),
-                      new_event({'kind': 'observation_gap', 'reason': 'process_observation_unavailable'}),
-                      new_event({'kind': 'observation_gap', 'reason': 'proxy_observation_unavailable'})]
+            events = [new_event({'kind': 'collector_heartbeat'})]
+            for source, reason in (('owned_process_lifecycle', 'process_observation_unavailable'),
+                                   ('explicit_proxy_decisions', 'proxy_observation_unavailable')):
+                if source not in observing:
+                    events.append(new_event({'kind': 'observation_gap', 'reason': reason}))
             acknowledgement = None
             if policy is None:
                 require(value['policyDigest'] is None, 'policy_digest_invalid')
@@ -347,11 +360,11 @@ def run_once(config_path):
             atomic_json(state_path, state)
             phase = 'upload'
             flush(transport, state, state_path, config['credential_id'])
-        except (OSError, AgentError) as error:
+        except (OSError, AgentError, ObserverError) as error:
             if isinstance(error, HttpFailure) and error.status in (401, 403):
                 state['authorization_refused'] = True
                 state['last_sync_status'] = 'not_connected'
-            state['last_error'] = str(error) if isinstance(error, AgentError) else 'host_io_failed'
+            state['last_error'] = str(error) if isinstance(error, (AgentError, ObserverError)) else 'host_io_failed'
             state['pending_gap'] = 'policy_fetch_failed' if phase == 'fetch' else 'upload_failed'
             atomic_json(state_path, state)
             raise AgentError(state['last_error']) from None

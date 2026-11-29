@@ -45,7 +45,7 @@ class Session:
     close() also joins the watcher and verifies the whole proxy group is gone.
     No server approval, capacity reservation, grant or runtime API is implemented.
     """
-    def __init__(self, root, port=None, hosts=('example.com',)):
+    def __init__(self, root, port=None, hosts=('example.com',), observer=None):
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700)
         self.stage = self.root / 'stage'
@@ -59,6 +59,7 @@ class Session:
         self.proxy = self.workload = self.watcher = None
         self.terminal = threading.Event()
         self.error = None
+        self.observer = observer
         self.config = self.root / 'squid.conf'
         self.config.write_text(self.configuration(hosts))
 
@@ -72,12 +73,14 @@ class Session:
             'for line in sys.stdin:\n'
             " parts=[urllib.parse.unquote(p) for p in line.strip().split()]\n"
             " print('OK' if ':'.join(parts)==expected else 'ERR',flush=True)\n")
+        access_log = (self.observer.proxy_configuration(self.root / 'observer-squid.log').rstrip('\n')
+                      if self.observer is not None else 'access_log none')
         return f'''http_port 127.0.0.1:{self.port}
 http_port [::1]:{self.port}
 visible_hostname hsm-mac-lifecycle
 pid_filename {self.root}/squid.pid
 cache_log {self.root}/squid.log
-access_log none
+{access_log}
 cache_store_log none
 hosts_file {self.root}/hosts
 pinger_enable off
@@ -103,10 +106,13 @@ cache deny all
             raise RuntimeError('retired generation cannot be restarted')
         subprocess.run([str(SQUID), '-k', 'parse', '-f', str(self.config)],
                        capture_output=True, timeout=5, check=True)
+        proxy_digest = self.observer.measure_executable(SQUID) if self.observer is not None else None
         self.proxy = subprocess.Popen([str(SQUID), '-N', '-f', str(self.config)],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                       start_new_session=True)
         try:
+            if self.observer is not None:
+                self.observer.process_spawned(self.proxy, 'proxy_leader', proxy_digest)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 try:
@@ -125,17 +131,23 @@ cache deny all
                                   f'signal.signal(signal.SIGTERM,{"signal.SIG_IGN" if stubborn else "stop"})\n'
                                   "print('ready',flush=True)\n"
                                   'while not stopped: time.sleep(0.02)\n')
+                workload_digest = (self.observer.measure_executable('/usr/bin/sandbox-exec')
+                                   if self.observer is not None else None)
                 self.workload = subprocess.Popen(
                     ['/usr/bin/sandbox-exec', '-p', profile(self.stage, native_interpreter(), script, self.port),
                      str(native_interpreter()), '-B', str(script)], cwd=self.stage,
                     env={'PATH': '/usr/bin:/bin', 'HOME': str(self.stage), 'TMPDIR': str(self.stage)},
                     close_fds=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     start_new_session=True)
+                if self.observer is not None:
+                    self.observer.process_spawned(self.workload, 'workspace_leader', workload_digest)
                 # Fixed trusted child emits once, then waits; select bounds startup.
                 import select
                 ready, _, _ = select.select([self.workload.stdout], [], [], 3)
                 if not ready or self.workload.stdout.readline() != b'ready\n':
                     raise RuntimeError('sandboxed workload did not become ready')
+            if self.observer is not None:
+                self.observer.start()
             self.watcher = threading.Thread(target=self.watch, name='mac-pilot-owned-supervisor')
             self.watcher.start()
             return self
@@ -180,6 +192,8 @@ cache deny all
         if self.workload and self.workload.stdout:
             self.workload.stdout.close()
         self.secret.unlink(missing_ok=True)
+        if self.observer is not None:
+            self.observer.close()
         if self.error or (self.proxy and group_alive(self.proxy.pid)):
             raise RuntimeError('owned session cleanup failed')
 

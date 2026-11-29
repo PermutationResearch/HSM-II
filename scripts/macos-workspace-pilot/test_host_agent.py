@@ -51,6 +51,9 @@ class HostFixture:
         self.events = {}
         self.ack_bodies = []
         self.telemetry_bodies = []
+        self.observer_bodies = []
+        self.observer_events = {}
+        self.drop_observer_once = False
         self.drop_ack_once = False
         self.revoked = False
         self.response_patch = {}
@@ -111,6 +114,17 @@ class HostFixture:
                     fixture.telemetry_bodies.append(body)
                     replayed = sum(row['event_id'] in fixture.events for row in body['events'])
                     fixture.events.update({row['event_id']: row for row in body['events']})
+                    self.reply(200, {'accepted': len(body['events']) - replayed, 'replayed': replayed,
+                                     'runtimeIntegration': 'blocked', 'activationAvailable': False})
+                elif self.path.endswith('/observer-events'):
+                    fixture.observer_bodies.append(body)
+                    replayed = sum(row['event_id'] in fixture.observer_events for row in body['events'])
+                    fixture.observer_events.update({row['event_id']: row for row in body['events']})
+                    if fixture.drop_observer_once:
+                        fixture.drop_observer_once = False
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.connection.close()
+                        return
                     self.reply(200, {'accepted': len(body['events']) - replayed, 'replayed': replayed,
                                      'runtimeIntegration': 'blocked', 'activationAvailable': False})
                 else:

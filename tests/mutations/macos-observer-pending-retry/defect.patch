@@ -1,0 +1,9 @@
+--- a/scripts/macos-workspace-pilot/observer_delivery.py
++++ b/scripts/macos-workspace-pilot/observer_delivery.py
+@@ -189,6 +189,5 @@
+         write_private(path, state)
+         return fresh_sources(state)
+     state['pending'] = {'body': {'schema': EVENTS_SCHEMA, 'scope': scope, 'events': events}, 'after': cursor}
+-    write_private(path, state)
+     flush(transport, state, path, write_private)
+     return fresh_sources(state)
