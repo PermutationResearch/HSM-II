@@ -312,7 +312,7 @@ def _database_schema(connection):
             ON documents(conversation_id, ordinal, chunk_index);
         CREATE INDEX documents_kind_source ON documents(kind, conversation_id);
         CREATE VIRTUAL TABLE document_fts USING fts5(
-            text, content='', detail=column, tokenize='unicode61 remove_diacritics 2'
+            text, content='', detail=full, tokenize='unicode61 remove_diacritics 2'
         );
         CREATE TABLE conversation_vectors(
             conversation_id TEXT PRIMARY KEY,
@@ -380,9 +380,12 @@ def _index_record_identity(record):
     normalized_id = record["conversation_id"]
     provenance = dict(record.get("provenance") or {})
     input_ref = provenance.get("input_file_ref") or "unknown_file"
+    input_sha = provenance.get("input_sha256") or ""
     corpus_id = NORMALIZER.hash_ref(
         "corpus",
-        "{}\0{}\0{}".format(record.get("source") or "unknown", normalized_id, input_ref),
+        "{}\0{}\0{}\0{}".format(
+            record.get("source") or "unknown", normalized_id, input_ref, input_sha
+        ),
     )
     indexed = dict(record)
     provenance["normalized_conversation_id"] = normalized_id
@@ -546,6 +549,7 @@ def build(
     redactions = Counter()
     semantic_rows = []
     source_manifest = []
+    indexed_ids = set()
     try:
         connection = sqlite3.connect(str(temporary))
         try:
@@ -556,6 +560,10 @@ def build(
                 source_events = 0
                 for record in NORMALIZER.normalize_source(source, Path(input_path), report):
                     record = _index_record_identity(record)
+                    if record["conversation_id"] in indexed_ids:
+                        counters["duplicate_records_skipped"] += 1
+                        continue
+                    indexed_ids.add(record["conversation_id"])
                     documents, indexed_chars, summary = _insert_record(
                         connection,
                         record,
@@ -600,6 +608,10 @@ def build(
                 for record in _iter_normalized_records(path):
                     embedded_sources.add(record.get("source") or "unknown")
                     record = _index_record_identity(record)
+                    if record["conversation_id"] in indexed_ids:
+                        counters["duplicate_records_skipped"] += 1
+                        continue
+                    indexed_ids.add(record["conversation_id"])
                     documents, indexed_chars, summary = _insert_record(
                         connection,
                         record,

@@ -1,0 +1,16 @@
+{
+  "schema": "research-source/v1",
+  "id": "deribit",
+  "title": "Deribit options and volatility",
+  "module": "./deribit.mjs",
+  "provider": "https://www.deribit.com/api/v2/public",
+  "auth": "none",
+  "tools": [
+    { "name": "get_deribit_options", "group": "markets" },
+    { "name": "get_deribit_option_ticker", "group": "markets" },
+    { "name": "get_deribit_dvol", "group": "markets" }
+  ],
+  "feeds": [],
+  "limits": "BTC and ETH; option summaries are bounded; ticker requires an instrument name",
+  "terms": "Public provider snapshots, not executable prices"
+}

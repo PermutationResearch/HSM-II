@@ -468,6 +468,24 @@ pub struct ScoredCandidate {
     pub score: f64,
 }
 
+#[cfg(feature = "dylan-eval")]
+fn restrict_dylan_candidates(
+    scored: Vec<ScoredCandidate>,
+    ids: &[Uuid],
+) -> Result<Vec<ScoredCandidate>, sqlx::Error> {
+    let requested: std::collections::HashSet<_> = ids.iter().copied().collect();
+    let filtered: Vec<_> = scored
+        .into_iter()
+        .filter(|item| requested.contains(&item.id))
+        .collect();
+    if requested.len() != ids.len() || filtered.len() != ids.len() {
+        return Err(sqlx::Error::Protocol(
+            "DYLAN candidate IDs must be unique and eligible for this search".into(),
+        ));
+    }
+    Ok(filtered)
+}
+
 /// Keyword-dominant min-max fusion used for the semantic route.
 ///
 /// Raw scores remain on `HybridMatch::channel_scores`; this function only
@@ -567,6 +585,9 @@ pub struct HybridSearchOptions {
     /// Optional caller-supplied embedding for deterministic/evaluation paths.
     /// Runtime callers normally leave this unset and use the configured embedder.
     pub query_embedding: Option<Vec<f32>>,
+    /// Experimental benchmark-only candidate IDs; never populated by HTTP callers.
+    #[cfg(feature = "dylan-eval")]
+    pub dylan_candidates: Option<Vec<Uuid>>,
     pub hydrate_evidence: bool,
     pub limit: usize,
 }
@@ -590,6 +611,8 @@ impl HybridSearchOptions {
             event_date_from: None,
             event_date_to: None,
             query_embedding: None,
+            #[cfg(feature = "dylan-eval")]
+            dylan_candidates: None,
             hydrate_evidence: true,
             limit: 200,
         }
@@ -2756,6 +2779,17 @@ pub async fn hybrid_search_memory_debug(
         None
     };
     let full_precision_selected = full_precision_vec.is_some();
+    #[cfg(feature = "dylan-eval")]
+    let full_precision_vec = if let Some(ids) = &options.dylan_candidates {
+        let scored = full_precision_vec.ok_or_else(|| {
+            sqlx::Error::Protocol(
+                "DYLAN evaluation requires full-precision eligible vectors".into(),
+            )
+        })?;
+        Some(restrict_dylan_candidates(scored, ids)?)
+    } else {
+        full_precision_vec
+    };
     let vec_scored: Vec<ScoredCandidate> = if let Some(scored) = full_precision_vec {
         scored
     } else if let Some(ref emb) = embed_res {
@@ -2776,6 +2810,12 @@ pub async fn hybrid_search_memory_debug(
         embed_res.is_some(),
         options.surface,
     );
+    #[cfg(feature = "dylan-eval")]
+    let dense_source = if options.dylan_candidates.is_some() {
+        "dylan_eval_replay"
+    } else {
+        dense_source
+    };
     let dense_dimensions = if full_precision_selected {
         full_precision_dimensions
     } else {
@@ -3104,6 +3144,23 @@ mod community_persistence_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "dylan-eval")]
+    #[test]
+    fn dylan_replay_rejects_candidates_outside_the_eligible_set() {
+        let eligible = Uuid::new_v4();
+        let outside = Uuid::new_v4();
+        let scored = vec![ScoredCandidate {
+            id: eligible,
+            score: 0.8,
+        }];
+        assert_eq!(
+            restrict_dylan_candidates(scored.clone(), &[eligible]).unwrap(),
+            scored
+        );
+        assert!(restrict_dylan_candidates(scored.clone(), &[outside]).is_err());
+        assert!(restrict_dylan_candidates(scored, &[eligible, eligible]).is_err());
+    }
 
     #[test]
     fn websearch_query_sanitizes_punctuation_into_or_tokens() {

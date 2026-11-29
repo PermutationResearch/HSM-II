@@ -1,5 +1,7 @@
 # Company OS UX
 
+Read the repository-wide instructions in `../../AGENTS.md` as well as this file before working.
+
 When changing user-facing flows, apply [the product UX principles](../../docs/company-os/UX_PRINCIPLES.md): meaningful goals, visible personal contribution, and clear results with supported control.
 
 <!-- BEGIN:nextjs-agent-rules -->

@@ -2,6 +2,15 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "velora-encaissements",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/hyper-stigmergic-morphogenesisII/outputs/velora-manager-workspace && bash scripts/rtp-db.sh start && exec npx react-router dev --port 5175 --host 127.0.0.1"
+      ],
+      "port": 5175
+    },
+    {
       "name": "web-interface",
       "runtimeExecutable": "python3",
       "runtimeArgs": [
@@ -128,6 +137,76 @@
         "cd /Users/cno/hsm-wt-market-desk-research/web/market-desk && RESEARCH_WORKSPACE_PORT=4319 exec node research/local-workspace-server.mjs"
       ],
       "port": 4319,
+      "autoPort": false
+    },
+    {
+      "name": "research-workspace-luna",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/hsm-wt-market-desk-research/web/market-desk && RESEARCH_WORKSPACE_PORT=4318 RESEARCH_METRICS_PORT=9464 RESEARCH_CODEX_BIN=/private/tmp/claude-501/-Users-cno-hyper-stigmergic-morphogenesisII/84cfb566-15ab-4fb4-9e05-ee6184945bde/scratchpad/codex-luna.sh RESEARCH_REPORT_PROVIDER=codex2 RESEARCH_LOOP_PROVIDER=codex2 exec node research/local-workspace-server.mjs"
+      ],
+      "port": 4318,
+      "autoPort": false
+    },
+    {
+      "name": "sentinel-chat",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/reputation-api && PORT=8790 exec npm run chat:dev"
+      ],
+      "port": 8790,
+      "autoPort": false
+    },
+    {
+      "name": "sentinel-chat-encrypted",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/reputation-api && PORT=8790 FREE_CHAT_PROVIDER=tinfoil FREE_CHAT_UPSTREAM_API_KEY=${FREE_CHAT_UPSTREAM_API_KEY:-placeholder-not-a-real-key} exec npm run chat:dev"
+      ],
+      "port": 8790,
+      "autoPort": false
+    },
+    {
+      "name": "sentinel-chat-standin",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/reputation-api && PORT=8790 FREE_CHAT_PROVIDER= FREE_CHAT_UPSTREAM_API_KEY=stand-in exec npm run chat:dev"
+      ],
+      "port": 8790,
+      "autoPort": false
+    },
+    {
+      "name": "sentinel-chat-claude",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/reputation-api && PORT=8790 FREE_CHAT_PROVIDER= FREE_CHAT_UPSTREAM_API_KEY=stand-in CHAT_DEV_CLAUDE=sonnet exec npm run chat:dev"
+      ],
+      "port": 8790,
+      "autoPort": false
+    },
+    {
+      "name": "geosition-web",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/GEOoptimization && GEO_DATA_DIR=$(mktemp -d) GEO_PLATFORM_BACKEND=sqlite PYTHONPATH=src exec .venv/bin/python -m uvicorn geo_optimizer.web.app:app --host 127.0.0.1 --port 8791"
+      ],
+      "port": 8791,
+      "autoPort": false
+    },
+    {
+      "name": "research-takes",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/hyper-stigmergic-morphogenesisII/.claude/worktrees/research-takes && MARKET_DESK_HOME=/private/tmp/claude-501/-Users-cno-hyper-stigmergic-morphogenesisII/8536afeb-1a1b-4e72-9c09-ebe91568fa89/scratchpad/takes-home RESEARCH_WORKSPACE_PORT=4391 exec node web/market-desk/research/local-workspace-server.mjs"
+      ],
+      "port": 4391,
       "autoPort": false
     }
   ]

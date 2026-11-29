@@ -11,7 +11,6 @@
   "pi": {
     "extensions": [
       "./extensions/unified-edit.ts",
-      "./extensions/btw.ts",
       "./extensions/papercut.ts",
       "./extensions/git-guard.ts",
       "./extensions/sandbox/index.ts"

@@ -2090,6 +2090,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-chat"),
     MutationRoutePattern::template("/api/company/companies/*/companion-history"),
     MutationRoutePattern::template("/api/company/tasks/*/execute-worker"),
+    // The fixed operator-only Mac baseline owns short admission/settlement
+    // transactions and revalidates task authority before any subprocess starts.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/workspace-baseline-selftest",
+    ),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard
     // before the handler opens those own transactions.

@@ -64,6 +64,38 @@ pub async fn ingest_pooled_corpus(
     corpus: &BenchCorpus,
     session_embeddings: &BTreeMap<String, Vec<f32>>,
 ) -> anyhow::Result<BTreeMap<Uuid, String>> {
+    ingest_pooled_corpus_inner(pool, company_id, corpus, session_embeddings, false).await
+}
+
+/// Seed public synthetic data directly in the dedicated DYLAN evaluation database.
+///
+/// # Errors
+/// Returns an error outside the temporary evaluation cluster or on any database failure.
+#[cfg(feature = "dylan-eval")]
+pub async fn ingest_dylan_fixture(
+    pool: &PgPool,
+    company_id: Uuid,
+    corpus: &BenchCorpus,
+    session_embeddings: &BTreeMap<String, Vec<f32>>,
+) -> anyhow::Result<BTreeMap<Uuid, String>> {
+    let (database, data_dir): (String, String) =
+        sqlx::query_as("SELECT current_database(), current_setting('data_directory')")
+            .fetch_one(pool)
+            .await?;
+    anyhow::ensure!(
+        database == "dylan_eval" && data_dir.starts_with("/private/tmp/company-os-dylan-eval-"),
+        "refusing synthetic fixture writes outside the temporary evaluation database"
+    );
+    ingest_pooled_corpus_inner(pool, company_id, corpus, session_embeddings, true).await
+}
+
+async fn ingest_pooled_corpus_inner(
+    pool: &PgPool,
+    company_id: Uuid,
+    corpus: &BenchCorpus,
+    session_embeddings: &BTreeMap<String, Vec<f32>>,
+    synthetic_fixture: bool,
+) -> anyhow::Result<BTreeMap<Uuid, String>> {
     let mut memory_to_session = BTreeMap::new();
     for session in &corpus.sessions {
         let mut request = MemoryWriteRequest {
@@ -92,16 +124,31 @@ pub async fn ingest_pooled_corpus(
         // Transactional insert WITHOUT the fire-and-forget embed spawn: the
         // artifact embeddings must stay authoritative for comparability with
         // the prior arms, not be raced by a live re-embedding of the row.
-        let mut tx = pool.begin().await?;
-        let memory_id = match write_memory_tx(&mut tx, &mut request).await? {
-            MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-            MemoryWriteTxOutcome::Denied { denial } => {
-                let denial_error = denial.error();
-                rollback_and_persist_memory_denial(pool, tx, denial).await?;
-                return Err(denial_error.into());
-            }
+        let memory_id = if synthetic_fixture {
+            sqlx::query_scalar(
+                "INSERT INTO company_memory_entries (company_id, scope, title, body, tags, source, kind, entity_type, entity_id) VALUES ($1, 'shared', $2, $3, $4, $5, 'general', 'longmemeval_session', $6) RETURNING id",
+            )
+            .bind(company_id)
+            .bind(&request.title)
+            .bind(&request.body)
+            .bind(&request.tags)
+            .bind(&request.source)
+            .bind(&session.session_id)
+            .fetch_one(pool)
+            .await?
+        } else {
+            let mut tx = pool.begin().await?;
+            let memory_id = match write_memory_tx(&mut tx, &mut request).await? {
+                MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
+                MemoryWriteTxOutcome::Denied { denial } => {
+                    let denial_error = denial.error();
+                    rollback_and_persist_memory_denial(pool, tx, denial).await?;
+                    return Err(denial_error.into());
+                }
+            };
+            tx.commit().await?;
+            memory_id
         };
-        tx.commit().await?;
         let embedding = session_embeddings
             .get(&session.session_id)
             .ok_or_else(|| anyhow::anyhow!("missing embedding for {}", session.session_id))?;

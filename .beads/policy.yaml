@@ -6,6 +6,18 @@ workflow:
   gates:
     "open -> closed":
       require_if:
+        - label: macos-workspace-pilot-package0
+          gate: package0_macos_local_checks
+        - label: macos-workspace-pilot-package0
+          gate: package0_macos_acceptance
+        - label: macos-workspace-pilot-package0
+          gate: bv_drift
+        - label: linux-workspace-pilot-package0
+          gate: package0_local_checks
+        - label: linux-workspace-pilot-package0
+          gate: package0_linux_acceptance
+        - label: linux-workspace-pilot-package0
+          gate: bv_drift
         - label: standing-verification
           gate: bv_drift
         - label: standing-verification
@@ -30,3 +42,17 @@ workflow:
           gate: bv_capacity
         - label: gate7-cutover
           gate: bv_claim_integrity
+    "in_progress -> closed":
+      require_if:
+        - label: macos-workspace-pilot-package0
+          gate: package0_macos_local_checks
+        - label: macos-workspace-pilot-package0
+          gate: package0_macos_acceptance
+        - label: macos-workspace-pilot-package0
+          gate: bv_drift
+        - label: linux-workspace-pilot-package0
+          gate: package0_local_checks
+        - label: linux-workspace-pilot-package0
+          gate: package0_linux_acceptance
+        - label: linux-workspace-pilot-package0
+          gate: bv_drift

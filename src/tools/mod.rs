@@ -64,6 +64,7 @@ pub mod scored_tool_router;
 pub mod secret_scanner;
 pub mod security;
 pub mod shell_tools;
+pub(crate) mod workspace_baseline;
 pub mod subprocess_env;
 pub mod tool_permissions;
 pub use harness_gate::HarnessPolicyGate;
@@ -208,12 +209,14 @@ pub use company_goal_tools::CompanyPlanMaterializeTool;
 /// Company OS human inbox + memory pool HTTP tools.
 pub(crate) mod application_authority;
 pub mod company_application;
+pub mod company_belief_audit;
 mod company_os_command_tool;
 pub mod company_os_tools;
 pub mod company_papercut;
 pub(crate) mod company_tool_http;
 pub mod decision_engine_tools;
 pub use company_application::CompanyApplicationTool;
+pub use company_belief_audit::CompanyBeliefAuditTool;
 pub use company_os_command_tool::CompanyOsCommandTool;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
@@ -446,6 +449,10 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
             .get("properties")
             .is_some_and(Value::is_object);
     match name.as_str() {
+        "company_belief_audit" => match params_or_schema.get("action").and_then(Value::as_str) {
+            Some("read") if !is_schema => "network_request",
+            _ => "external_mutation",
+        },
         "read"
         | "recall_tool_output"
         | "read_file"
@@ -1579,6 +1586,8 @@ pub(crate) fn register_all_tools_with_file_tools(
     registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
     #[cfg(feature = "scenario-lab")]
     registry.register(Arc::new(CompanyScenarioRunTool::new()));
+    #[cfg(feature = "scenario-lab")]
+    registry.register(Arc::new(CompanyBeliefAuditTool::new()));
     registry.register(Arc::new(
         decision_engine_tools::CompanyDecisionSolveTool::new(),
     ));

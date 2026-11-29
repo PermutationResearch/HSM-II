@@ -2,18 +2,15 @@
  * Unified Edit Extension — replaces the built-in `edit` tool.
  *
  * The tool accepts one text payload.  The payload is either a row-oriented edit
- * script or a Codex/apply_patch-style patch.  Diff rendering uses pi's exported
- * renderDiff; generateDiffString/generateUnifiedPatch are inlined because the
- * omp-bundled legacy pi does not export generateDiffString. The fuzzy edit
+ * script or a Codex/apply_patch-style patch.  Rendering returns rows objects and
+ * paints diffs with renderDiff from `@oh-my-pi/pi-tui/text/diff`;
+ * generateDiffString/generateUnifiedPatch are inlined because the bundled pi does
+ * not export generateDiffString. The fuzzy edit
  * matcher core is also inlined from pi's internal edit-diff implementation (not
  * part of pi's public API), and this copy adds whole-line matching on top.
  */
 
-import {
-	renderDiff,
-	type ExtensionAPI,
-} from "@earendil-works/pi-coding-agent";
-import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
+import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createTwoFilesPatch, diffLines } from "diff";
 import { constants } from "node:fs";
 import { access, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -289,34 +286,21 @@ type FileSnapshot = {
 	current: string | null;
 };
 
-type RenderContext<TState> = {
-	state: TState;
-	cwd: string;
-	invalidate: () => void;
-	argsComplete: boolean;
-	isError: boolean;
-	args?: unknown;
-	lastComponent?: Component;
+/** A rows render: the host draws ANSI strings as-is and cuts them to width. */
+type RowsRender = { render(width: number): readonly string[] };
+
+/** The host theme fields these renderers use. */
+type ExtensionTheme = {
+	fg(token: string, text: string): string;
+	bold(text: string): string;
 };
 
-type Preview = { diff: string; files: string[]; firstChangedLine?: number } | { error: string };
+type DiffPainter = (text: string, options: { theme: ExtensionTheme }) => readonly string[];
 
-type UnifiedEditCallRenderComponent = Box & {
-	preview?: Preview;
-	previewArgsKey?: string;
-	previewBuiltFromCompleteArgs?: boolean;
-	previewPending?: boolean;
-	previewPendingArgsKey?: string;
-	previewSuppressedArgsKey?: string;
-	settledError?: boolean;
-};
-
-type UnifiedRenderState = {
-	planKey?: string;
-	preview?: Preview;
-	pending?: boolean;
-	callComponent?: UnifiedEditCallRenderComponent;
-};
+// The rows renderers and the diff painter only exist on omp 19.2+. Probed rather than imported
+// because older hosts do not ship the package, which would stop this whole module from loading.
+const hostDiff = await import("@oh-my-pi/pi-tui/text/diff").catch(() => undefined);
+const paintDiff = hostDiff?.renderDiff as DiffPainter | undefined;
 
 function prepareUnifiedArguments(args: unknown): UnifiedEditParams {
 	if (typeof args === "string") return { text: args };
@@ -1258,13 +1242,6 @@ async function buildPlan(text: string, cwd: string): Promise<ParsedPlan> {
 	return isPatchLikePayload(text) ? buildPatchPlan(text, cwd) : buildRowPlan(text, cwd);
 }
 
-async function buildPreviewPlan(text: string, cwd: string, argsComplete: boolean): Promise<ParsedPlan> {
-	if (!argsComplete && isPatchLikePayload(text) && !isPatchPayload(text)) {
-		return buildPatchPlan(patchTextForPreview(text), cwd);
-	}
-	return buildPlan(text, cwd);
-}
-
 // ============================================================================
 // Preflight and real file mutation
 // ============================================================================
@@ -1400,17 +1377,6 @@ function formatSummary(details: UnifiedEditDetails): string {
 // Rendering
 // ============================================================================
 
-function previewForPlan(plan: ParsedPlan): Preview {
-	const details = combineDetails(
-		plan.changes.map((change) => ({
-			path: change.path,
-			kind: change.kind,
-			details: detailsForChange(change.path, change.oldText, change.newText),
-		})),
-	);
-	return { diff: details.diff, files: uniquePaths(plan.changes.map((change) => change.path)), firstChangedLine: details.firstChangedLine };
-}
-
 function str(value: unknown): string | null {
 	if (typeof value === "string") return value;
 	if (value == null) return "";
@@ -1509,157 +1475,64 @@ function getRenderablePaths(text: string | undefined): string[] | undefined {
 	}
 }
 
-function renderUnifiedPathLabel(paths: string[] | undefined, theme: any, cwd: string): string {
+function renderUnifiedPathLabel(paths: string[] | undefined, theme: ExtensionTheme, cwd: string): string {
 	const unique = paths ? uniquePathsForCwd(paths, cwd) : undefined;
 	if (!unique || unique.length === 0) return renderToolPath("", theme, cwd);
 	if (unique.length === 1) return renderToolPath(str(unique[0]), theme, cwd);
 	return theme.fg("accent", `${unique.length} files`);
 }
 
-function formatUnifiedEditCall(text: string | undefined, preview: Preview | undefined, theme: any, cwd: string): string {
+function formatUnifiedEditCall(text: string | undefined, theme: ExtensionTheme, cwd: string): string {
 	const title = theme.fg("toolTitle", theme.bold("edit"));
-	const paths = preview && !("error" in preview) ? preview.files : getRenderablePaths(text);
-	return `${title} ${renderUnifiedPathLabel(paths, theme, cwd)}`;
+	return `${title} ${renderUnifiedPathLabel(getRenderablePaths(text), theme, cwd)}`;
 }
 
-function createUnifiedEditCallRenderComponent(): UnifiedEditCallRenderComponent {
-	return Object.assign(new Box(1, 1, (text: string) => text), {
-		preview: undefined as Preview | undefined,
-		previewArgsKey: undefined as string | undefined,
-		previewBuiltFromCompleteArgs: false,
-		previewPending: false,
-		previewPendingArgsKey: undefined as string | undefined,
-		previewSuppressedArgsKey: undefined as string | undefined,
-		settledError: false,
-	});
-}
-
-function getUnifiedEditCallRenderComponent(
-	state: UnifiedRenderState,
-	lastComponent: unknown,
-): UnifiedEditCallRenderComponent {
-	if (lastComponent instanceof Box) {
-		const component = lastComponent as UnifiedEditCallRenderComponent;
-		state.callComponent = component;
-		return component;
+/** Diff rows; falls back to the raw patch text when no painter is available. */
+function diffRows(diff: string, theme: ExtensionTheme): readonly string[] {
+	if (!paintDiff) return diff.split("\n");
+	try {
+		return paintDiff(diff, { theme });
+	} catch {
+		return diff.split("\n");
 	}
-	if (state.callComponent) return state.callComponent;
-	const component = createUnifiedEditCallRenderComponent();
-	state.callComponent = component;
-	return component;
 }
 
-function getUnifiedEditHeaderBg(
-	preview: Preview | undefined,
-	settledError: boolean | undefined,
-	theme: any,
-): (text: string) => string {
-	if (preview) {
-		if ("error" in preview) return (text: string) => theme.bg("toolErrorBg", text);
-		return (text: string) => theme.bg("toolSuccessBg", text);
-	}
-	if (settledError) return (text: string) => theme.bg("toolErrorBg", text);
-	return (text: string) => theme.bg("toolPendingBg", text);
-}
-
-function setUnifiedEditPreview(
-	component: UnifiedEditCallRenderComponent,
-	preview: Preview,
-	argsKey: string | undefined,
-	argsComplete = true,
-): boolean {
-	const current = component.preview;
-	const changed =
-		current === undefined ||
-		("error" in current && "error" in preview
-			? current.error !== preview.error
-			: "error" in current !== "error" in preview) ||
-		(!("error" in current) &&
-			!("error" in preview) &&
-			(current.diff !== preview.diff ||
-				current.firstChangedLine !== preview.firstChangedLine ||
-				current.files.join("\0") !== preview.files.join("\0")));
-	component.preview = preview;
-	component.previewArgsKey = argsKey;
-	component.previewBuiltFromCompleteArgs = argsComplete;
-	component.previewPending = false;
-	component.previewPendingArgsKey = undefined;
-	component.previewSuppressedArgsKey = undefined;
-	return changed;
-}
-
-function requestUnifiedEditPreview(
-	component: UnifiedEditCallRenderComponent,
-	text: string | undefined,
-	argsKey: string | undefined,
-	cwd: string,
-	argsComplete: boolean,
-	invalidate: () => void,
-): void {
-	const hasUsablePreview = component.preview && (!argsComplete || component.previewBuiltFromCompleteArgs);
-	if (!text || !argsKey || hasUsablePreview || component.previewPendingArgsKey === argsKey) return;
-	if (!argsComplete && component.previewSuppressedArgsKey === argsKey) return;
-
-	component.previewPending = true;
-	component.previewPendingArgsKey = argsKey;
-	const requestKey = argsKey;
-	void buildPreviewPlan(text, cwd, argsComplete)
-		.then((plan): Preview => previewForPlan(plan))
-		.catch((err): Preview | undefined => {
-			if (!argsComplete) return undefined;
-			return { error: err instanceof Error ? err.message : String(err) };
-		})
-		.then((preview) => {
-			if (component.previewArgsKey !== requestKey) return;
-			component.previewPending = false;
-			component.previewPendingArgsKey = undefined;
-			if (preview) {
-				setUnifiedEditPreview(component, preview, requestKey, argsComplete);
-			} else {
-				component.previewSuppressedArgsKey = requestKey;
-			}
-			invalidate();
-		});
-}
-
-function buildUnifiedEditCallComponent(
-	component: UnifiedEditCallRenderComponent,
-	text: string | undefined,
-	theme: any,
-	cwd: string,
-): UnifiedEditCallRenderComponent {
-	component.setBgFn(getUnifiedEditHeaderBg(component.preview, component.settledError, theme));
-	component.clear();
-	component.addChild(new Text(formatUnifiedEditCall(text, component.preview, theme, cwd), 0, 0));
-
-	if (!component.preview) return component;
-
-	const body = "error" in component.preview ? theme.fg("error", component.preview.error) : renderDiff(component.preview.diff);
-	component.addChild(new Spacer(1));
-	component.addChild(new Text(body, 0, 0));
-	return component;
+function rowsRender(lines: readonly string[]): RowsRender {
+	return { render: () => lines };
 }
 
 function formatUnifiedEditResult(
-	preview: Preview | undefined,
 	result: { content: ToolContent; details?: UnifiedEditDetails },
-	theme: any,
-	isError: boolean,
-): string | undefined {
-	const previewDiff = preview && !("error" in preview) ? preview.diff : undefined;
-	const previewError = preview && "error" in preview ? preview.error : undefined;
-	if (isError) {
-		const errorText = result.content.map((item) => item.text || "").join("\n");
-		if (!errorText || errorText === previewError) return undefined;
-		return theme.fg("error", errorText);
+	theme: ExtensionTheme,
+): RowsRender | undefined {
+	if (!result.details) {
+		const errorText = result.content
+			.map((item) => item.text || "")
+			.join("\n")
+			.trim();
+		return errorText ? rowsRender([theme.fg("error", errorText)]) : undefined;
 	}
-
-	const resultDiff = result.details?.diff;
-	if (resultDiff && resultDiff !== previewDiff) return renderDiff(resultDiff);
-	return undefined;
+	if (!result.details.diff) return undefined;
+	return rowsRender(diffRows(result.details.diff, theme));
 }
 
 export default function unifiedEditExtension(pi: ExtensionAPI) {
+	// Older hosts have no rows renderers; they keep the generic tool card instead of a self-drawn
+	// shell that would draw nothing.
+	const selfRenderers = paintDiff
+		? {
+				renderShell: "self" as const,
+				renderCall(args: UnifiedEditParams, _options: unknown, theme: ExtensionTheme): RowsRender {
+					const prepared = prepareUnifiedArguments(args);
+					const text = prepared && typeof prepared.text === "string" ? prepared.text : undefined;
+					return rowsRender([formatUnifiedEditCall(text, theme, process.cwd())]);
+				},
+				renderResult(result: unknown, _options: unknown, theme: ExtensionTheme): RowsRender | undefined {
+					return formatUnifiedEditResult(result as { content: ToolContent; details?: UnifiedEditDetails }, theme);
+				},
+			}
+		: {};
+
 	pi.registerTool({
 		name: "edit",
 		label: "edit",
@@ -1667,8 +1540,8 @@ export default function unifiedEditExtension(pi: ExtensionAPI) {
 		promptSnippet: TOOL_PROMPT_SNIPPET,
 		promptGuidelines: TOOL_PROMPT_GUIDELINES,
 		parameters: unifiedEditSchema,
-		renderShell: "self",
 		prepareArguments: prepareUnifiedArguments,
+		...selfRenderers,
 
 		async execute(_toolCallId, params: UnifiedEditParams, signal, _onUpdate, ctx) {
 			const text = params.text;
@@ -1681,63 +1554,6 @@ export default function unifiedEditExtension(pi: ExtensionAPI) {
 			}
 			const details = await applyPlan(plan, signal);
 			return { content: [{ type: "text" as const, text: formatSummary(details) }], details };
-		},
-
-		renderCall(args, theme, context: RenderContext<UnifiedRenderState>) {
-			const component = getUnifiedEditCallRenderComponent(context.state, context.lastComponent);
-			const prepared = prepareUnifiedArguments(args);
-			const text = prepared && typeof prepared.text === "string" ? prepared.text : undefined;
-			const key = text === undefined ? undefined : `${context.cwd}\0${text}`;
-			if (component.previewArgsKey !== key) {
-				component.preview = undefined;
-				component.previewArgsKey = key;
-				component.previewBuiltFromCompleteArgs = false;
-				component.previewPending = false;
-				component.previewPendingArgsKey = undefined;
-				component.previewSuppressedArgsKey = undefined;
-				component.settledError = false;
-			}
-
-			requestUnifiedEditPreview(component, text, key, context.cwd, context.argsComplete, () => context.invalidate());
-
-			return buildUnifiedEditCallComponent(component, text, theme, context.cwd);
-		},
-
-		renderResult(result, _options, theme, context: RenderContext<UnifiedRenderState>) {
-			const typed = result as { content: ToolContent; details?: UnifiedEditDetails };
-			const component = context.state.callComponent;
-			const prepared = prepareUnifiedArguments(context.args);
-			const text = prepared && typeof prepared.text === "string" ? prepared.text : undefined;
-			const key = text === undefined ? undefined : `${context.cwd}\0${text}`;
-			let changed = false;
-
-			if (component) {
-				if (!context.isError && typed.details?.diff) {
-					changed =
-						setUnifiedEditPreview(
-							component,
-							{
-								diff: typed.details.diff,
-								files: uniquePaths(typed.details.files.map((file) => file.path)),
-								firstChangedLine: typed.details.firstChangedLine,
-							},
-							key,
-						) || changed;
-				}
-				if (component.settledError !== context.isError) {
-					component.settledError = context.isError;
-					changed = true;
-				}
-				if (changed) buildUnifiedEditCallComponent(component, text, theme, context.cwd);
-			}
-
-			const output = formatUnifiedEditResult(component?.preview, typed, theme, context.isError);
-			const resultComponent = (context.lastComponent as Container | undefined) ?? new Container();
-			resultComponent.clear();
-			if (!output) return resultComponent;
-			resultComponent.addChild(new Spacer(1));
-			resultComponent.addChild(new Text(output, 1, 0));
-			return resultComponent;
 		},
 	});
 }

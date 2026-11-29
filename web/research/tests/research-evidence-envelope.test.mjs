@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../core/local-research-agent.mjs';
+import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
+import { withEvidence } from './evidence-fixture.mjs';
+const runAgentTurn = withEvidence(runWithOptions);
 
 test('oversized evidence remains visible and can be retrieved in bounded chunks',async()=>{
  const payload={source:'Fixture source',observed_at:1234,unit:'USD',rows:Array.from({length:300},(_,i)=>({index:i,detail:'evidence '.repeat(15)}))};
@@ -11,6 +13,6 @@ test('oversized evidence remains visible and can be retrieved in bounded chunks'
   calls.push(JSON.parse(messages.at(-1).content));return {content:'Evidence is available.'};
  }});
  assert.equal(events.find(e=>e.name==='get_backpack_depth').data.rows.length,300,'display receives complete evidence');
- assert.equal(calls[0].evidence_id,handle);assert.equal(calls[0].fragment.length,100);assert.equal(calls[0].next_offset,100);
+ assert.equal(calls[0].source_evidence_id,handle);assert.equal(calls[0].fragment.length,100);assert.equal(calls[0].next_offset,100);
  assert.equal(calls[0].fragment,JSON.stringify(payload).slice(0,100));
 });

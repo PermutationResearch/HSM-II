@@ -196,7 +196,8 @@
       ],
       "summary": "Scenario Lab, resilience, navigator, workflow economics and outcome radars; economics_backfill requires this feature.",
       "tools": [
-        "CompanyScenarioRunTool"
+        "CompanyScenarioRunTool",
+        "CompanyBeliefAuditTool"
       ],
       "boot_hooks": []
     },

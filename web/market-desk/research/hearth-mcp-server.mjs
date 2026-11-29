@@ -27,6 +27,9 @@ import { pathToFileURL } from 'node:url';
 import { createMcpHttpHandler } from '../agent-mcp.mjs';
 import { deskHome } from '../desk-home.mjs';
 import { createVenueCompare, modelEnvelope } from '../../research/core/venue-compare.mjs';
+import { createProviders } from '../../research/core/providers.mjs';
+import { codexStreamingModelCall, claudeStreamingModelCall } from '../../research/core/streaming-models.mjs';
+import { createModelComparisonService, sentinelFromEnv, sentinelReputationFromEnv } from './model-comparison-service.mjs';
 
 export const HEARTH_MCP_PATH = '/mcp';
 export const TOKEN_FILE = 'hearth-mcp.token';
@@ -70,7 +73,7 @@ function attachEvidence(result, reopened) {
  * while queued leaves the queue and never runs. The default wait, 30 s, plus
  * a batch (12 s per source at most) fits inside Hearth's 45 s call deadline.
  */
-export function createHearthResearchServer({ venueCompare, maxConcurrent = 2, maxQueued = 2, queueWaitMs = 30_000 }) {
+export function createHearthResearchServer({ venueCompare, modelComparison = null, maxConcurrent = 2, maxQueued = 2, queueWaitMs = 30_000 }) {
   if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 2) throw new Error('maxConcurrent must be 1 or 2');
   if (!Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 4) throw new Error('maxQueued must be 0 to 4');
   if (!Number.isSafeInteger(queueWaitMs) || queueWaitMs < 1 || queueWaitMs > 120_000) throw new Error('queueWaitMs must be 1 to 120000');
@@ -163,9 +166,16 @@ export function createHearthResearchServer({ venueCompare, maxConcurrent = 2, ma
     },
   };
   return {
-    tools: [compare, verify],
+    tools: [compare, verify, ...(modelComparison ? [{
+      name: 'compare_model_perspectives',
+      title: 'Compare model perspectives',
+      description: 'Send the supplied question and optional context to the explicitly selected model providers. No research sources are fetched; results are unverified opinions. Optional Sentinel inspection sends the supplied context to the configured Sentinel service.',
+      inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', maxLength: 15000 }, providers: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'string' } }, inspect: { type: 'boolean' }, reputationSubject: { type: 'string', maxLength: 200 } }, required: ['question', 'providers'], additionalProperties: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      handler: async args => { const { context, ...result } = await modelComparison({ ...args, signal: requestSignal.getStore() }); return result; },
+    }] : [])],
     serverInfo: { name: 'market-desk-research', version: '1' },
-    instructions: 'Research runs for Hearth threads. Read-only market data; no orders, no brokerage data.',
+    instructions: 'Research runs and optional model comparison for Hearth threads. No orders or brokerage data. A model comparison sends the supplied question and context to the selected providers.',
   };
 }
 
@@ -212,7 +222,11 @@ async function main() {
   const port = Number(process.env.HEARTH_RESEARCH_MCP_PORT ?? DEFAULT_PORT);
   const host = process.env.HEARTH_RESEARCH_MCP_HOST ?? '127.0.0.1';
   const venueCompare = createVenueCompare({ home });
-  const http = createHearthMcpHttpServer({ server: createHearthResearchServer({ venueCompare }), token });
+  const api = createProviders(), ready = new Set();
+  for (const name of ['anthropic', 'openai', 'ollama']) if ((await api.configured(name)).ok) ready.add(name);
+  const calls = { codex: codexStreamingModelCall, claude: claudeStreamingModelCall, ...api.calls };
+  const modelComparison = createModelComparisonService({ calls, available: name => ['codex', 'claude'].includes(name) || ready.has(name), inspector: sentinelFromEnv(), reputationLookup: sentinelReputationFromEnv() });
+  const http = createHearthMcpHttpServer({ server: createHearthResearchServer({ venueCompare, modelComparison }), token });
   http.listen(port, host, () => {
     const { port: bound } = http.address();
     process.stdout.write(`Hearth research MCP: http://${host}:${bound}${HEARTH_MCP_PATH} (token in ${path})\n`);

@@ -18,7 +18,7 @@
 //    browser shows it: entities decoded, inline tags joined, tooltip and ARIA
 //    attributes, CSS `content`, every script literal, and SVG data URLs.
 //    Exempt: dates and times, identifiers (HIP-4, #106090, BTC_USDC_PERP, v1),
-//    whole numbers from 0 to 10, numbers assigned to layout properties in
+//    numbers assigned to layout properties in
 //    scripts, round axis labels inside SVG text near the data, the
 //    illustrative hosting cost simulator, and reports marked illustrative.
 //
@@ -34,8 +34,15 @@ const TEENS = 'eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eightee
 const TENS = 'twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety';
 const NUMBER_WORD = `(?:${SMALL}|${TEENS}|${TENS}|hundred|thousand|million|billion|trillion|dozen)`;
 const SPELLED = [
+  new RegExp(String.raw`(?<!no )\b(?:${SMALL})\b(?![-\w]|\s+of\b)`, 'i'),
+  /\b(?:deux|trois|quatre|cinq|six|sept|huit|neuf|dix|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b/i,
+  /\b(?:prix|taux|valeur|montant|precio|tasa|valor|importe)\s+(?:est|était|sera|es|fue|será)\s+(?:un|une|uno|una)\b/iu,
+  /\b(?:un|une|uno|una)\s+(?:euros?|dollars?|cents?|actions?|parts?|contratos?|dólares?)\b/iu,
   // "forty percent", "two hundred dollars", "twenty-five bps", "twelve points"
   new RegExp(String.raw`\b${NUMBER_WORD}(?:[\s-]+(?:and\s+)?${NUMBER_WORD})*[\s-]+${UNITS}\b`, 'i'),
+  // Small quantities of research objects, e.g. "two markets" or "one trade".
+  new RegExp(String.raw`\b(?:${SMALL})\s+(?:markets?|trades?|venues?|assets?|contracts?|positions?|orders?|observations?|samples?|signals?|results?|rows?|sources?|users?|accounts?|tokens?|transactions?|events?|days?|hours?|minutes?|seconds?)\b`, 'i'),
+  new RegExp(String.raw`\b(?:${SMALL})\s+(?!(?:has|was|is|does)\b)\p{L}{2,}s\b`, 'iu'),
   // any number word of eleven or more stands for a figure on its own: "closed at ninety-seven"
   new RegExp(String.raw`\b(?:${TEENS}|${TENS})(?:[\s-]+(?:${SMALL}))?\b`, 'i'),
   // "a million", "several thousand", "thousands of", "dozens", "scores of"
@@ -101,17 +108,19 @@ const unitOf = u => String(u || '').toLowerCase().replace(/s$/, '');
 /** Numbers the person typed in the question, each with the word after it, for restating in an answer. */
 export function numbersInQuestion(question) {
   const out = [];
-  for (const m of String(question || '').normalize('NFKC').matchAll(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'))) out.push({ dollar: Boolean(m[1]), num: m[2], unit: unitOf(m[3]) });
+  const text = stripNonFigures(String(question || ''));
+  for (const m of text.matchAll(new RegExp(String.raw`([-−+]?)(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'))) out.push({ sign: m[1].replace('−', '-'), dollar: Boolean(m[2]), num: m[3], unit: unitOf(m[4]) });
   return out;
 }
 // Remove restatements of the person's own numbers: same numeral, same unit word, same currency sign.
 const stripAllowed = (text, allow) => {
   if (!allow?.length) return text;
-  return text.replace(new RegExp(String.raw`(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'), (whole, dollar, num, unit) =>
-    allow.some(a => a.num === num && a.unit === unitOf(unit) && a.dollar === Boolean(dollar)) ? ' ' : whole);
+  return text.replace(new RegExp(String.raw`([-−+]?)(\$)?(\d+(?:[.,]\d+)?)` + UNIT_AFTER, 'gi'), (whole, sign, dollar, num, unit) =>
+    allow.some(a => a.num === num && (a.sign || '') === sign.replace('−', '-') && a.unit === unitOf(unit) && a.dollar === Boolean(dollar)) ? ' ' : whole);
 };
 const stripNonFigures = (text, allow) => {
   let rest = stripAllowed(stripReferences(text).normalize('NFKC').replace(URL, ' ').replace(CODE_IDENTIFIER, ' '), allow).replace(LIST_MARKER, ' ').replace(NAMES, ' ');
+  rest = rest.replace(/\bopen interest (?:counts|measures|represents) one side of (?:all )?open positions\b/gi, 'open interest measures a side of open positions');
   for (const pattern of NOT_A_FIGURE) rest = rest.replace(pattern, ' ');
   return rest;
 };
@@ -142,9 +151,9 @@ export function unsupportedFigures(text, { allow } = {}) {
  * percent, and whether it carries an explicit minus sign. Dates, times and
  * identifiers (letters or #/_ touching the digits) are not figures.
  */
-export function numeralsIn(text) {
+export function numeralsIn(text, { allow } = {}) {
   if (typeof text !== 'string' || !text) return [];
-  let rest = stripNonFigures(text);
+  let rest = stripNonFigures(text, allow);
   const found = [];
   rest = rest.replace(/(?<![\w.])([-−]?)(\d+(?:\.\d+)?)[eE]([-+]?\d+)(?![\w.])/g, (match, sign, mantissa, exponent) => {
     const value = Number(`${sign ? '-' : ''}${mantissa}e${exponent}`);
@@ -173,9 +182,27 @@ export function numeralsIn(text) {
 const MAX_MEASURED = 200_000;
 const DECIMAL_STRING = /^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/;
 
+export function measureKind(text) {
+  const value=String(text??'').replaceAll('_',' ');
+  if (/\bmarket\s*(?:capitalization|cap)\b/i.test(value)) return 'market_cap';
+  if (/\b(?:profits?|pnl|earnings)\b/i.test(value)) return 'profit';
+  if (/\b(?:revenue|sales)\b/i.test(value)) return 'revenue';
+  if (/\bdividends?\b/i.test(value)) return 'dividend';
+  if (/\b(?:loss(?:es)?|lost|drawdown)\b/i.test(value)) return 'loss';
+  if (/\b(?:returns?|returned|ret)\b/i.test(value)) return 'return';
+  if (/\b(?:chang(?:e|ed)|declin(?:e|ed)|gain(?:ed|s)?|fell|fall|rose|ris(?:e|en)|decreas(?:e|ed)|increas(?:e|ed)|drop(?:ped)?|plung(?:e|ed)|plummet(?:ed)?|surg(?:e|ed)|ralli(?:ed|es)|jump(?:ed)?|slid|slip(?:ped)?|shed|sank|slump(?:ed)?|tumbl(?:e|ed)|climb(?:ed)?)\b/i.test(value)) return 'change';
+  if (/\bspread\b/i.test(value)) return 'spread';
+  if (/\b(?:price|priceusd|quote|bid|ask|mid|close|open|mark)\b/i.test(value)) return 'price';
+  return null;
+}
+
 /** The numbers this turn's research tools returned, and the person typed. */
 export function createMeasuredValues() {
   const values = [];
+  const sourceAssets = new Set();
+  let basisPoints = false;
+  let lossMeasure = false;
+  const movementValues = [];
   let sorted = null;
   const push = value => {
     if (values.length >= MAX_MEASURED || !Number.isFinite(value)) return;
@@ -183,20 +210,28 @@ export function createMeasuredValues() {
     sorted = null;
   };
   function add(payload) {
-    const stack = [[payload, 0]];
+    for (const value of [payload?.symbol, payload?.asset, payload?.coin, ...(payload && typeof payload === 'object' ? Object.keys(payload) : [])]) for (const asset of assetNames(value)) sourceAssets.add(asset);
+    const stack = [[payload, 0, '', []]];
     while (stack.length && values.length < MAX_MEASURED) {
-      const [value, depth] = stack.pop();
+      const [value, depth, key, inheritedAssets] = stack.pop();
+      if ((typeof value === 'number' || typeof value === 'string' && DECIMAL_STRING.test(value.trim())) && /(?:bps|basis_points?)$/i.test(key)) basisPoints = true;
+      if ((typeof value === 'number' || typeof value === 'string' && DECIMAL_STRING.test(value.trim())) && /loss|return|change|pnl|drawdown/i.test(key)) lossMeasure = true;
+      const kind=measureKind(key);
+      if ((typeof value === 'number' || typeof value === 'string' && DECIMAL_STRING.test(value.trim())) && kind && kind!=='price') movementValues.push({ value: Number(value), assets: inheritedAssets, kind });
       if (typeof value === 'number') push(value);
       else if (typeof value === 'string') {
         if (DECIMAL_STRING.test(value.trim())) push(Number(value));
         else if (value.length <= 4000) for (const n of numeralsIn(value)) push(n.value * n.scale);
       } else if (value && typeof value === 'object' && depth < 16) {
-        for (const item of Array.isArray(value) ? value : Object.values(value)) stack.push([item, depth + 1]);
+        const ownAssets = [value.symbol,value.asset,value.coin,value.instrument_name].flatMap(assetNames);
+        for (const [key, item] of Object.entries(value)) stack.push([item, depth + 1, key, ownAssets.length ? ownAssets : inheritedAssets]);
       }
     }
   }
   function addText(text) {
-    for (const n of numeralsIn(text)) { push(n.value * n.scale); if (n.percent) push(n.value / 100); }
+    if (/\b\d+(?:\.\d+)?\s*(?:bps|basis\s+points?)\b/i.test(String(text))) basisPoints = true;
+    if (/\b(?:loss|losses|lost|return|pnl|drawdown)\b/i.test(String(text))) lossMeasure = true;
+    for (const n of numeralsIn(text)) { push(n.value * n.scale); if (n.percent) push(n.value / 100); const kind=measureKind(text);if(kind&&kind!=='price')movementValues.push({ value: n.value * n.scale, assets: assetNames(text), kind }); }
   }
   function near(target, tolerance) {
     sorted ??= Float64Array.from(values).sort();
@@ -222,7 +257,16 @@ export function createMeasuredValues() {
     const tolerance = Math.abs(target) * fraction;
     return near(target, tolerance) || near(-target, tolerance);
   }
-  return { add, addText, has, within, get size() { return values.length; } };
+  const hasMovement = (value, percent, assets, kind) => movementValues.some(entry => entry.kind===kind && (!assets.length || entry.assets.some(asset => assets.includes(asset))) && [value,...(percent?[value / 100]:[])].some(target => Math.abs(entry.value - target) <= Math.abs(target) * 1e-12 + 1e-12));
+  return { add, addText, has, within, hasMovement, sourceAssets, get basisPoints() { return basisPoints; }, get lossMeasure() { return lossMeasure; }, get size() { return values.length; } };
+}
+
+export function assetNames(value) {
+  const names = { bitcoin: 'BTC', btc: 'BTC', ethereum: 'ETH', eth: 'ETH', solana: 'SOL', sol: 'SOL' };
+  const text = String(value ?? '').replaceAll('_', ' ');
+  const known = [...text.matchAll(/\b(BTC|Bitcoin|ETH|Ethereum|SOL|Solana)\b/gi)].map(m => names[m[1].toLowerCase()]);
+  const excluded = new Set(['USD','USDC','USDT','EUR','GBP','CAD','JPY','BTC','ETH','SOL','API','ETF','APR','APY','BPS','ROI','PnL','THE','AND','FOR','FROM','DATA','PRICE']);
+  return [...new Set([...known,...[...text.matchAll(/\b[A-Z]{2,8}\b/g)].map(m=>m[0]).filter(word=>!excluded.has(word))])];
 }
 
 const decimalsOf = value => {
@@ -231,8 +275,6 @@ const decimalsOf = value => {
   const dot = text.indexOf('.');
   return dot < 0 ? 0 : text.length - dot - 1;
 };
-
-const exempt = n => n.scale === 1 && !n.percent && !n.unit && n.decimals === 0 && Math.abs(n.value) <= 10;
 
 /**
  * A chart axis label, not a claim: inside SVG text, a whole number of at least
@@ -251,7 +293,6 @@ const isAxisLabel = (figure, measured) => {
 function unmeasured(figures, measured) {
   const missing = [];
   for (const figure of figures) {
-    if (exempt(figure)) continue;
     if (figure.axis && isAxisLabel(figure, measured)) continue;
     if (!measured.has(figure.value, figure.decimals, figure.scale, figure.percent, figure.signed)) missing.push(figure.text);
     if (missing.length >= 8) break;
@@ -373,6 +414,18 @@ export function visualProblem(name, args, measured) {
     refusals = page.refusals;
   } else return null;
   const problems = [];
+  if (name === 'visualize_data' && /^(?:bps|basis points?)$/i.test(String(args.unit ?? '').trim()) && !measured.basisPoints) problems.push('its basis-points unit has no corresponding recorded unit');
+  if (name === 'visualize_data' && /\bloss(?:es)?\b/i.test(String(args.title ?? '')) && !measured.lossMeasure) problems.push('its loss measure is absent from the recorded evidence');
+  if (measureKind(args.title) && measureKind(args.title)!=='price') {
+    const percent=/%|percent|pct/i.test(String(args.unit ?? ''));
+    const kind=measureKind(args.title);
+    const rows=Array.isArray(args.rows)?args.rows:Array.isArray(args.grid?.records)?args.grid.records:[];
+    const fields=['value','after','open','high','low','close','x','y','profit','loss','gain','return','change','pnl','drawdown','market_cap','marketCap','market_capitalization'];
+    const missing=name==='visualize_data'?rows.some(row=>fields.some(key=>Number.isFinite(row?.[key])&&!measured.hasMovement(row[key],percent,assetNames([args.title,row.label].join(' ')),kind))):read.figures.some(figure=>!figure.axis&&!measured.hasMovement(figure.value*figure.scale,figure.percent,assetNames(args.title),kind));
+    if(missing)problems.push('its measure values are absent from the recorded evidence');
+  }
+  const statedAssets = new Set(assetNames([args.title, ...(Array.isArray(args.rows) ? args.rows.map(row => row?.label) : [])].join(' ')));
+  if (statedAssets.size && measured.sourceAssets?.size && ![...statedAssets].some(asset => measured.sourceAssets.has(asset))) problems.push('its asset does not match the recorded source');
   if (refusals.length) problems.push(`it contains ${[...new Set(refusals)].join(', ')}`);
   if (read.words.some(spelledQuantity)) problems.push('it spells out a number in words, which cannot be checked against tool results');
   const missing = unmeasured(read.figures, measured);

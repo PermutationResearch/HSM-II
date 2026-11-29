@@ -103,6 +103,30 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "terms": ""
  },
  {
+  "id": "deribit",
+  "title": "Deribit options and volatility",
+  "module": "./deribit.mjs",
+  "provider": "https://www.deribit.com/api/v2/public",
+  "auth": "none",
+  "tools": [
+   {
+    "name": "get_deribit_options",
+    "group": "markets"
+   },
+   {
+    "name": "get_deribit_option_ticker",
+    "group": "markets"
+   },
+   {
+    "name": "get_deribit_dvol",
+    "group": "markets"
+   }
+  ],
+  "feeds": [],
+  "limits": "BTC and ETH; option summaries are bounded; ticker requires an instrument name",
+  "terms": "Public provider snapshots, not executable prices"
+ },
+ {
   "id": "desk-mcp",
   "title": "Robinhood Trenches desk collector",
   "module": "./desk-mcp.mjs",
@@ -401,6 +425,26 @@ export const SOURCE_MANIFESTS = Object.freeze([
   "feeds": [],
   "limits": "30,000 blocks and 10,000 logs a query, about 10 requests a second",
   "terms": ""
+ },
+ {
+  "id": "sextant",
+  "title": "Sextant certified swap quotes",
+  "module": "./sextant.mjs",
+  "provider": "http://127.0.0.1:8899",
+  "auth": "local",
+  "tools": [
+   {
+    "name": "get_swap_quote",
+    "group": "onchain"
+   },
+   {
+    "name": "get_sextant_health",
+    "group": "onchain"
+   }
+  ],
+  "feeds": [],
+  "limits": "one local Sextant process per chain (robinhood default); quote-only: a recipient is never sent, so no transaction is ever built",
+  "terms": "early software (released 2026-11-07, not yet the production solver); a quote is an executable-price estimate at one block, not a price guarantee"
  },
  {
   "id": "solana-token",

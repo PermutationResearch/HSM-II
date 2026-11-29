@@ -73,6 +73,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
 
   const calls = {
     async anthropic(input, options = {}) {
+      if (input.image) throw new Error('Image attachments require the Codex provider');
       const client = await anthropicClient();
       const body = toAnthropicRequest(input, { model: env.RESEARCH_ANTHROPIC_MODEL || 'claude-opus-5-5', effort: effortFor(options) });
       // Server-side refusal fallback ("default" routing): a declined turn re-runs on the model Anthropic picks for that
@@ -85,6 +86,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       return reply;
     },
     async openai(input, options = {}) {
+      if (input.image) throw new Error('Image attachments require the Codex provider');
       const base = String(env.RESEARCH_OPENAI_BASE_URL || '').replace(/\/$/, '');
       if (!base || !env.RESEARCH_OPENAI_MODEL) throw new Error('Set RESEARCH_OPENAI_BASE_URL and RESEARCH_OPENAI_MODEL for the OpenAI-compatible provider');
       const response = await fetchImpl(`${base}/chat/completions`, { method: 'POST', signal: options.signal, headers: { 'content-type': 'application/json', ...(env.RESEARCH_OPENAI_API_KEY ? { authorization: `Bearer ${env.RESEARCH_OPENAI_API_KEY}` } : {}) },
@@ -97,6 +99,7 @@ export function createProviders({ env = process.env, fetchImpl = fetch, loadAnth
       return reply;
     },
     async ollama(input, options = {}) {
+      if (input.image) throw new Error('Image attachments require the Codex provider');
       if (!env.RESEARCH_OLLAMA_MODEL) throw new Error('Set RESEARCH_OLLAMA_MODEL for the Ollama provider');
       const base = String(env.RESEARCH_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
       const messages = toOpenAIMessages(input.messages).map(m => (m.tool_calls ? { ...m, tool_calls: m.tool_calls.map(c => ({ function: { name: c.function.name, arguments: parseArgs(c.function.arguments) } })) } : m));

@@ -1,0 +1,34 @@
+{
+  "platform": "Darwin",
+  "architecture": "arm64",
+  "features": [
+    "bundled",
+    "http"
+  ],
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "sha256": "178ef1d59dd55b925d5c76b5a9d5b93f99b77ea230bb54ff01b3c642a7b42888",
+  "footprint": {
+    "binary": "belief-audit-bundled-http",
+    "binary_bytes": 1778160,
+    "first_help_ms": 63.429458,
+    "includes_process_spawn": true,
+    "warm_help_median_ms": 1.752625,
+    "warm_help_p95_ms": 1.94925,
+    "warm_samples": 100
+  },
+  "empty_closed_database_bytes": 28672,
+  "disk_workload": {
+    "records": 10000,
+    "excerpt_bytes": 512,
+    "open_ms": 4.557375,
+    "append_total_ms": 275.630041,
+    "append_us_per_record": 27.5630041,
+    "replay_ms": 335.245542,
+    "database_bytes": 16625664,
+    "wal_bytes": 16764312,
+    "shm_bytes": 65536,
+    "peak_process_rss_bytes": 100614144,
+    "peak_memory_footprint_bytes": 99008944,
+    "durability": "SQLite WAL with FULL synchronization"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "platform": "Darwin",
+  "architecture": "arm64",
+  "features": [],
+  "sha256": "8d533236ad4b5fa96d8c8e78ac8b643cc0cc9650f0d55f24a3c88ef4b5d0ab5c",
+  "footprint": {
+    "binary": "belief-audit-system",
+    "binary_bytes": 708432,
+    "first_help_ms": 393.44775,
+    "includes_process_spawn": true,
+    "warm_help_median_ms": 1.663791,
+    "warm_help_p95_ms": 1.838875,
+    "warm_samples": 100
+  }
+}

@@ -74,6 +74,7 @@ Apply these rules when writing, reviewing, refactoring, or debugging tests.
 Fetch the relevant slice of context instead of loading the whole company.
 
 - **Read when choosing or authoring skills/tools:** `docs/AGENT_SKILLS.md` and `skills/llm-tool-skill-reasoning/SKILL.md`.
+- **Read when explaining, configuring, or exporting the Codex harness:** `.codex/README.md`. Distinguish instructions, warnings, and conditional gates; configuration alone does not prove live enforcement.
 - **Read when combining work from different sessions or reconciling database migrations:** `docs/company-os/SESSION_INTEGRATION.md`. Prepare explicit commits in an isolated candidate with `scripts/company-os-integrate.mjs`; verify fresh and upgrade databases there before shared rollout. Schema-only evidence does not establish application integration.
 - **Read when preserving durable repo memory:** `skills/para-memory-files/SKILL.md`. For repo-local memory, treat `$AGENT_HOME` as the repository root unless the user names another home.
 - **Read when running Codex Loop or PRD stories:** `skills/codex-loop/SKILL.md`. Sequential mode is the default; parallel waves require an explicit request and a clean worktree.

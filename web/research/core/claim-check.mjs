@@ -21,12 +21,11 @@ const isGap = s => !s || /^\s+$/.test(s);
 function referenceFor(figure, references) {
   if (figure.percent) return null;
   const target = figure.value * figure.scale, tolerance = 0.5 * 10 ** -figure.decimals * figure.scale * (1 + 1e-9);
-  const matches = references.filter(r => Math.abs(r.value - target) <= tolerance || (!figure.signed && Math.abs(-r.value - target) <= tolerance));
+  const matches = references.filter(r => typeof r.value === 'number' && (Math.abs(r.value - target) <= tolerance || (!figure.signed && Math.abs(-r.value - target) <= tolerance)));
   return matches.length === 1 ? matches[0] : null; // two fields with the same value are two meanings: repair decides
 }
 
-const allowed = (figure, allow) => allow?.some(a => a.num.replace(/,/g, '') === String(figure.value) || a.num === figure.text.replace(/^\$/, ''));
-const typedFigures = (text, allow) => numeralsIn(text).filter(f => !allowed(f, allow) && !(f.scale === 1 && !f.percent && !f.unit && f.decimals === 0 && Math.abs(f.value) <= 10));
+const typedFigures = (text, allow) => numeralsIn(text, { allow });
 const verified = (text, refs, allow) => !hasNumericClaim(text, { allow }) && refs.resolve(text) !== null;
 
 /** Swap each typed figure that matches exactly one reference for its token ("$" kept outside the token). */

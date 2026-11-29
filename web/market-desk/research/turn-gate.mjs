@@ -4,6 +4,7 @@
 // without a model call; the rest get one low-effort typed call. The gate leans to answer: refusing or asking back too
 // often is a measured failure mode, so anything unsure, invalid or failed answers.
 import { typedCall, jsonIn } from '../../research/learning/typed-call.mjs';
+import { hasNumericClaim, numbersInQuestion } from '../../research/core/numeric-grounding.mjs';
 
 export const DECISIONS = Object.freeze(['answer', 'clarify', 'decline', 'escalate']);
 const ORDER = /\b(place|submit|execute|cancel)\b.{0,24}\b(order|trade)s?\b|\b(buy|sell|short)\b.{0,30}\bfor me\b|\b(transfer|withdraw|send)\b.{0,30}\b(funds|money|usdc|usdt|btc|eth)\b/i;
@@ -31,5 +32,6 @@ export async function gateTurn({ question, modelCall }) {
   }, messages: [
     { role: 'system', content: 'You gate one message to a market research desk before research runs. Reply with JSON only: {"decision":"answer|clarify|decline|escalate","reason":"...","reply":"... (unless answer)"}. Prefer answer: a short question about a market, asset, price, rate or study is answerable. clarify only when nothing can be researched without one missing fact (which asset or market). decline only for chatter or requests outside market research. escalate only for requests to place orders or move money.' },
     { role: 'user', content: String(question).slice(0, 500) }] });
+  if (t.ok && t.value.reply && hasNumericClaim(t.value.reply, { allow: numbersInQuestion(question) })) return { ...t.value, reply: 'Could you clarify what you would like to research?', by: 'model' };
   return t.ok ? { ...t.value, by: 'model' } : { decision: 'answer', reason: `gate fell back to answer (${t.error})`, by: 'default' };
 }

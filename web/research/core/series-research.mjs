@@ -16,8 +16,8 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
   const head = s => ({ series_id: s.series_id, symbol: s.symbol, interval: s.interval, source: s.source, stored: s.stored, rows: s.rows.length, from: s.rows[0]?.time, to: s.rows.at(-1)?.time, observed_at: Math.floor(now() / 1000) });
   const overlap = h => (h > 1 ? `Outcomes over ${h} bars overlap from one bar to the next, so samples are not independent.` : '');
 
-  async function seriesLabelStats(args = {}) { const s = await rowsFor(args); return { kind: 'series_label_stats', ...head(s), ...labelStats(s.rows, args), note: `Base rate of the forward move on every bar, split by time (first 70% train). ${overlap(args.horizon ?? 5)}` }; }
-  async function seriesScoreRule(args = {}) { const s = await rowsFor(args); return { kind: 'series_rule_score', ...head(s), ...scoreRule(s.rows, args), note: `Hit rate when the rule fires against the base rate in the same period; lift = hit rate / base rate. ${overlap(args.horizon ?? 5)} Features use closes up to the bar; outcomes start after it.` }; }
+  async function seriesLabelStats(args = {}) { const s = await rowsFor(args); return { kind: 'series_label_stats', ...head(s), ...labelStats(s.rows, args), note: `Base rate of the forward move on every bar, split by time (first 70% train); training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)}` }; }
+  async function seriesScoreRule(args = {}) { const s = await rowsFor(args); return { kind: 'series_rule_score', ...head(s), ...scoreRule(s.rows, args), note: `Hit rate when the rule fires against the base rate in the same period; lift = hit rate / base rate. Training outcomes crossing into holdout are excluded. ${overlap(args.horizon ?? 5)} Features use closes up to the bar; outcomes start after it.` }; }
   async function seriesRuleSearch(args = {}) { const s = await rowsFor(args, 250); const r = ruleSearch(s.rows, args); return { kind: 'series_rule_search', ...head(s), ...r, note: `${r.trials} rules tried and ranked on train lift; read the holdout columns, not train, and expect the best of many to look better than it is. ${overlap(args.horizon ?? 5)}` }; }
   async function seriesBacktest(args = {}) { const s = await rowsFor(args); return { kind: 'series_backtest', ...head(s), ...backtest(s.rows, args), note: 'Paper only: enters at the close after the signal bar, holds a fixed number of bars, no overlapping positions, fees each side as given; no slippage, funding or borrow costs. Past bars, not a forecast.' }; }
   async function seriesRegimes(args = {}) { const s = await rowsFor(args); return { kind: 'series_regimes', ...head(s), ...regimes(s.rows, args), note: 'Regimes from the close against its 50-bar mean and 20-bar volatility against its median over the whole series (that median uses later data, so the labels are descriptive, not tradable).' }; }
@@ -27,7 +27,7 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const [sa, sb] = await Promise.all([load({ days, ...a }), load({ days, ...b })]);
     const r = correlation(sa.rows, sb.rows, { window: Math.min(Math.max(window, 10), 250) });
     if (r.shared_points < 40) throw new Error(`only ${r.shared_points} shared days between ${sa.series_id} and ${sb.series_id}`);
-    return { kind: 'correlation_study', a: head(sa), b: head(sb), observed_at: Math.floor(now() / 1000), ...r, note: 'Daily log returns matched by UTC day; a 24/7 series and a business-day series share only business days. Lag k pairs A with B k bars earlier, so a high positive-lag value means B moved first. Correlation is not causation and shifts over time (see the rolling line).' };
+    return { kind: 'correlation_study', a: head(sa), b: head(sb), observed_at: Math.floor(now() / 1000), ...r, note: 'Daily log returns matched by UTC day using the last available observation of each series per day; the latest day can be incomplete and market close times may differ. A 24/7 series and a business-day series share only business days. Lag k pairs A with B k shared days earlier, so a high positive-lag value means B moved first. Correlation is not causation and shifts over time (see the rolling line).' };
   }
 
   async function freeze({ statement, rule, horizon = 5, threshold_pct = 0, direction = 'up', min_samples = 20, ...spec } = {}) {
@@ -37,22 +37,24 @@ export function createSeriesResearch({ load, db, now = () => Date.now() }) {
     const id = randomUUID(), saved = { asset: spec.asset ?? null, kind: spec.kind ?? null, interval: spec.interval ?? '1d', source: spec.source ?? null, series_id: spec.series_id ?? null, rule: conds, horizon, threshold_pct, direction, min_samples };
     db.prepare('INSERT INTO hypotheses (id, statement, spec, frozen_at, data_end, in_sample) VALUES (?, ?, ?, ?, ?, ?)').run(id, text, JSON.stringify(saved), now(), s.rows.at(-1).time, JSON.stringify({ train: inSample.train, holdout: inSample.holdout }));
     return { kind: 'hypothesis', id, statement: text, series_id: s.series_id, rule: describeRule(conds), horizon, threshold_pct, direction, frozen_at: Math.floor(now() / 1000), data_end: s.rows.at(-1).time, in_sample: { train: inSample.train, holdout: inSample.holdout }, status: 'frozen',
-      note: 'Frozen as written: the rule and its in-sample numbers cannot change. grade_hypothesis judges it only on bars after data_end whose outcome is complete.' };
+      note: 'Frozen as written: the rule and its in-sample numbers cannot change. grade_hypothesis judges it only on bars after the freeze and data_end whose outcome is complete.' };
   }
 
   async function grade({ id } = {}) {
     const h = db.prepare('SELECT * FROM hypotheses WHERE id=?').get(String(id ?? ''));
     if (!h) throw new Error('No such hypothesis; list_hypotheses shows them');
     const spec = JSON.parse(h.spec), s = await load(spec.series_id ? { series_id: spec.series_id } : { asset: spec.asset, kind: spec.kind, interval: spec.interval, source: spec.source ?? undefined, days: 1825 });
-    const f = features(s.rows), fwd = forward(s.rows, spec.horizon), after = s.rows.map((r, i) => i).filter(i => s.rows[i].time > h.data_end && Number.isFinite(fwd[i]));
+    const intervalSeconds = { '1h': 3600, '4h': 14400, '1d': 86400, '1wk': 604800 }[s.interval ?? spec.interval];
+    if (!intervalSeconds) throw new Error('Cannot grade without a known bar interval');
+    const f = features(s.rows), fwd = forward(s.rows, spec.horizon), after = s.rows.map((r, i) => i).filter(i => s.rows[i].time > Math.max(h.data_end, h.frozen_at / 1000) && Number.isFinite(fwd[i]) && s.rows[i + spec.horizon].time + intervalSeconds <= now() / 1000);
     const ok = x => (spec.direction === 'down' ? x < -spec.threshold_pct : x > spec.threshold_pct);
     const fired = after.filter(i => fires(f[i], spec.rule)), base = after.length ? after.filter(i => ok(fwd[i])).length / after.length : null, hits = fired.filter(i => ok(fwd[i])).length;
     const rate = fired.length ? hits / fired.length : null, z = fired.length && base > 0 && base < 1 ? (rate - base) / Math.sqrt(base * (1 - base) / fired.length) : null;
-    const status = fired.length < spec.min_samples ? 'pending' : rate > base && z > 1.64 ? 'supported' : rate > base ? 'inconclusive' : 'not_supported';
+    const status = fired.length < spec.min_samples ? 'pending' : z === null ? 'inconclusive' : rate > base && z > 1.64 ? 'supported' : rate > base ? 'inconclusive' : 'not_supported';
     const result = { kind: 'hypothesis_grade', id: h.id, statement: h.statement, series_id: s.series_id, rule: describeRule(spec.rule), frozen_at: Math.floor(h.frozen_at / 1000), data_end: h.data_end, graded_at: Math.floor(now() / 1000),
       out_of_sample: { bars: after.length, fires: fired.length, hit_rate: round(rate), base_rate: round(base), lift: rate !== null && base ? round(rate / base, 3) : null, z: round(z, 2), mean_pct: round(fired.length ? fired.reduce((n, i) => n + fwd[i], 0) / fired.length : null, 3) },
       in_sample: JSON.parse(h.in_sample), status, min_samples: spec.min_samples,
-      note: `Only bars after the freeze with a complete ${spec.horizon}-bar outcome count. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.` };
+      note: `Only bars after the freeze and data_end with a complete ${spec.horizon}-bar outcome count; each outcome is delayed by one full bar interval. Bar timestamps are used because provider availability times are unavailable. Supported means the out-of-sample hit rate beats the base rate with z above 1.64 (one-sided 5%) on at least ${spec.min_samples} fires; overlapping outcomes overstate that confidence.` };
     db.prepare('UPDATE hypotheses SET last_grade=?, graded_at=? WHERE id=?').run(JSON.stringify({ status, out_of_sample: result.out_of_sample }), now(), h.id);
     return result;
   }

@@ -15,9 +15,10 @@ export const WATCH_KINDS = Object.freeze({ price: 'a price: asset and kind (cryp
 const round = (v, d = 6) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 export function osNotify(title, message) {
-  if (process.env.NODE_TEST_CONTEXT || process.env.RESEARCH_WATCH_NOTIFY === '0' || process.platform !== 'darwin') return false;
-  execFile('osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', String(title).slice(0, 80), String(message).slice(0, 200)], () => {});
-  return true;
+  if (process.env.NODE_TEST_CONTEXT || process.env.RESEARCH_WATCH_NOTIFY === '0' || process.platform !== 'darwin') return Promise.resolve(false);
+  return new Promise((resolve, reject) => {
+    execFile('osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', String(title).slice(0, 80), String(message).slice(0, 200)], error => error ? reject(error) : resolve(true));
+  });
 }
 
 export function holds(condition, value, previous) {
@@ -56,6 +57,7 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
     CREATE INDEX IF NOT EXISTS watch_samples_by_watch ON watch_samples(watch_id, at);
     CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, at INTEGER NOT NULL, value REAL, message TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, label TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, every_minutes INTEGER NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, last_run_at INTEGER, last_job_id TEXT);`);
+  if (!db.prepare('PRAGMA table_info(alerts)').all().some(column => column.name === 'notification_status')) db.exec("ALTER TABLE alerts ADD COLUMN notification_status TEXT NOT NULL DEFAULT 'unknown'");
   const sec = () => Math.floor(now() / 1000);
   const parse = w => w && { ...w, spec: JSON.parse(w.spec), condition: JSON.parse(w.condition), last_state: w.last_state === null ? null : !!w.last_state };
 
@@ -76,8 +78,12 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
     // Edge-triggered: an alert when the condition turns true, not on every check while it stays true.
     if (state === true && w.last_state !== true) {
       const message = `${w.name}: ${round(value, 6)} (${w.condition.op} ${w.condition.value})`;
-      const id = randomUUID(), sent = notify(`Research watch: ${w.name}`, message);
-      db.prepare('INSERT INTO alerts (id, watch_id, at, value, message, notified) VALUES (?, ?, ?, ?, ?, ?)').run(id, w.id, at, value, message, sent ? 1 : 0);
+      const id = randomUUID();
+      let notificationStatus;
+      try { notificationStatus = await notify(`Research watch: ${w.name}`, message) ? 'submitted' : 'unavailable'; }
+      catch { notificationStatus = 'failed'; }
+      // A successful osascript call does not prove the OS displayed the notification.
+      db.prepare('INSERT INTO alerts (id, watch_id, at, value, message, notified, notification_status) VALUES (?, ?, ?, ?, ?, 0, ?)').run(id, w.id, at, value, message, notificationStatus);
       const t = reputation && alertTrigger(w, value, w.last_value, refOf);
       if (t) await reputation.recordHit({ ...t, source: 'watch', source_id: w.id, at, value }).catch(() => null);
     }
@@ -138,7 +144,7 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
   function alertHistory({ id, limit = 30, mark_seen = true } = {}) {
     const rows = db.prepare(`SELECT a.*, w.name FROM alerts a JOIN watches w ON w.id=a.watch_id ${id ? 'WHERE a.watch_id=?' : ''} ORDER BY a.at DESC LIMIT ?`).all(...(id ? [id, limit] : [limit]));
     if (mark_seen) db.prepare(`UPDATE alerts SET seen=1 ${id ? 'WHERE watch_id=?' : ''}`).run(...(id ? [id] : []));
-    return { kind: 'alerts', alerts: rows.map(a => ({ id: a.id, watch_id: a.watch_id, watch: a.name, at: a.at, value: a.value, message: a.message, seen: !!a.seen, notified: !!a.notified })) };
+    return { kind: 'alerts', alerts: rows.map(a => ({ id: a.id, watch_id: a.watch_id, watch: a.name, at: a.at, value: a.value, message: a.message, seen: !!a.seen, notified: false, notification_status: a.notification_status })), note: 'Submitted means the notification command succeeded; display or receipt is not verified. Earlier delivery status is unknown.' };
   }
   function stopWatch({ id } = {}) {
     const r = db.prepare("UPDATE watches SET status='stopped' WHERE id=? AND status='active'").run(String(id ?? ''));

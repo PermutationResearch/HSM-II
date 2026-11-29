@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync,existsSync,truncateSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openHarnessStore} from '../harness-store.mjs';
@@ -19,6 +19,12 @@ try {
  journal.record(Array.from({length:520},(_,i)=>({...quoteObs({at:1000+i,mid:100}),source:'robinhood/rhj/prices'})));const recovered=archiveJournalCatchUp(options);assert.ok(recovered.batches>1,'catch-up processes multiple bounded batches');assert.equal(recovered.pending_records,0,'bounded catch-up closes this backlog');assert.equal(recovered.status,'ok');
  journal.record(Array.from({length:1300},(_,i)=>({...quoteObs({at:5000+i,mid:100}),source:'robinhood/rhj/prices'})));const deepCatchup=archiveJournalCatchUp(options);assert.ok(deepCatchup.batches>4,'default catch-up uses the remaining time budget for deeper backlog');assert.equal(deepCatchup.pending_records,0,'larger backlog completes while space and time permit');
  journal.record(Array.from({length:300},(_,i)=>({...quoteObs({at:3000+i,mid:100}),source:'robinhood/rhj/prices'})));let checks=0;const paused=archiveJournalCatchUp({...options,freeBytes:()=>++checks===1?1e10:0});assert.equal(paused.status,'paused_low_disk','free space is rechecked between batches');assert.equal(paused.batches,2);assert.ok(paused.added>0,'completed batch remains recorded');assert.ok(archiveJournalCatchUp(options).added>0,'the checkpoint resumes after disk recovers');
+ journal.record([{...quoteObs({at:8000,mid:100}),source:'robinhood/rhj/prices'}]);
+ const reserve=archiveJournalBatch({...options,freeBytes:()=>options.minFree+512*1024});assert.equal(reserve.status,'paused_low_disk','batch must retain room for SQLite writes above the disk reserve');
+ assert.equal(archiveJournalBatch(options).added,1,'the paused observation is archived when headroom returns');
  assert.equal(archiveJournalBatch({...options,maxBytes:1024**2}).status,'paused_size_limit','archive size guard stops writes');
+ truncateSync(archive,129*1024**2);
+ journal.record([{...quoteObs({at:9000,mid:100}),source:'robinhood/rhj/prices'}]);
+ assert.equal(archiveJournalBatch({source,archive,freeBytes:()=>1e10,minFree:100}).added,1,'default archive continues beyond the old 128 MiB limit');
  console.log('archive journal: disk guard, source boundary, point-in-time copy and checkpoint passed');
 }finally{journal?.close();rmSync(dir,{recursive:true,force:true});}

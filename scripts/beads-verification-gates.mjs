@@ -116,7 +116,13 @@ function reportGate({ bead, gate, provider, passed, note }) {
     "--json",
   ]);
   if (result.status !== 0) {
-    throw new Error(`br gate report failed: ${result.stderr || result.stdout || result.error}`);
+    let reason;
+    try {
+      const failure = JSON.parse(result.stdout).error;
+      if (failure?.message) reason = `${failure.code ?? "br"}: ${failure.message}`;
+    } catch {}
+    reason ??= [result.stdout, result.stderr, result.error].filter(Boolean).join("\n") || `exit ${result.status}`;
+    throw new Error(`br gate report failed: ${reason}`);
   }
   return parseJson(result.stdout, "br gate report");
 }

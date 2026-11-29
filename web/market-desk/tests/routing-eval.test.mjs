@@ -39,11 +39,13 @@ test('scoring: group and tool accuracy, and misses grouped into confusion pairs'
   assert.deepEqual(s.confusion_pairs.map(p => [p.pair, p.count]), [['get_funding → get_open_interest', 1], ['get_series → get_hyperliquid_candles', 1]]);
 });
 
-test('the agent permits every grouped tool it is given, so each group (and all four flow tools) shows in the map it sends', async () => {
+test('the agent lists grouped tools and only exposes a flow watch when requested', async () => {
   const { runAgentTurn } = await import('../../research/core/local-research-agent.mjs');
   const tools = GROUPS.flatMap(g => g.tools).map(name => ({ name, description: `${name}.`, inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => ({}) }));
   let map = '';
   await runAgentTurn({ question: 'What is moving?', tools, emit: () => {}, modelCall: async ({ messages }) => { map = messages.find(m => m.role === 'system' && String(m.content).startsWith('Tool map.'))?.content ?? ''; return { content: 'Done.', tool_calls: [] }; } });
   for (const g of GROUPS) assert.match(map, new RegExp(`(^|\\n)${g.id} \\(\\d+\\)`), `group ${g.id} is missing from the map: its tools are not permitted`);
-  assert.match(map, /(^|\n)flow \(4\)/, 'all four flow tools are permitted');
+  assert.match(map, /(^|\n)flow \(3\)/, 'the watch is gated for a read-only question');
+  await runAgentTurn({ question: 'Create a flow watch', tools, emit: () => {}, modelCall: async ({ messages }) => { map = messages.find(m => m.role === 'system' && String(m.content).startsWith('Tool map.'))?.content ?? ''; return { content: 'Done.', tool_calls: [] }; } });
+  assert.match(map, /(^|\n)flow \(4\)/, 'an explicit watch request permits all four flow tools');
 });

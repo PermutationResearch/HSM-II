@@ -18,7 +18,7 @@ const top={kind:'prediction_top',observed_at:now-180,note:'Fixture.',partial:[{v
 const series={kind:'price_series',symbol:'NVDA',name:'NVIDIA',venue:'yahoo',source:'Yahoo chart',observed_at:now-60,summary:{change_pct:2.31,points:4},rows:[{time:now-3*86400,close:178},{time:now-2*86400,close:181},{time:now-86400,close:183},{time:now,close:186.42}]};
 const backtest={kind:'backtest',strategy:'BTC momentum',start:'2024-01-01',end:'2026-11-01',total_return_pct:-22.14,max_drawdown_pct:-31.5,sharpe:-0.41,win_rate_pct:43.2,trades:58,buy_and_hold_return_pct:61.3,run_id:'bt_9',equity_curve:[100,104,97,92,88,95,83,77.86]};
 const text=['The market BTC above $76,000 on Nov 13? trades near even odds, while `NVDA` held its gain.',
-  'The leading market priced Yes at 0.495 (top_prediction_markets: polymarket.events[0].lead.price), against **Fed cuts rates in December 2026?**.',
+  'The leading market priced Yes at 0.495 (top_prediction_markets: polymarket.events[0].lead.price; ev_0000000000000000), against **Fed cuts rates in December 2026?**.',
   'An older reading was 0.52 (top_prediction_markets: polymarket.events[1].lead.price).',
   'The momentum backtest returned -22.14 (series_backtest: total_return_pct).'].join('\n\n');
 const lines=[];
@@ -29,9 +29,9 @@ const server=createServer(async(req,res)=>{
   if(req.url==='/threads'){res.setHeader('content-type','application/json');return res.end('{"threads":[],"errors":[]}')}
   if(req.url==='/hover-line'){let b='';for await(const c of req)b+=c;const {token_id}=JSON.parse(b);lines.push(token_id);
     if(token_id!=='111'){res.writeHead(502,{'content-type':'application/json'});return res.end('{"error":"provider down"}')}
-    res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(8-i)*3600,price}))}))}
+    res.setHeader('content-type','application/json');return res.end(JSON.stringify({token_id,evidence_id:'ev_1111111111111111',rows:[.36,.4,.385,.28,.23,.31,.42,.495].map((price,i)=>({time:now-(8-i)*3600,price}))}))}
   if(req.url==='/ask'){for await(const c of req);res.writeHead(200,{'content-type':'application/x-ndjson'});
-    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_7f3a91'},{type:'evidence',name:'get_price_series',data:series},{type:'evidence',name:'series_backtest',data:backtest},{type:'answer_preview',text:'The market BTC above $\uE000 trades near even odds'},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
+    for(const e of [{type:'trace',id:'trace-1'},{type:'gate',decision:'answer'},{type:'evidence',name:'top_prediction_markets',data:top},{type:'evidence_ref',name:'top_prediction_markets',evidence_id:'ev_0000000000000000'},{type:'evidence',name:'get_price_series',data:series},{type:'evidence',name:'series_backtest',data:backtest},{type:'answer_preview',text:'The market BTC above $\uE000 trades near even odds'},{type:'answer',text},{type:'done'}])res.write(JSON.stringify(e)+'\n');return res.end()}
   res.writeHead(200,{'content-type':'text/html'});res.end(html);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -87,6 +87,7 @@ try{
     // A market title in the card opens the same hover card; the title stays plain text, and the price line is cached.
     await page.mouse.move(1,1);await card.waitFor({state:'hidden'});const fetchedBefore=lines.length,title=page.locator('.top-title',{hasText:'Bitcoin price on Nov 13'});
     assert.equal(await title.evaluate(n=>getComputedStyle(n).borderBottomStyle+' '+getComputedStyle(n).textDecorationLine),'none none','the title is not restyled');
+    if(width<=700)await page.getByRole('button',{name:/^Evidence ·/}).click();
     await title.hover();await card.locator('svg.hover-spark').waitFor();const titleCard=await cardText();
     for(const part of ['BTC above $76,000 on Nov 13?','Polymarket · ends Nov 13','Yes 49.5¢','24 h volume $1.83M','Liquidity $412K','From top_prediction_markets'])assert.ok(titleCard.includes(part),`title card shows "${part}": ${titleCard}`);
     assert.equal(lines.length,fetchedBefore,'the card reuses the cached price line');assert.ok(await inView(),'the title card stays in the viewport');

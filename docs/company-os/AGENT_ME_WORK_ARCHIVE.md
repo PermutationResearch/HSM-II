@@ -61,6 +61,14 @@ recovered and verified, or rebuilt. Never attach an incomplete build.
 Build a fresh version for future refreshes rather than mutating an index that
 Agent-Me has opened with immutable/read-only access.
 
+The corpus builder now creates the FTS table with `detail=full`, so SQLite can
+rank search results by term frequency. Existing and resumed older candidates
+retain their original FTS settings; attaching or resuming them does not fix
+their ranking. To obtain ranked results, build a fresh candidate from the
+original sources and verify it before changing the configured index path and
+digest. Do not rebuild from `documents.excerpt`: excerpts can be truncated and
+do not contain all indexed text. Preserve the previous index and source data.
+
 ## Attach to Agent-Me
 
 After successful verification, preserve the existing private environment and

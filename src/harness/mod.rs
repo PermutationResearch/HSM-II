@@ -38,6 +38,7 @@ pub mod data_comparison;
 mod deeplink;
 pub mod deontic_policies;
 mod docker_bash;
+pub(crate) mod macos_workspace_baseline;
 pub mod document_creation;
 pub mod easy_connectors;
 pub mod email_management;

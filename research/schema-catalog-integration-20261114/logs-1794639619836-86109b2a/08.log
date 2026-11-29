@@ -1,0 +1,38 @@
+✔ routing cases name real tools, valid groups and coherent negative controls (13.617708ms)
+✔ the harness runs the real loop with stubbed tools and stops at the first data-tool call (12.044042ms)
+✔ scoring: group and tool accuracy, and misses grouped into confusion pairs (0.636542ms)
+✔ a negative control passes only when the model answers without a data-tool call (3.862666ms)
+✔ a forbidden call in the same batch fails even when the first call is expected (0.904292ms)
+✔ the agent permits every grouped tool it is given, so each group (and all four flow tools) shows in the map it sends (1.24325ms)
+✔ schema accounting measures UTF-8 JSON bytes and names changed, added and removed tools (0.928291ms)
+✔ current snapshot comes from the actual research MCP tools/list shape (15.049209ms)
+✔ tracked research MCP baseline matches the current serialized tool list (6.684625ms)
+✔ every tool sits in exactly one group (or the core), the registry names no missing tool, and the map stays small (13.646417ms)
+✔ visual catalog loads on demand and dispatches a single renderer lookup (12.938667ms)
+✔ without a playbook the model sees the core tools and the loader, loads a group, and sees it from the next step (3.991334ms)
+✔ a playbook loads its groups up front, so a known question needs no loader step (0.564166ms)
+✔ a call to a tool whose group is not loaded still runs and loads that group; a tool outside permission is still refused (0.531875ms)
+✔ the loader takes at most two new groups at a time and reports unknown ones (0.341833ms)
+✔ a failed route is void, not a wrong pick (0.766167ms)
+✔ repeats report the range and the cases whose verdict flipped, ignoring void rows (0.209917ms)
+✔ arms whose envelopes differ are not compared (0.679625ms)
+✔ fewer than three runs per arm gives no verdict (0.192625ms)
+✔ a gap inside the arms' run-to-run range is within noise; a separated one is not (0.147666ms)
+✔ the case-set hash changes when a case accepts another tool (0.29475ms)
+✔ the case-set hash includes negative-control behavior (0.079667ms)
+✔ every renderer has exactly one catalog entry, and every entry is a renderer (1.01ms)
+✔ the written parts match the generated catalog, and every entry is complete (2.387541ms)
+✔ visual examples are what visualize_data accepts (3.151917ms)
+✔ the research_card entry lists the card sources a spec can name (0.129458ms)
+✔ the CLI lists every kind and shows one entry; an unknown kind or bad usage fails (5.588417ms)
+✔ the CLI runs as a program (29.305041ms)
+✔ the ui_catalog tool returns the same data as the CLI and is available on demand (4.522875ms)
+✔ every ui_catalog answer is drawn by the catalog card, never as the payload card it describes (70.036375ms)
+ℹ tests 30
+ℹ suites 0
+ℹ pass 30
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 612.374709

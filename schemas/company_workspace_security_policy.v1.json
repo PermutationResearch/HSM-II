@@ -1,0 +1,150 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.hsm.local/company_workspace_security_policy.v1.json",
+  "title": "Company workspace policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "company_id",
+    "workspace_id",
+    "policy_id",
+    "allowed_https_hosts",
+    "https_port",
+    "image_digest",
+    "max_execution_ms",
+    "max_active_executions",
+    "enforcement"
+  ],
+  "properties": {
+    "schema": {
+      "const": "company_os.workspace_security_policy.v1"
+    },
+    "company_id": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+    },
+    "workspace_id": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+    },
+    "policy_id": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+    },
+    "allowed_https_hosts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ExactHost"
+      }
+    },
+    "https_port": {
+      "const": 443
+    },
+    "image_digest": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+    },
+    "max_execution_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 120000
+    },
+    "max_active_executions": {
+      "const": 1
+    },
+    "enforcement": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Enforcement"
+    }
+  },
+  "definitions": {
+    "ObjectId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$(?![\\s\\S])",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$(?![\\s\\S])"
+    },
+    "ExactHost": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^(?![0-9.]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$(?![\\s\\S])"
+    },
+    "Identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "company_id",
+        "task_id",
+        "run_id",
+        "dispatch_generation",
+        "workspace_id",
+        "execution_id"
+      ],
+      "properties": {
+        "company_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        },
+        "task_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        },
+        "run_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        },
+        "dispatch_generation": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        },
+        "workspace_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        },
+        "execution_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        }
+      }
+    },
+    "Binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host_id",
+        "container_id",
+        "client_ipv4"
+      ],
+      "properties": {
+        "host_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+        },
+        "container_id": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+        },
+        "client_ipv4": {
+          "type": "string",
+          "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+        }
+      }
+    },
+    "Enforcement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "firewall_digest",
+        "proxy_digest",
+        "observer_digest"
+      ],
+      "properties": {
+        "firewall_digest": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+        },
+        "proxy_digest": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+        },
+        "observer_digest": {
+          "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+        }
+      }
+    }
+  }
+}

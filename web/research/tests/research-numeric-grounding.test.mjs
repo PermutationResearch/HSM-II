@@ -4,7 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMeasuredValues, hasNumericClaim, numeralsIn, visualProblem } from '../core/numeric-grounding.mjs';
-import { runAgentTurn } from '../core/local-research-agent.mjs';
+import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
+import { withEvidence } from './evidence-fixture.mjs';
+const runAgentTurn = withEvidence(runWithOptions);
 import { createHtmlRenderTool } from '../core/html-render.mjs';
 import { createVisualTool } from '../core/json-runtime/visual-catalog.mjs';
 import { createPdfReportTool } from '../core/pdf-report.mjs';
@@ -71,6 +73,72 @@ test('visualize_data and PDF reports: rows, metrics and text are checked; illust
   const report = { title: 'Note', sources: ['Polymarket'], sections: [{ heading: 'Result', body: 'Holdout return 3.9% beat the baseline.' }] };
   assert.match(visualProblem('create_pdf_report', { ...report, illustrative: false }, measured), /3\.9%/);
   assert.equal(visualProblem('create_pdf_report', { ...report, illustrative: true }, measured), null);
+});
+
+test('small visual values need evidence just like larger values', () => {
+  const measured = createMeasuredValues();
+  const visual = { kind: 'bar', title: 'Markets', rows: [{ label: 'Count', value: 2 }] };
+  assert.match(visualProblem('visualize_data', visual, measured), /2/);
+  measured.add({ count: 2 });
+  assert.equal(visualProblem('visualize_data', visual, measured), null);
+  assert.equal(hasNumericClaim('There are two markets.'), true);
+});
+
+test('a BTC-only source cannot ground an ETH chart', () => {
+  const measured = createMeasuredValues();
+  measured.add({ symbol: 'BTC', price: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'ETH price', unit: 'USD', rows: [{ label: 'ETH', value: 42.5 }] }, measured), /asset/i);
+});
+
+test('a stock quote cannot ground a chart for a different ticker', () => {
+  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'NVDA price', unit: 'USD', rows: [{ label: 'NVDA', value: 42.5 }] }, measured), /asset/i);
+});
+
+test('a recorded price alone cannot ground a loss chart', () => {
+  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL losses', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /loss/i);
+});
+
+test('a recorded price cannot ground a market-capitalization chart', () => {
+  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL market capitalization', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
+});
+
+test('a profit chart must match a profit value, not a price alongside another profit', () => {
+  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5, profit: 8.1 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profits', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
+  assert.equal(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 8.1 }] }, measured), null);
+  assert.equal(hasNumericClaim('Le prix est un.'), true);
+  assert.equal(hasNumericClaim('Il coûte un euro.'), true);
+  assert.equal(hasNumericClaim('Il examine une étude.'), false);
+});
+
+test('a different asset’s profit cannot ground this asset’s price as profit', () => {
+  const measured = createMeasuredValues();
+  measured.add({ symbol: 'AAPL', price: 42.5 });
+  measured.add({ symbol: 'NVDA', profit: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
+});
+
+test('a return cannot be used as the value in a profit chart', () => {
+  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', return_pct: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
+});
+
+test('loss labels are checked on secondary series and custom visuals', () => {
+  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5, profit: 8.1 });
+  assert.match(visualProblem('visualize_data', { kind: 'time_series', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 8.1, after: 42.5 }] }, measured), /measure/i);
+  assert.match(visualProblem('html_render', { title: 'AAPL profit', html: '<p>42.5</p>' }, measured), /measure/i);
+  assert.match(visualProblem('create_pdf_report', { title: 'AAPL profit', sections: [{ heading: 'Profit', body: '42.5' }] }, measured), /measure/i);
+  assert.equal(visualProblem('html_render', { title: 'AAPL profit', html: '<p>8.1</p>' }, measured), null);
+});
+
+test('a recorded price alone cannot ground a chart in basis points', () => {
+  const measured = createMeasuredValues();
+  measured.add({ btc_price: 42.5 });
+  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'Return', unit: 'bps', rows: [{ label: 'BTC', value: 42.5 }] }, measured), /unit/i);
 });
 
 // --- whole turns ---------------------------------------------------------------

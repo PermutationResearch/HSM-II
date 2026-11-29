@@ -2,6 +2,10 @@
 // reference, one local repair per failing sentence against a compact context, then an honest "(unverified)" mark.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createEvidenceStore } from '../core/evidence-store.mjs';
 import { createNumericReferences } from '../core/grounded-numbers.mjs';
 import { checkClaims, UNVERIFIED_MARK, REMOVED_NOTE, PARTIAL_ANSWER } from '../core/claim-check.mjs';
 
@@ -11,6 +15,65 @@ const turn = () => {
   const tok = path => tokens.find(t => t.path === path).token;
   return { refs, tok };
 };
+
+test('small figures require evidence while identifiers and user quantities retain their meaning', async () => {
+  const { refs } = turn();
+  const { numbersInQuestion } = await import('../core/numeric-grounding.mjs');
+  const allow = numbersInQuestion('Compare HIP-4 with a 3 bp fee.');
+  const result = await checkClaims('HIP-4 has 3 bp fees. There are 2 markets.', { refs, allow });
+  assert.match(result.text, /HIP-4 has 3 bp fees/);
+  assert.doesNotMatch(result.text, /2 markets/);
+  const wrongUnit = await checkClaims('The fee is 3%.', { refs, allow });
+  assert.doesNotMatch(wrongUnit.text, /3%/);
+  const smallRefs = createNumericReferences();
+  smallRefs.add('markets', { count: 2 });
+  const supported = await checkClaims('There are 2 markets.', { refs: smallRefs });
+  assert.match(supported.text, /2 \(markets: count\)/);
+  const identifierOnly = numbersInQuestion('Explain HIP-4.');
+  const notUserValue = await checkClaims('There are 4.', { refs, allow: identifierOnly });
+  assert.doesNotMatch(notUserValue.text, /4\./);
+  const negative = numbersInQuestion('What if the return is -3%?');
+  const reversed = await checkClaims('The return is 3%.', { refs, allow: negative });
+  assert.doesNotMatch(reversed.text, /3%/);
+});
+
+test('a price reference cannot be presented as a percent return', async () => {
+  const refs = createNumericReferences();
+  refs.add('get_btc', { price: 42.5 });
+  const result = await checkClaims('The price gained {{value:a}}%.', { refs });
+  assert.doesNotMatch(result.text, /42\.5/);
+});
+
+test('a BTC-only evidence value cannot be assigned to ETH', async () => {
+  const refs = createNumericReferences();
+  refs.add('get_btc', { symbol: 'BTC', price: 42.5 });
+  const result = await checkClaims('ETH is 42.5 dollars.', { refs });
+  assert.doesNotMatch(result.text, /42\.5/);
+});
+
+test('a stock quote cannot be assigned to a different ticker', async () => {
+  const refs = createNumericReferences();
+  refs.add('get_quote', { symbol: 'AAPL', price: 42.5 });
+  assert.doesNotMatch((await checkClaims('NVDA is 42.5 dollars.', { refs })).text, /42\.5/);
+});
+
+test('a price cannot be presented as the amount lost', async () => {
+  const refs = createNumericReferences(); refs.add('get_quote', { symbol: 'AAPL', price: 42.5 });
+  assert.doesNotMatch((await checkClaims('AAPL lost 42.5 dollars.', { refs })).text, /42\.5/);
+});
+
+test('price values cannot be relabeled as changes or profit', async () => {
+  const refs = createNumericReferences(); refs.add('get_quote', { symbol: 'AAPL', price: 42.5, return_pct: 8.1 });
+  for (const text of ['AAPL declined 42.5 dollars.', 'AAPL plunged 42.5 dollars.', 'AAPL shed 42.5 dollars.', 'AAPL profit was 42.5 dollars.', 'AAPL profits were 42.5 dollars.', 'AAPL earnings were 42.5 dollars.', 'AAPL market capitalization was 42.5 dollars.', 'AAPL change was 42.5 dollars.']) {
+    assert.doesNotMatch((await checkClaims(text, { refs })).text, /42\.5/, text);
+  }
+  assert.match((await checkClaims('AAPL price was 42.5 dollars.', { refs })).text, /42\.5/);
+});
+
+test('a return cannot be relabeled as a profit even when its value matches', async () => {
+  const refs = createNumericReferences(); refs.add('get_quote', { symbol: 'AAPL', return_pct: 42.5 });
+  assert.doesNotMatch((await checkClaims('AAPL profit was 42.5 dollars.', { refs })).text, /42\.5/);
+});
 
 test('a verified draft resolves as it is, with no repair call', async () => {
   const { refs, tok } = turn(); let calls = 0;
@@ -68,17 +131,20 @@ test('a sentence stating a spelled-out number is removed whole, with a note', as
   assert.equal(text, `${REMOVED_NOTE} Liquidity looks thin.`);
 });
 
-test('in a real turn: one mechanical fix, one compact repair, never a whole-draft rewrite, and phases are emitted', async () => {
+test('in a real turn: one mechanical fix, one compact repair, never a whole-draft rewrite, and phases are emitted', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'claim-evidence-'));
+  const evidenceStore = createEvidenceStore({ home });
+  t.after(() => { evidenceStore.close(); rmSync(home, { recursive: true, force: true }); });
   const { runAgentTurn } = await import('../core/local-research-agent.mjs');
   const depth = { name: 'get_backpack_depth', description: 'Backpack depth', inputSchema: { type: 'object', properties: {} }, handler: async () => ({ kind: 'backpack_book', symbol: 'BTC_USDC_PERP', best_bid: 75698.6, best_ask: 75699.2, spread_bps: 0.0792 }) };
   const calls = [], events = [];
   const replies = [{ tool_calls: [{ id: 'c1', function: { name: 'get_backpack_depth', arguments: {} } }] }, { content: 'The best bid is 75698.6 and the book is deep. The spread is about 3 bps.', tool_calls: [] }, { content: 'The spread is tight.', tool_calls: [] }];
-  const answer = await runAgentTurn({ question: 'How wide is the Backpack BTC book?', tools: [depth], emit: e => events.push(e), modelCall: async input => { calls.push(input); return replies[Math.min(calls.length - 1, replies.length - 1)]; } });
+  const answer = await runAgentTurn({ question: 'How wide is the Backpack BTC book?', evidenceStore, tools: [depth], emit: e => events.push(e), modelCall: async input => { calls.push(input); return replies[Math.min(calls.length - 1, replies.length - 1)]; } });
   assert.equal(calls.length, 3, 'tool step, draft, one repair');
   assert.equal(calls[2].messages.length, 1, 'the repair sees one compact message, not the transcript');
   assert.match(calls[2].messages[0].content, /Sentence:\nThe spread is about 3 bps\./);
   assert.ok(!calls[2].messages[0].content.includes('The best bid'), 'the verified sentence is not regenerated');
-  assert.match(answer, /^The best bid is 75698\.6 \(get_backpack_depth: best_bid\) and the book is deep\. The spread is tight\.$/);
+  assert.match(answer, /^The best bid is 75698\.6 \(get_backpack_depth: best_bid; ev_[0-9a-f]{16}\) and the book is deep\. The spread is tight\.$/);
   const check = events.find(e => e.type === 'phase' && e.name === 'check');
   assert.equal(check.claims.mechanical, 1); assert.equal(check.claims.repaired, 1);
   assert.ok(events.filter(e => e.type === 'phase' && e.name === 'model').length >= 2, 'each model step is timed');

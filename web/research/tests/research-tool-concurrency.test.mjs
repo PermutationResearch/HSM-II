@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../core/local-research-agent.mjs';
+import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
+import { withEvidence } from './evidence-fixture.mjs';
+const runAgentTurn = withEvidence(runWithOptions);
 import {codexStreamingModelCall,claudeStreamingModelCall} from '../core/streaming-models.mjs';
 import {mkdtempSync,writeFileSync,chmodSync,rmSync} from 'node:fs';
 import {join} from 'node:path';

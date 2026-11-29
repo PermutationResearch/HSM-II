@@ -48,3 +48,4 @@ pub mod trigger_check;
 pub mod wait_condition;
 pub mod workflow_definition;
 pub mod workflow_frame;
+pub mod workspace_security;
