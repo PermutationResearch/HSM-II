@@ -10,6 +10,8 @@ import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { fetchMacWorkspaceSecurity, macSecurityQueryKey, type MacWorkspaceSecuritySnapshot } from "@/app/lib/macos-workspace-security";
 import { fetchMacWorkspaceHostStatus, macHostStatusQueryKey } from "@/app/lib/macos-workspace-host-status";
 import { MacWorkspaceHostStatus } from "./MacWorkspaceHostStatus";
+import { fetchMacWorkspaceHostObservers, macHostObserversQueryKey } from "@/app/lib/macos-workspace-host-observers";
+import { MacWorkspaceHostObservers } from "./MacWorkspaceHostObservers";
 
 type ViewProps = {
   snapshot?: MacWorkspaceSecuritySnapshot;
@@ -20,6 +22,7 @@ type ViewProps = {
   error: string | null;
   onRefresh: () => void;
   hostStatus?: ReactNode;
+  hostObservers?: ReactNode;
 };
 
 const EVENT_LABELS = {
@@ -30,7 +33,7 @@ const EVENT_LABELS = {
 };
 
 export function MacWorkspaceSecurityView({ snapshot, companySelected, companySlug, loading, refreshing,
-  error, onRefresh, hostStatus }: ViewProps) {
+  error, onRefresh, hostStatus, hostObservers }: ViewProps) {
   return <section aria-labelledby="mac-workspace-security-title" aria-busy={loading || refreshing}
     className="rounded-lg border border-border bg-card p-4 sm:p-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -69,6 +72,7 @@ export function MacWorkspaceSecurityView({ snapshot, companySelected, companySlu
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">Process, file, network, and proxy activity are not measured here.</p>
               </section>
             </div>}
+            {hostObservers}
             <section aria-labelledby="mac-desired-policy-title" className="border-t border-border pt-4">
               <h3 id="mac-desired-policy-title" className="text-sm font-medium">Desired policies</h3>
               {snapshot.desiredPolicies.length === 0 ? <p className="mt-2 text-xs text-muted-foreground">No desired Mac security policy has been saved.</p>
@@ -127,11 +131,23 @@ export function MacWorkspaceSecurityPanel() {
       return fetchMacWorkspaceHostStatus(companyId, signal);
     },
   });
+  const observerQuery = useQuery({
+    queryKey: macHostObserversQueryKey(companyId),
+    enabled: Boolean(companyId),
+    refetchInterval: 5_000,
+    queryFn: ({ signal }) => {
+      if (!companyId) throw new Error("Select a company to inspect Mac observer reports.");
+      return fetchMacWorkspaceHostObservers(companyId, signal);
+    },
+  });
   return <MacWorkspaceSecurityView snapshot={query.data} companySelected={Boolean(companyId)} companySlug={companySlug}
-    loading={Boolean(companyId) && query.isPending} refreshing={(query.isFetching || hostQuery.isFetching) && !query.isPending}
+    loading={Boolean(companyId) && query.isPending} refreshing={(query.isFetching || hostQuery.isFetching || observerQuery.isFetching) && !query.isPending}
     error={query.error ? "Mac security status is unavailable. Refresh to retry the recorded status." : null}
     hostStatus={<MacWorkspaceHostStatus companyId={companyId} snapshot={hostQuery.data}
       loading={Boolean(companyId) && hostQuery.isPending} refreshing={hostQuery.isFetching && !hostQuery.isPending}
       error={hostQuery.error ? "Host reports are unavailable." : null} />}
-    onRefresh={() => { void Promise.all([query.refetch(), hostQuery.refetch()]); }} />;
+    hostObservers={<MacWorkspaceHostObservers companyId={companyId} snapshot={observerQuery.data}
+      loading={Boolean(companyId) && observerQuery.isPending} refreshing={observerQuery.isFetching && !observerQuery.isPending}
+      error={observerQuery.error ? "Observer reports are unavailable." : null} />}
+    onRefresh={() => { void Promise.all([query.refetch(), hostQuery.refetch(), observerQuery.refetch()]); }} />;
 }

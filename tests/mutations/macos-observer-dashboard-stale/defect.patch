@@ -1,0 +1,12 @@
+diff --git a/web/company-console/app/components/console/MacWorkspaceHostObservers.tsx b/web/company-console/app/components/console/MacWorkspaceHostObservers.tsx
+--- a/web/company-console/app/components/console/MacWorkspaceHostObservers.tsx
++++ b/web/company-console/app/components/console/MacWorkspaceHostObservers.tsx
+@@ -59,7 +59,7 @@
+             <p className="text-muted-foreground">Only listed source reports are available. Missing source reports do not establish coverage.</p>
+             {snapshot.sources.length === 0 ? <p className="text-muted-foreground">No current observer report is available. Event history alone does not establish coverage.</p>
+               : <ul className="space-y-2">{snapshot.sources.map(source => {
+-                const status = macObserverDisplayStatus(source, nowMs ?? clockMs);
++                const status = source.status;
+                 return <li key={`${source.workspaceId}:${source.hostId}:${source.observerSource}`} className="min-w-0 rounded border border-border p-3">
+                   <div className="flex flex-wrap items-center justify-between gap-2">
+                     <span className="font-medium">{SOURCE_LABELS[source.observerSource]}</span>

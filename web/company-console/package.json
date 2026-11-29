@@ -67,6 +67,7 @@
     "test:mcp-registry-trust": "NODE_OPTIONS='--import ./scripts/register-tsconfig-paths.mjs' node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/mcp-registry-trust.test.mjs",
     "test:macos-workspace-security": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --import ./scripts/register-tsx.mjs --test scripts/macos-workspace-security-model.test.mjs scripts/macos-workspace-security-rendered.test.mjs",
     "test:macos-workspace-host-status": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --import ./scripts/register-tsx.mjs --test scripts/macos-workspace-host-status.test.mjs",
+    "test:macos-workspace-host-observers": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --import ./scripts/register-tsx.mjs scripts/macos-workspace-host-observers.test.mjs",
     "test:operator-inventory": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/operator-inventory-model.test.mjs"
   },
   "dependencies": {

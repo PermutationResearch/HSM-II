@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd web/company-console
+node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --import ./scripts/register-tsx.mjs --test --test-name-pattern="reported observer rows age locally" scripts/macos-workspace-host-observers.test.mjs
