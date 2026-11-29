@@ -43,7 +43,7 @@ def require(condition, message):
 
 def write_private(path, value):
     path = Path(path)
-    with path.open('x', opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
+    with open(path, 'x', encoding='utf-8', opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
         stream.write(value if isinstance(value, str) else json.dumps(value))
 
 

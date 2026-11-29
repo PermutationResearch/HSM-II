@@ -1,0 +1,1 @@
+TypeError: Path.open[(][)] got an unexpected keyword argument 'opener'
