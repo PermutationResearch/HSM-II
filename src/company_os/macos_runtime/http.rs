@@ -84,19 +84,19 @@ async fn refusal(
     reason: &str,
 ) -> ApiError {
     let body = json!({"error":reason,"reason_code":reason});
-    if status.is_client_error() {
-        crate::company_os::http_worker::record_dispatch_refusal(
-            state,
-            company,
-            task,
-            Some(actor.into()),
-            hsm_agent_runtime::RuntimeSurface::Console,
-            status,
-            &body,
-            None,
-        )
-        .await;
-    }
+    // Every explicit admission refusal, including unavailable startup material,
+    // is evidence even when its HTTP status is 503. Receipt failure stays best-effort.
+    crate::company_os::http_worker::record_dispatch_refusal(
+        state,
+        company,
+        task,
+        Some(actor.into()),
+        hsm_agent_runtime::RuntimeSurface::Console,
+        status,
+        &body,
+        None,
+    )
+    .await;
     (status, Json(body))
 }
 
