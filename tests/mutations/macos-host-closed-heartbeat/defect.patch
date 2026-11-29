@@ -1,0 +1,12 @@
+diff --git a/crates/company-os-core/src/workspace_security/macos_host.rs b/crates/company-os-core/src/workspace_security/macos_host.rs
+--- a/crates/company-os-core/src/workspace_security/macos_host.rs
++++ b/crates/company-os-core/src/workspace_security/macos_host.rs
+@@ -23,7 +23,7 @@
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+ pub enum MacosHostObservation {
+-    CollectorHeartbeat {},
++    CollectorHeartbeat,
+     PolicyCached {
+         revision_id: ObjectId,
+         policy_sha256: Digest,

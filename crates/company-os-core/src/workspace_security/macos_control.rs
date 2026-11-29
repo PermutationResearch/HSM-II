@@ -138,6 +138,33 @@ impl TryFrom<AckWire> for MacosSyncAcknowledgementV1 {
     }
 }
 
+impl MacosSyncAcknowledgementV1 {
+    /// Borrow the untrusted reported host scope.
+    pub fn scope(&self) -> &MacosWorkspaceScope {
+        &self.0.scope
+    }
+
+    /// Return the reported desired revision identity.
+    pub fn revision_id(&self) -> ObjectId {
+        self.0.revision_id
+    }
+
+    /// Borrow the reported policy digest.
+    pub fn policy_digest(&self) -> &Digest {
+        &self.0.policy_sha256
+    }
+
+    /// Borrow the independently unverified observed artifact pins.
+    pub fn pins(&self) -> &MacosArtifactPins {
+        &self.0.pins
+    }
+
+    /// Return the observation time supplied by the host.
+    pub fn reported_at_ms(&self) -> u64 {
+        self.0.reported_at_ms
+    }
+}
+
 /// A report bound to a separately authenticated native host by a trusted caller.
 ///
 /// This type intentionally does not implement `Deserialize`. The constructor

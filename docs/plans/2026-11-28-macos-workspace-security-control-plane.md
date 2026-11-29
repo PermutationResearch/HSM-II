@@ -33,3 +33,42 @@ The server snapshot initially reports package 0 as pending unless that server
 has loaded authoritative reviewed acceptance evidence. A successful diagnostic
 receipt alone does not establish the six-role feasibility gate. Passing that
 gate does not make policy sync, host telemetry or runtime integration connected.
+
+## Authenticated host transport
+
+Task `hsm-09l2.7` follows the reviewed Mac package 0 acceptance (Beads gate
+record 26). It connects control-plane reporting while leaving native runtime
+dispatch, network grants and activation disabled.
+
+1. Add a separate host credential, issued and revoked only through authenticated
+   owner/admin policy admission. Store its hash and bind it to one company,
+   workspace and host. Use a bounded lifetime, mandatory authentication and
+   tenant-scoped, append-only persistence. The shared API transport bearer or a
+   caller-supplied host UUID alone cannot establish host identity.
+2. Add authenticated host policy pull, report-only acknowledgement and bounded
+   telemetry ingress. Check credential standing and scope in the same transaction
+   as persistence, serialized with the existing company mutation lock used for
+   credential revocation. Exact retries are idempotent; conflicting payloads are
+   refused and receipted. Host reports cannot manufacture canonical server
+   diagnostic receipts or prove kernel/proxy enforcement.
+3. Add an opt-in foreground Mac client with private configuration and state.
+   Cache validated desired policy, hash configured local artifacts independently
+   before acknowledging, and retain pending deliveries for retry. Emit actual
+   collector heartbeat/cache observations and explicit process/proxy coverage
+   gaps. Do not install a persistent service or change PF/system proxy settings.
+4. Add a separately versioned host-status projection and show it alongside the
+   existing server receipts. Preserve the v1 snapshot contract and company-switch
+   isolation. Show stale, mismatched and inactive-credential reports honestly;
+   authenticated reporting is distinct from enforcement readiness.
+5. Verify the actual client and APIs on private fresh and upgrade databases:
+   positive round-trip; missing, invalid, expired, revoked and cross-scope
+   credentials; stale/mismatched policy; idempotency and conflicts; forged server
+   diagnostics; tenant/append-only role boundaries; refusal receipts; delivery
+   failure/retry; dashboard parsing/rendering; owned-resource cleanup. Preserve
+   failed attempts and bind the final receipt to the exact candidate tree.
+
+Both the existing control-plane switch and a new host-transport switch must be
+explicitly enabled for these routes. Runtime integration remains disabled
+throughout these checks. This work does not migrate or replace the operating
+Company OS database/server; any rollout uses the reviewed integration candidate
+and the repository's release process separately.

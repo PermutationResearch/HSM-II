@@ -9,6 +9,7 @@ mod baseline_receipt;
 mod event;
 mod grant;
 mod macos_control;
+mod macos_host;
 mod policy;
 mod value;
 
@@ -26,6 +27,10 @@ pub use macos_control::{
     assess_macos_sync, AuthenticatedMacosAcknowledgement, MacosArtifactPins, MacosDesiredPolicyV1,
     MacosObservation, MacosObservationGapReason, MacosSecurityObservationV1,
     MacosSyncAcknowledgementV1, MacosSyncStatus, MacosWorkspaceScope, MACOS_SYNC_FRESHNESS_MS,
+};
+pub use macos_host::{
+    MacosHostEvent, MacosHostEventsV1, MacosHostGapReason, MacosHostObservation,
+    MACOS_HOST_EVENT_LIMIT,
 };
 pub use policy::{EnforcementRevision, SecurityPolicy};
 pub use value::{ContractError, Digest, ExactHost, ObjectId};

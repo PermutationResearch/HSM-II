@@ -1039,7 +1039,8 @@ mod world_repair_admission;
 use world_repair_admission::world_repair_executor_route;
 
 fn specialized_or_bootstrap_mutation(path: &str) -> bool {
-    world_repair_executor_route(path) || path == "/api/company/companies"
+    super::workspace_security_control::host_mutation_path(path)
+        || world_repair_executor_route(path) || path == "/api/company/companies"
         // A company with no usable owner/admin credential must be able to
         // self-issue its first owner token through the handler's explicit
         // root-transport recovery branch. Once a usable admin token exists,
@@ -1339,6 +1340,14 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/web-run", SCOPE_TOOLS),
     MutationScopeRule::contains("/dialogue/", SCOPE_TOOLS),
     MutationScopeRule::contains("/hitl", SCOPE_POLICY),
+    MutationScopeRule::template(
+        "/api/company/companies/*/workspace-security/hosts/credentials",
+        SCOPE_POLICY,
+    ),
+    MutationScopeRule::template(
+        "/api/company/companies/*/workspace-security/hosts/credentials/revoke",
+        SCOPE_POLICY,
+    ),
     MutationScopeRule::contains("/policies", SCOPE_POLICY),
     MutationScopeRule::contains("/policy", SCOPE_POLICY),
     MutationScopeRule::contains("/admission-control", SCOPE_POLICY),
@@ -2097,6 +2106,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     ),
     MutationRoutePattern::template(
         "/api/company/companies/*/workspace-security/policies",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/workspace-security/hosts/credentials",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/workspace-security/hosts/credentials/revoke",
     ),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard
@@ -3031,6 +3046,8 @@ async fn admit_company_mutation_guard(
         // These Mac operator paths own refusal receipts. Attribute an early
         // cross-company refusal to the authenticated tenant, never the target.
         if path.ends_with("/workspace-security/policies")
+            || path.ends_with("/workspace-security/hosts/credentials")
+            || path.ends_with("/workspace-security/hosts/credentials/revoke")
             || path.ends_with("/workspace-baseline-selftest")
         {
             let verified = super::work_package_governance::verify_principal_token_read_only_tx(

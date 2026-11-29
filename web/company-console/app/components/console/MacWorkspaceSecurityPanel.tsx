@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Shield } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { fetchMacWorkspaceSecurity, macSecurityQueryKey, type MacWorkspaceSecuritySnapshot } from "@/app/lib/macos-workspace-security";
+import { fetchMacWorkspaceHostStatus, macHostStatusQueryKey } from "@/app/lib/macos-workspace-host-status";
+import { MacWorkspaceHostStatus } from "./MacWorkspaceHostStatus";
 
 type ViewProps = {
   snapshot?: MacWorkspaceSecuritySnapshot;
@@ -16,6 +19,7 @@ type ViewProps = {
   refreshing: boolean;
   error: string | null;
   onRefresh: () => void;
+  hostStatus?: ReactNode;
 };
 
 const EVENT_LABELS = {
@@ -26,7 +30,7 @@ const EVENT_LABELS = {
 };
 
 export function MacWorkspaceSecurityView({ snapshot, companySelected, companySlug, loading, refreshing,
-  error, onRefresh }: ViewProps) {
+  error, onRefresh, hostStatus }: ViewProps) {
   return <section aria-labelledby="mac-workspace-security-title" aria-busy={loading || refreshing}
     className="rounded-lg border border-border bg-card p-4 sm:p-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -51,7 +55,7 @@ export function MacWorkspaceSecurityView({ snapshot, companySelected, companySlu
               <Badge variant="secondary">Package 0 gate: {snapshot.gate.state}</Badge>
             </div>
             {snapshot.gate.evidenceRef ? <p className="break-all text-xs text-muted-foreground">Gate evidence reference: {snapshot.gate.evidenceRef}</p> : null}
-            <div className="grid gap-5 md:grid-cols-2">
+            {hostStatus ?? <div className="grid gap-5 md:grid-cols-2">
               <section aria-labelledby="mac-policy-sync-title" className="min-w-0">
                 <h3 id="mac-policy-sync-title" className="text-sm font-medium">Policy sync</h3>
                 <p className="mt-2 text-xs leading-5">Not connected. No authenticated host acknowledgement is available.</p>
@@ -64,7 +68,7 @@ export function MacWorkspaceSecurityView({ snapshot, companySelected, companySlu
                   : "Not connected. No host security telemetry is available."}</p>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">Process, file, network, and proxy activity are not measured here.</p>
               </section>
-            </div>
+            </div>}
             <section aria-labelledby="mac-desired-policy-title" className="border-t border-border pt-4">
               <h3 id="mac-desired-policy-title" className="text-sm font-medium">Desired policies</h3>
               {snapshot.desiredPolicies.length === 0 ? <p className="mt-2 text-xs text-muted-foreground">No desired Mac security policy has been saved.</p>
@@ -114,8 +118,20 @@ export function MacWorkspaceSecurityPanel() {
       return fetchMacWorkspaceSecurity(companyId, signal);
     },
   });
+  const hostQuery = useQuery({
+    queryKey: macHostStatusQueryKey(companyId),
+    enabled: Boolean(companyId),
+    refetchInterval: 5_000,
+    queryFn: ({ signal }) => {
+      if (!companyId) throw new Error("Select a company to inspect Mac host reports.");
+      return fetchMacWorkspaceHostStatus(companyId, signal);
+    },
+  });
   return <MacWorkspaceSecurityView snapshot={query.data} companySelected={Boolean(companyId)} companySlug={companySlug}
-    loading={Boolean(companyId) && query.isPending} refreshing={query.isFetching && !query.isPending}
+    loading={Boolean(companyId) && query.isPending} refreshing={(query.isFetching || hostQuery.isFetching) && !query.isPending}
     error={query.error ? "Mac security status is unavailable. Refresh to retry the recorded status." : null}
-    onRefresh={() => { void query.refetch(); }} />;
+    hostStatus={<MacWorkspaceHostStatus companyId={companyId} snapshot={hostQuery.data}
+      loading={Boolean(companyId) && hostQuery.isPending} refreshing={hostQuery.isFetching && !hostQuery.isPending}
+      error={hostQuery.error ? "Host reports are unavailable." : null} />}
+    onRefresh={() => { void Promise.all([query.refetch(), hostQuery.refetch()]); }} />;
 }
