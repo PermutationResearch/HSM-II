@@ -32,6 +32,9 @@ test('hosted settings are read and checked together', () => {
   });
   assert.equal(hostedSettings({ ...ENV, RESEARCH_LISTEN_HOST: '127.0.0.1' }).listenHost, '127.0.0.1');
   assert.equal(hostedSettings({ ...ENV, RESEARCH_PUBLIC_ORIGIN: 'http://127.0.0.1:9000' }).publicOrigin, 'http://127.0.0.1:9000');
+  // From inside a local container, the developer's own machine has its runtime's name; plain http stays local only.
+  assert.equal(hostedSettings({ ...ENV, RESEARCH_MODEL_GATEWAY: 'http://host.docker.internal:8000/research/model' }).gateway, 'http://host.docker.internal:8000/research/model');
+  assert.throws(() => hostedSettings({ ...ENV, RESEARCH_MODEL_GATEWAY: 'http://sentinel.example.test/research/model' }), /plain http only to this machine/);
 });
 
 test('a hosted desk does not start with any setting wrong, and says every problem at once', () => {

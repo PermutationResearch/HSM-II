@@ -38,14 +38,16 @@ const REFUSED_POSTS = Object.freeze(['/sign-in', '/provider-settings', '/provide
 
 const SECRET = /^[A-Za-z0-9_-]{32,128}$/;
 const DESK_TOKEN = /^[\x21-\x7e]{20,400}$/;
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+// Plain http is allowed only to this machine: loopback, or the names a container runtime (Docker, colima/Lima) gives
+// the developer's own computer from inside a container. Those names do not exist in public DNS.
+const THIS_MACHINE = new Set(['127.0.0.1', 'localhost', '[::1]', 'host.docker.internal', 'host.lima.internal']);
 
 /** An http(s) address without credentials; plain http only on this machine. */
 function address(value, name, problems, { originOnly = false } = {}) {
   let url;
   try { url = new URL(String(value ?? '').trim()); } catch { problems.push(`${name} must be an address such as https://example.com`); return null; }
-  const local = url.protocol === 'http:' && LOOPBACK.has(url.hostname);
-  if ((url.protocol !== 'https:' && !local) || url.username || url.password) { problems.push(`${name} must be an https address without credentials (plain http only on 127.0.0.1)`); return null; }
+  const local = url.protocol === 'http:' && THIS_MACHINE.has(url.hostname);
+  if ((url.protocol !== 'https:' && !local) || url.username || url.password) { problems.push(`${name} must be an https address without credentials (plain http only to this machine)`); return null; }
   if (originOnly && (url.pathname !== '/' || url.search || url.hash)) { problems.push(`${name} must be an origin only, such as https://chat.example.com`); return null; }
   return originOnly ? url.origin : url.href.replace(/\/+$/, '');
 }
