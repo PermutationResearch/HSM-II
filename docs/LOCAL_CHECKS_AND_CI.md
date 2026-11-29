@@ -96,6 +96,30 @@ The gitleaks hook scans the staged diff, not the files you name, so its
 gitleaks dir scripts/check-before-push.sh --redact --no-banner
 ```
 
+## Research and executor tests
+
+The research package has a separate dependency lockfile. Restore it before
+running its full suite from the repository root:
+
+```bash
+npm ci --prefix web/research/core/json-runtime
+node --test --test-concurrency=4 'web/research/tests/*.test.mjs'
+```
+
+For the executor, install its dependencies and use its package test command:
+
+```bash
+npm ci --prefix services/executor
+npm --prefix services/executor test
+```
+
+Executor integration tests start their own kernel sandbox and local servers.
+On macOS, run them from a host terminal or an approved host test runner: an outer
+Codex sandbox can prevent `sandbox-exec` from starting, causing EOF or missing
+protocol frames before a cell runs. Keep the executor's kernel and Node
+permission controls enabled. On macOS the suite reports Linux-only cases as
+skipped; verify those separately on Linux.
+
 ## Fixing failures
 
 - **rustfmt**: format only the reported file. `rustfmt path.rs` also rewrites
