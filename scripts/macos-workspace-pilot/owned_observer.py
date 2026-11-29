@@ -208,6 +208,33 @@ class OwnedObserver:
                 except (OSError, ObserverError):
                     break
 
+    def health(self):
+        """Local source health only; never readiness or execution authorization."""
+        if self.closed or self.worker is None or not self.worker.is_alive():
+            return 'observer_failed'
+        if self.error or self.proxy_fault:
+            return self.error or self.proxy_fault
+        try:
+            for path, expected in ((self.journal.path, self.journal.identity),
+                                   (self.raw_path, self.raw_identity)):
+                if path is None:
+                    return 'source_missing'
+                info = path.lstat()
+                if (info.st_dev, info.st_ino) != expected:
+                    return 'source_replaced'
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    return 'source_malformed'
+                if info.st_size > MAX_JOURNAL:
+                    return 'source_limit_exceeded'
+            if self.raw_path.stat().st_size < self.raw_offset:
+                return 'source_truncated'
+        except FileNotFoundError:
+            return 'source_missing'
+        except OSError:
+            return 'observer_failed'
+        return None
+
     def close(self):
         if self.closed:
             return
@@ -221,6 +248,8 @@ class OwnedObserver:
                 for source in SOURCES:
                     if source != SOURCES[1] or self.proxy_fault is None:
                         self._status(source, 'stopped', terminal=True)
+        except (OSError, ObserverError) as error:
+            self.error = str(error) if isinstance(error, ObserverError) else 'observer_failed'
         finally:
             self.closed = True
             self.journal.close()

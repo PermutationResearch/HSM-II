@@ -1,0 +1,10 @@
+--- a/scripts/macos-workspace-pilot/lifecycle.py
++++ b/scripts/macos-workspace-pilot/lifecycle.py
+@@ -195,7 +195,6 @@
+             self.prepare(workload, stubborn)
+         elif self.prepared['workload'] != workload or self.prepared['stubborn'] != stubborn:
+             raise RuntimeError('prepared fixed fixture variant changed')
+-        self.verify_prepared()
+         subprocess.run([str(SQUID), '-k', 'parse', '-f', str(self.config)],
+                        capture_output=True, timeout=5, check=True)
+         proxy_digest = self.observer.measure_executable(SQUID) if self.observer is not None else None

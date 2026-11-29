@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 -B -c 'import sys;from pathlib import Path;assert sys.platform == "darwin" and Path("/opt/homebrew/opt/squid/sbin/squid").is_file(), "native Mac/Squid required"'
+PYTHONPATH=scripts/macos-workspace-pilot python3 -B -m unittest -v test_runtime_bridge.RuntimeBridgeTests.test_session_start_refuses_changed_prepared_profile_before_any_spawn

@@ -174,3 +174,59 @@ It uses only owned temporary high loopback ports and the existing fixed
 `example.com:443` CONNECT policy, verifies actual Squid 200/403/407 completion
 metadata, and joins all owned work. Successful observation leaves runtime
 integration blocked and activation unavailable.
+
+## Policy-bound runtime preparation
+
+`runtime_bridge.RuntimeBridge(config_path, session_root)` prepares one fixed
+generation without spawning a process. `prepare()` first fetches the current
+authenticated desired policy, then finalizes the actual fixed script, stage-specific
+SBPL profile and strict Squid configuration. An optional explicit host list must
+match that fetched policy exactly. Cached policy alone cannot select the hosts.
+The host configuration must point to the actual prepared script/profile and Squid
+binary, and its observer journal must remain outside the sandboxed stage.
+
+The operator can publish those measured artifact/profile/proxy pins as a new desired
+revision through the normal policy API. `reconcile()` requires another fresh
+authenticated sync, matching scope, canonical hosts/port443, actual local pins and
+a matching acknowledgement. Its `prepared_matching` state remains disabled; it
+does not authorize native execution or issue a Mac grant. The first matching
+revision binds the generation. Later revision changes retire it, even when its
+pins stay the same.
+
+Only the separate `start_fixed_fixture()` integration adapter starts the existing
+fixed workload. Its awaitable `close()`/`wait()` join the owned work. Reconciliation
+retires an active fixed fixture on authorization refusal, sync failure, required
+observer-source failure or proxy loss, and never restarts a retired generation.
+Final reports use the same durable observer delivery. If authorization was revoked,
+the original journal and pending batch remain private for inspection rather than
+being deleted or uploaded with a refused credential.
+
+The server's pinned `runtime_fixture_controller.py` uses the closed protocol in
+[RUNTIME_CONTRACT.md](RUNTIME_CONTRACT.md). It receives operator credentials only
+on bounded stdin, verifies the transport bearer against the protected host binding,
+and copies that binding into private per-call fixture state without changing the
+original. The workspace child receives a fixed clean environment, closed inherited
+descriptors and `/dev/null` stdin. Its fixed script writes only boolean environment
+and stdin observations; those actual observations are checked before success.
+Stdout contains one closed result of at most8KiB, without credentials or paths.
+Private per-call journals/state remain under the host-binding directory.
+
+Standalone sessions retain isolated process groups. The fixed server controller
+alone can opt into its dedicated Rust-owned group after verifying that it is the
+group leader. Python stops and reaps only its held leaders in that mode; the
+existing Rust cancellation/finality path retires the entire controller group.
+Squid can put its fixed Python auth helper in a separate session; its stdin loop
+ends when the proxy's IPC pipe closes. The native proof identifies that actual
+helper by kernel executable identity and measures every captured descendant's
+exit after both normal shutdown and hard controller-group cancellation. It does
+not infer helper lifetime from group membership:
+
+```bash
+python3 -B scripts/macos-workspace-pilot/runtime_group_proof.py --out /private/new-group-proof.json
+```
+
+Imported modules come from the fixed controller's own directory. The immutable
+candidate binds their bytes for acceptance, while startup pins select the
+interpreter, controller and coordinator. Host administrators and other unsandboxed
+host applications remain trusted; this pilot does not add host-tamper attestation.
+Production preparation and the canonical selected Mac shell lane remain disabled.

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -56,6 +57,8 @@ class HostFixture:
         self.drop_observer_once = False
         self.drop_ack_once = False
         self.revoked = False
+        self.operator_enabled = False
+        self.operator_principal = 'owner-fixture-' + 'c' * 32
         self.response_patch = {}
         self.redirect = False
         fixture = self
@@ -80,7 +83,20 @@ class HostFixture:
                     return False
                 return True
 
+            def operator_authenticated(self):
+                fixture.requests.append((self.command, self.path))
+                if (not fixture.operator_enabled or self.headers.get('Authorization') != 'Bearer ' + fixture.bearer
+                        or self.headers.get('x-hsm-principal-token') != fixture.operator_principal
+                        or self.headers.get('x-hsm-principal-company-id') != fixture.config['company_id']):
+                    self.reply(401, {})
+                    return False
+                return True
+
             def do_GET(self):
+                if self.path.endswith('/host-observer-status'):
+                    if self.operator_authenticated():
+                        self.reply(200, fixture.observer_snapshot())
+                    return
                 if not self.authenticated():
                     return
                 if fixture.redirect:
@@ -95,6 +111,18 @@ class HostFixture:
                     'runtimeIntegration': 'blocked', 'activationAvailable': False}, **fixture.response_patch))
 
             def do_POST(self):
+                if self.path.endswith('/policies'):
+                    if not self.operator_authenticated():
+                        return
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    if set(body) != {'policy'} or body['policy']['scope'] != agent.scope(fixture.config):
+                        self.reply(400, {})
+                        return
+                    fixture.policy = body['policy']
+                    self.reply(201, {'policyId': str(uuid.uuid4()), 'revisionId': fixture.policy['revision_id'],
+                                     'policyDigest': agent.policy_digest(fixture.policy),
+                                     'runtimeIntegration': 'blocked', 'activationAvailable': False})
+                    return
                 if not self.authenticated():
                     return
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -143,6 +171,28 @@ class HostFixture:
 
     def state_json(self):
         return json.loads((self.state / 'state.json').read_text())
+
+    def observer_snapshot(self):
+        received = datetime.now(timezone.utc).isoformat()
+        events, latest = [], {}
+        for event in list(self.observer_events.values()):
+            row = {'eventId': event['event_id'], 'workspaceId': self.config['workspace_id'],
+                   'hostId': self.config['host_id'], 'credentialId': self.config['credential_id'],
+                   'credentialActive': not self.revoked, 'observedAtMs': event['observed_at_ms'],
+                   'receivedAt': received, 'source': 'authenticated_host_report', 'observation': event['observation']}
+            events.append(row)
+            observation = event['observation']
+            if observation['kind'] == 'observer_status':
+                latest[observation['source']] = dict(row, observerId=observation['observer_id'],
+                    observerSource=observation['source'], reportedState=observation['state'],
+                    status='credential_inactive' if self.revoked else 'reported'
+                    if observation['state'] == 'observing' else observation['state'], reason=observation['reason'])
+        sources = [{key: value for key, value in row.items() if key not in ('eventId', 'observation')}
+                   for row in latest.values()]
+        return {'schema': 'company_os.macos_workspace_host_observer_status.v1', 'companyId': self.config['company_id'],
+                'runtimeIntegration': 'blocked', 'activationAvailable': False, 'sources': sources, 'events': events[-100:],
+                'completeness': {'limit': 100, 'sourceStatesReturned': len(sources), 'eventsReturned': min(100, len(events)),
+                                 'sourceStatesTruncated': False, 'eventsTruncated': len(events) > 100}}
 
     def __exit__(self, *_args):
         self.server.shutdown()

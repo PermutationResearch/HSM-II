@@ -166,7 +166,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Transport:
-    def __init__(self, config):
+    def __init__(self, config, deadline=None):
         self.origin = config['origin']
         self.base = ('/api/company/companies/' + config['company_id']
                      + '/workspace-security/hosts/' + config['host_id'])
@@ -174,13 +174,16 @@ class Transport:
                         'x-hsm-macos-host-token': secret(config['credential_file']),
                         'Content-Type': 'application/json'}
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.deadline = deadline
 
     def request(self, suffix, body=None):
         data = None if body is None else json.dumps(body, separators=(',', ':')).encode()
         require(data is None or len(data) <= MAX_BYTES, 'request_exceeds_bound')
         request = urllib.request.Request(self.origin + self.base + suffix, data=data, headers=self.headers)
+        timeout = 10 if self.deadline is None else min(10, self.deadline - time.monotonic())
+        require(timeout > 0, 'host_transport_deadline')
         try:
-            response = self.opener.open(request, timeout=10)
+            response = self.opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             error.close()
             raise HttpFailure(error.code) from None
@@ -189,6 +192,7 @@ class Transport:
         with response:
             require(200 <= response.status < 300, 'unexpected_http_response')
             data = response.read(MAX_BYTES + 1)
+        require(self.deadline is None or time.monotonic() <= self.deadline, 'host_transport_deadline')
         require(len(data) <= MAX_BYTES, 'response_exceeds_bound')
         try:
             value = json.loads(data)
@@ -294,21 +298,67 @@ def flush(transport, state, state_path, credential_id):
     atomic_json(state_path, state)
 
 
-def run_once(config_path):
+def read_state(config):
+    expected_scope = scope(config)
+    state_path = Path(config['state_dir']) / 'state.json'
+    state = (private_json(state_path) if state_path.exists() else
+             {'schema': STATE_SCHEMA, 'scope': expected_scope, 'credential_id': config['credential_id'],
+              'cached_policy': None, 'pending': None, 'last_sync_status': 'not_connected',
+              'last_error': None, 'pending_gap': None, 'authorization_refused': False})
+    closed(state, {'schema', 'scope', 'credential_id', 'cached_policy', 'pending', 'last_sync_status',
+                   'last_error', 'pending_gap', 'authorization_refused'}, 'unsupported_state')
+    require(state['schema'] == STATE_SCHEMA and state['scope'] == expected_scope
+            and state['credential_id'] == config['credential_id'], 'state_scope_or_credential_changed')
+    require(not state['authorization_refused'], 'host_authorization_refused')
+    return state
+
+
+def checked_policy(value, config):
+    closed(value, {'schema', 'scope', 'credentialId', 'policy', 'policyDigest',
+                   'runtimeIntegration', 'activationAvailable'})
+    blocked(value)
+    require(value['schema'] == 'company_os.macos_workspace_host_policy.v1'
+            and value['scope'] == scope(config) and value['credentialId'] == config['credential_id'],
+            'policy_response_scope_invalid')
+    policy = value['policy']
+    digest = None if policy is None else policy_digest(policy)
+    require(value['policyDigest'] == digest and (policy is None or policy['scope'] == scope(config)),
+            'policy_digest_or_scope_invalid')
+    return policy, digest
+
+
+def budget(seconds):
+    require(type(seconds) in (int, float) and 0.1 <= seconds <= 10, 'invalid_sync_budget')
+    return time.monotonic() + seconds
+
+
+def fetch_policy_snapshot(config_path, timeout_seconds=3):
+    """A current authenticated fetch for preparation, never an execution grant."""
+    config = load_config(config_path)
+    with writer(config['state_dir']):
+        state = read_state(config)
+        try:
+            policy, digest = checked_policy(Transport(config, budget(timeout_seconds)).request('/policy'), config)
+        except HttpFailure as error:
+            if error.status in (401, 403):
+                state['authorization_refused'] = True
+                state['last_sync_status'] = 'not_connected'
+                state['last_error'] = str(error)
+                atomic_json(Path(config['state_dir']) / 'state.json', state)
+            raise
+        return {'scope': scope(config), 'credential_id': config['credential_id'], 'policy': policy,
+                'policy_sha256': digest, 'fetched_at_ms': time.time_ns() // 1_000_000,
+                'fetched_at_monotonic': time.monotonic(), 'runtimeIntegration': 'blocked',
+                'activationAvailable': False}
+
+
+def _run_once(config_path, deadline=None, include_snapshot=False):
     config = load_config(config_path)
     expected_scope = scope(config)
     state_path = Path(config['state_dir']) / 'state.json'
     with writer(config['state_dir']):
-        transport = Transport(config)
-        state = (private_json(state_path) if state_path.exists() else
-                 {'schema': STATE_SCHEMA, 'scope': expected_scope, 'credential_id': config['credential_id'],
-                  'cached_policy': None, 'pending': None, 'last_sync_status': 'not_connected',
-                  'last_error': None, 'pending_gap': None, 'authorization_refused': False})
-        closed(state, {'schema', 'scope', 'credential_id', 'cached_policy', 'pending', 'last_sync_status',
-                       'last_error', 'pending_gap', 'authorization_refused'}, 'unsupported_state')
-        require(state['schema'] == STATE_SCHEMA and state['scope'] == expected_scope
-                and state['credential_id'] == config['credential_id'], 'state_scope_or_credential_changed')
-        require(not state['authorization_refused'], 'host_authorization_refused')
+        transport = Transport(config, deadline)
+        state = read_state(config)
         phase = 'upload'
         try:
             flush(transport, state, state_path, config['credential_id'])
@@ -318,13 +368,9 @@ def run_once(config_path):
                 observing = deliver(config, transport, private_json, atomic_json)
             phase = 'fetch'
             value = transport.request('/policy')
-            closed(value, {'schema', 'scope', 'credentialId', 'policy', 'policyDigest',
-                           'runtimeIntegration', 'activationAvailable'})
-            blocked(value)
-            require(value['schema'] == 'company_os.macos_workspace_host_policy.v1'
-                    and value['scope'] == expected_scope and value['credentialId'] == config['credential_id'],
-                    'policy_response_scope_invalid')
-            policy = value['policy']
+            policy, digest = checked_policy(value, config)
+            fetched_ms, fetched_monotonic = time.time_ns() // 1_000_000, time.monotonic()
+            pins = None
             events = [new_event({'kind': 'collector_heartbeat'})]
             for source, reason in (('owned_process_lifecycle', 'process_observation_unavailable'),
                                    ('explicit_proxy_decisions', 'proxy_observation_unavailable')):
@@ -335,8 +381,6 @@ def run_once(config_path):
                 require(value['policyDigest'] is None, 'policy_digest_invalid')
                 state['last_sync_status'] = 'not_connected'
             else:
-                digest = policy_digest(policy)
-                require(policy['scope'] == expected_scope and value['policyDigest'] == digest, 'policy_digest_or_scope_invalid')
                 state['cached_policy'] = policy
                 atomic_json(state_path, state)
                 events.append(new_event({'kind': 'policy_cached', 'revision_id': policy['revision_id'], 'policy_sha256': digest}))
@@ -368,8 +412,22 @@ def run_once(config_path):
             state['pending_gap'] = 'policy_fetch_failed' if phase == 'fetch' else 'upload_failed'
             atomic_json(state_path, state)
             raise AgentError(state['last_error']) from None
-        return {'status': 'reported', 'syncStatus': state['last_sync_status'], 'pending': state['pending'] is not None,
-                'runtimeIntegration': 'blocked', 'activationAvailable': False}
+        result = {'status': 'reported', 'syncStatus': state['last_sync_status'], 'pending': state['pending'] is not None,
+                  'runtimeIntegration': 'blocked', 'activationAvailable': False}
+        if include_snapshot:
+            return {'result': result, 'scope': expected_scope, 'credential_id': config['credential_id'],
+                    'policy': policy, 'policy_sha256': digest, 'pins': pins,
+                    'fetched_at_ms': fetched_ms, 'fetched_at_monotonic': fetched_monotonic}
+        return result
+
+
+def run_once(config_path):
+    return _run_once(config_path)
+
+
+def checked_sync(config_path, timeout_seconds=3):
+    """Current validated sync data, explicitly not native execution authorization."""
+    return _run_once(config_path, budget(timeout_seconds), include_snapshot=True)
 
 
 def main():
