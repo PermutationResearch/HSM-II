@@ -4,7 +4,11 @@ $(filter-out $(wildcard $(FIGURES_FOLDER)/*-crop.pdf),$(wildcard $(FIGURES_FOLDE
 $(filter-out $(wildcard $(FIGURES_FOLDER)/**/*-crop.pdf),$(wildcard $(FIGURES_FOLDER)/**/*.pdf))
 CROPPED_PDFS := $(PDFS:.pdf=-crop.pdf)
 
+.PHONY: all test
 all: main.pdf
+
+# Building the paper is this template's check.
+test: all
 
 %.pdf: %.tex Makefile $(CROPPED_PDFS)
 	pdflatex -synctex=1 -interaction=nonstopmode $<

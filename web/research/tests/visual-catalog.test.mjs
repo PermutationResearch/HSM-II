@@ -1,3 +1,4 @@
+import 'node:test'; // Declares the runner these top-level asserts run under, for scripts/ci-suite-inventory.mjs.
 import assert from 'node:assert/strict';
 import {checkVisual,createVisualTool,visualSpecStream} from '../core/json-runtime/visual-catalog.mjs';
 const tool={handler:checkVisual},input={kind:'bar',title:'Comparison',source:'Illustrative test',unit:'ms',rows:[{label:'A',value:2},{label:'B',value:-1}]};

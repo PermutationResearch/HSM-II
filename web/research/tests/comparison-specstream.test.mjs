@@ -1,3 +1,4 @@
+import 'node:test'; // Declares the runner these top-level asserts run under, for scripts/ci-suite-inventory.mjs.
 import assert from 'node:assert/strict';
 import {comparisonSpecStream} from '../core/json-runtime/comparison-specstream.mjs';
 const score=(mean,samples)=>({holdout:{mean,samples,eligible:4},baseline:{holdout:{mean:-.312}},outcome:{unit:'modeled_return_pct'}});
