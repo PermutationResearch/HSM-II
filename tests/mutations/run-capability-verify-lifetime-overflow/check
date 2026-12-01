@@ -1,0 +1,2 @@
+set -euo pipefail
+bash scripts/cargo-reliable.sh test --locked --offline -p company-os-run-capability --test properties verification_rejects_untrusted_invalid_lifetimes_without_panicking -- --exact

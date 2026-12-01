@@ -18,5 +18,8 @@ tree-sitter = "=0.26.11"
 tree-sitter-bash = "=0.25.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true

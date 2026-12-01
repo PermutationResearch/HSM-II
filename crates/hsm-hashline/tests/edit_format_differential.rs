@@ -463,6 +463,26 @@ impl Tally {
     }
 }
 
+fn record_scenarios(
+    file: &CorpusFile,
+    snapshot: &Snapshot,
+    target: usize,
+    tallies: &mut BTreeMap<(Scenario, Format), Tally>,
+) {
+    for scenario in Scenario::ALL {
+        let Some((current, intended)) = drift(scenario, &file.lines, target) else {
+            continue;
+        };
+        for format in Format::ALL {
+            let outcome = attempt(format, file, snapshot, target, &current, intended);
+            tallies
+                .entry((scenario, format))
+                .or_default()
+                .record(outcome);
+        }
+    }
+}
+
 #[test]
 fn hashline_vs_str_replace_differential() {
     let corpus = load_corpus();
@@ -504,18 +524,7 @@ fn hashline_vs_str_replace_differential() {
                 entry.0 += payload_bytes(format, &file.lines, target, &replacement);
                 entry.1 += 1;
             }
-            for scenario in Scenario::ALL {
-                let Some((current, intended)) = drift(scenario, &file.lines, target) else {
-                    continue;
-                };
-                for format in Format::ALL {
-                    let outcome = attempt(format, file, &snapshot, target, &current, intended);
-                    tallies
-                        .entry((scenario, format))
-                        .or_default()
-                        .record(outcome);
-                }
-            }
+            record_scenarios(file, &snapshot, target, &mut tallies);
         }
     }
 
