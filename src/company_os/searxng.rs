@@ -50,37 +50,6 @@ pub fn searxng_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
-pub fn normalize_searxng_categories(raw: Option<&str>) -> Result<String> {
-    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok("general".to_string());
-    };
-
-    if raw.len() > 120 {
-        return Err(anyhow!("categories is too long"));
-    }
-
-    let mut out = Vec::new();
-    for part in raw.split(',') {
-        let item = part.trim().replace(' ', "_").to_ascii_lowercase();
-        if item.is_empty() {
-            continue;
-        }
-        if !item
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Err(anyhow!("invalid SearXNG category: {item}"));
-        }
-        out.push(item);
-    }
-
-    if out.is_empty() {
-        Ok("general".to_string())
-    } else {
-        Ok(out.join(","))
-    }
-}
-
 pub fn build_searxng_url(
     base_url: &str,
     query: &str,
@@ -240,39 +209,6 @@ pub async fn search_searxng(
     })
 }
 
-pub fn format_searxng_results(report: &SearxngSearchReport) -> String {
-    if report.results.is_empty() {
-        return format!(
-            "SearXNG returned no results for `{}` in categories `{}`.",
-            report.query, report.categories
-        );
-    }
-
-    let mut out = format!(
-        "SearXNG results for `{}` ({}, {} page{} fetched):\n\n",
-        report.query,
-        report.categories,
-        report.pages_fetched,
-        if report.pages_fetched == 1 { "" } else { "s" }
-    );
-    for (idx, result) in report.results.iter().enumerate() {
-        out.push_str(&format!(
-            "{}. {}\n   URL: {}\n",
-            idx + 1,
-            result.title,
-            result.url
-        ));
-        if !result.snippet.is_empty() {
-            out.push_str(&format!("   {}\n", result.snippet));
-        }
-        if let Some(engine) = &result.engine {
-            out.push_str(&format!("   Engine: {engine}\n"));
-        }
-        out.push('\n');
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,15 +229,5 @@ mod tests {
             url.as_str(),
             "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=science%2Cnews&pageno=3&language=en&time_range=month&safesearch=2"
         );
-    }
-
-    #[test]
-    fn normalizes_categories_for_searxng() {
-        assert_eq!(normalize_searxng_categories(None).unwrap(), "general");
-        assert_eq!(
-            normalize_searxng_categories(Some("News, Science, social media")).unwrap(),
-            "news,science,social_media"
-        );
-        assert!(normalize_searxng_categories(Some("news;<script>")).is_err());
     }
 }

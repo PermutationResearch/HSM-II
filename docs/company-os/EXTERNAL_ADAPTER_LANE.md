@@ -263,24 +263,60 @@ skills, spend, and receipts as the canonical ledgers:
 - tenant isolation audit:
   `/api/company/companies/:company_id/tenant-isolation/audit`
 
-## SearXNG Search Adapter
+## Web Search Gateway
 
-Company OS also has a concrete search-only external adapter path:
+Every Company OS agent searches through one gateway
+(`src/company_os/web_search_gateway.rs`), not through a provider of its own:
 
-- tool: `company_web_search`
-- primary backend: SearXNG JSON API when `SEARXNG_URL` or `searxng_url` is set
-- fallback backend: existing `web_search` when SearXNG is missing, unreachable,
-  returns invalid JSON, exceeds response limits, or fails HTTP
-- bounded behavior: max 5 SearXNG pages, max 50 returned results, 10 second
-  request timeout, and a 2 MiB JSON body cap
-- supported search filters: `category` / `categories`, `language`,
-  `time_range`, and `safesearch`
+- tool: `company_web_search`, an HTTP client of
+  `POST /api/company/companies/:company_id/web-search`; there is no local
+  fallback (`web_search` runs the same providers without cache or evidence)
+- providers, tried in order until one returns a hit: SearXNG (`SEARXNG_URL`),
+  Brave (`BRAVE_API_KEY`), Serper (`SERPER_API_KEY`), DuckDuckGo (no key).
+  `HSM_WEB_SEARCH_PROVIDERS=brave,duckduckgo` sets another order; a provider
+  without its configuration is skipped
+- one result shape for every provider: `{title, url, content}`, 6 results by
+  default, 10 at most
+- exact cache per company, keyed by (normalized query, limit, freshness).
+  `freshness: "news"` (default) expires after `HSM_WEB_SEARCH_TTL_NEWS_SECS`
+  (3600); `"stable"` after `HSM_WEB_SEARCH_TTL_STABLE_SECS` (604800).
+  `fresh: true` skips the cache read and replaces the entry
+- evidence: each distinct result set is an append-only row addressed by the
+  SHA-256 of (normalized query, provider, hits). Cite it as
+  `web_search_evidence:<id>`; read it back with
+  `GET /api/company/companies/:company_id/web-search/evidence/:id`
+- receipts: every served search, cache hit included, writes one
+  `web_search_served` governance event with the cache status, provider,
+  attempts, provider calls, latency and cost. Cost is set only for providers
+  priced in `HSM_WEB_SEARCH_PRICE_USD_<PROVIDER>` (USD per call) and covers
+  the answering call; failed attempts are not priced
+
+Agents call:
+
+```json
+{
+  "query": "latest pgvector indexing guidance",
+  "freshness": "stable",
+  "limit": 6
+}
+```
+
+The result carries `evidence_ref`, `cache.status` (`hit`, `miss`, `bypass`),
+`provider`, `attempts`, `provider_calls`, `cost_usd`, `latency_ms` and the
+ranked `hits`. When no provider answers, the route returns 502 with every
+attempt and writes nothing.
+
+### SearXNG provider
+
+SearXNG is the first provider when `SEARXNG_URL` is set. The gateway asks for
+one page of the `general` category; the adapter keeps its bounds (10 second
+request timeout, 2 MiB JSON body cap).
 
 Direct curl shape:
 
 ```bash
 curl -sS \
-  "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=science&pageno=1"
+  "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=general&pageno=1"
 ```
 
 Minimal Python shape:
@@ -288,46 +324,18 @@ Minimal Python shape:
 ```python
 import requests
 
-base = "http://127.0.0.1:8888"
-results = []
-for page in range(1, 4):
-    response = requests.get(
-        f"{base}/search",
-        params={
-            "q": "agent memory",
-            "format": "json",
-            "categories": "science",
-            "pageno": page,
-        },
-        timeout=10,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    page_results = payload.get("results", [])
-    if not page_results:
-        break
-    results.extend(page_results)
+response = requests.get(
+    "http://127.0.0.1:8888/search",
+    params={"q": "agent memory", "format": "json", "categories": "general", "pageno": 1},
+    timeout=10,
+)
+response.raise_for_status()
+results = response.json().get("results", [])
 ```
-
-Inside Company OS, agents should call:
-
-```json
-{
-  "query": "latest pgvector indexing guidance",
-  "category": "science",
-  "pages": 2,
-  "limit": 12
-}
-```
-
-If `SEARXNG_URL` is not configured, or the self-hosted instance is down,
-`company_web_search` returns a successful fallback result when the normal
-`web_search` provider works and includes fallback metadata so the run receipt
-still shows what happened.
 
 ### Web Extract Companion
 
-SearXNG is search-only, so Company OS pairs it with a separate extraction tool:
+Search returns snippets only, so Company OS pairs it with a separate extraction tool:
 
 - tool: `company_web_extract`
 - preferred backend: Firecrawl via `FIRECRAWL_API_KEY` or self-hosted
@@ -346,9 +354,7 @@ Typical Company OS agent flow:
   "tool": "company_web_search",
   "params": {
     "query": "latest pgvector indexing guidance",
-    "category": "science",
-    "pages": 2,
-    "limit": 12
+    "freshness": "stable"
   }
 }
 ```

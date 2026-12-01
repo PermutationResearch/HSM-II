@@ -103,31 +103,38 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
   assert.doesNotMatch(doc, /Next implementation slice: make the worker dispatcher honor/);
 });
 
-test("Company OS has SearXNG JSON search with bounded fallback behavior", () => {
+test("Company OS web search runs through one gateway with SearXNG as a provider", () => {
   const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
   const env = read(".env.example");
   const module = read("src/company_os/mod.rs");
   const searxng = read("src/company_os/searxng.rs");
+  const providers = read("src/tools/web_search.rs");
+  const gateway = read("src/company_os/web_search_gateway.rs");
   const tools = read("src/tools/company_os_tools.rs");
   const extract = read("src/tools/company_web_extract.rs");
   const registry = read("src/tools/mod.rs");
 
-  assert.match(doc, /SearXNG Search Adapter/);
+  assert.match(doc, /Web Search Gateway/);
+  assert.match(doc, /web_search_evidence:<id>/);
   assert.match(doc, /curl -sS/);
   assert.match(doc, /import requests/);
   assert.match(env, /SEARXNG_URL=http:\/\/127\.0\.0\.1:8888/);
+  assert.match(env, /HSM_WEB_SEARCH_PROVIDERS=/);
   assert.match(module, /pub mod searxng/);
+  assert.match(module, /pub mod web_search_gateway/);
 
   assert.match(searxng, /format"\s*,\s*"json"/);
-  assert.match(searxng, /categories/);
   assert.match(searxng, /pageno/);
-  assert.match(searxng, /MAX_SEARXNG_PAGES:\s*u32\s*=\s*5/);
   assert.match(searxng, /MAX_SEARXNG_BODY_BYTES/);
-  assert.match(searxng, /normalize_searxng_categories/);
+
+  assert.match(providers, /pub struct ProviderChain/);
+  assert.match(providers, /ProviderKind::Searxng,\s*ProviderKind::Brave,\s*ProviderKind::Serper,\s*ProviderKind::DuckDuckGo/);
+  assert.match(gateway, /"\/api\/company\/companies\/:company_id\/web-search"/);
+  assert.match(gateway, /record_governed_receipt_returning_id_tx/);
 
   assert.match(tools, /const TOOL_WEB_SEARCH:\s*&str\s*=\s*"company_web_search"/);
-  assert.match(tools, /SearXNG unavailable; fell back to web_search/);
-  assert.match(tools, /SEARXNG_URL is not configured; used fallback web_search/);
+  assert.match(tools, /\/api\/company\/companies\/\{company_id\}\/web-search/);
+  assert.doesNotMatch(tools, /fell back to web_search/);
   assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebSearchTool::new/);
   assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebExtractTool::new/);
   assert.match(extract, /company_web_extract/);

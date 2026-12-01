@@ -406,6 +406,7 @@ pub mod wait_poller;
 pub(crate) mod weakness_selection;
 pub mod web_run_api;
 pub mod web_run_egress;
+pub mod web_search_gateway;
 pub mod webauthn;
 pub(crate) mod webauthn_api;
 mod work_package_api;

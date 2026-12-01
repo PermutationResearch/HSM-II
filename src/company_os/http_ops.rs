@@ -1385,6 +1385,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/openapi/", SCOPE_TOOLS),
     MutationScopeRule::contains("/tool-sources", SCOPE_TOOLS),
     MutationScopeRule::contains("/web-run", SCOPE_TOOLS),
+    MutationScopeRule::contains("/web-search", SCOPE_TOOLS),
     MutationScopeRule::contains("/dialogue/", SCOPE_TOOLS),
     MutationScopeRule::contains("/hitl", SCOPE_POLICY),
     MutationScopeRule::contains("/policies", SCOPE_POLICY),
@@ -2100,6 +2101,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/governance/events"),
     MutationRoutePattern::template("/api/company/companies/*/policies/rules"),
     MutationRoutePattern::template("/api/company/companies/*/web-run/egress-policy"),
+    // The web search gateway revalidates SCOPE_TOOLS in its own transaction,
+    // releases it across the provider call, and writes evidence, cache and
+    // its receipt after a second revalidation.
+    MutationRoutePattern::template("/api/company/companies/*/web-search"),
     MutationRoutePattern::template("/api/company/companies/*/review-annotations/*/ack"),
     MutationRoutePattern::template("/api/company/companies/*/tasks/*/dispatch"),
     // zwzy: run telemetry now takes the SCOPE_TASKS authority lock and

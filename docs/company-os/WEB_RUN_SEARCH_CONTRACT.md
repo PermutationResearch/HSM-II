@@ -126,9 +126,9 @@ Results feeding agent reasoning must carry provenance compatible with the existi
 model, so a downstream claim can be traced to a retrieved source.
 
 ### 6.4 Surface consolidation
-Today there are four overlapping surfaces: `web_search.rs` (570 LOC, single `query` + `num_results`
-over DuckDuckGo/Brave/Serper/Cloudflare), `company_web_search`, `company_web_extract`, and
-`web_ingest`. This contract should supersede and unify them rather than become a fifth.
+Today there are four overlapping surfaces: `web_search.rs` (the shared SearXNG/Brave/Serper/DuckDuckGo
+provider chain behind `web_search`), `company_web_search` (the same chain behind the Company OS search
+gateway, with cache and evidence), `company_web_extract`, and `web_ingest`. This contract should supersede and unify them rather than become a fifth.
 
 ## 7. Confirm against your endpoint
 
@@ -367,8 +367,8 @@ which fails in CI if every endpoint-independent search tool is unregistered.
 
 | surface | what it is | endpoint-independent | retire when |
 | --- | --- | --- | --- |
-| `web_search` | `src/tools/web_search.rs` (570 LOC). One `query` + `num_results` over DuckDuckGo / Brave / Serper / Cloudflare. | yes | §7 pinned **and** `company_web_run` proven on the same queries. Last-resort fallback, so retire it last. |
-| `company_web_search` | `company_os_tools.rs`. SearXNG JSON API, falls back to `web_search` on failure. | yes (via SearXNG or its fallback) | §7 pinned. Its fallback coupling to `web_search` must be cut in the same slice or the retirement is incomplete. |
+| `web_search` | `src/tools/web_search.rs`. One `query` + `num_results` over the SearXNG / Brave / Serper / DuckDuckGo provider chain; nothing recorded. | yes | §7 pinned **and** `company_web_run` proven on the same queries. Retire it last. |
+| `company_web_search` | `company_os_tools.rs` client of `company_os/web_search_gateway.rs`: the same provider chain with a per-company cache, immutable evidence and a receipt per search. No local fallback. | yes (provider chain) | §7 pinned. The provider chain it shares with `web_search` stays until both are retired. |
 | `company_web_extract` | `src/tools/company_web_extract.rs` (1136 LOC). Fetches and extracts readable content from URLs via Firecrawl or a bounded direct HTTP extract. | yes | **Gap — do not assume coverage.** See below. |
 | `company_web_run` | The canonical governed surface: batched multi-vertical search, ref-based navigation, citation verification, egress gate. | **no** | — it is the target |
 | `web_ingest` | Not a search surface: the optional world-model ingestion hook (`HSM_WEB_INGEST=1`). | n/a | never — it *consumes* the others. Reconciled 2026-07-25 to recognise the Company OS surface. |

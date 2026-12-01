@@ -11,7 +11,7 @@ Full browser automation via Browserbase API.
 
 | Tool | Description | Key Features |
 |------|-------------|--------------|
-| `web_search` | Multi-backend web search | Cloudflare Crawl, DuckDuckGo, Serper |
+| `web_search` | Web search over the provider chain | SearXNG, Brave, Serper, DuckDuckGo; no cache or evidence |
 | `browser_navigate` | Navigate to URL | Session management, wait conditions |
 | `browser_click` | Click elements | CSS selectors or text matching |
 | `browser_type` | Fill form inputs | Clear-first option, event dispatch |
@@ -149,8 +149,8 @@ let result = tool.execute(json!({"expression": "2+2"})).await;
 |----------|--------------|-------------|
 | `BROWSERBASE_API_KEY` | Browser tools | Browser automation |
 | `BROWSERBASE_PROJECT_ID` | Browser tools | Project ID (optional) |
-| `CF_ACCOUNT_ID` | Web search | Cloudflare Browser Rendering |
-| `CF_API_TOKEN` | Web search | Cloudflare API token |
+| `SEARXNG_URL` | Web search | Self-hosted SearXNG (optional) |
+| `BRAVE_API_KEY` | Web search | Brave Search API (optional) |
 | `SERPER_API_KEY` | Web search | Serper.dev search (optional) |
 
 ## Tool Count Comparison

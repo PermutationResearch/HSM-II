@@ -114,6 +114,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(runtime_policy_activation::router())
         .merge(runtime_policy_deltas::router())
         .merge(blob_artifacts::router())
+        .merge(super::web_search_gateway::router())
         .merge(workflow_contract::router())
         .merge(production_readiness::router())
         .merge(super::http_onboarding::router())
