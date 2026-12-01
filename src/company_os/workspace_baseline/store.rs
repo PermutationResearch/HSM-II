@@ -99,8 +99,18 @@ pub(super) async fn admit(
     ).bind(company_id).bind(task_id).bind(&external_id).fetch_optional(&mut *tx).await
         .map_err(|e| db_err("read workspace baseline retry", e))?;
     if let Some((run_id, status, meta)) = existing {
+        // The generic agent-runs API accepts a caller's external id and metadata,
+        // so a matching run proves nothing by itself. Only the host-only admission
+        // event, which callers cannot append, establishes that this nonce ran here.
+        let protected_admission: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type='workspace_baseline_admitted' AND payload->>'run_id'=$3 AND payload->>'dispatch_generation'=$4 AND payload->>'call_id'=$5)",
+        ).bind(company_id).bind(task_id).bind(run_id.to_string())
+            .bind(meta.0.get("dispatch_generation").and_then(Value::as_str))
+            .bind(meta.0.get("call_id").and_then(Value::as_str)).fetch_one(&mut *tx).await
+            .map_err(|e| db_err("verify workspace baseline admission provenance", e))?;
         if meta.0.get("execution_backend").and_then(Value::as_str) != Some(BACKEND)
             || meta.0.get("operator").and_then(Value::as_str) != Some(envelope.actor.as_str())
+            || !protected_admission
         {
             return Err(refusal(
                 StatusCode::CONFLICT,

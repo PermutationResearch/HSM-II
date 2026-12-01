@@ -123,6 +123,84 @@ async fn foreign_admission_refuses_and_receipts(pool: PgPool) {
     assert_refusal(&pool, company, task, "workspace_baseline_company_mismatch").await;
 }
 
+/// A caller can create an agent run with the baseline's external id and
+/// metadata through the generic agent-runs API (external_system defaults to
+/// `hsm`). Replay must still refuse it: only the host-only admission event
+/// proves the fixed recipe ran. A genuinely admitted run keeps replaying.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn replay_requires_the_host_only_admission_event(pool: PgPool) {
+    let (company, task) = seed(&pool).await;
+    let bootstrap =
+        crate::company_os::work_package_api::bootstrap_owner_principal(&pool, company, true)
+            .await
+            .unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+        bootstrap["principal_token"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+    let admission = VerifiedMutationAdmission {
+        company_id: company,
+        actor: "owner".into(),
+        platform_authority: false,
+    };
+    let request_id = Uuid::new_v4();
+    let (dispatch_generation, call_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_runs(company_id,task_id,external_system,external_run_id,status,meta) VALUES($1,$2,'hsm',$3,'success',$4) RETURNING id",
+    )
+    .bind(company)
+    .bind(task)
+    .bind(format!("workspace-baseline:{task}:{request_id}"))
+    .bind(SqlxJson(json!({
+        "execution_backend": super::BACKEND, "operator": "owner",
+        "dispatch_generation": dispatch_generation, "call_id": call_id,
+        "workspace_baseline": {"ok": true},
+    })))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    match super::store::admit(&pool, &headers, &admission, task, request_id, "sha256:test").await {
+        Err((status, body)) => {
+            assert_eq!(status, StatusCode::CONFLICT, "{}", body.0);
+            assert_eq!(
+                body.0["reason_code"],
+                "workspace_baseline_idempotency_conflict"
+            );
+        }
+        Ok(super::store::Admission::Replay(body)) => panic!("forged run replayed: {body}"),
+        Ok(super::store::Admission::Execute(_)) => panic!("forged run was not detected"),
+    }
+
+    let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company)
+        .await
+        .unwrap();
+    crate::company_os::execution_log::append_tx(
+        &mut tx,
+        task,
+        company,
+        "workspace_baseline_admitted",
+        "owner",
+        json!({"run_id": run_id, "dispatch_generation": dispatch_generation, "call_id": call_id}),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    match super::store::admit(&pool, &headers, &admission, task, request_id, "sha256:test").await {
+        Ok(super::store::Admission::Replay(body)) => {
+            assert_eq!(body["replayed"], true, "{body}");
+            assert_eq!(body["run_id"], json!(run_id), "{body}");
+        }
+        Err((status, body)) => panic!("admitted run refused: {status} {}", body.0),
+        Ok(super::store::Admission::Execute(_)) => panic!("admitted run was not replayed"),
+    }
+}
+
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn generic_append_cannot_forge_baseline_receipts(pool: PgPool) {
     let (company, task) = seed(&pool).await;
