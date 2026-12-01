@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync,rmSync,writeFileSync,chmodSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,chmodSync,mkdirSync,existsSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -10,19 +10,24 @@ import {createChatMemory} from '../research/chat-memory.mjs';
 import {outcomeMinuteDataset} from '../research/ironflow-outcomes-dataset.mjs';
 import {createResearchJobs} from '../research-jobs.mjs';
 import {researchTools} from '../research-mcp.mjs';
+import {playbookCatalog} from '../../research/core/playbooks.mjs';
+import {SOURCE_MANIFESTS} from '../../research/sources/index.mjs';
 const dir=mkdtempSync(join(tmpdir(),'local-research-'));
 const base=1577836800, iso=t=>new Date(t*1000).toISOString(),ledger=join(dir,'ledger.json');writeFileSync(ledger,JSON.stringify({decisions:Array.from({length:30},(_,i)=>({symbol:'X',decision_at:iso(base+i*100),factors:{x:{value:i%2,available_at:iso(base+i*100),source:'test'}},outcome:{return_pct:i%2?2:-1,benchmark_return_pct:0,horizon_end:iso(base+i*100+20),observed_at:iso(base+i*100+20),benchmark_observed_at:iso(base+i*100+20)}}))}));
 const hip4=join(dir,'ironflow-hip4-research-dataset.json');writeFileSync(hip4,JSON.stringify(outcomeMinuteDataset([{market_id:1,coin:'#10',crossed:true,dir:'Buy',timestamp:new Date((base+1)*1000),price:.4,notional_usd:10},{market_id:1,coin:'#10',crossed:true,dir:'Buy',timestamp:new Date((base+61)*1000),price:.5,notional_usd:10}],{marketId:1,coin:'#10',revision:'a'.repeat(40),shardSha256:'b'.repeat(64)})));
 const historyThread='f407a306-cb3d-4726-bc7c-6572bb8b37cf',seed=createChatMemory({home:dir,modelCall:async()=>({content:'summary'})});seed.open(historyThread).append([{kind:'user',text:'Find jobs markets'},{kind:'tool',text:JSON.stringify({name:'search_polymarket',payload:{kind:'polymarket',observed_at:1700000000,events:[{markets:[{question:'Rate falls?',outcomes:[{label:'Yes',token_id:'123'}]}]}]}})},{kind:'talk',text:'Markets found.'}]);seed.close();
-const preload=join(dir,'fetch-fixture.mjs');writeFileSync(preload,`const original=globalThis.fetch;globalThis.fetch=(url,options)=>String(url).startsWith('https://clob.polymarket.com/book?')?Promise.resolve(new Response(JSON.stringify({asset_id:'123',bids:[{price:'0.2',size:'5'}],asks:[{price:'0.3',size:'6'}]}))):String(url).startsWith('https://clob.polymarket.com/prices-history?')?Promise.resolve(new Response(JSON.stringify({history:[{t:100,p:0.2},{t:200,p:0.3}]}))):original(url,options);`);
+const preload=join(dir,'fetch-fixture.mjs');writeFileSync(preload,`const original=globalThis.fetch;globalThis.fetch=(url,options)=>String(url).startsWith('https://query1.finance.yahoo.com/v8/finance/chart/')?Promise.resolve(new Response(JSON.stringify({chart:{result:[{meta:{longName:'NVIDIA Corporation',currency:'USD',regularMarketPrice:110,regularMarketTime:1700000010},timestamp:[1699913600,1700000000],indicators:{quote:[{close:[100,108]}]}}]}}))):String(url).startsWith('https://clob.polymarket.com/book?')?Promise.resolve(new Response(JSON.stringify({asset_id:'123',bids:[{price:'0.2',size:'5'}],asks:[{price:'0.3',size:'6'}]}))):String(url).startsWith('https://clob.polymarket.com/prices-history?')?Promise.resolve(new Response(JSON.stringify({history:[{t:100,p:0.2},{t:200,p:0.3}]}))):original(url,options);`);
+const composerPrompts=join(dir,'composer-prompts.txt');
 const fake=join(dir,'codex');writeFileSync(fake,`#!/usr/bin/env node
 const readline=require('node:readline');
+const fs=require('node:fs');
 readline.createInterface({input:process.stdin}).on('line',line=>{
  const message=JSON.parse(line),send=value=>console.log(JSON.stringify(value));
  if(message.id===1)send({id:1,result:{}});
  else if(message.id===2)send({id:2,result:{thread:{id:'fixture-thread'}}});
  else if(message.id===3){
   const prompt=message.params.input[0].text,done=prompt.includes('"role":"tool"'),history=prompt.includes('Show saved outcome history'),context=prompt.includes('Inspect context paths');
+  if(prompt.includes('Selected Research references (context only'))fs.appendFileSync(process.env.RESEARCH_COMPOSER_TEST_PROMPTS,prompt+'\\n',{mode:0o600});
   const answer=done?{content:'Here is the requested evidence — from the fixture.',tool_calls:[]}:{content:'',tool_calls:[history?{name:'get_polymarket_price_history',arguments_json:'{"token_id":"123"}'}:context?{name:'research_context_files',arguments_json:'{"action":"list","path":"/"}'}:{name:'workspace_monitor_status',arguments_json:'{}'}]};
   send({method:'item/agentMessage/delta',params:{delta:JSON.stringify(answer)}});
   send({method:'turn/completed',params:{turn:{status:'completed'}}});
@@ -32,11 +37,45 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 const seedJobs=createResearchJobs({dbPath:join(dir,'research.sqlite'),storePath:join(dir,'unused.sqlite')});
 const historyFixture={kind:'polymarket_history',token_id:'123',source:'fixture',observed_at:1000,interval:'1w',fidelity_minutes:60,excluded_invalid:0,truncated:0,rows:[{time:100,price:.2},{time:200,price:.3},{time:300,price:.4}]};
 const polyTool=researchTools(seedJobs,{}, {marketData:{polymarketHistory:async()=>historyFixture}}).find(tool=>tool.name==='save_polymarket_threshold_study');
-const polySaved=await polyTool.handler({token_id:'123',interval:'1w',split:250,threshold:.2,op:'>=',question:'Saved outcome study'});const freezeTool=researchTools(seedJobs,{thelma:ledger}).find(tool=>tool.name==='save_workspace_rule');const originalSignal=await freezeTool.handler({product:'thelma',name:'Original',request_json:JSON.stringify({features:[{id:'x'}],rule:[{id:'x',op:'>',value:0}],split:base+2000,evaluated_at:base+3100})});await seedJobs.close();
-const child=spawn(process.execPath,['--import',preload,process.env.RESEARCH_SERVER_SCRIPT||'research/local-workspace-server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,MARKET_DESK_HOME:dir,MARKET_DESK_RESEARCH_STORE:join(dir,'unused.sqlite'),RESEARCH_CODEX_BIN:fake,THELMA_RESEARCH_LEDGER:ledger,IRONFLOW_HIP4_RESEARCH_DATASET:''},stdio:['ignore','pipe','pipe']});
+const polySaved=await polyTool.handler({token_id:'123',interval:'1w',split:250,threshold:.2,op:'>=',question:'Saved outcome study'});const freezeTool=researchTools(seedJobs,{thelma:ledger}).find(tool=>tool.name==='save_workspace_rule');const originalSignal=await freezeTool.handler({product:'thelma',name:'Original',request_json:JSON.stringify({features:[{id:'x'}],rule:[{id:'x',op:'>',value:0}],split:base+2000,evaluated_at:base+3100})});
+const composerExperiment=seedJobs.saveForestExperiment({product:'thelma',question:'Composer retained forest fixture',request:{source:{fixture:true}},result:{kind:'forest',tested_paths:2},dataset:{rows:[{x:1}]},engine:{sha256:'d'.repeat(64),node:process.version}});
+await seedJobs.close();
+const child=spawn(process.execPath,['--import',preload,process.env.RESEARCH_SERVER_SCRIPT||'research/local-workspace-server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,MARKET_DESK_HOME:dir,MARKET_DESK_RESEARCH_STORE:join(dir,'unused.sqlite'),RESEARCH_CODEX_BIN:fake,RESEARCH_COMPOSER_TEST_PROMPTS:composerPrompts,THELMA_RESEARCH_LEDGER:ledger,IRONFLOW_HIP4_RESEARCH_DATASET:''},stdio:['ignore','pipe','pipe']});
+const childDone=once(child,'exit');let childErrors='',workspaceChecked=false;child.stderr.on('data',chunk=>{childErrors=(childErrors+chunk).slice(-6000)});
 try{
  let data='';for await(const chunk of child.stdout){data+=chunk;const match=data.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//);if(!match)continue;const url=match[0],origin=new URL(url).origin;
  assert.equal((await fetch(url)).status,200,'local page is accessible');
+ const composerCatalog=await (await fetch(url+'composer-catalog')).json();
+ assert.deepEqual(composerCatalog.playbooks,playbookCatalog(),'composer commands use the canonical playbooks');
+ for(const name of ['search_polymarket','get_series','create_watch','research_memory_zoom','research_memory_recover','research_memory_read_message','research_memory_threads','research_context_files'])assert.ok(composerCatalog.items.some(item=>item.kind==='tool'&&item.id===name),`registered capability ${name} is discoverable`);
+ for(const source of SOURCE_MANIFESTS)assert.ok(composerCatalog.items.some(item=>item.kind==='source'&&item.id===source.id),`registered source ${source.id} is discoverable`);
+ assert.ok(composerCatalog.coverage.sources.count>0);assert.equal(composerCatalog.coverage.tools.status,'complete');
+ const comparisonSearch=await (await fetch(url+'composer-search?q='+encodeURIComponent('saved:Saved outcome study'))).json();
+ assert.ok(comparisonSearch.results.some(item=>item.kind==='comparison'&&item.id===polySaved.id),'the composer searches saved comparisons by canonical ID');
+ const experimentSearch=await (await fetch(url+'composer-search?q='+encodeURIComponent('saved:Composer retained forest fixture'))).json();
+ assert.ok(experimentSearch.results.some(item=>item.kind==='forest-experiment'&&item.id===composerExperiment.id),'the composer searches saved experiment families');
+ const composerPost=(path,body,requestOrigin=origin)=>fetch(url+path,{method:'POST',headers:{origin:requestOrigin,'content-type':'application/json'},body:JSON.stringify(body)});
+ const watchCount=()=>{const database=new DatabaseSync(join(dir,'watches.sqlite'),{readOnly:true});try{return database.prepare('SELECT count(*) n FROM watches').get().n}finally{database.close()}};
+ const watchesBefore=watchCount();
+ const writePreviewResponse=await composerPost('composer-preview',{reference:{kind:'tool',id:'create_watch'},arguments:{name:'Preview must not schedule',kind:'price',asset:'NVDA',series_kind:'equity',condition:{op:'>',value:100},every_minutes:5},execute:true});
+ assert.equal(writePreviewResponse.status,200,await writePreviewResponse.clone().text());const writePreview=await writePreviewResponse.json();
+ assert.deepEqual(writePreview.reference,{kind:'tool',id:'create_watch'});assert.equal(writePreview.status,'metadata');assert.equal(writePreview.read_only,false);assert.ok(writePreview.missing.some(reason=>reason.includes('not executed before sending')));assert.equal(watchCount(),watchesBefore,'even an explicitly requested preview never invokes a write capability');
+ const missingPreviewResponse=await composerPost('composer-preview',{reference:{kind:'tool',id:'get_series'},execute:true});
+ assert.equal(missingPreviewResponse.status,200);const missingPreview=await missingPreviewResponse.json();assert.equal(missingPreview.status,'metadata');assert.ok(missingPreview.missing_fields.includes('asset'));
+ const readPreviewResponse=await composerPost('composer-preview',{reference:{kind:'tool',id:'get_series'},arguments:{asset:'NVDA',kind:'equity',interval:'1d',days:7},execute:true});
+ assert.equal(readPreviewResponse.status,200,await readPreviewResponse.clone().text());const readPreview=await readPreviewResponse.json();assert.equal(readPreview.status,'available');assert.equal(readPreview.snapshot.symbol,'NVDA');assert.match(readPreview.evidence_id,/^ev_[0-9a-f]{16}$/,'an explicit bounded read retains its evidence');
+ assert.equal((await composerPost('composer-preview',{reference:{kind:'tool',id:'create_watch'}},'https://untrusted.example')).status,403,'untrusted origins cannot prepare a private composer preview');
+ assert.equal((await composerPost('composer-preview',{reference:{kind:'comparison',id:'missing-composer-record'}})).status,400,'stale saved objects are rejected');
+ assert.equal((await composerPost('composer-preview',{reference:{kind:'tool',id:'create_watch'},arguments:{condition:{op:'>',value:'invalid'}},execute:true})).status,400,'invalid nested tool inputs are rejected before invocation');
+ assert.equal(watchCount(),watchesBefore);
+ const contextResponse=await fetch(url+'composer-context?symbols=NVDA');assert.equal(contextResponse.status,200);const composerContext=await contextResponse.json();
+ assert.equal(composerContext.companies[0].name,'NVIDIA Corporation');assert.equal(composerContext.companies[0].price.value,110);assert.match(composerContext.companies[0].price.evidence_id,/^ev_[0-9a-f]{16}$/);assert.equal(composerContext.companies[0].upcoming_event,null,'price reader does not fabricate consensus');
+ assert.equal((await fetch(url+'composer-context?symbols=NVDA',{headers:{origin:'https://untrusted.example'}})).status,403,'untrusted origins cannot read composer context');
+ assert.equal((await fetch(url+'composer-context?symbols=A,B,C,D,E')).status,400,'context requests are bounded before source reads');
+
+ for(const [path,type] of [['token-composer.js','text/javascript'],['token-composer.css','text/css']]){
+   const asset=await fetch(url+path);assert.equal(asset.status,200);assert.ok(asset.headers.get('content-type').startsWith(type),`${path} is served as ${type}`);assert.ok((await asset.text()).length>0);
+ }
  // The second Codex account appears in the provider menu once its login folder holds a login, without a restart.
  assert.ok(!(await (await fetch(url)).text()).includes('data-provider="codex2"'),'no second account offered before it is signed in');
  mkdirSync(join(dir,'codex-home-2'),{recursive:true});writeFileSync(join(dir,'codex-home-2','auth.json'),'{}');
@@ -87,5 +126,26 @@ try{
  r=await fetch(url+'save-comparison-rule',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({comparison_id:comparison.id,alternative_index:0})});assert.equal(r.status,200,await r.clone().text());const frozen=await r.json();assert.deepEqual(frozen.selection.rule,spec.alternatives[0].rule,'the selected saved rule is frozen exactly');
  r=await fetch(url+'save-comparison-rule',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({comparison_id:comparison.id,alternative_index:100})});assert.equal(r.status,400,'unknown alternatives cannot be saved');
 
- console.log('local research workspace: private origin and live monitor response passed');break;}
-}finally{child.kill('SIGTERM');await once(child,'exit');rmSync(dir,{recursive:true,force:true});}
+ const selectedQuestion='Inspect paper signals with this selected study',selectedThread='a407a306-cb3d-4726-bc7c-6572bb8b37cf';
+ const selectedPreviewResponse=await composerPost('composer-preview',{reference:{kind:'comparison',id:polySaved.id}});
+ assert.equal(selectedPreviewResponse.status,200,await selectedPreviewResponse.clone().text());const selectedPreview=await selectedPreviewResponse.json();assert.equal(selectedPreview.status,'available');
+ const selectedResponse=await composerPost('ask',{question:selectedQuestion,thread_id:selectedThread,composer_references:[{reference:{kind:'comparison',id:polySaved.id},label:'Forged client label',evidence_id:selectedPreview.evidence_id}]});
+ assert.equal(selectedResponse.status,200,await selectedResponse.clone().text());const selectedEvents=(await selectedResponse.text()).trim().split('\n').map(JSON.parse);assert.equal(selectedEvents.at(-1).type,'done');
+ const selectedJournal=new DatabaseSync(join(dir,'research-chats',selectedThread+'.sqlite'),{readOnly:true});
+ try{
+   const rows=selectedJournal.prepare('SELECT kind,text FROM messages ORDER BY i').all();
+   assert.deepEqual(rows.filter(row=>row.kind==='user').map(row=>row.text),[selectedQuestion],'the original question is journaled without reference text inserted into it');
+   const record=rows.filter(row=>row.kind==='context').map(row=>JSON.parse(row.text)).find(row=>row.kind==='composer_references');
+   assert.ok(record,'selected references have their own durable context record');assert.equal(record.references[0].kind,'comparison');assert.equal(record.references[0].id,polySaved.id);assert.equal(record.references[0].label,'Saved outcome study');assert.equal(record.references[0].evidence_id,selectedPreview.evidence_id);
+ }finally{selectedJournal.close()}
+ const selectedReopened=(await (await fetch(url+'threads')).json()).threads.find(thread=>thread.id===selectedThread);assert.equal(selectedReopened.turns[0].question,selectedQuestion);
+ assert.ok(existsSync(composerPrompts),'the provider received selected-reference context');const providerContext=readFileSync(composerPrompts,'utf8');assert.ok(providerContext.includes(polySaved.id));assert.ok(providerContext.includes('context only, not authorization'));assert.ok(!providerContext.includes('Forged client label'),'the provider receives canonical server metadata');
+ for(const [threadId,references] of [
+   ['b407a306-cb3d-4726-bc7c-6572bb8b37cf',[{reference:{kind:'comparison',id:'missing-composer-record'}}]],
+   ['d407a306-cb3d-4726-bc7c-6572bb8b37cf',[{reference:{kind:'tool',id:'get_series'},arguments:{asset:'NVDA',days:'invalid'}}]],
+ ]){
+   const rejected=await composerPost('ask',{question:selectedQuestion,thread_id:threadId,composer_references:references});assert.equal(rejected.status,400,await rejected.clone().text());assert.equal(existsSync(join(dir,'research-chats',threadId+'.sqlite')),false,'invalid selected references are rejected before writing a conversation');
+ }
+ console.log('local research workspace: private origin, dynamic composer catalog/search/previews, selected-reference context and live monitor response passed');workspaceChecked=true;break;}
+ assert.ok(workspaceChecked,`Research server did not complete its integration checks: ${childErrors}`);
+}finally{child.kill('SIGTERM');await childDone;rmSync(dir,{recursive:true,force:true});}
