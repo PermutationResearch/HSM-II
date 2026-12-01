@@ -82,16 +82,48 @@ between systems. Anyone holding the receipts can check them offline.
 
 Surveyed on 2026-12-01 from the code, not from live data.
 
-| System        | Records today                                                                                            | Already has                                                                         | Missing for v1                                                                                                                                                                       |
-| ------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Company OS    | `company_terminal_receipts`; approvals with decision envelopes                                           | Per-company hash chain; approval bound to `request_digest`; human decider           | Hashes use Postgres `jsonb::text`, not RFC 8785. `governance:` events carry no hash.                                                                                                 |
-| Hearth        | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events` | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms.                                                                               |
-| MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                | Approval bound to `arguments_hash`; an agent role cannot decide                     | No chain, and rows are mutable. Python `json.dumps` escapes accented letters, so French text hashes differently from RFC 8785. The decider's name is typed by hand.                  |
-| Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                    | Ed25519 signature; append-only in Postgres                                          | No chain. Key sorting depends on the machine's locale. Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
-| Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                      | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                         |
+| System        | Records today                                                                                            | Already has                                                                         | Missing for v1                                                                                                                                                                   |
+| ------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Company OS    | `company_terminal_receipts`; approvals with decision envelopes                                           | Per-company hash chain; approval bound to `request_digest`; human decider           | Hashes use Postgres `jsonb::text`, not RFC 8785. `governance:` events carry no hash.                                                                                             |
+| Hearth        | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events` | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms.                                                                           |
+| MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                | Approval bound to `arguments_hash`; an agent role cannot decide                     | Emits receipts itself (see [MailOps](#mailops)). The decider's name is typed by hand.                                                                                            |
+| Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                    | Ed25519 signature; append-only in Postgres                                          | Emits receipts itself (see [Sentinel](#sentinel)). Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
+| Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                      | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                     |
 
 Company OS and Hearth already chain their records, so they are the cheapest to
 move first: each needs one writer that emits `receipt.v1` beside its own row.
+
+## MailOps
+
+MailOps captures each outcome by trigger (schema migration 21), in the
+transaction that records it, and seals the events into one chain per company
+(`velora_mailops/receipts.py`, MailOps' `docs/receipts.md`).
+
+- Every approval-gated action is `external`. A rejected or expired approval is
+  `refused`; an executed MCP operation or settled CRM write is `executed` or
+  `failed`.
+- `request` is MailOps' `arguments_hash`: SHA-256 of
+  `json.dumps(arguments, sort_keys=True, separators=(",", ":"), default=str)`.
+  It escapes non-ASCII letters, but it is the digest the person approved, so
+  the verifier's comparison still holds. The receipt's own `hash` is RFC 8785;
+  a test pins it to this verifier's output on French text.
+- Print a company's chain with
+  `python3 -m velora_mailops --company <id> receipts`.
+
+## Sentinel
+
+Sentinel writes a receipt for each signed verdict into `rep_receipt_chain`, in
+the transaction that stores the verdict, under a per-tenant advisory lock
+(`src/receipt-v1.ts`).
+
+- A verdict is `gateway.verdict` by `service:sentinel`, `external: false`,
+  outcome `executed`, no approval.
+- `request` is SHA-256 of the RFC 8785 form of
+  `{tenant_id, request_id, trace_id, agent_ref}`. `evidence` is the verdict's
+  `payload_sha256`.
+- The existing Ed25519 envelope is unchanged; its own canonical form still
+  sorts keys with `localeCompare`, so it is not the shared hash.
+- Print a tenant's chain with `npm run receipts:export -- <tenant-id>`.
 
 ## Not in v1
 
