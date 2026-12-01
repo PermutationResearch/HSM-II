@@ -262,12 +262,19 @@ const centralAdmissionRequirements = [
   ['src/company_os/http_ops.rs', admissionSource, 'explicit_company_id(path)'],
   ['src/company_os/http_ops.rs', admissionSource, 'delegation_enforced_tx'],
   // Tenant authority must never reach a global route, delegated or not. A wildcard route is
-  // admissible only through a separately registered platform principal.
+  // admissible only through a separately registered platform principal, with one exception:
+  // an owner or admin may DELETE (erase) their own company root. PATCH of that root can
+  // repoint `hsmii_home`, so the exception is pinned to DELETE of the caller's own company.
   ['src/company_os/http_ops.rs', admissionSource, 'verified_platform_principal(headers)'],
   [
     'src/company_os/http_ops.rs',
     admissionSource,
     'configured platform authority required for global mutation',
+  ],
+  [
+    'src/company_os/http_ops.rs',
+    admissionSource,
+    '*method != Method::DELETE || company_root_resource_id(path) != Some(company_id)',
   ],
   [
     'src/company_os/http_ops.rs',
