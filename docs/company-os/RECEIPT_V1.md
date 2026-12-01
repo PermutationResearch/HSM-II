@@ -47,10 +47,16 @@ receipt proves a human approved that exact request first.
 
 ## One hash recipe
 
-Every hash is SHA-256 in lowercase hex. JSON values are hashed in their
-[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) form: keys sorted, no
-whitespace, UTF-8. Raw files are hashed as bytes. The test pins the recipe to
-the RFC's own sample, so a Rust or Python implementation can check it matches.
+Every hash is SHA-256 in lowercase hex.
+
+- **The receipt's own `hash`** is taken over its
+  [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) form: keys sorted, no
+  whitespace, UTF-8. The test pins this to the RFC's own sample, so a Rust,
+  Python or SQL implementation can check it matches. Hearth's SQL is checked
+  against the same reference.
+- **`request` and `evidence` digests** use the producer's own recipe, named in
+  its section below. The verifier only compares them: an approval must carry
+  the same `request` digest as its receipt.
 
 ## The three rules
 
@@ -117,12 +123,25 @@ Surveyed on 2026-12-01 from the code, not from live data.
 | System        | Records today                                                                                               | Already has                                                                         | Missing for v1                                                                                                                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Company OS    | `governance_events` and the company journal; `company_terminal_receipts`; approvals with decision envelopes | Per-company hash chain; approvals bound to a digest; human decider                  | Exported by `scripts/company-os-receipts.mjs` (see [Company OS export](#company-os-export)). Native hashes use Postgres `jsonb::text`, not RFC 8785.                             |
-| Hearth        | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events`    | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms.                                                                           |
+| Hearth        | `thread_tool_calls` and `thread_events`; `audit_events`                                                     | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Emits receipts itself (see [Hearth](#hearth)). Operator actions are not receipts yet.                                                                                            |
 | MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                   | Approval bound to `arguments_hash`; an agent role cannot decide                     | Emits receipts itself (see [MailOps](#mailops)). The decider's name is typed by hand.                                                                                            |
 | Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                       | Ed25519 signature; append-only in Postgres                                          | Emits receipts itself (see [Sentinel](#sentinel)). Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
 | Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                         | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                     |
 
-Hearth already chains its records, so it is the cheapest system to move next.
+## Hearth
+
+Hearth writes a receipt itself, by trigger, in the transaction that finishes
+each tool call (migration 97, Hearth's `docs/operations/receipts.md`). There
+is no export order to settle: the receipt's place in the team's chain is fixed
+when it is written.
+
+- `external` is true for `class = 'outside'` calls. Those leave the machine,
+  and Hearth always holds them for a person.
+- `request` is SHA-256 of the call's arguments in Postgres jsonb text, the form
+  Hearth's thread journal already hashes. The arguments cannot change once
+  proposed, so the approved request is the request that ran.
+- Read a team's log with
+  `SELECT body FROM tool_receipts WHERE team_id = $1 ORDER BY seq`.
 
 ## MailOps
 
