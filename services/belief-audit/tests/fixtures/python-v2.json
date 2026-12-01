@@ -174,9 +174,7 @@
               {
                 "claim": "Reconciliation causes errors",
                 "state": "Known",
-                "supporting_receipt_ids": [
-                  "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"
-                ],
+                "supporting_receipt_ids": ["1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"],
                 "opposing_receipt_ids": [],
                 "reason": "A structured, operator-attested observation directly supports this hypothesis."
               }
@@ -208,9 +206,7 @@
               {
                 "claim": "Customer has made a commercial commitment for this workflow (no inferred price or market-wide demand)",
                 "state": "Known",
-                "supporting_receipt_ids": [
-                  "8858cf2d-c3a0-4175-a6aa-3661d997779c"
-                ],
+                "supporting_receipt_ids": ["8858cf2d-c3a0-4175-a6aa-3661d997779c"],
                 "opposing_receipt_ids": [],
                 "reason": "Explicit commercial receipt imports only; latest commercial status is reported separately."
               }
@@ -276,9 +272,7 @@
         "willingness_to_pay": {
           "status": "confirmed",
           "latest_qualifying_event_id": "8858cf2d-c3a0-4175-a6aa-3661d997779c",
-          "qualifying_event_ids": [
-            "8858cf2d-c3a0-4175-a6aa-3661d997779c"
-          ],
+          "qualifying_event_ids": ["8858cf2d-c3a0-4175-a6aa-3661d997779c"],
           "excluded_event_ids": []
         }
       }
@@ -302,9 +296,7 @@
                 "claim": "Reconciliation causes errors",
                 "state": "Assumed",
                 "supporting_receipt_ids": [],
-                "opposing_receipt_ids": [
-                  "f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6"
-                ],
+                "opposing_receipt_ids": ["f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6"],
                 "reason": "Statements, compliments and engagement alone do not establish this hypothesis."
               }
             ],
@@ -335,12 +327,8 @@
               {
                 "claim": "Customer has made a commercial commitment for this workflow (no inferred price or market-wide demand)",
                 "state": "Contradicted",
-                "supporting_receipt_ids": [
-                  "8858cf2d-c3a0-4175-a6aa-3661d997779c"
-                ],
-                "opposing_receipt_ids": [
-                  "7400e38a-fbbc-4961-9e98-168e947cec64"
-                ],
+                "supporting_receipt_ids": ["8858cf2d-c3a0-4175-a6aa-3661d997779c"],
+                "opposing_receipt_ids": ["7400e38a-fbbc-4961-9e98-168e947cec64"],
                 "reason": "Explicit commercial receipt imports only; latest commercial status is reported separately."
               }
             ],
@@ -449,9 +437,7 @@
           "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3": "statement",
           "f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6": "statement"
         },
-        "superseded_receipt_ids": [
-          "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"
-        ],
+        "superseded_receipt_ids": ["1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"],
         "willingness_to_pay": {
           "status": "rejected",
           "latest_qualifying_event_id": "7400e38a-fbbc-4961-9e98-168e947cec64",

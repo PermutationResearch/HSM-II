@@ -8,11 +8,11 @@ processed. No price below is an observed market rate.
 
 ## Three customers, one evidence engine
 
-| Customer | Job to buy | Proposed pilot | Price hypothesis |
-| --- | --- | --- | --- |
-| Individual coding-agent user | Find recurring failures that waste time or require correction | One project, selected sessions, confirmed patterns, a proposed instruction/skill patch, regression scenarios | $99–$299 one time |
-| Agency building agents for clients | Deliver an independent decision-quality review alongside a client rollout | One client workflow, client-defined action rules, reviewed findings, an improvement pack, and a scoped client report | $1,000–$3,000 per workflow |
-| Company operating agents | Find where an agent acts without enough evidence or misses a needed handoff | One support/operations workflow, versioned rules, reviewed incidents, and regression scenarios for engineering | $3,000–$7,500 for an initial engagement |
+| Customer                           | Job to buy                                                                  | Proposed pilot                                                                                                       | Price hypothesis                        |
+| ---------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Individual coding-agent user       | Find recurring failures that waste time or require correction               | One project, selected sessions, confirmed patterns, a proposed instruction/skill patch, regression scenarios         | $99–$299 one time                       |
+| Agency building agents for clients | Deliver an independent decision-quality review alongside a client rollout   | One client workflow, client-defined action rules, reviewed findings, an improvement pack, and a scoped client report | $1,000–$3,000 per workflow              |
+| Company operating agents           | Find where an agent acts without enough evidence or misses a needed handoff | One support/operations workflow, versioned rules, reviewed incidents, and regression scenarios for engineering       | $3,000–$7,500 for an initial engagement |
 
 The initial service is assisted by humans. Do not advertise unattended audits,
 validated savings, policy optimization, insurance eligibility, or release
@@ -81,17 +81,17 @@ and three individual-user discovery channels. None has been contacted or
 qualified as a buyer. Case-study claims below are provider-reported, not
 independently verified. Budget and willingness to pay remain unknown.
 
-| Segment | Target or channel | Concrete reason to investigate | First qualification |
-| --- | --- | --- | --- |
-| Agency | [LowCode Agency](https://www.lowcode.agency/case-studies/ai-employees) | Describes internal agents built around company SOPs and escalation rules. | Can the internal workflow owner export tool-level histories? |
-| Agency | [Agency AI](https://www.agencyaiuk.com/case-customer-service) | Describes delivery-evidence retrieval, draft replies, and human handoffs. | Can the client approve a sample with lookups, drafts, and reviewer corrections? |
-| Agency | [Digital by Default](https://www.digitalbydefault.co.uk/) | Offers calendar/inbox agents with approvals and handovers. | Can transcripts be joined to action logs and booking rules? |
-| Company operator | [Gamma](https://fin.ai/customers/gamma) | Customer story describes billing, refund, and escalation workflows. | Which action traces and editable controls are available? |
-| Company operator | [HeyReach](https://fin.ai/customers/heyreach) | Customer story discusses knowledge freshness and nuanced handoffs. | Is the knowledge and integration state at each decision available? |
-| Company operator | [Debbie](https://fin.ai/customers/debbie) | Customer story discusses plans to expand account-support automation. | Are those workflows live, and can their owner approve a suitable sample? |
-| Individual channel | [Claude Code issue community](https://github.com/anthropics/claude-code/issues/64447) | Public permission-wait loop report. | Is there an editable workflow to improve, rather than a vendor-only defect? |
-| Individual channel | [Codex issue community](https://github.com/openai/codex/issues/35226) | Public repeated-work and compaction-loop report. | Would diagnosis lead to an owner-controlled fix or a useful vendor reproduction? |
-| Individual channel | [Aider issue community](https://github.com/Aider-AI/aider/issues/1842) | Historical report of test-loop usage consumption. | Revalidate current demand; do not treat a historical reporter as a buyer. |
+| Segment            | Target or channel                                                                     | Concrete reason to investigate                                            | First qualification                                                              |
+| ------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Agency             | [LowCode Agency](https://www.lowcode.agency/case-studies/ai-employees)                | Describes internal agents built around company SOPs and escalation rules. | Can the internal workflow owner export tool-level histories?                     |
+| Agency             | [Agency AI](https://www.agencyaiuk.com/case-customer-service)                         | Describes delivery-evidence retrieval, draft replies, and human handoffs. | Can the client approve a sample with lookups, drafts, and reviewer corrections?  |
+| Agency             | [Digital by Default](https://www.digitalbydefault.co.uk/)                             | Offers calendar/inbox agents with approvals and handovers.                | Can transcripts be joined to action logs and booking rules?                      |
+| Company operator   | [Gamma](https://fin.ai/customers/gamma)                                               | Customer story describes billing, refund, and escalation workflows.       | Which action traces and editable controls are available?                         |
+| Company operator   | [HeyReach](https://fin.ai/customers/heyreach)                                         | Customer story discusses knowledge freshness and nuanced handoffs.        | Is the knowledge and integration state at each decision available?               |
+| Company operator   | [Debbie](https://fin.ai/customers/debbie)                                             | Customer story discusses plans to expand account-support automation.      | Are those workflows live, and can their owner approve a suitable sample?         |
+| Individual channel | [Claude Code issue community](https://github.com/anthropics/claude-code/issues/64447) | Public permission-wait loop report.                                       | Is there an editable workflow to improve, rather than a vendor-only defect?      |
+| Individual channel | [Codex issue community](https://github.com/openai/codex/issues/35226)                 | Public repeated-work and compaction-loop report.                          | Would diagnosis lead to an owner-controlled fix or a useful vendor reproduction? |
+| Individual channel | [Aider issue community](https://github.com/Aider-AI/aider/issues/1842)                | Historical report of test-loop usage consumption.                         | Revalidate current demand; do not treat a historical reporter as a buyer.        |
 
 Start discovery with the agency group while retaining all three segments.
 Agencies operating their own agents may have both histories and editable

@@ -7,17 +7,20 @@ The Reputation API is the core scoring interface. Every call ingests a set of be
 The scoring model fuses signals across three categories:
 
 ### Request-time signals
+
 - Prompt content (injection, jailbreak, PII patterns via DeBERTa + PromptGuard 2)
 - IP geolocation and ASN reputation
 - User-agent fingerprint
 - Request rate and temporal patterns
 
 ### Entity history
+
 - Session-level behavior across the current and past 30 days
 - Outcome feedback (abuse reports, chargebacks, successes)
 - Trust tier trajectory (improving vs. declining)
 
 ### Network consensus
+
 - Cross-customer abuse signal sharing (anonymized)
 - On-chain ERC-8004 reputation from the Sentinel network
 - Peer reputation of associated entities (linked IPs, device clusters)
@@ -33,12 +36,12 @@ The two scores are merged with a weighted floor: if either path returns a critic
 
 ## Trust score semantics
 
-| Score | Meaning |
-|-------|---------|
+| Score  | Meaning                                                      |
+| ------ | ------------------------------------------------------------ |
 | 80–100 | Trusted: eligible for price discounts and higher rate limits |
-| 50–79 | Standard: default access, no modifications |
-| 20–49 | Probation: throttled, challenged, price premium applied |
-| 0–19 | Blocked: request rejected, outcome recorded |
+| 50–79  | Standard: default access, no modifications                   |
+| 20–49  | Probation: throttled, challenged, price premium applied      |
+| 0–19   | Blocked: request rejected, outcome recorded                  |
 
 ## Decay model
 

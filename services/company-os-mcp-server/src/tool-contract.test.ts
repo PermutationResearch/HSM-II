@@ -26,7 +26,8 @@ function isRecord(value: unknown): value is JsonSchema {
 }
 
 function normalizeSchema(value: unknown, root: unknown, keepDescriptions = false): unknown {
-  if (Array.isArray(value)) return value.map((item) => normalizeSchema(item, root, keepDescriptions));
+  if (Array.isArray(value))
+    return value.map((item) => normalizeSchema(item, root, keepDescriptions));
   if (!isRecord(value)) {
     return typeof value === "string" ? value.replaceAll("\\/", "/") : value;
   }
@@ -41,7 +42,11 @@ function normalizeSchema(value: unknown, root: unknown, keepDescriptions = false
 
   const normalized: JsonSchema = {};
   for (const [key, child] of Object.entries(source)) {
-    if (["$schema", "$id", "$defs", "title"].includes(key) || (!keepDescriptions && key === "description")) continue;
+    if (
+      ["$schema", "$id", "$defs", "title"].includes(key) ||
+      (!keepDescriptions && key === "description")
+    )
+      continue;
     normalized[key] = normalizeSchema(child, root, keepDescriptions);
   }
   const required = normalized["required"];
@@ -65,7 +70,9 @@ function normalizeSchema(value: unknown, root: unknown, keepDescriptions = false
       Object.assign(normalized, valueSchema, { type: [valueSchema["type"], "null"].sort() });
     }
   }
-  return Object.fromEntries(Object.entries(normalized).sort(([left], [right]) => left.localeCompare(right)));
+  return Object.fromEntries(
+    Object.entries(normalized).sort(([left], [right]) => left.localeCompare(right)),
+  );
 }
 
 async function advertisedTools() {
@@ -96,12 +103,13 @@ test("every executable tool definition is advertised with matching identity and 
     const definition = runtime.toolDefinitions.get(tool.name);
     assert.ok(definition, `${tool.name} has no executable definition`);
     assert.equal(tool.description, definition.description, `${tool.name} description drifted`);
-    const executableInputSchema = Object.keys(definition.inputSchema).length === 0
-      ? { type: "object", properties: {} }
-      : zodToJsonSchema(z.object(definition.inputSchema), {
-          strictUnions: true,
-          pipeStrategy: "input",
-        });
+    const executableInputSchema =
+      Object.keys(definition.inputSchema).length === 0
+        ? { type: "object", properties: {} }
+        : zodToJsonSchema(z.object(definition.inputSchema), {
+            strictUnions: true,
+            pipeStrategy: "input",
+          });
     assert.deepEqual(
       normalizeSchema(tool.inputSchema, tool.inputSchema, true),
       normalizeSchema(executableInputSchema, executableInputSchema, true),
@@ -119,14 +127,23 @@ test("remote exposure classifications come from the executable definitions", () 
   assert.deepEqual(classifiedReadOnly, [...COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES].sort());
   assert.notEqual(COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS, COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES);
   for (const name of DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS) {
-    assert.equal(runtime.toolDefinitions.get(name)?.authority, "read_only", `${name} is a remote default`);
+    assert.equal(
+      runtime.toolDefinitions.get(name)?.authority,
+      "read_only",
+      `${name} is a remote default`,
+    );
   }
   assert.equal(runtime.toolDefinitions.get("company_os_call_tool")?.authority, "contextual");
   assert.equal(runtime.toolDefinitions.get("company_os_create_task")?.authority, "governed");
   for (const definition of runtime.toolDefinitions.values()) {
-    const result = createCompanyOsMcpSuccessResult(definition.name, {}, {}, {
-      toolAuthority: definition.authority,
-    });
+    const result = createCompanyOsMcpSuccessResult(
+      definition.name,
+      {},
+      {},
+      {
+        toolAuthority: definition.authority,
+      },
+    );
     assert.equal(
       result.structuredContent.governance.disposition,
       definition.authority === "read_only" ? "read_only" : "governed",
@@ -148,20 +165,42 @@ test("cross-language capability ceilings reference executable tool definitions",
     ?.map((name) => name.slice(1, -1));
   assert.ok(rustCeiling?.length, "Rust read-only MCP ceiling was not parseable");
   for (const name of rustCeiling) {
-    assert.equal(runtime.toolDefinitions.get(name)?.authority, "read_only", `${name} is a Rust read-only grant`);
+    assert.equal(
+      runtime.toolDefinitions.get(name)?.authority,
+      "read_only",
+      `${name} is a Rust read-only grant`,
+    );
   }
 
-  const brokerSource = readFileSync(resolve(repositoryRoot, "scripts/provider-broker-implementation"), "utf8");
+  const brokerSource = readFileSync(
+    resolve(repositoryRoot, "scripts/provider-broker-implementation"),
+    "utf8",
+  );
   const brokerCeiling = brokerSource
     .match(/readonly DEFAULT_COMPANY_OS_MCP_TOOLS="([^"]+)"/)?.[1]
     ?.split(",");
-  assert.ok(brokerCeiling?.includes("company_os_openui"), "native broker must expose governed OpenUI authoring");
-  assert.ok(brokerCeiling?.includes("company_os_list_run_surfaces"), "native broker must expose publication readback");
+  assert.ok(
+    brokerCeiling?.includes("company_os_openui"),
+    "native broker must expose governed OpenUI authoring",
+  );
+  assert.ok(
+    brokerCeiling?.includes("company_os_list_run_surfaces"),
+    "native broker must expose publication readback",
+  );
   assert.ok(brokerCeiling?.length, "provider-broker MCP ceiling was not parseable");
-  assert.ok(brokerCeiling.includes("company_os_openui"), "native broker must expose governed OpenUI authoring");
-  assert.ok(brokerCeiling.includes("company_os_list_run_surfaces"), "native broker must expose publication readback");
+  assert.ok(
+    brokerCeiling.includes("company_os_openui"),
+    "native broker must expose governed OpenUI authoring",
+  );
+  assert.ok(
+    brokerCeiling.includes("company_os_list_run_surfaces"),
+    "native broker must expose publication readback",
+  );
   for (const name of brokerCeiling) {
-    assert.ok(runtime.toolDefinitions.has(name), `${name} is granted by the broker but has no definition`);
+    assert.ok(
+      runtime.toolDefinitions.has(name),
+      `${name} is granted by the broker but has no definition`,
+    );
   }
 });
 

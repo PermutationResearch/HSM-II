@@ -9,20 +9,32 @@ const { test } = require("node:test");
 
 let JSDOM;
 try {
-  ({ JSDOM } = require(require.resolve("jsdom", { paths: [resolve(__dirname, "../../../web/company-console")] })));
+  ({ JSDOM } = require(
+    require.resolve("jsdom", { paths: [resolve(__dirname, "../../../web/company-console")] }),
+  ));
 } catch {
-  test("review page DOM checks", { skip: "Install the Company Console development dependencies to provide jsdom." }, () => {});
+  test(
+    "review page DOM checks",
+    { skip: "Install the Company Console development dependencies to provide jsdom." },
+    () => {},
+  );
 }
 
 if (JSDOM) {
   const root = resolve(__dirname, "..");
-  const fixture = JSON.parse(readFileSync(join(root, "examples/synthetic-review-packet.json"), "utf8"));
+  const fixture = JSON.parse(
+    readFileSync(join(root, "examples/synthetic-review-packet.json"), "utf8"),
+  );
   function open(t, packet = fixture) {
     const directory = mkdtempSync(join(tmpdir(), "decision-review-dom-"));
     const input = join(directory, "packet.json");
     const output = join(directory, "review.html");
     writeFileSync(input, JSON.stringify(packet));
-    const run = spawnSync("python3", [join(root, "decision-audit.py"), "review-page", input, "--output", output], { encoding: "utf8" });
+    const run = spawnSync(
+      "python3",
+      [join(root, "decision-audit.py"), "review-page", input, "--output", output],
+      { encoding: "utf8" },
+    );
     assert.equal(run.status, 0, run.stderr);
     const blobs = [];
     const downloads = [];
@@ -31,31 +43,53 @@ if (JSDOM) {
       url: "https://isolated-unit-test.invalid/",
       beforeParse(window) {
         window.Blob = Blob;
-        window.URL.createObjectURL = blob => { blobs.push(blob); return "blob:unit-test"; };
+        window.URL.createObjectURL = (blob) => {
+          blobs.push(blob);
+          return "blob:unit-test";
+        };
         window.URL.revokeObjectURL = () => {};
-        window.HTMLAnchorElement.prototype.click = function () { downloads.push(this.download); };
+        window.HTMLAnchorElement.prototype.click = function () {
+          downloads.push(this.download);
+        };
         window.Element.prototype.scrollIntoView = () => {};
-        window.fetch = () => { throw new Error("Unit tests forbid all network requests."); };
-      }
+        window.fetch = () => {
+          throw new Error("Unit tests forbid all network requests.");
+        };
+      },
     });
-    t.after(() => { dom.window.close(); rmSync(directory, { recursive: true, force: true }); });
-    return { window: dom.window, document: dom.window.document, blobs, downloads, directory, input };
+    t.after(() => {
+      dom.window.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    return {
+      window: dom.window,
+      document: dom.window.document,
+      blobs,
+      downloads,
+      directory,
+      input,
+    };
   }
 
-  test("opening evidence selects nothing and grants no review or evaluation choice", t => {
+  test("opening evidence selects nothing and grants no review or evaluation choice", (t) => {
     const { document } = open(t);
     assert.equal(document.querySelectorAll("input:checked").length, 0);
-    assert.ok([...document.querySelectorAll("select")].every(select => select.value === "needs_review"));
+    assert.ok(
+      [...document.querySelectorAll("select")].every((select) => select.value === "needs_review"),
+    );
     const evidence = document.querySelector(".evidence-link");
     evidence.click();
     const expanded = document.querySelectorAll("details.record[open]");
     assert.equal(expanded.length, 1);
-    assert.equal(expanded[0].querySelector(".record-number").textContent, evidence.textContent.replace("Record ", ""));
+    assert.equal(
+      expanded[0].querySelector(".record-number").textContent,
+      evidence.textContent.replace("Record ", ""),
+    );
     assert.equal(document.querySelectorAll("input:checked").length, 0);
     assert.equal(document.getElementById("selection-count").textContent, "0 records selected");
   });
 
-  test("review can be downloaded with pending findings and no processing permission", async t => {
+  test("review can be downloaded with pending findings and no processing permission", async (t) => {
     const { document, blobs, downloads, directory, input } = open(t);
     document.getElementById("download-review").click();
     assert.match(document.getElementById("feedback").textContent, /reviewer name/);
@@ -68,15 +102,19 @@ if (JSDOM) {
     assert.equal(review.synthetic, true);
     assert.equal(review.evaluation_authorization.approved, false);
     assert.deepEqual(review.evaluation_authorization.permitted_uses, []);
-    assert.ok(review.decisions.every(row => row.status === "needs_review"));
+    assert.ok(review.decisions.every((row) => row.status === "needs_review"));
     const reviewPath = join(directory, "saved-review.json");
     writeFileSync(reviewPath, text);
-    const applied = spawnSync("python3", [join(root, "decision-audit.py"), "apply-candidate-review", input, reviewPath], { encoding: "utf8" });
+    const applied = spawnSync(
+      "python3",
+      [join(root, "decision-audit.py"), "apply-candidate-review", input, reviewPath],
+      { encoding: "utf8" },
+    );
     assert.equal(applied.status, 0, applied.stderr);
     assert.equal(JSON.parse(applied.stdout).status, "review_only");
   });
 
-  test("local evaluation approval needs exact selection and a separate full-content attestation", async t => {
+  test("local evaluation approval needs exact selection and a separate full-content attestation", async (t) => {
     const { document, window, blobs, downloads, directory, input } = open(t);
     document.getElementById("reviewer").value = "Synthetic DOM reviewer";
     document.getElementById("evaluation-approval").checked = true;
@@ -99,13 +137,17 @@ if (JSDOM) {
     assert.match(document.getElementById("feedback").textContent, /No evaluation has started/);
     const reviewPath = join(directory, "synthetic-approved-review.json");
     writeFileSync(reviewPath, reviewText);
-    const applied = spawnSync("python3", [join(root, "decision-audit.py"), "apply-candidate-review", input, reviewPath], { encoding: "utf8" });
+    const applied = spawnSync(
+      "python3",
+      [join(root, "decision-audit.py"), "apply-candidate-review", input, reviewPath],
+      { encoding: "utf8" },
+    );
     assert.equal(applied.status, 0, applied.stderr);
     assert.equal(JSON.parse(applied.stdout).status, "local_evaluation_approved");
     assert.equal(JSON.parse(applied.stdout).synthetic, true);
   });
 
-  test("confirming a finding requires a reason and does not enable record processing", async t => {
+  test("confirming a finding requires a reason and does not enable record processing", async (t) => {
     const { document, blobs } = open(t);
     document.getElementById("reviewer").value = "Synthetic DOM reviewer";
     document.querySelector("select").value = "confirmed";
@@ -119,9 +161,10 @@ if (JSDOM) {
     assert.equal(review.evaluation_authorization.approved, false);
   });
 
-  test("historical markup is displayed as text and cannot execute or create external assets", t => {
+  test("historical markup is displayed as text and cannot execute or create external assets", (t) => {
     const packet = structuredClone(fixture);
-    packet.records[0].content = '</script><img src="https://invalid.example/leak" onerror="window.INJECTED=true"><script>window.INJECTED=true</script>';
+    packet.records[0].content =
+      '</script><img src="https://invalid.example/leak" onerror="window.INJECTED=true"><script>window.INJECTED=true</script>';
     const { document, window } = open(t, packet);
     assert.equal(window.INJECTED, undefined);
     assert.equal(document.querySelectorAll("img,iframe").length, 0);

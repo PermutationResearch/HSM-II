@@ -39,12 +39,12 @@ node integrations/company-os-mxc-evaluation/pinned-exec-candidate.mjs \
 
 ## Results (14 probes)
 
-| Backend | Pass | Mismatch | Error |
-| --- | --- | --- | --- |
-| unrestricted-control | 14 | 0 | 0 |
-| company-os | 14 | 0 | 0 |
-| mxc-exact-prod | 0 | 0 | 14 (launch fails) |
-| mxc-prod-plus-shell-bootstrap | 11 | 2 | 1 |
+| Backend                       | Pass | Mismatch | Error             |
+| ----------------------------- | ---- | -------- | ----------------- |
+| unrestricted-control          | 14   | 0        | 0                 |
+| company-os                    | 14   | 0        | 0                 |
+| mxc-exact-prod                | 0    | 0        | 14 (launch fails) |
+| mxc-prod-plus-shell-bootstrap | 11   | 2        | 1                 |
 
 Mismatches, both in `mxc-prod-plus-shell-bootstrap`:
 

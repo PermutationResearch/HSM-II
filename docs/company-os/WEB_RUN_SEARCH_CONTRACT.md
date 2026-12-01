@@ -6,7 +6,7 @@ Derived from: nanocodex `crates/nanocodex-tools/src/web_search/` (Apache-2.0), p
 operator-reimplemented `/v1/alpha/search`-style endpoint.
 
 Status: **draft for confirmation.** Sections 1–5 are read off the upstream client, so they describe
-what a client *sends and expects*. Section 7 lists what only your endpoint can confirm.
+what a client _sends and expects_. Section 7 lists what only your endpoint can confirm.
 
 ## 1. Transport
 
@@ -20,66 +20,81 @@ what a client *sends and expects*. Section 7 lists what only your endpoint can c
 
 ```jsonc
 {
-  "id":        "<session id>",       // stable across turns of one session
-  "model":     "<model id>",
-  "input":     [ /* ResponseItem[] — OPTIONAL, see §6.1 */ ],
-  "commands":  { /* §3 */ },
-  "settings":  { "allowed_callers": ["direct"], "external_web_access": true },
-  "max_output_tokens": 12345
+  "id": "<session id>", // stable across turns of one session
+  "model": "<model id>",
+  "input": [/* ResponseItem[] — OPTIONAL, see §6.1 */],
+  "commands": {/* §3 */},
+  "settings": { "allowed_callers": ["direct"], "external_web_access": true },
+  "max_output_tokens": 12345,
 }
 ```
 
 `input` carries recent conversation so the backend can resolve context-dependent queries
-("who won *that* game"). Upstream sends the last ~2 user turns plus token-truncated assistant text
+("who won _that_ game"). Upstream sends the last ~2 user turns plus token-truncated assistant text
 with ids stripped. **In Company OS this is third-party egress of conversation content — see §6.1.**
 
 ## 3. Commands
 
 All fields optional, but **at least one operation is required**. Every struct is
-`deny_unknown_fields`, so the model-facing JSON Schema *is* the validated wire schema.
+`deny_unknown_fields`, so the model-facing JSON Schema _is_ the validated wire schema.
 
-| Field | Type | Meaning |
-|---|---|---|
-| `search_query` | `SearchQuery[]` | Web search |
-| `image_query` | `SearchQuery[]` | Image search |
-| `open` | `{ref_id, lineno?}[]` | Open a result by ref id or URL, optionally at a line |
-| `click` | `{ref_id, id}[]` | Follow a numbered link inside a previously opened ref |
-| `find` | `{ref_id, pattern}[]` | Find a text pattern within a ref |
-| `finance` | `FinanceOperation[]` | Quotes |
-| `weather` | `WeatherOperation[]` | Forecasts |
-| `sports` | `SportsOperation[]` | Schedules / standings |
-| `time` | `TimeOperation[]` | Time for UTC offsets |
-| `response_length` | `short \| medium \| long` | Output budget hint |
+| Field             | Type                      | Meaning                                               |
+| ----------------- | ------------------------- | ----------------------------------------------------- |
+| `search_query`    | `SearchQuery[]`           | Web search                                            |
+| `image_query`     | `SearchQuery[]`           | Image search                                          |
+| `open`            | `{ref_id, lineno?}[]`     | Open a result by ref id or URL, optionally at a line  |
+| `click`           | `{ref_id, id}[]`          | Follow a numbered link inside a previously opened ref |
+| `find`            | `{ref_id, pattern}[]`     | Find a text pattern within a ref                      |
+| `finance`         | `FinanceOperation[]`      | Quotes                                                |
+| `weather`         | `WeatherOperation[]`      | Forecasts                                             |
+| `sports`          | `SportsOperation[]`       | Schedules / standings                                 |
+| `time`            | `TimeOperation[]`         | Time for UTC offsets                                  |
+| `response_length` | `short \| medium \| long` | Output budget hint                                    |
 
 ### SearchQuery
+
 ```jsonc
-{ "q": "…", "recency": 7, "domains": ["example.com"] }   // recency = days; both optional
+{ "q": "…", "recency": 7, "domains": ["example.com"] } // recency = days; both optional
 ```
 
 ### FinanceOperation
+
 ```jsonc
 { "ticker": "AAPL", "type": "equity", "market": "USA" }
 ```
+
 `type` ∈ `equity | fund | crypto | index`. `market` is ISO-3166 **alpha-3**, or `"OTC"`, or `""` for
 cryptocurrency. Optional.
 
 ### WeatherOperation
+
 ```jsonc
 { "location": "Country, Area, City", "start": "2026-07-19", "duration": 7 }
 ```
+
 `start` defaults to today, `duration` to 7 days.
 
 ### SportsOperation
+
 ```jsonc
-{ "fn": "standings", "league": "nfl", "team": "SF", "opponent": "SEA",
-  "date_from": "2026-09-01", "date_to": "2026-09-30", "num_games": 5, "locale": "en-US" }
+{
+  "fn": "standings",
+  "league": "nfl",
+  "team": "SF",
+  "opponent": "SEA",
+  "date_from": "2026-09-01",
+  "date_to": "2026-09-30",
+  "num_games": 5,
+  "locale": "en-US",
+}
 ```
+
 `fn` ∈ `schedule | standings`. **`league` is a closed enum**, not a free string:
 `nba | wnba | nfl | nhl | mlb | epl | ncaamb | ncaawb | ipl` (`deny_unknown_fields`, so an
 unsupported league is rejected at decode rather than forwarded). `team`/`opponent` use the 3–4
 letter broadcast alias.
 
-**Wire-only field:** the serialized form injects `"tool": "sports"` that the *model-facing* schema
+**Wire-only field:** the serialized form injects `"tool": "sports"` that the _model-facing_ schema
 omits. Keep backend routing hidden from the model; pin it with a test equivalent to upstream's
 `sports_tool_is_wire_only`.
 
@@ -87,9 +102,9 @@ omits. Keep backend routing hidden from the model; pin it with a test equivalent
 
 ```jsonc
 {
-  "output": "…",                    // REQUIRED. Rendered text with inline citation markers
-  "results": [ /* opaque */ ],      // optional; surfaced as tool metadata
-  "encrypted_output": "…"           // optional; currently ignored by the client
+  "output": "…", // REQUIRED. Rendered text with inline citation markers
+  "results": [/* opaque */], // optional; surfaced as tool metadata
+  "encrypted_output": "…", // optional; currently ignored by the client
 }
 ```
 
@@ -112,20 +127,24 @@ omits. Keep backend routing hidden from the model; pin it with a test equivalent
 ## 6. Company OS deltas — required, not optional
 
 ### 6.1 Conversation egress is gated and OFF by default
+
 Sending `input` ships user and assistant content to a third party. In a multi-tenant system this
 requires: explicit **per-company consent**, **redaction before egress**, and a durable **audit
 receipt** recording what left. Default to omitting `input` entirely; a search still works without it.
 
 ### 6.2 Domain allowlist is enforced server-side
+
 `domains` arrives from the model and is therefore untrusted. Enforce the effective destination policy
 in our tool against the company's authorized-destination configuration; never rely on the backend
 honouring a model-supplied allowlist.
 
 ### 6.3 Provenance
+
 Results feeding agent reasoning must carry provenance compatible with the existing evidence/receipt
 model, so a downstream claim can be traced to a retrieved source.
 
 ### 6.4 Surface consolidation
+
 Today there are four overlapping surfaces: `web_search.rs` (the shared SearXNG/Brave/Serper/DuckDuckGo
 provider chain behind `web_search`), `company_web_search` (the same chain behind the Company OS search
 gateway, with cache and evidence), `company_web_extract`, and `web_ingest`. This contract should supersede and unify them rather than become a fifth.
@@ -354,7 +373,7 @@ All types above are verified against the vendored upstream source at
 
 ## 9. Supersession ledger — retiring the legacy web surfaces
 
-The bead deliverable is *one* coherent web surface, not five. This section records what
+The bead deliverable is _one_ coherent web surface, not five. This section records what
 each existing surface does, what must be true before it can retire, and the ordering
 constraint that governs the whole arc.
 
@@ -365,19 +384,19 @@ zero working web access. **Supersession follows §7; it does not precede it.** G
 `web_run::tests::an_endpoint_independent_web_search_must_outlive_the_fail_closed_surface`,
 which fails in CI if every endpoint-independent search tool is unregistered.
 
-| surface | what it is | endpoint-independent | retire when |
-| --- | --- | --- | --- |
-| `web_search` | `src/tools/web_search.rs`. One `query` + `num_results` over the SearXNG / Brave / Serper / DuckDuckGo provider chain; nothing recorded. | yes | §7 pinned **and** `company_web_run` proven on the same queries. Retire it last. |
-| `company_web_search` | `company_os_tools.rs` client of `company_os/web_search_gateway.rs`: the same provider chain with a per-company cache, immutable evidence and a receipt per search. No local fallback. | yes (provider chain) | §7 pinned. The provider chain it shares with `web_search` stays until both are retired. |
-| `company_web_extract` | `src/tools/company_web_extract.rs` (1136 LOC). Fetches and extracts readable content from URLs via Firecrawl or a bounded direct HTTP extract. | yes | **Gap — do not assume coverage.** See below. |
-| `company_web_run` | The canonical governed surface: batched multi-vertical search, ref-based navigation, citation verification, egress gate. | **no** | — it is the target |
-| `web_ingest` | Not a search surface: the optional world-model ingestion hook (`HSM_WEB_INGEST=1`). | n/a | never — it *consumes* the others. Reconciled 2026-07-25 to recognise the Company OS surface. |
+| surface               | what it is                                                                                                                                                                            | endpoint-independent | retire when                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------- |
+| `web_search`          | `src/tools/web_search.rs`. One `query` + `num_results` over the SearXNG / Brave / Serper / DuckDuckGo provider chain; nothing recorded.                                               | yes                  | §7 pinned **and** `company_web_run` proven on the same queries. Retire it last.              |
+| `company_web_search`  | `company_os_tools.rs` client of `company_os/web_search_gateway.rs`: the same provider chain with a per-company cache, immutable evidence and a receipt per search. No local fallback. | yes (provider chain) | §7 pinned. The provider chain it shares with `web_search` stays until both are retired.      |
+| `company_web_extract` | `src/tools/company_web_extract.rs` (1136 LOC). Fetches and extracts readable content from URLs via Firecrawl or a bounded direct HTTP extract.                                        | yes                  | **Gap — do not assume coverage.** See below.                                                 |
+| `company_web_run`     | The canonical governed surface: batched multi-vertical search, ref-based navigation, citation verification, egress gate.                                                              | **no**               | — it is the target                                                                           |
+| `web_ingest`          | Not a search surface: the optional world-model ingestion hook (`HSM_WEB_INGEST=1`).                                                                                                   | n/a                  | never — it _consumes_ the others. Reconciled 2026-07-25 to recognise the Company OS surface. |
 
 ### Known capability gap: extraction
 
 `company_web_extract` performs **our own** bounded fetch of an operator-supplied URL. The
 nearest `company_web_run` equivalent is the `open` command, which resolves a `ref_id` from a
-prior result *or* a URL — but the fetch is then performed **by the search backend**, not by us.
+prior result _or_ a URL — but the fetch is then performed **by the search backend**, not by us.
 These are not equivalent:
 
 - different egress posture — the backend fetches, so our authorized-destination policy is no

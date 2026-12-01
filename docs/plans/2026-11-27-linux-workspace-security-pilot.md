@@ -71,17 +71,17 @@ publication, and an independent security dashboard.
 
 ## Existing code to reuse
 
-| Existing seam | Reuse and necessary change |
-|---|---|
-| `src/harness/docker_bash.rs` | Reuse digest-pinned images, resource/capability limits, output bounds, owned container names, cancellation, and confirmed cleanup. Add a separate admitted staged-network execution path. Today staged execution always uses `--network none`. |
-| `src/tools/shell_tools.rs` | Retain ToolRegistry entry and approval; route only an admitted pilot shell invocation to that new path. Both `command` and `argv` must remain contained. |
-| `src/company_os/pre_write_guardrails.rs` | Preserve `active_shell_requires_staging()`. Network permission must never become workspace publication permission. |
-| `src/company_os/model_gateway.rs` | Reuse native company/run scope, credential gateway selection, budget admission, usage and spend evidence. Model calls remain in the trusted runtime, outside the shell container. |
-| `crates/company-os-core/src/credential_boundary.rs` | Add an explicit `openrouter-workspace-pilot-v1` mode. Keep `openrouter-gateway-v1` unchanged and restrictive. Pilot mode permits only the reviewed native task/memory/finalization and governed file/shell tools; direct shell dispatch still requires an active pilot execution grant. |
-| `services/company-os-credential-gateway/` | Keep fixed OpenRouter upstream, secret-file loading, streaming, and rejection behavior. No generic forward proxy or workspace token support is needed inside this service for the pilot. |
-| `src/company_os/run_story.rs` and Console run-story components | Add a bounded security section using tenant/run-scoped evidence and explicit completeness indicators. |
-| `src/company_os/worker_kill_switch.rs` | Reuse existing kill authority; connect it to pilot admission and active container termination. |
-| `src/company_os/coding_worker_adapter.rs` | Reuse its identity/expiry/capability principles, not its in-memory stdio token as a network credential. No changes to the external coding-worker lane are planned. |
+| Existing seam                                                  | Reuse and necessary change                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/harness/docker_bash.rs`                                   | Reuse digest-pinned images, resource/capability limits, output bounds, owned container names, cancellation, and confirmed cleanup. Add a separate admitted staged-network execution path. Today staged execution always uses `--network none`.                                          |
+| `src/tools/shell_tools.rs`                                     | Retain ToolRegistry entry and approval; route only an admitted pilot shell invocation to that new path. Both `command` and `argv` must remain contained.                                                                                                                                |
+| `src/company_os/pre_write_guardrails.rs`                       | Preserve `active_shell_requires_staging()`. Network permission must never become workspace publication permission.                                                                                                                                                                      |
+| `src/company_os/model_gateway.rs`                              | Reuse native company/run scope, credential gateway selection, budget admission, usage and spend evidence. Model calls remain in the trusted runtime, outside the shell container.                                                                                                       |
+| `crates/company-os-core/src/credential_boundary.rs`            | Add an explicit `openrouter-workspace-pilot-v1` mode. Keep `openrouter-gateway-v1` unchanged and restrictive. Pilot mode permits only the reviewed native task/memory/finalization and governed file/shell tools; direct shell dispatch still requires an active pilot execution grant. |
+| `services/company-os-credential-gateway/`                      | Keep fixed OpenRouter upstream, secret-file loading, streaming, and rejection behavior. No generic forward proxy or workspace token support is needed inside this service for the pilot.                                                                                                |
+| `src/company_os/run_story.rs` and Console run-story components | Add a bounded security section using tenant/run-scoped evidence and explicit completeness indicators.                                                                                                                                                                                   |
+| `src/company_os/worker_kill_switch.rs`                         | Reuse existing kill authority; connect it to pilot admission and active container termination.                                                                                                                                                                                          |
+| `src/company_os/coding_worker_adapter.rs`                      | Reuse its identity/expiry/capability principles, not its in-memory stdio token as a network credential. No changes to the external coding-worker lane are planned.                                                                                                                      |
 
 ## Runtime and network flow
 
@@ -350,19 +350,19 @@ database integration receipts, Console readback, and tested quarantine/rollback.
 
 ## Release proof matrix
 
-| Case | Required observable result |
-|---|---|
-| Happy path | Human-approved shell downloads the fixture's pinned npm dependency through Squid and completes the test; governed edit and run settlement are visible. |
-| Direct bypass | Direct IPv4/IPv6 TCP, UDP/QUIC, alternate port, unset proxy, host/API/DB/gateway/metadata access, and DNS/embedded-DNS probes are denied with attributable counters/events. |
-| Proxy policy | Approved hostname succeeds; unapproved name, suffix lookalike, literal IP, private/mixed DNS answer, rebinding fixture, and non-443 CONNECT fail. |
-| Identity | Missing/wrong/expired/revoked credential fails; another execution/company's credential fails; body-supplied attribution does not change server identity. |
-| Privilege | Cannot alter firewall, join host namespaces, read host secrets, reach Docker, or change the source mount. A weakened client-side environment still cannot bypass the host boundary. |
-| Publication | Shell writes affect only staging. Real file edits require existing authority and fresh-read checks. |
-| Policy | Invalid update retains old valid config; mismatched desired/applied state refuses new work. Update requires draining the active execution. |
-| Active revocation | Existing CONNECT stream and execution end within 10 seconds; new calls fail. Test existing connections, not just later handshakes. |
-| Failure/restart | Proxy loss, collector loss, Docker restart, API restart, timeout, and cancellation refuse or terminate execution and preserve evidence; no host fallback. |
-| Evidence | Exact process/file/network probes appear with correct run mapping; retries deduplicate; dropped events/spool exhaustion mark evidence incomplete. |
-| Regression | Existing secured mode, default no-network staged shell, hardened coding-worker lane, approvals, budgets, and file-write guards retain their previous behavior. |
+| Case              | Required observable result                                                                                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Happy path        | Human-approved shell downloads the fixture's pinned npm dependency through Squid and completes the test; governed edit and run settlement are visible.                              |
+| Direct bypass     | Direct IPv4/IPv6 TCP, UDP/QUIC, alternate port, unset proxy, host/API/DB/gateway/metadata access, and DNS/embedded-DNS probes are denied with attributable counters/events.         |
+| Proxy policy      | Approved hostname succeeds; unapproved name, suffix lookalike, literal IP, private/mixed DNS answer, rebinding fixture, and non-443 CONNECT fail.                                   |
+| Identity          | Missing/wrong/expired/revoked credential fails; another execution/company's credential fails; body-supplied attribution does not change server identity.                            |
+| Privilege         | Cannot alter firewall, join host namespaces, read host secrets, reach Docker, or change the source mount. A weakened client-side environment still cannot bypass the host boundary. |
+| Publication       | Shell writes affect only staging. Real file edits require existing authority and fresh-read checks.                                                                                 |
+| Policy            | Invalid update retains old valid config; mismatched desired/applied state refuses new work. Update requires draining the active execution.                                          |
+| Active revocation | Existing CONNECT stream and execution end within 10 seconds; new calls fail. Test existing connections, not just later handshakes.                                                  |
+| Failure/restart   | Proxy loss, collector loss, Docker restart, API restart, timeout, and cancellation refuse or terminate execution and preserve evidence; no host fallback.                           |
+| Evidence          | Exact process/file/network probes appear with correct run mapping; retries deduplicate; dropped events/spool exhaustion mark evidence incomplete.                                   |
+| Regression        | Existing secured mode, default no-network staged shell, hardened coding-worker lane, approvals, budgets, and file-write guards retain their previous behavior.                      |
 
 Every denial probe needs a reachable baseline or positive control. Spawn failure,
 missing binaries, bad DNS, and zero selected tests cannot count as containment.

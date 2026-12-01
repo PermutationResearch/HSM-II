@@ -1,9 +1,7 @@
 {
   "schema": "hsm.integration_verification.v1",
   "base": "00731e3d75c613b8cd0a81a4cbdc92dc9cec5ba5",
-  "picks": [
-    "e670fd4db9ef2db9db126e1ddbf6c7da44b248a4"
-  ],
+  "picks": ["e670fd4db9ef2db9db126e1ddbf6c7da44b248a4"],
   "tree": "f15184fa4a97e08c0532c80def3cb6d4bb4533f0",
   "started_at": "2026-11-15T02:03:26.132Z",
   "status": "integration_verified",
@@ -11,11 +9,7 @@
     {
       "name": "Archive source parses",
       "kind": "build",
-      "argv": [
-        "node",
-        "--check",
-        "web/market-desk/research/archive-journal.mjs"
-      ]
+      "argv": ["node", "--check", "web/market-desk/research/archive-journal.mjs"]
     },
     {
       "name": "Archive identity and catch-up behavior",

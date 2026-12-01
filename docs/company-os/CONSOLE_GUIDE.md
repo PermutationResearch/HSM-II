@@ -24,21 +24,21 @@ From a source checkout, run one command from the repository root:
 It starts or reuses the local services, opens the Workspace start page, and
 prints one URL. With default settings:
 
-| Surface | URL |
-| --- | --- |
-| Company Console (Workspace) | `http://127.0.0.1:3050/workspace/start` |
-| Company OS API | `http://127.0.0.1:3847` |
-| API health | `http://127.0.0.1:3847/api/company/health` |
-| AgentChat runtime health | `http://127.0.0.1:3050/api/agent-chat-runtime` |
+| Surface                     | URL                                            |
+| --------------------------- | ---------------------------------------------- |
+| Company Console (Workspace) | `http://127.0.0.1:3050/workspace/start`        |
+| Company OS API              | `http://127.0.0.1:3847`                        |
+| API health                  | `http://127.0.0.1:3847/api/company/health`     |
+| AgentChat runtime health    | `http://127.0.0.1:3050/api/agent-chat-runtime` |
 
 Change the ports with `HSM_COMPANY_CONSOLE_PORT` (Console) and
 `HSM_CONSOLE_PORT` (API).
 
-| Command | Effect |
-| --- | --- |
-| `./company-os status` | Prints the Workspace URL when API, AgentChat, and Workspace are healthy. |
-| `./company-os up --no-open` | Starts or reuses the stack without opening the browser. |
-| `./company-os down` | Stops the services this checkout started. |
+| Command                     | Effect                                                                   |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `./company-os status`       | Prints the Workspace URL when API, AgentChat, and Workspace are healthy. |
+| `./company-os up --no-open` | Starts or reuses the stack without opening the browser.                  |
+| `./company-os down`         | Stops the services this checkout started.                                |
 
 The launcher needs local Rust, Node/npm, reachable Postgres, and model access
 for provider-backed turns. Full startup and troubleshooting steps are in
@@ -200,43 +200,43 @@ holds only Lessons (`/workspace/learn`).
 
 **Work views**
 
-| Label | Route | Purpose |
-| --- | --- | --- |
-| Overview | `/workspace/dashboard` | Work graph by status and priority, **Needs attention**, API health, shortcuts. |
-| Recovery | `/workspace/recovery` | Track approved retry and replanning actions; proposals are reviewed through task approval first. |
-| Outcome Radar | `/workspace/radar` | Ranked, evidence-backed proposed next moves. Proposal-only, no external action. |
-| Scenario rehearsal | `/workspace/scenarios` | Forecasts and decision rehearsal (page title "Scenario Lab"). |
-| Voice intake | `/workspace/voice` | Capture spoken intent, review the cleaned command, choose one action, persist the evidence. Voice is input, not authority. |
-| Diff review | `/workspace/review` | Inspect publication evidence and add annotations. Approval stays in Approvals. |
-| Beads | `/workspace/beads` | See above. |
-| Search | `/workspace/search` | Search tasks, agents, projects, goals, memory, run activity, connectors, routes, and recent searches. |
-| Files | `/workspace/files` | Inspect files, parse documents, and prepare evidence before an agent uses data. Upload is supported. |
-| Website studio | `/workspace/web-clone` | Source-first website workflow. |
-| Presentation studio | `/workspace/openvid` | Record, edit, and import presentation video. |
+| Label               | Route                  | Purpose                                                                                                                    |
+| ------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Overview            | `/workspace/dashboard` | Work graph by status and priority, **Needs attention**, API health, shortcuts.                                             |
+| Recovery            | `/workspace/recovery`  | Track approved retry and replanning actions; proposals are reviewed through task approval first.                           |
+| Outcome Radar       | `/workspace/radar`     | Ranked, evidence-backed proposed next moves. Proposal-only, no external action.                                            |
+| Scenario rehearsal  | `/workspace/scenarios` | Forecasts and decision rehearsal (page title "Scenario Lab").                                                              |
+| Voice intake        | `/workspace/voice`     | Capture spoken intent, review the cleaned command, choose one action, persist the evidence. Voice is input, not authority. |
+| Diff review         | `/workspace/review`    | Inspect publication evidence and add annotations. Approval stays in Approvals.                                             |
+| Beads               | `/workspace/beads`     | See above.                                                                                                                 |
+| Search              | `/workspace/search`    | Search tasks, agents, projects, goals, memory, run activity, connectors, routes, and recent searches.                      |
+| Files               | `/workspace/files`     | Inspect files, parse documents, and prepare evidence before an agent uses data. Upload is supported.                       |
+| Website studio      | `/workspace/web-clone` | Source-first website workflow.                                                                                             |
+| Presentation studio | `/workspace/openvid`   | Record, edit, and import presentation video.                                                                               |
 
 **Automation**
 
-| Label | Route | Purpose |
-| --- | --- | --- |
-| Daemons | `/workspace/daemons` | Versioned `DAEMON.md` automation packages. |
-| Daemon flows | `/workspace/workflows` | Multi-step work (page title "Workflows"): Explore gathers facts, Plan defines the approach, completed plans move to Build. Detail pages: `/workspace/workflows/<id>`. |
-| Daemon runs | `/workspace/routines` | Runs, env, and coalescing. |
-| One-click tasks | `/workspace/automations` | Reports, triage, quality scans. |
-| Admission | `/workspace/mission-control` | "What can start now?": readiness, capacity, budgets, runs, and receipts. |
-| SOPs | `/workspace/playbooks` | Author procedures and implement them as tasks. |
-| Context canvas | `/workspace/context-canvas` | Branch from documents, receipts, and tasks. |
+| Label           | Route                        | Purpose                                                                                                                                                               |
+| --------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Daemons         | `/workspace/daemons`         | Versioned `DAEMON.md` automation packages.                                                                                                                            |
+| Daemon flows    | `/workspace/workflows`       | Multi-step work (page title "Workflows"): Explore gathers facts, Plan defines the approach, completed plans move to Build. Detail pages: `/workspace/workflows/<id>`. |
+| Daemon runs     | `/workspace/routines`        | Runs, env, and coalescing.                                                                                                                                            |
+| One-click tasks | `/workspace/automations`     | Reports, triage, quality scans.                                                                                                                                       |
+| Admission       | `/workspace/mission-control` | "What can start now?": readiness, capacity, budgets, runs, and receipts.                                                                                              |
+| SOPs            | `/workspace/playbooks`       | Author procedures and implement them as tasks.                                                                                                                        |
+| Context canvas  | `/workspace/context-canvas`  | Branch from documents, receipts, and tasks.                                                                                                                           |
 
 **Access and governance**
 
-| Label | Route | Purpose |
-| --- | --- | --- |
-| Governance | `/workspace/governance` | Administrative authority, delegation expiry warnings, enforcement policy, principal tokens (shown once), and delegations. |
-| System prompts | `/workspace/prompts` | Versioned prompt layers, review, and activation gates. |
-| Grants | `/workspace/permissions` | Protected assignment permissions. |
-| Connectors | `/workspace/credentials` | See above. |
-| Financial agents | `/financial-agents` | Directory of financial APIs, MCP gateways, SDKs, and market data. |
-| Extensions | `/workspace/extensions` | Stage signed packages and manage capability grants. |
-| Models | `/workspace/models` | Provider keys (encrypted when `HSM_COMPANY_CREDENTIALS_KEY` is set) and connection tests. |
+| Label            | Route                    | Purpose                                                                                                                   |
+| ---------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Governance       | `/workspace/governance`  | Administrative authority, delegation expiry warnings, enforcement policy, principal tokens (shown once), and delegations. |
+| System prompts   | `/workspace/prompts`     | Versioned prompt layers, review, and activation gates.                                                                    |
+| Grants           | `/workspace/permissions` | Protected assignment permissions.                                                                                         |
+| Connectors       | `/workspace/credentials` | See above.                                                                                                                |
+| Financial agents | `/financial-agents`      | Directory of financial APIs, MCP gateways, SDKs, and market data.                                                         |
+| Extensions       | `/workspace/extensions`  | Stage signed packages and manage capability grants.                                                                       |
+| Models           | `/workspace/models`      | Provider keys (encrypted when `HSM_COMPANY_CREDENTIALS_KEY` is set) and connection tests.                                 |
 
 **Team**: Together (`/workspace/together`, invite a partner, follow the work, and review
 together), Agents, Coordination (`/workspace/coordination`, durable agent
@@ -251,12 +251,12 @@ branches (`/workspace/dialogue`).
 
 **Spend and system**
 
-| Label | Route | Purpose |
-| --- | --- | --- |
-| Spend | `/workspace/costs` | Recorded month spend, by category, raw data; compare with agent budgets on Agents. |
-| System health | `/workspace/runtime` | Local services, queues, recent errors, sandbox and mesh panels. |
-| Notify | `/workspace/notifications` | Slack and Discord notifications. |
-| Settings | `/workspace/settings` | Execution lane (keep on **Auto**), **Lab Mode**, code font preferences. |
+| Label         | Route                      | Purpose                                                                            |
+| ------------- | -------------------------- | ---------------------------------------------------------------------------------- |
+| Spend         | `/workspace/costs`         | Recorded month spend, by category, raw data; compare with agent budgets on Agents. |
+| System health | `/workspace/runtime`       | Local services, queues, recent errors, sandbox and mesh panels.                    |
+| Notify        | `/workspace/notifications` | Slack and Discord notifications.                                                   |
+| Settings      | `/workspace/settings`      | Execution lane (keep on **Auto**), **Lab Mode**, code font preferences.            |
 
 The remaining entries in this group are lab surfaces; see the next section.
 

@@ -5,7 +5,9 @@
   // Nav collapses into a centered pill once the hero scrolls away.
   var header = document.querySelector("[data-nav]");
   if (header) {
-    var onScroll = function () { header.classList.toggle("is-compact", window.scrollY > 80); };
+    var onScroll = function () {
+      header.classList.toggle("is-compact", window.scrollY > 80);
+    };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
   }
@@ -20,7 +22,9 @@
   if (video && tabsWrap) {
     var tabs = Array.prototype.slice.call(tabsWrap.querySelectorAll("[data-demo-tab]"));
     var toggle = tabsWrap.querySelector("[data-demo-toggle]");
-    var starts = tabs.map(function (tab) { return parseFloat(tab.dataset.start) || 0; });
+    var starts = tabs.map(function (tab) {
+      return parseFloat(tab.dataset.start) || 0;
+    });
     var userPaused = reduceMotion;
     var inView = false;
     var raf = 0;
@@ -36,13 +40,18 @@
       video.src = source.src;
     };
     selectCut();
-    if (reduceMotion) { video.removeAttribute("autoplay"); video.pause(); }
+    if (reduceMotion) {
+      video.removeAttribute("autoplay");
+      video.pause();
+    }
 
     var syncTabs = function () {
       var t = video.currentTime;
       var end = video.duration || 0;
       var idx = 0;
-      starts.forEach(function (s, i) { if (t >= s) idx = i; });
+      starts.forEach(function (s, i) {
+        if (t >= s) idx = i;
+      });
       var from = starts[idx];
       var to = idx + 1 < starts.length ? starts[idx + 1] : end || from + 1;
       var progress = Math.max(0, Math.min(1, (t - from) / (to - from)));
@@ -53,15 +62,23 @@
       });
     };
     // Progress follows the film every frame while it is on screen (seeks do not fire "play").
-    var loop = function () { syncTabs(); raf = inView ? requestAnimationFrame(loop) : 0; };
+    var loop = function () {
+      syncTabs();
+      raf = inView ? requestAnimationFrame(loop) : 0;
+    };
     var setUi = function () {
       tabsWrap.classList.toggle("is-paused", userPaused);
-      if (toggle) toggle.setAttribute("aria-label", userPaused ? "Play the film" : "Pause the film");
+      if (toggle)
+        toggle.setAttribute("aria-label", userPaused ? "Play the film" : "Pause the film");
     };
     var update = function () {
       if (!userPaused && inView) {
         var playing = video.play();
-        if (playing && playing.catch) playing.catch(function () { userPaused = true; setUi(); });
+        if (playing && playing.catch)
+          playing.catch(function () {
+            userPaused = true;
+            setUi();
+          });
       } else {
         video.pause();
       }
@@ -70,25 +87,40 @@
     var onCutChange = function () {
       var time = video.currentTime;
       selectCut();
-      video.addEventListener("loadedmetadata", function restoreTime() {
-        video.currentTime = Math.min(time, video.duration || time);
-        update();
-      }, { once: true });
+      video.addEventListener(
+        "loadedmetadata",
+        function restoreTime() {
+          video.currentTime = Math.min(time, video.duration || time);
+          update();
+        },
+        { once: true },
+      );
     };
     if (portrait.addEventListener) portrait.addEventListener("change", onCutChange);
     else if (portrait.addListener) portrait.addListener(onCutChange);
     video.addEventListener("seeked", syncTabs);
     video.addEventListener("loadedmetadata", syncTabs);
     tabs.forEach(function (tab, i) {
-      tab.addEventListener("click", function () { video.currentTime = starts[i]; syncTabs(); update(); });
-    });
-    if (toggle) toggle.addEventListener("click", function () { userPaused = !userPaused; update(); });
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver(function (entries) {
-        inView = entries[0].isIntersecting;
-        if (inView && !raf) raf = requestAnimationFrame(loop);
+      tab.addEventListener("click", function () {
+        video.currentTime = starts[i];
+        syncTabs();
         update();
-      }, { threshold: 0.25 }).observe(video);
+      });
+    });
+    if (toggle)
+      toggle.addEventListener("click", function () {
+        userPaused = !userPaused;
+        update();
+      });
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(
+        function (entries) {
+          inView = entries[0].isIntersecting;
+          if (inView && !raf) raf = requestAnimationFrame(loop);
+          update();
+        },
+        { threshold: 0.25 },
+      ).observe(video);
     } else {
       inView = true;
       update();
@@ -110,8 +142,14 @@
       if (prev) prev.disabled = track.scrollLeft <= 2;
       if (next) next.disabled = track.scrollLeft >= max;
     };
-    if (prev) prev.addEventListener("click", function () { track.scrollBy({ left: -card(), behavior: reduceMotion ? "auto" : "smooth" }); });
-    if (next) next.addEventListener("click", function () { track.scrollBy({ left: card(), behavior: reduceMotion ? "auto" : "smooth" }); });
+    if (prev)
+      prev.addEventListener("click", function () {
+        track.scrollBy({ left: -card(), behavior: reduceMotion ? "auto" : "smooth" });
+      });
+    if (next)
+      next.addEventListener("click", function () {
+        track.scrollBy({ left: card(), behavior: reduceMotion ? "auto" : "smooth" });
+      });
     track.addEventListener("scroll", sync, { passive: true });
     window.addEventListener("resize", sync);
     sync();
@@ -122,7 +160,9 @@
     var buttons = plan.querySelectorAll("[data-variant]");
     buttons.forEach(function (button) {
       button.addEventListener("click", function () {
-        buttons.forEach(function (b) { b.setAttribute("aria-pressed", b === button ? "true" : "false"); });
+        buttons.forEach(function (b) {
+          b.setAttribute("aria-pressed", b === button ? "true" : "false");
+        });
         var price = plan.querySelector("[data-price]");
         var unit = plan.querySelector("[data-unit]");
         var credits = plan.querySelector("[data-credits-line] span");
@@ -136,13 +176,21 @@
   // Scroll reveals.
   var reveals = document.querySelectorAll(".hm-reveal");
   if (reduceMotion || !("IntersectionObserver" in window)) {
-    reveals.forEach(function (el) { el.classList.add("is-in"); });
+    reveals.forEach(function (el) {
+      el.classList.add("is-in");
+    });
   } else {
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) { entry.target.classList.add("is-in"); io.unobserve(entry.target); }
-      });
-    }, { rootMargin: "0px 0px -8% 0px" });
+    var io = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-in");
+            io.unobserve(entry.target);
+          }
+        });
+      },
+      { rootMargin: "0px 0px -8% 0px" },
+    );
     reveals.forEach(function (el, i) {
       el.style.transitionDelay = (i % 4) * 70 + "ms";
       io.observe(el);
@@ -151,7 +199,11 @@
 })();
 
 function startSky(canvas, still) {
-  var gl = canvas.getContext("webgl", { antialias: false, alpha: false, preserveDrawingBuffer: false });
+  var gl = canvas.getContext("webgl", {
+    antialias: false,
+    alpha: false,
+    preserveDrawingBuffer: false,
+  });
   if (!gl) return;
   var vert = "attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}";
   var frag = [
@@ -182,7 +234,7 @@ function startSky(canvas, still) {
     " float u=smoothstep(.55,.82,fbm(q*1.6+vec2(3.1,-t*.01)))*smoothstep(.5,.78,uv.y)*(1.-smoothstep(.86,1.,uv.y));",
     " col=mix(col,vec3(.18,.17,.24),u*.4);",
     " col+=(h(gl_FragCoord.xy+fract(t))-.5)*.02;",
-    " gl_FragColor=vec4(col,1.);}"
+    " gl_FragColor=vec4(col,1.);}",
   ].join("\n");
   function shader(type, src) {
     var s = gl.createShader(type);
@@ -234,8 +286,13 @@ function startSky(canvas, still) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     canvas.classList.add("is-ready");
   }
-  function kick() { if (!raf) raf = requestAnimationFrame(draw); }
-  window.addEventListener("resize", function () { last = 0; kick(); });
+  function kick() {
+    if (!raf) raf = requestAnimationFrame(draw);
+  }
+  window.addEventListener("resize", function () {
+    last = 0;
+    kick();
+  });
   if ("IntersectionObserver" in window) {
     new IntersectionObserver(function (entries) {
       visible = entries[0].isIntersecting;

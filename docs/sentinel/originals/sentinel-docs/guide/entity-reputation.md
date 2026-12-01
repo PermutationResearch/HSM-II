@@ -4,11 +4,11 @@ An entity is a persistent identity tracked by Sentinel. Reputation follows the e
 
 ## Entity types
 
-| Type | Identifier | Notes |
-|------|-----------|-------|
-| User | `user_id` | Strongest signal, unique per your system |
+| Type   | Identifier         | Notes                                         |
+| ------ | ------------------ | --------------------------------------------- |
+| User   | `user_id`          | Strongest signal, unique per your system      |
 | Device | Device fingerprint | Derived from headers; survives session resets |
-| IP | IP address | Weakest signal; shared among NAT groups |
+| IP     | IP address         | Weakest signal; shared among NAT groups       |
 
 Sentinel fuses all three into a single entity graph. When a new `user_id` is seen, it is linked to any matching device or IP entities and inherits a weighted blend of their histories.
 
@@ -40,9 +40,9 @@ curl https://api.sentinel.ai/v1/entity/user_123 \
   "trust_score": 83,
   "trust_tier": "standard",
   "first_seen": "2026-01-15T09:00:00Z",
-  "last_seen":  "2026-05-04T16:28:00Z",
+  "last_seen": "2026-05-04T16:28:00Z",
   "request_count": 14820,
-  "abuse_events":  3,
+  "abuse_events": 3,
   "success_events": 14817,
   "linked_entities": ["ip_192.0.2.1", "dv_abc123"]
 }

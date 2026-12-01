@@ -128,7 +128,10 @@ test("Company OS web search runs through one gateway with SearXNG as a provider"
   assert.match(searxng, /MAX_SEARXNG_BODY_BYTES/);
 
   assert.match(providers, /pub struct ProviderChain/);
-  assert.match(providers, /ProviderKind::Searxng,\s*ProviderKind::Brave,\s*ProviderKind::Serper,\s*ProviderKind::DuckDuckGo/);
+  assert.match(
+    providers,
+    /ProviderKind::Searxng,\s*ProviderKind::Brave,\s*ProviderKind::Serper,\s*ProviderKind::DuckDuckGo/,
+  );
   assert.match(gateway, /"\/api\/company\/companies\/:company_id\/web-search"/);
   assert.match(gateway, /record_governed_receipt_returning_id_tx/);
 

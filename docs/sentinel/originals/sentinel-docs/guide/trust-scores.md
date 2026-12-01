@@ -6,11 +6,11 @@ A trust score is a 0–100 integer that represents the current behavioral reputa
 
 Trust scores are multi-dimensional. The scalar 0–100 is a weighted composite of three sub-scores:
 
-| Dimension | Weight | What it measures |
-|-----------|--------|-----------------|
-| **Honesty** | 40% | Prompt intent, absence of injection/jailbreak patterns, factual claims |
-| **Capability** | 30% | Task success rate, completion quality signals, error rates |
-| **Compliance** | 30% | PII handling, ToS adherence, regulatory signal compliance |
+| Dimension      | Weight | What it measures                                                       |
+| -------------- | ------ | ---------------------------------------------------------------------- |
+| **Honesty**    | 40%    | Prompt intent, absence of injection/jailbreak patterns, factual claims |
+| **Capability** | 30%    | Task success rate, completion quality signals, error rates             |
+| **Compliance** | 30%    | PII handling, ToS adherence, regulatory signal compliance              |
 
 Each dimension decays and recovers independently. An entity can have high honesty and low compliance simultaneously.
 

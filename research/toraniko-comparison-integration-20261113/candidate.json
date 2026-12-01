@@ -3,9 +3,7 @@
   "status": "prepared",
   "source": "/Users/cno/hyper-stigmergic-morphogenesisII/research/toraniko-ui-integration-20261113/checkout",
   "base": "15898f38d17f4c10fdea83b07d3f472379722cb6",
-  "picks": [
-    "3c2b05eae00d85375d8e2d0542b3ecb0d5e69ff1"
-  ],
+  "picks": ["3c2b05eae00d85375d8e2d0542b3ecb0d5e69ff1"],
   "tree": "ddef40bfb2ce9887199379a52919aebe34969231",
   "baseline": [
     {

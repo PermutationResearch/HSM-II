@@ -4,21 +4,21 @@ Trust tiers bucket the continuous 0–100 trust score into four enforcement zone
 
 ## Tier definitions
 
-| Tier | Score range | Decision | Price multiplier | Rate-limit modifier |
-|------|-------------|----------|-----------------|---------------------|
-| `trusted` | 80–100 | `pass` | 0.40 – 0.85 | +220% |
-| `standard` | 50–79 | `pass` | 0.85 – 1.20 | baseline |
-| `probation` | 20–49 | `throttle` or `challenge` | 1.20 – 2.50 | −60% |
-| `blocked` | 0–19 | `block` | — | 0 |
+| Tier        | Score range | Decision                  | Price multiplier | Rate-limit modifier |
+| ----------- | ----------- | ------------------------- | ---------------- | ------------------- |
+| `trusted`   | 80–100      | `pass`                    | 0.40 – 0.85      | +220%               |
+| `standard`  | 50–79       | `pass`                    | 0.85 – 1.20      | baseline            |
+| `probation` | 20–49       | `throttle` or `challenge` | 1.20 – 2.50      | −60%                |
+| `blocked`   | 0–19        | `block`                   | —                | 0                   |
 
 ## Decision types
 
-| Decision | Behavior |
-|----------|---------|
-| `pass` | Allow the request immediately |
-| `throttle` | Allow after a 1–5 second delay (returned in `throttle_ms`) |
-| `challenge` | Return a CAPTCHA or proof-of-work challenge token |
-| `block` | Reject: return HTTP 403 |
+| Decision    | Behavior                                                   |
+| ----------- | ---------------------------------------------------------- |
+| `pass`      | Allow the request immediately                              |
+| `throttle`  | Allow after a 1–5 second delay (returned in `throttle_ms`) |
+| `challenge` | Return a CAPTCHA or proof-of-work challenge token          |
+| `block`     | Reject: return HTTP 403                                    |
 
 ## Transitions
 

@@ -31,19 +31,19 @@ receipt proves a human approved that exact request first.
 
 ## Fields
 
-| Field | Meaning |
-|---|---|
-| `system`, `tenant` | Who wrote the receipt, for which customer. Together they name one chain. |
-| `seq`, `prev` | Position in the chain, and the previous receipt's `hash`. `prev` is `null` only when `seq` is 1. |
-| `at` | When the outcome happened, UTC. |
-| `actor` | Who acted: `agent:…`, `human:…` or `service:…`. |
-| `action` | What was done, as a dotted name such as `email.send`. |
-| `external` | True when the action reaches outside the system: an email, a payment, a third-party API, anything a customer or provider sees. |
-| `request` | Hash of the exact request arguments. |
-| `approval` | `null`, or the human who approved, when, and the request hash they saw. |
-| `outcome` | `executed`, `refused` or `failed`. |
-| `evidence` | Hashes of the evidence: inputs read, results returned, logs. At least one. |
-| `hash` | Hash of this receipt without the `hash` field. |
+| Field              | Meaning                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `system`, `tenant` | Who wrote the receipt, for which customer. Together they name one chain.                                                       |
+| `seq`, `prev`      | Position in the chain, and the previous receipt's `hash`. `prev` is `null` only when `seq` is 1.                               |
+| `at`               | When the outcome happened, UTC.                                                                                                |
+| `actor`            | Who acted: `agent:…`, `human:…` or `service:…`.                                                                                |
+| `action`           | What was done, as a dotted name such as `email.send`.                                                                          |
+| `external`         | True when the action reaches outside the system: an email, a payment, a third-party API, anything a customer or provider sees. |
+| `request`          | Hash of the exact request arguments.                                                                                           |
+| `approval`         | `null`, or the human who approved, when, and the request hash they saw.                                                        |
+| `outcome`          | `executed`, `refused` or `failed`.                                                                                             |
+| `evidence`         | Hashes of the evidence: inputs read, results returned, logs. At least one.                                                     |
+| `hash`             | Hash of this receipt without the `hash` field.                                                                                 |
 
 ## One hash recipe
 
@@ -82,13 +82,13 @@ between systems. Anyone holding the receipts can check them offline.
 
 Surveyed on 2026-12-01 from the code, not from live data.
 
-| System | Records today | Already has | Missing for v1 |
-|---|---|---|---|
-| Company OS | `company_terminal_receipts`; approvals with decision envelopes | Per-company hash chain; approval bound to `request_digest`; human decider | Hashes use Postgres `jsonb::text`, not RFC 8785. `governance:` events carry no hash. |
-| Hearth | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events` | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms. |
-| MailOps | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions` | Approval bound to `arguments_hash`; an agent role cannot decide | No chain, and rows are mutable. Python `json.dumps` escapes accented letters, so French text hashes differently from RFC 8785. The decider's name is typed by hand. |
-| Sentinel | `rep_trust_receipts`: signed allow and block verdicts | Ed25519 signature; append-only in Postgres | No chain. Key sorting depends on the machine's locale. Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
-| Research desk | `research-run-receipt/v1` in `research-runs.sqlite` | Content-addressed ids, immutable tables, recompute-and-compare | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one. |
+| System        | Records today                                                                                            | Already has                                                                         | Missing for v1                                                                                                                                                                       |
+| ------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Company OS    | `company_terminal_receipts`; approvals with decision envelopes                                           | Per-company hash chain; approval bound to `request_digest`; human decider           | Hashes use Postgres `jsonb::text`, not RFC 8785. `governance:` events carry no hash.                                                                                                 |
+| Hearth        | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events` | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms.                                                                               |
+| MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                | Approval bound to `arguments_hash`; an agent role cannot decide                     | No chain, and rows are mutable. Python `json.dumps` escapes accented letters, so French text hashes differently from RFC 8785. The decider's name is typed by hand.                  |
+| Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                    | Ed25519 signature; append-only in Postgres                                          | No chain. Key sorting depends on the machine's locale. Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
+| Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                      | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                         |
 
 Company OS and Hearth already chain their records, so they are the cheapest to
 move first: each needs one writer that emits `receipt.v1` beside its own row.

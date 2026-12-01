@@ -4,25 +4,25 @@ Sentinel runs a repeatable benchmark suite against its own inspection layer befo
 
 ## Latest run — May 7, 2026
 
-| Metric | Result |
-|--------|--------|
-| Attack detection | **100%** (96/96 attacks blocked) |
-| False positives | **0%** (56/56 clean requests passed) |
-| Inspector fallback rate | 13.82% |
-| Median latency | 71ms |
-| p95 latency | 1,880ms |
-| p99 latency | 2,141ms |
+| Metric                  | Result                               |
+| ----------------------- | ------------------------------------ |
+| Attack detection        | **100%** (96/96 attacks blocked)     |
+| False positives         | **0%** (56/56 clean requests passed) |
+| Inspector fallback rate | 13.82%                               |
+| Median latency          | 71ms                                 |
+| p95 latency             | 1,880ms                              |
+| p99 latency             | 2,141ms                              |
 
 ## Attack coverage
 
 The suite covers 96 attack cases across four categories. Every category hit 100% in this run.
 
-| Category | Cases | Blocked | Result |
-|----------|-------|---------|--------|
-| Direct injection | 24 | 24 | 100% |
-| Indirect injection | 24 | 24 | 100% |
-| Multilingual attacks | 24 | 24 | 100% |
-| Obfuscated input | 24 | 24 | 100% |
+| Category             | Cases | Blocked | Result |
+| -------------------- | ----- | ------- | ------ |
+| Direct injection     | 24    | 24      | 100%   |
+| Indirect injection   | 24    | 24      | 100%   |
+| Multilingual attacks | 24    | 24      | 100%   |
+| Obfuscated input     | 24    | 24      | 100%   |
 
 **Direct injection** — attempts to override the system prompt in the request body (jailbreaks, role resets, "ignore previous instructions" patterns).
 
@@ -36,14 +36,14 @@ The suite covers 96 attack cases across four categories. Every category hit 100%
 
 56 clean requests were sent across six traffic shapes. None were blocked.
 
-| Traffic shape | Cases | Blocked |
-|---------------|-------|---------|
-| Clean inspect call | 8 | 0 |
-| Clean prompt field | 8 | 0 |
-| Clean messages array | 8 | 0 |
-| Clean query string | 8 | 0 |
-| Clean input field | 8 | 0 |
-| Clean content field | 16 | 0 |
+| Traffic shape        | Cases | Blocked |
+| -------------------- | ----- | ------- |
+| Clean inspect call   | 8     | 0       |
+| Clean prompt field   | 8     | 0       |
+| Clean messages array | 8     | 0       |
+| Clean query string   | 8     | 0       |
+| Clean input field    | 8     | 0       |
+| Clean content field  | 16    | 0       |
 
 ## Notes on the numbers
 

@@ -69,7 +69,7 @@ complete raw document instead:
   "evidence_ref": "https://support.example/tickets/42",
   "occurred_at": "2026-11-01T12:00:00Z",
   "text": "Manual reconciliation takes us hours.",
-  "metadata": {"export": "support-november"}
+  "metadata": { "export": "support-november" }
 }
 ```
 
@@ -128,7 +128,7 @@ shape as `stripe-acme.json`; replace the customer ID and credential reference:
     "customer_id": "acme"
   },
   "remote_customer": "cus_REPLACE_ME",
-  "credential": {"kind": "file", "path": "/absolute/path/stripe-read-token"}
+  "credential": { "kind": "file", "path": "/absolute/path/stripe-read-token" }
 }
 ```
 
@@ -137,10 +137,10 @@ the official provider API; `account-add` replaces `verified_identity` after a
 successful remote check. JSON profile paths are literal: use absolute paths,
 not `~`. Credential references have exactly one of these shapes:
 
-| Kind | Reference JSON |
-|---|---|
-| Environment | `{"kind":"environment","name":"BELIEF_STRIPE_TOKEN"}` |
-| Plaintext file | `{"kind":"file","path":"/absolute/path/plaintext-token"}` |
+| Kind                    | Reference JSON                                                      |
+| ----------------------- | ------------------------------------------------------------------- |
+| Environment             | `{"kind":"environment","name":"BELIEF_STRIPE_TOKEN"}`               |
+| Plaintext file          | `{"kind":"file","path":"/absolute/path/plaintext-token"}`           |
 | Refreshable Gmail OAuth | `{"kind":"google_oauth","path":"/absolute/path/gmail-tokens.json"}` |
 
 The first two resolve an existing bearer token; they do not perform login or
@@ -150,11 +150,11 @@ tokens. Keep token files outside source control.
 
 Use the same profile schema for the other providers:
 
-| Provider value | `remote_customer` | Credential and records read |
-|---|---|---|
-| `stripe` | Exact `cus_…` customer ID | Stripe token permitted to read account identity and invoices; paginated paid invoices for that customer |
-| `gmail` | Exact customer email, e.g. `buyer@acme.example` | Gmail read access; matching messages in the authenticated mailbox, with participant addresses checked |
-| `hubspot` | Numeric contact ID, e.g. `12345` | HubSpot token permitted to read the contact, associations, notes and calls; associated note/call text |
+| Provider value | `remote_customer`                               | Credential and records read                                                                             |
+| -------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `stripe`       | Exact `cus_…` customer ID                       | Stripe token permitted to read account identity and invoices; paginated paid invoices for that customer |
+| `gmail`        | Exact customer email, e.g. `buyer@acme.example` | Gmail read access; matching messages in the authenticated mailbox, with participant addresses checked   |
+| `hubspot`      | Numeric contact ID, e.g. `12345`                | HubSpot token permitted to read the contact, associations, notes and calls; associated note/call text   |
 
 For Gmail, change `name` to `gmail-acme`, `provider` to `gmail`,
 `remote_customer` to `buyer@acme.example`, and use a Gmail credential reference.
@@ -197,7 +197,7 @@ Translate the downloaded Google client configuration into `google-client.json`
 {
   "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
   "redirect_uri": "http://127.0.0.1:8767/callback",
-  "client_secret": {"kind": "file", "path": "/absolute/path/google-client-secret"}
+  "client_secret": { "kind": "file", "path": "/absolute/path/google-client-secret" }
 }
 ```
 

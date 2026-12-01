@@ -4,12 +4,12 @@ Sentinel's dynamic pricing engine translates trust scores into price multipliers
 
 ## Price multipliers
 
-| Trust tier | Score range | Multiplier range | Typical effect |
-|------------|-------------|-----------------|----------------|
-| Trusted | 80–100 | 0.40 – 0.85 | Up to 60% discount |
-| Standard | 50–79 | 0.85 – 1.20 | Near-baseline pricing |
-| Probation | 20–49 | 1.20 – 2.50 | Premium surcharge |
-| Blocked | 0–19 | — | Request rejected |
+| Trust tier | Score range | Multiplier range | Typical effect        |
+| ---------- | ----------- | ---------------- | --------------------- |
+| Trusted    | 80–100      | 0.40 – 0.85      | Up to 60% discount    |
+| Standard   | 50–79       | 0.85 – 1.20      | Near-baseline pricing |
+| Probation  | 20–49       | 1.20 – 2.50      | Premium surcharge     |
+| Blocked    | 0–19        | —                | Request rejected      |
 
 The exact multiplier within each range is computed by a **multi-armed bandit** (Thompson Sampling) that optimizes for revenue neutrality across your cohort in real time.
 
@@ -26,7 +26,7 @@ The `price_multiplier` is returned on every `/v1/score` response. Apply it to yo
 ```typescript
 const { price_multiplier } = await sentinel.score({ user_id, ip, action });
 
-const finalCost  = baseCostPerToken * price_multiplier;
+const finalCost = baseCostPerToken * price_multiplier;
 const finalPrice = basePrice * price_multiplier; // pass-through model
 ```
 
@@ -36,9 +36,9 @@ You can also use it asymmetrically: apply discounts to trusted users but absorb 
 
 Price multipliers pair with rate-limit adjustments:
 
-| Trust tier | Rate-limit modifier |
-|------------|---------------------|
-| Trusted | +220% (3.2× headroom) |
-| Standard | baseline |
-| Probation | −60% |
-| Blocked | 0 (hard block) |
+| Trust tier | Rate-limit modifier   |
+| ---------- | --------------------- |
+| Trusted    | +220% (3.2× headroom) |
+| Standard   | baseline              |
+| Probation  | −60%                  |
+| Blocked    | 0 (hard block)        |

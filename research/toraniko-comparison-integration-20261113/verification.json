@@ -1,9 +1,7 @@
 {
   "schema": "hsm.integration_verification.v1",
   "base": "15898f38d17f4c10fdea83b07d3f472379722cb6",
-  "picks": [
-    "3c2b05eae00d85375d8e2d0542b3ecb0d5e69ff1"
-  ],
+  "picks": ["3c2b05eae00d85375d8e2d0542b3ecb0d5e69ff1"],
   "tree": "ddef40bfb2ce9887199379a52919aebe34969231",
   "started_at": "2026-11-14T00:41:24.360Z",
   "status": "integration_verified",
@@ -11,11 +9,7 @@
     {
       "name": "Research UI parses",
       "kind": "build",
-      "argv": [
-        "node",
-        "--check",
-        "web/research/ui/chat-workspace.js"
-      ]
+      "argv": ["node", "--check", "web/research/ui/chat-workspace.js"]
     },
     {
       "name": "Evidence visual and replay tools",

@@ -24,12 +24,7 @@
       "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
     },
     "source": {
-      "enum": [
-        "tetragon",
-        "firewall",
-        "proxy",
-        "collector"
-      ]
+      "enum": ["tetragon", "firewall", "proxy", "collector"]
     },
     "source_event_digest": {
       "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
@@ -66,11 +61,7 @@
       ]
     },
     "decision": {
-      "enum": [
-        "observed",
-        "allowed",
-        "denied"
-      ]
+      "enum": ["observed", "allowed", "denied"]
     },
     "reason": {
       "enum": [
@@ -89,10 +80,7 @@
       "required": [],
       "properties": {
         "process_id": {
-          "type": [
-            "integer",
-            "null"
-          ],
+          "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 4294967295
         },
@@ -104,10 +92,7 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "host",
-                "port"
-              ],
+              "required": ["host", "port"],
               "properties": {
                 "host": {
                   "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ExactHost"
@@ -127,9 +112,7 @@
   "allOf": [
     {
       "if": {
-        "required": [
-          "identity"
-        ],
+        "required": ["identity"],
         "properties": {
           "identity": {
             "type": "object"
@@ -137,9 +120,7 @@
         }
       },
       "then": {
-        "required": [
-          "policy_digest"
-        ],
+        "required": ["policy_digest"],
         "properties": {
           "policy_digest": {
             "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
@@ -149,9 +130,7 @@
     },
     {
       "if": {
-        "required": [
-          "policy_digest"
-        ],
+        "required": ["policy_digest"],
         "properties": {
           "policy_digest": {
             "type": "string"
@@ -159,9 +138,7 @@
         }
       },
       "then": {
-        "required": [
-          "identity"
-        ],
+        "required": ["identity"],
         "properties": {
           "identity": {
             "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Identity"

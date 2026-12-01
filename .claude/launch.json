@@ -13,23 +13,14 @@
     {
       "name": "web-interface",
       "runtimeExecutable": "python3",
-      "runtimeArgs": [
-        "-m",
-        "http.server",
-        "4242"
-      ],
+      "runtimeArgs": ["-m", "http.server", "4242"],
       "cwd": "web_interface",
       "port": 4242
     },
     {
       "name": "company-console",
       "runtimeExecutable": "bash",
-      "runtimeArgs": [
-        "scripts/run-next-with-path.sh",
-        "dev",
-        "-p",
-        "3050"
-      ],
+      "runtimeArgs": ["scripts/run-next-with-path.sh", "dev", "-p", "3050"],
       "cwd": "web/company-console",
       "port": 3050,
       "autoPort": false
@@ -37,12 +28,7 @@
     {
       "name": "company-console-news",
       "runtimeExecutable": "bash",
-      "runtimeArgs": [
-        "scripts/run-next-with-path-news.sh",
-        "dev",
-        "-p",
-        "3050"
-      ],
+      "runtimeArgs": ["scripts/run-next-with-path-news.sh", "dev", "-p", "3050"],
       "cwd": "web/company-console",
       "port": 3050,
       "autoPort": false
@@ -50,14 +36,7 @@
     {
       "name": "remotion-studio",
       "runtimeExecutable": "npx",
-      "runtimeArgs": [
-        "remotion",
-        "studio",
-        "src/index.ts",
-        "--port",
-        "3101",
-        "--no-open"
-      ],
+      "runtimeArgs": ["remotion", "studio", "src/index.ts", "--port", "3101", "--no-open"],
       "cwd": "web/remotion-company-console-ad",
       "port": 3101,
       "autoPort": false
@@ -65,9 +44,7 @@
     {
       "name": "robinhoodtrenches-clone",
       "runtimeExecutable": "node",
-      "runtimeArgs": [
-        "server.mjs"
-      ],
+      "runtimeArgs": ["server.mjs"],
       "cwd": "website-clones/robinhoodtrenches-clone",
       "port": 8127,
       "autoPort": false,
@@ -152,10 +129,7 @@
     {
       "name": "sentinel-chat",
       "runtimeExecutable": "bash",
-      "runtimeArgs": [
-        "-c",
-        "cd /Users/cno/reputation-api && PORT=8790 exec npm run chat:dev"
-      ],
+      "runtimeArgs": ["-c", "cd /Users/cno/reputation-api && PORT=8790 exec npm run chat:dev"],
       "port": 8790,
       "autoPort": false
     },

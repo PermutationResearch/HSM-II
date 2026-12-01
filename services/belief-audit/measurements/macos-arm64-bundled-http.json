@@ -1,10 +1,7 @@
 {
   "platform": "Darwin",
   "architecture": "arm64",
-  "features": [
-    "bundled",
-    "http"
-  ],
+  "features": ["bundled", "http"],
   "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
   "sha256": "178ef1d59dd55b925d5c76b5a9d5b93f99b77ea230bb54ff01b3c642a7b42888",
   "footprint": {
