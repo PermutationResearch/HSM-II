@@ -227,6 +227,28 @@ fn validate_result(
     serde_json::to_value(result).map_err(|_| "macos_runtime_driver_result_invalid")
 }
 
+/// The controller reads the owner principal token and the shared transport
+/// bearer from stdin, so nothing outside its pinned files may load into it.
+/// Isolated mode (`-I`) ignores `PYTHON*` variables and the user
+/// site-packages directory; with `HOME=/tmp` that directory would resolve
+/// under world-writable `/tmp`, where any local process could plant a `.pth`
+/// file or `usercustomize.py`. The controller puts its own source directory
+/// on `sys.path` itself, so isolation does not break its imports.
+fn controller_command(pins: &DriverPins) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(&pins.python_path);
+    command
+        .arg("-I")
+        .arg("-B")
+        .arg(&pins.controller_path)
+        .env_clear();
+    command
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin")
+        .env("HOME", "/tmp")
+        .env("TMPDIR", std::env::temp_dir())
+        .env("LANG", "C.UTF-8");
+    command
+}
+
 pub(crate) async fn execute(
     pins: &DriverPins,
     scope: BaselineScope,
@@ -241,15 +263,8 @@ pub(crate) async fn execute(
         "transport_bearer":bearer,"runtime_execution":"disabled"}),
     )
     .map_err(|_| "macos_runtime_driver_input_invalid")?;
-    let mut command = tokio::process::Command::new(&pins.python_path);
-    command.arg("-B").arg(&pins.controller_path).env_clear();
-    command
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin")
-        .env("HOME", "/tmp")
-        .env("TMPDIR", std::env::temp_dir())
-        .env("LANG", "C.UTF-8");
     let (stdout, _stderr, code) = crate::harness::owned_process::run_owned_command_with_input(
-        command,
+        controller_command(pins),
         Some(input),
         Duration::from_secs(90),
         8193,
@@ -264,4 +279,40 @@ pub(crate) async fn execute(
     }
     let value = serde_json::from_str(&stdout).map_err(|_| "macos_runtime_driver_result_invalid")?;
     validate_result(value, &scope, &pins.coordinator_sha256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// User site-packages would resolve under `HOME=/tmp`; the controller must
+    /// start in isolated mode before its own script path.
+    #[test]
+    fn controller_starts_isolated_from_user_site_and_python_environment() {
+        let pins = DriverPins {
+            python_path: PathBuf::from("/opt/pinned/python3"),
+            python_sha256: String::new(),
+            controller_path: PathBuf::from("/opt/pinned/runtime_fixture_controller.py"),
+            controller_sha256: String::new(),
+            coordinator_path: PathBuf::from("/opt/pinned/coordinator"),
+            coordinator_sha256: String::new(),
+            host_config_path: PathBuf::from("/opt/pinned/host.json"),
+        };
+        let command = controller_command(&pins);
+        let args: Vec<_> = command.as_std().get_args().collect();
+        let isolated = args.iter().position(|arg| *arg == "-I");
+        let script = args
+            .iter()
+            .position(|arg| *arg == pins.controller_path.as_os_str());
+        assert!(
+            matches!((isolated, script), (Some(flag), Some(path)) if flag < path),
+            "controller must run with -I before its script: {args:?}"
+        );
+        let inherited: Vec<_> = command
+            .as_std()
+            .get_envs()
+            .filter(|(name, _)| name.to_string_lossy().starts_with("PYTHON"))
+            .collect();
+        assert!(inherited.is_empty(), "no PYTHON* variables: {inherited:?}");
+    }
 }
