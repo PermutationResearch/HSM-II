@@ -1,15 +1,9 @@
 name: Company OS workflow pinning
 
 on:
-  merge_group:
-  push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-    paths:
-      - ".github/workflows/**"
-      - "scripts/company-os-workflow-pinning.test.mjs"
-      - "scripts/ci-provider-credentials.test.mjs"
-      - "scripts/ci-validation-events.test.mjs"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -36,5 +30,5 @@ jobs:
         run: node --test scripts/company-os-workflow-pinning.test.mjs
       - name: Missing provider credentials cannot report success
         run: node --test scripts/ci-provider-credentials.test.mjs
-      - name: Main and merge queue validation cannot be filtered or cancelled
+      - name: Validation runs weekly or by hand, never per push
         run: node --test scripts/ci-validation-events.test.mjs

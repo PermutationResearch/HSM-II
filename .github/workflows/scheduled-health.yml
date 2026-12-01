@@ -5,19 +5,14 @@
 # which looks identical to healthy. This workflow turns that silence into a
 # visible failure within ~2 periods of the monitored cron.
 #
-# Self-coverage: the checker's fixture tests run here AND in the main CI lane,
-# and this workflow triggers on pull_request as well as its own cron, so the
-# alarm itself is exercised by ordinary development activity. The residual
-# blind spot — this cron AND all development stopping simultaneously — is
-# recorded on the bead rather than papered over.
+# Self-coverage: the checker's fixture tests run here AND in the Company OS
+# lane. Both run only on schedules now, so if every schedule
+# stops at once nothing alarms; that blind spot is recorded on the bead.
 name: Scheduled workflow health
 on:
-  merge_group:
-  push:
-    branches: [main]
+  # Daily: the schedules it watches are weekly (docs/LOCAL_CHECKS_AND_CI.md).
   schedule:
-    - cron: "30 */12 * * *"
-  pull_request:
+    - cron: "30 6 * * *"
   workflow_dispatch:
 
 permissions:

@@ -1,16 +1,51 @@
 # Local Checks And CI
 
-GitHub-hosted Actions have not started a job since 2026-08-05: the org account
-has a billing block. Local hooks are the only gate that runs, so they must
-catch real defects and stay fast enough that no one bypasses them.
+GitHub-hosted Actions start jobs only while the account's included monthly
+minutes last, and the spending limit stops them after that. Local hooks gate
+every commit and push, so they must catch real defects and stay fast enough
+that no one bypasses them.
+
+## What runs on GitHub
+
+On 2026-12-01 each push and pull request started up to 13 workflows. That day's
+128 runs used about 3,000 job-minutes by 12:25 UTC. After that GitHub refused
+every job: "recent account payments have failed or your spending limit needs to
+be increased". Nothing was owed; the month's included minutes were gone. So
+GitHub now runs on a timetable instead:
+
+| When (UTC)                                                     | What runs, on `main`                                                                        |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Sundays 04:00 (Meta-Harness 03:00, supply chain Mondays 06:17) | every validation workflow except Full suite                                                 |
+| Daily 06:30                                                    | Scheduled workflow health: fails if a weekly schedule stopped firing or its last run failed |
+| A pull request is opened, reopened or marked ready             | Security Review, once per pull request                                                      |
+| A `v*` or `hsm-agent-v*` tag                                   | the release workflows                                                                       |
+| By hand, on any branch                                         | any workflow                                                                                |
+
+Run one by hand before merging, for example:
+
+```bash
+gh workflow run full-suite.yml --ref <branch>
+```
+
+The weekly set should take about 150–250 job-minutes, going by 2026-12-01's
+run times; no scheduled run has been measured yet. A Full suite run took about
+140 job-minutes on a pull request, where it selects tests; a manual run tests
+everything and costs more.
+
+`scripts/ci-validation-events.test.mjs` holds this rule: no validation workflow
+starts on a push, pull request or merge queue, and no schedule runs more than
+once a day. The `workflow-contracts` commit hook runs it, with the action-pinning
+test, whenever a workflow or local action changes. The pull-request paths inside
+the workflows (60-minute budgets, test selection, the benchmark comment) stay,
+so adding a trigger back is a one-line change.
 
 ## What runs when
 
-| When | Entry point | Checks | Typical time |
-| --- | --- | --- | --- |
-| `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint | ~1–2 s warm |
-| `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh`, once per pushed commit | the same hooks over every file the pushed branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
-| opt-in | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust` | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free | minutes |
+| When         | Entry point                                                                                           | Checks                                                                                                                                                                                                                                                                       | Typical time                        |
+| ------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint, workflow contracts when a workflow changes                                                   | ~1–2 s warm                         |
+| `git push`   | `.githooks/pre-push` → `scripts/check-before-push.sh`, once per pushed commit                         | the same hooks over every file the pushed branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
+| opt-in       | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust`                                       | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free                                                                                                                                                                                           | minutes                             |
 
 Nothing at commit time compiles Rust or rewrites files. The Clippy complexity
 signal is opt-in (`HSM_RUST_COMPLEXITY_SIGNAL=1`). In a worktree it cold-built

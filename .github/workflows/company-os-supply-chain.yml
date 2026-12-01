@@ -1,16 +1,7 @@
 name: Company OS supply chain
 
 on:
-  merge_group:
-  push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-    paths:
-      - ".github/workflows/company-os-supply-chain.yml"
-      - "Cargo.lock"
-      - "web/company-console/package-lock.json"
-      - "config/company-os-vulnerability-exceptions.v1.json"
-      - "scripts/company-os-supply-chain-gate.mjs"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:

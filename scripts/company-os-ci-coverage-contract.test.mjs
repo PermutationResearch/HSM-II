@@ -13,45 +13,12 @@ function topLevelWorkflowSection(source, heading, nextHeading) {
   return source.slice(start, end === -1 ? source.length : end);
 }
 
-test("Company OS runs unfiltered on main and preserves PR boundary filters", () => {
+test("Company OS runs the whole tree on its schedule and by hand", () => {
   const workflow = read(".github/workflows/company-os.yml");
-  const push = topLevelWorkflowSection(workflow, "  push", "  pull_request");
-  const pullRequest = topLevelWorkflowSection(workflow, "  pull_request", "  workflow_dispatch");
-  assert.match(push, /branches: \[main[,\]]/, "main must trigger Company OS validation");
-  assert.doesNotMatch(push, /\bpaths(?:-ignore)?:/, "main changes must never be path-filtered");
-  assert.match(workflow, /^  merge_group:/m, "merge queue revisions need the same validation");
-  for (const [name, section] of [["pull_request", pullRequest]]) {
-    for (const path of [
-      "Cargo.toml",
-      "Cargo.lock",
-      "crates/**",
-      "native/**",
-      ".claude/skills/hermes-main/**",
-      ".claude/skills/hermes-optional/**",
-      "config/company-os-imported-skill-functional-fixtures.v1.json",
-      "config/company-os-runtime-grant-classifications.json",
-      "scripts/company-skill-functional-fixture-runner.mjs",
-      "scripts/imported-hermes-skill-proof.mjs",
-      "scripts/check-skill-catalog.mjs",
-      "scripts/check-skill-catalog.test.mjs",
-      "web/company-console-desktop/**",
-      "web_interface/**",
-      "**/Makefile",
-      "**/Makefile.*",
-      "**/*.mk",
-      "**/CMakeLists.txt",
-      "**/*.cmake",
-      "**/*.tf",
-      "**/.terraform.lock.hcl",
-      "**/*.graphql",
-      "**/*.graphqls",
-      "**/*.gql",
-      "**/*.yaml",
-      "**/*.yml",
-    ]) {
-      assert.ok(section.includes(`- "${path}"`), `${name} paths must include ${path}`);
-    }
-  }
+  const events = topLevelWorkflowSection(workflow, "\non", "\nconcurrency");
+  assert.match(events, /^  schedule:/m, "Company OS validation runs weekly");
+  assert.match(events, /^  workflow_dispatch:/m, "Company OS validation runs by hand");
+  assert.doesNotMatch(events, /\bpaths(?:-ignore)?:/, "no input may be filtered out");
 });
 
 test("future DSL files trigger fail-closed validators", () => {

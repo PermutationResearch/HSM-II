@@ -1,15 +1,10 @@
 name: CI Cognitive Infrastructure
 
 on:
-  merge_group:
-  push:
-    # Agent sessions commit directly to shared feature branches with no PRs,
-    # so a main-only trigger means no gate ever fires on real work (hsm-nqcv).
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-  workflow_dispatch:
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
 
 # Main, merge-group and scheduled revisions each keep their own run.
 # Branch feedback supersedes older commits on the same ref.

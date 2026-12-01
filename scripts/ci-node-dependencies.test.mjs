@@ -195,17 +195,19 @@ test("untracked or mismatched locks cannot authorize an unfrozen fallback", (t) 
   assert.deepEqual(repo.recorded(), []);
 });
 
-test("the public save condition permits only successful main pushes on a miss", () => {
+test("the public save condition permits only successful main runs on a miss", () => {
   const condition = step("save").find((line) => line.trim().startsWith("if:"));
   const expression = condition.match(/\$\{\{ (.*) \}\}/)[1];
   const allowed = (event, ref, hit, successful = true) =>
     Function(
       `return (${expression.replaceAll("success()", JSON.stringify(successful)).replaceAll("github.event_name", JSON.stringify(event)).replaceAll("github.ref", JSON.stringify(ref)).replaceAll("steps.restore.outputs.cache-hit", JSON.stringify(hit))});`,
     )();
-  assert.equal(allowed("push", "refs/heads/main", "false"), true);
+  for (const event of ["push", "schedule", "workflow_dispatch"])
+    assert.equal(allowed(event, "refs/heads/main", "false"), true, `${event} on main saves`);
   for (const event of ["pull_request", "pull_request_target", "merge_group"])
     assert.equal(allowed(event, "refs/heads/main", "false"), false);
   assert.equal(allowed("push", "refs/heads/feature", "false"), false);
+  assert.equal(allowed("workflow_dispatch", "refs/heads/feature", "false"), false);
   assert.equal(allowed("push", "refs/heads/main", "true"), false);
   assert.equal(allowed("push", "refs/heads/main", "false", false), false);
   assert.ok(action.indexOf("- id: save") > action.indexOf("- id: verify"));
