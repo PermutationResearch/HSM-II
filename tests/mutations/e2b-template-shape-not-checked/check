@@ -1,0 +1,1 @@
+bash scripts/cargo-reliable.sh test -p company-os-remote-exec --test e2b_provider -- a_shape_the_template_cannot_provide_is_refused_before_any_sandbox_exists --exact

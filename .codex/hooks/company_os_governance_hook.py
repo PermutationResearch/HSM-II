@@ -1168,12 +1168,26 @@ def required_context() -> dict[str, str]:
     return values
 
 
+ENDPOINT_SUFFIXES = {
+    "admission": "admission",
+    "receipt": "receipts",
+    "context_reset": "context-reset",
+    "state_readback": "state-readback",
+}
+# Operating rule "memory loss" (docs/company-os/OPERATING_RULES.md): Company OS
+# refuses governed calls after a reported context wipe until the state is read.
+STATE_READBACK_REQUIRED = "state_readback_required"
+CONTEXT_RESET_SOURCES = ("compact", "resume", "clear")
+MAX_STATE_RENDER_CHARS = 3_000
+MAX_STATE_ITEMS = 5
+
+
 def endpoint(kind: str, company_id: str) -> str:
     explicit = os.environ.get(f"HSM_COMPANY_OS_HOOK_{kind.upper()}_URL", "").strip()
     if explicit:
         return explicit
     base = os.environ.get("HSM_CONSOLE_URL", "http://127.0.0.1:3847").rstrip("/")
-    suffix = "admission" if kind == "admission" else "receipts"
+    suffix = ENDPOINT_SUFFIXES[kind]
     return f"{base}/api/company/companies/{company_id}/agent-hooks/{suffix}"
 
 
@@ -1254,6 +1268,79 @@ def get_json(url: str, principal_token: str) -> dict[str, Any]:
     return parsed
 
 
+def report_context_reset(source: str, session_id: Any = None) -> dict[str, Any]:
+    """Tell Company OS this agent lost its context while holding the task."""
+    if source not in CONTEXT_RESET_SOURCES:
+        raise HookRefusal(f"unsupported context reset source: {source}")
+    context = required_context()
+    payload = {
+        "schema": "hsm.company_os.agent_hook.context_reset.v1",
+        "company_id": context["company_id"],
+        "task_id": context["task_id"],
+        "source": source,
+        "session_id": session_id if isinstance(session_id, str) and session_id else None,
+    }
+    response = post_json(endpoint("context_reset", context["company_id"]), payload, context["principal_token"])
+    if response.get("recorded") is not True:
+        raise HookRefusal("Company OS did not record the context reset")
+    return response
+
+
+def read_back_state(session_id: Any = None) -> dict[str, Any]:
+    """Fetch the task's current ledger state; Company OS records the delivery."""
+    context = required_context()
+    payload = {
+        "schema": "hsm.company_os.agent_hook.state_readback.v1",
+        "company_id": context["company_id"],
+        "task_id": context["task_id"],
+        "session_id": session_id if isinstance(session_id, str) and session_id else None,
+    }
+    response = post_json(endpoint("state_readback", context["company_id"]), payload, context["principal_token"])
+    if response.get("recorded") is not True or not isinstance(response.get("state"), dict):
+        raise HookRefusal("Company OS did not return the task state")
+    return response["state"]
+
+
+def _brief_texts(items: Any, key: str) -> list[str]:
+    texts = []
+    for item in items if isinstance(items, list) else []:
+        value = item.get(key) if isinstance(item, dict) else None
+        if isinstance(value, str) and value.strip():
+            texts.append(" ".join(value.split()))
+        if len(texts) == MAX_STATE_ITEMS:
+            break
+    return texts
+
+
+def render_state(state: dict[str, Any]) -> str:
+    """Bounded plain-text rendering of a handoff brief for the model."""
+    boundary = state.get("boundary") if isinstance(state.get("boundary"), dict) else {}
+    lines = [
+        f"Task: {state.get('title')} ({state.get('task_id')})",
+        f"State: {state.get('state')}; latest run: {boundary.get('latest_run_status')}; "
+        f"checked out by: {boundary.get('checked_out_by')}",
+        f"Next pending decision: {state.get('next_pending_decision')}",
+    ]
+    for label, key, field in (
+        ("Verified facts", "facts", "text"),
+        ("Unverified assumptions", "assumptions", "text"),
+        ("Open refusals", "open_refusals", "code"),
+        ("Artifacts touched", "artifacts_touched", None),
+    ):
+        raw = state.get(key)
+        items = (
+            [str(item) for item in raw[:MAX_STATE_ITEMS]] if field is None and isinstance(raw, list)
+            else _brief_texts(raw, field) if field else []
+        )
+        if items:
+            lines.append(f"{label}:")
+            lines.extend(f"- {item}" for item in items)
+    text = "\n".join(lines)
+    if len(text) > MAX_STATE_RENDER_CHARS:
+        text = text[: MAX_STATE_RENDER_CHARS - 3] + "..."
+    return text
+
+
 def deny(reason: str, event_name: str = "PreToolUse") -> int:
     output = {
         "hookSpecificOutput": {
@@ -1282,7 +1369,9 @@ def run_trauma_guard(data: dict[str, Any]) -> str | None:
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
         return None
-    match = trauma_guard.check_command(command, trauma_guard.load_traumas())
+    cwd = data.get("cwd")
+    cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
+    match = trauma_guard.check_command(command, trauma_guard.load_traumas(), cwd)
     if not match:
         return None
     trigger = match.get("trigger_event") if isinstance(match, dict) else None
@@ -1319,6 +1408,15 @@ def pre_tool(data: dict[str, Any], mode: str) -> int:
         "session_id": data.get("session_id"),
     }
     response = post_json(endpoint("admission", context["company_id"]), payload, context["principal_token"])
+    if response.get("reason") == STATE_READBACK_REQUIRED:
+        # Read the state now so the refusal itself delivers it; the retried
+        # call is then admitted on its own merits.
+        state = read_back_state(data.get("session_id"))
+        raise HookRefusal(
+            "state_readback_required: your context was wiped, so Company OS refused this call "
+            "until you read the task's current state. Read it below, then retry the call.\n"
+            + render_state(state)
+        )
     if response.get("allowed") is not True:
         raise HookRefusal(str(response.get("reason") or "Company OS denied admission"))
     if not isinstance(response.get("admission_id"), str) or not response["admission_id"].strip():

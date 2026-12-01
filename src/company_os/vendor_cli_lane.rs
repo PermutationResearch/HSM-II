@@ -137,6 +137,23 @@ impl VendorProvider {
         }
     }
 
+    /// The session gateway upstream this CLI can be pointed at, and the env
+    /// name that sets its API root. `None` means the CLI has no verified
+    /// base-URL override yet, so it still receives the vault key directly.
+    ///
+    /// Claude Code: `ANTHROPIC_BASE_URL` is an origin; the CLI appends
+    /// `/v1/messages` and sends `ANTHROPIC_API_KEY` as `x-api-key`.
+    #[must_use]
+    pub fn session_gateway(self) -> Option<(super::session_gateway::Upstream, &'static str)> {
+        match self {
+            Self::ClaudeCode => Some((
+                super::session_gateway::Upstream::Anthropic,
+                "ANTHROPIC_BASE_URL",
+            )),
+            Self::Codex | Self::Gemini | Self::OpenCode => None,
+        }
+    }
+
     /// `company_credentials.provider_key` values accepted for this provider,
     /// most specific first.
     #[must_use]
@@ -163,7 +180,7 @@ impl VendorProvider {
     /// but a wrong one would imply a refusal that was never configured.
     ///
     /// Claude Code's list mirrors `BUILTIN_FILE_MUTATION_TOOLS` in
-    /// `services/claude-harness/src/runner.ts`. Gemini's feeds `excludeTools`
+    /// the retired Claude harness runner. Gemini's feeds `excludeTools`
     /// in the generated `settings.json`, in both documented naming schemes.
     #[must_use]
     pub fn disallowed_native_tools(self) -> &'static [&'static str] {
@@ -194,7 +211,7 @@ impl VendorProvider {
     /// what the CLI is willing to switch off.
     ///
     /// Verification status (see `docs/company-os/VENDOR_CLI_LANE.md`):
-    /// - `claude_code`: `--mcp-config`, the surface `services/claude-harness`
+    /// - `claude_code`: `--mcp-config`, the surface the retired Claude harness
     ///   drives in production.
     /// - `gemini`: `mcpServers` in `settings.json`, written into the run's
     ///   disposable `HOME` (no flag exists to point at a settings file).
@@ -434,7 +451,7 @@ pub async fn resolve_provider_credential(
 }
 
 /// Coordinates of the Company OS executor's MCP server — the vendor CLI's only
-/// tool source, and the same governed registry `services/claude-harness` drives.
+/// tool source, and the same governed registry the retired Claude harness drove.
 ///
 /// The CLI spawns this itself, so the lane must permit `command` to exec and
 /// `script_root` to be read. The host retains the control token and injects only a run token.

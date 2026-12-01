@@ -673,15 +673,20 @@ pub async fn evaluate_condition_tx(
             // 'rejected' and 'expired' must all leave the run parked: a
             // rejected approval is not a reason to resume, and treating any
             // row as sufficient would release the run on the mere existence of
-            // a request.
+            // a request. The decision must fall inside the request's window,
+            // and a wait parked on one request is released only by that
+            // request, never by an earlier attempt's approval of the same kind.
             let approvals: i64 = sqlx::query_scalar(
                 r#"SELECT count(*) FROM company_approval_requests
                     WHERE company_id=$1 AND subject_id=$2 AND action_type=$3
-                      AND status='approved' AND decided_at IS NOT NULL"#,
+                      AND status='approved' AND decided_at IS NOT NULL
+                      AND (expires_at IS NULL OR decided_at<=expires_at)
+                      AND ($4::uuid IS NULL OR id=$4)"#,
             )
             .bind(due.company_id)
             .bind(&wanted.task_id)
             .bind(&wanted.decision_kind)
+            .bind(wanted.approval_request_id)
             .fetch_one(&mut **tx)
             .await?;
             Ok(PredicateArgs::human_approval_verdict(approvals))

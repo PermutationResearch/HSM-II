@@ -5,7 +5,7 @@
 // no credentials and every research tool call still goes through this parent, which allows read-only tools only.
 // The vm is not the boundary (code can reach the child's process object through any host function); the process
 // permissions are: on 2026-11-08 an escaped program still got ERR_ACCESS_DENIED reading or writing files, spawning or
-// starting a worker, and saw an empty environment (tests/code-runner.test.mjs keeps that checked).
+// starting a worker, and saw an empty environment (market-desk/tests/desk-tools.test.mjs keeps that checked).
 // Budgets: wall time, tool calls and result size. Every tool call is returned as a receipt.
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +39,7 @@ export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now(
         const text = JSON.stringify(result.value ?? null), truncated = text.length > 20_000;
         resolve({ kind: 'code_run', ok: result.ok, error: result.error ?? null, result: truncated ? text.slice(0, 20_000) : result.value ?? null, truncated, logs: logs.slice(0, 50), receipts, elapsed_ms: now() - started,
           budget: { timeout_ms: wall, max_calls: calls, calls_used: receipts.length },
-          note: 'Computed by model-written code over read-only tool results; each tool call is listed in receipts with its arguments and size. The code ran in an isolated Node process with no file access; check the receipts before relying on the result.' });
+          note: result.ok && result.value == null ? 'The program returned no value, so nothing it computed can be cited: return the figures from the function body.' : 'Computed by model-written code over read-only tool results; each tool call is listed in receipts with its arguments and size. The code ran in an isolated Node process with no file access; check the receipts before relying on the result.' });
       };
       const timer = setTimeout(() => finish({ ok: false, error: `stopped after ${wall} ms (time budget)` }), wall);
       const onAbort = () => finish({ ok: false, error: 'cancelled' });
@@ -60,7 +60,7 @@ export function createCodeRunner({ runTool, readOnlyTools, now = () => Date.now(
         try {
           const value = await runTool(m.name, m.args ?? {}, signal);
           receipt.ms = now() - t0; receipt.ok = !value?.error; receipt.bytes = JSON.stringify(value ?? null).length; if (value?.error) receipt.error = String(value.error).slice(0, 200);
-          if (receipt.ok && evidence) { try { receipt.evidence_id = evidence.put({ tool: m.name, args: m.args ?? {}, payload: value }); } catch { /* too large to keep */ } }
+          if (receipt.ok && evidence && !(receipt.evidence_id = evidence.put({ tool: m.name, args: m.args ?? {}, payload: value }))) throw Error('Could not retain tool evidence');
           receipt.digest = tapDigest(value);
           onTap({ type: 'tool_progress', id: tapId, label: `run_code → ${m.name}`, status: receipt.ok ? 'done' : 'failed', tool: m.name });
           reply({ ok: true, value });

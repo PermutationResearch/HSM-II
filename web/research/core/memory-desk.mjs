@@ -6,10 +6,15 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { schema } from './lifecycle.mjs';
+import { createEvidenceStore, unpackToolRow } from './evidence-store.mjs';
 
 const THREAD = /^[0-9a-f-]{36}\.sqlite$/;
 
-export function createMemoryDesk({ home, summaries = () => ({}), now = () => Date.now(), maxThreads = 200 }) {
+// Tool rows may hold an evidence_id (packToolRow); read them through the evidence store.
+export function createMemoryDesk({ home, summaries = () => ({}), now = () => Date.now(), maxThreads = 200, evidence = null }) {
+  let ev = evidence;
+  const rowText = text => { if (!ev && existsSync(join(home, 'evidence.sqlite'))) ev = createEvidenceStore({ home, now }); return unpackToolRow(text, ev); };
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const chats = join(home, 'research-chats'), path = join(home, 'pins.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
@@ -31,7 +36,7 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
         let question = null;
         for (const r of rows) {
           if (r.kind === 'user') { question = r.text.slice(0, 300); continue; }
-          let run; try { run = JSON.parse(r.text); } catch { continue; }
+          let run; try { run = JSON.parse(rowText(r.text)); } catch { continue; }
           if (tool && run.name !== tool) continue;
           const hay = `${question ?? ''} ${run.name} ${JSON.stringify(run.args ?? {})}`.toLowerCase();
           if (!words.every(w => hay.includes(w))) continue;
@@ -55,7 +60,7 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
       question = db2.prepare("SELECT text FROM messages WHERE kind='user' AND i<? ORDER BY i DESC LIMIT 1").get(Number(message))?.text?.slice(0, 300) ?? null;
     } finally { db2?.close(); }
     if (!row) throw new Error('That message is not a tool run');
-    const run = JSON.parse(row.text), payload = JSON.stringify(run.payload ?? null), id = randomUUID(), sha256 = createHash('sha256').update(payload).digest('hex');
+    const run = JSON.parse(rowText(row.text)), payload = JSON.stringify(run.payload ?? null), id = randomUUID(), sha256 = createHash('sha256').update(payload).digest('hex');
     db.prepare('INSERT INTO pins (id, thread_id, message, tool, args, payload, sha256, title, note, question, ran_at, pinned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, thread_id, row.i, run.name, JSON.stringify(run.args ?? {}), payload, sha256, String(title || `${run.name} ${row.date.slice(0, 10)}`).slice(0, 120), note ? String(note).slice(0, 500) : null, question, row.date, sec());
     return { kind: 'pin', pin: { id, title: String(title || `${run.name} ${row.date.slice(0, 10)}`).slice(0, 120), tool: run.name, args: run.args ?? {}, ran_at: row.date, sha256, bytes: payload.length, note: note ?? null },
@@ -87,7 +92,6 @@ export function createMemoryDesk({ home, summaries = () => ({}), now = () => Dat
       return { ...found, runs: found.runs.slice(0, Math.min(limit, 5)), gate: { judged: false, candidates: found.runs.length, admitted: Math.min(found.runs.length, 5), why: `judge failed (${String(e.message).slice(0, 120)}): top keyword matches only` } };
     }
   }
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = ({ question, judge } = {}) => [
     { name: 'recall_runs', description: 'Find earlier tool runs in saved conversations by words in the question, tool name or arguments (and optionally one tool), newest first, with thread_id and message to pin one. A relevance judge admits only runs that bear on this question; the result says how many were proposed and admitted.', inputSchema: schema({ query: { type: 'string', maxLength: 120 }, tool: { type: 'string', maxLength: 64 }, days: { type: 'integer', minimum: 1, maximum: 3650 }, limit: { type: 'integer', minimum: 1, maximum: 100 } }), handler: args => gatedRecall(args, { question, judge }) },
     { name: 'pin_evidence', description: 'Pin one earlier tool run (thread_id and message from recall_runs) as frozen evidence with a title and note. Only when the person asks to keep or pin something.', inputSchema: schema({ thread_id: { type: 'string', maxLength: 40 }, message: { type: 'integer', minimum: 1 }, title: { type: 'string', maxLength: 120 }, note: { type: 'string', maxLength: 500 } }, ['thread_id', 'message']), handler: pinEvidence },

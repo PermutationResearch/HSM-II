@@ -252,6 +252,53 @@ class GovernanceHookTests(unittest.TestCase):
                     "enforce",
                 )
 
+    def test_state_readback_refusal_delivers_the_state_in_the_denial(self):
+        requests = []
+
+        def transport(url, payload, principal_token):
+            requests.append((url, payload))
+            if url.endswith("/admission"):
+                return {"allowed": False, "reason": "state_readback_required",
+                        "refusal_receipt_id": "refusal-1"}
+            return {"recorded": True, "state": {
+                "title": "Reconcile March invoices", "state": "in_progress",
+                "boundary": {"latest_run_status": "running"},
+                "assumptions": [{"text": "vendor  emailed\nthe PDF"}],
+                "open_refusals": [{"code": "evidence_missing"}],
+            }}
+
+        env = dict(self.governed_env(),
+                   HSM_COMPANY_OS_HOOK_STATE_READBACK_URL="https://company.invalid/state-readback")
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            hook, "post_json", side_effect=transport
+        ):
+            with self.assertRaises(hook.HookRefusal) as refusal:
+                hook.pre_tool(
+                    {"session_id": "s-1", "tool_name": "Write",
+                     "tool_input": {"file_path": "/workspace/a"}},
+                    "enforce",
+                )
+        message = str(refusal.exception)
+        self.assertIn("state_readback_required", message)
+        self.assertIn("Reconcile March invoices", message)
+        self.assertIn("- vendor emailed the PDF", message, "whitespace is collapsed")
+        self.assertIn("- evidence_missing", message)
+        self.assertEqual([url.rsplit("/", 1)[-1] for url, _ in requests],
+                         ["admission", "state-readback"])
+        self.assertEqual(requests[1][1]["schema"], "hsm.company_os.agent_hook.state_readback.v1")
+        self.assertEqual(requests[1][1]["task_id"], self.governed_env()["HSM_TASK_ID"])
+
+    def test_rendered_state_is_bounded(self):
+        state = {"title": "t", "facts": [{"text": "x" * 5_000} for _ in range(20)]}
+        rendered = hook.render_state(state)
+        self.assertLessEqual(len(rendered), hook.MAX_STATE_RENDER_CHARS)
+        self.assertEqual(rendered.count("\n- "), 1, "one oversized fact fills the budget")
+
+    def test_context_reset_rejects_unknown_sources(self):
+        with patch.dict(os.environ, self.governed_env(), clear=True):
+            with self.assertRaisesRegex(hook.HookRefusal, "unsupported context reset source"):
+                hook.report_context_reset("startup")
+
     def test_high_stakes_admission_requires_separate_verifier_receipt(self):
         transport = StubTransport()
         transport.responses["/admission"]["verifier"] = {"separate": False}

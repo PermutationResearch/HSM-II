@@ -4,7 +4,9 @@
 const INFO = 'https://api.hyperliquid.xyz/info';
 const WS = 'wss://api.hyperliquid.xyz/ws';
 const COIN = /^(?:[a-z]{2,10}:)?[A-Z0-9]{1,20}$/;
-const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+const num = v => { const n = v == null || v === '' ? NaN : Number(v); return Number.isFinite(n) ? n : null; };
+// Rates are decimals per payment; the *_pct fields are the same figures in percent, so an answer can cite a percentage.
+const pct = v => (v === null || v === undefined ? null : Math.round(v * 100 * 1e8) / 1e8);
 
 export function checkCoin(coin) {
   const raw = String(coin ?? '').trim(), c = raw.includes(':') ? `${raw.split(':')[0].toLowerCase()}:${raw.split(':')[1].toUpperCase()}` : raw.toUpperCase();
@@ -32,15 +34,38 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
 
   /** Funding now (hourly on Hyperliquid), its recent history, and predicted rates for Binance and Bybit, each annualized. */
   async function funding({ coin, days = 7 } = {}) {
-    const c = checkCoin(coin), span = Math.min(Math.max(Number.isInteger(days) ? days : 7, 1), 90);
-    const [history, predicted] = await Promise.all([info({ type: 'fundingHistory', coin: c, startTime: now() - span * 86400_000 }), info({ type: 'predictedFundings' }).catch(() => [])]);
-    const rows = (history || []).map(h => ({ time: Math.floor(Number(h.time) / 1000), rate: num(h.fundingRate), premium: num(h.premium) })).filter(r => r.rate !== null).sort((a, b) => a.time - b.time);
+    const c = checkCoin(coin), span = Math.min(Math.max(Number.isInteger(days) ? days : 7, 1), 90), end = now(), start = end - span * 86400_000;
+    // Time-range reads cap at 500 rows; fundingHistory accepts inclusive millisecond bounds.
+    // https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
+    const readHistory = async () => {
+      const payments = new Map();let cursor = start, pages = 0, invalid = 0;
+      while (cursor <= end) {
+        const page = await info({ type: 'fundingHistory', coin: c, startTime: cursor, endTime: end });
+        if (!Array.isArray(page)) throw Error('Hyperliquid returned invalid funding history');
+        pages += 1;let latest = null;
+        for (const h of page) {
+          const timestamp = num(h.time), rate = num(h.fundingRate);
+          if (!Number.isSafeInteger(timestamp) || timestamp < cursor || timestamp > end) { invalid += 1;continue; }
+          latest = Math.max(latest ?? timestamp, timestamp);
+          if (rate === null) { invalid += 1;continue; }
+          payments.set(timestamp, { time: Math.floor(timestamp / 1000), rate, premium: num(h.premium) });
+        }
+        if (page.length < 500) break;
+        if (latest === null) throw Error('Hyperliquid funding history pagination did not advance');
+        cursor = latest + 1;
+      }
+      return { rows: [...payments.values()].sort((a, b) => a.time - b.time), pages, invalid };
+    };
+    const [{ rows, pages, invalid }, predicted] = await Promise.all([readHistory(), info({ type: 'predictedFundings' }).catch(() => [])]);
+    const missing = rows.slice(1).reduce((n, r, i) => n + Math.max(0, Math.ceil((r.time - rows[i].time) / 3600) - 1), 0);
+    const partial = invalid > 0 || missing > 0 || !rows.length || rows[0].time * 1000 - start > 3600_000 || end - rows.at(-1).time * 1000 >= 3600_000;
     const venues = ((predicted || []).find(p => p[0] === c)?.[1] || []).map(([venue, v]) => ({ venue: { HlPerp: 'Hyperliquid', BinPerp: 'Binance', BybitPerp: 'Bybit' }[venue] ?? venue, rate: num(v?.fundingRate), interval_hours: num(v?.fundingIntervalHours), next_funding: num(v?.nextFundingTime) && Math.floor(v.nextFundingTime / 1000) }))
-      .filter(v => v.rate !== null && v.interval_hours).map(v => ({ ...v, annualized: Math.round(v.rate * (8760 / v.interval_hours) * 1e6) / 1e6 }));
+      .filter(v => v.rate !== null && v.interval_hours).map(v => { const annualized = Math.round(v.rate * (8760 / v.interval_hours) * 1e6) / 1e6; return { ...v, rate_pct: pct(v.rate), annualized, annualized_pct: pct(annualized) }; });
     const mean = rows.length ? rows.reduce((n, r) => n + r.rate, 0) / rows.length : null;
-    return { kind: 'perp_funding', venue: 'hyperliquid', source: 'Hyperliquid funding history and predicted fundings', symbol: c, observed_at: Math.floor(now() / 1000), current: rows.at(-1) ?? null,
-      mean_hourly: mean, mean_annualized: mean === null ? null : Math.round(mean * 8760 * 1e6) / 1e6, history: rows, predicted: venues,
-      note: 'Hyperliquid pays funding hourly; Binance and Bybit rates are the predicted next payments Hyperliquid publishes, on their own intervals. Annualized = rate x payments per year, no compounding. Positive: longs pay shorts.' };
+    return { kind: 'perp_funding', venue: 'hyperliquid', source: 'Hyperliquid funding history and predicted fundings', symbol: c, observed_at: Math.floor(end / 1000), interval_hours: 1, interval_basis: 'Hyperliquid hourly funding schedule', unit: 'decimal per payment', rate_type: 'realized', current: rows.length ? { ...rows.at(-1), rate_pct: pct(rows.at(-1).rate) } : null,
+      mean_hourly: mean, mean_annualized: mean === null ? null : Math.round(mean * 8760 * 1e6) / 1e6, mean_annualized_pct: mean === null ? null : pct(Math.round(mean * 8760 * 1e6) / 1e6), history: rows, predicted: venues,
+      coverage: { requested_from: Math.floor(start / 1000), requested_to: Math.floor(end / 1000), first_payment: rows[0]?.time ?? null, last_payment: rows.at(-1)?.time ?? null, payments: rows.length, pages, history_exhausted: true, missing_intervals: missing, invalid_payments: invalid, partial },
+      note: 'Hyperliquid pays funding hourly; Binance and Bybit rates are the predicted next payments Hyperliquid publishes, on their own intervals. Annualized = rate x payments per year, no compounding. Rates are decimals; *_pct fields are the same figures in percent. Positive: longs pay shorts. Coverage names actual returned timestamps; gaps or invalid payments make it partial.' };
   }
 
   /** Open interest in coins and USD at mark, with mark, oracle, premium and 24 h notional volume. */
@@ -55,11 +80,18 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
       note: 'Open interest is one side of all open positions, in coins; the USD figure uses the mark price.' };
   }
 
-  /** Every main-dex perpetual's context in one call: mark, prior-day price, funding, OI in USD, 24 h volume. */
-  async function contexts() {
-    const [meta, ctxs] = await info({ type: 'metaAndAssetCtxs' });
-    return (meta?.universe || []).map((u, i) => { const x = ctxs?.[i] || {}, mark = num(x.markPx), oi = num(x.openInterest); return { coin: u.name, mark, prev_day_price: num(x.prevDayPx), funding_hourly: num(x.funding), open_interest_usd: oi !== null && mark !== null ? oi * mark : null, volume_24h_usd: num(x.dayNtlVlm), delisted: !!u.isDelisted }; })
+  /** Every perpetual's context in one call, on the main dex or a HIP-3 builder dex (xyz is trade.xyz): mark, oracle,
+   *  prior-day price, funding, OI in USD, 24 h volume and the maximum leverage. */
+  async function contexts({ dex = '' } = {}) {
+    const d = String(dex || '').toLowerCase();
+    if (d && !/^[a-z]{2,10}$/.test(d)) throw new Error('dex must be a HIP-3 dex name such as xyz');
+    const [meta, ctxs] = await info({ type: 'metaAndAssetCtxs', ...(d ? { dex: d } : {}) });
+    return (meta?.universe || []).map((u, i) => { const x = ctxs?.[i] || {}, mark = num(x.markPx), oi = num(x.openInterest); return { coin: u.name, mark, oracle: num(x.oraclePx), prev_day_price: num(x.prevDayPx), funding_hourly: num(x.funding), premium: num(x.premium), open_interest: oi, open_interest_usd: oi !== null && mark !== null ? oi * mark : null, volume_24h_usd: num(x.dayNtlVlm), max_leverage: num(u.maxLeverage), delisted: !!u.isDelisted }; })
       .filter(r => !r.delisted && r.mark !== null);
+  }
+  /** The HIP-3 builder dexes deployed on Hyperliquid (name and full name; xyz is trade.xyz). */
+  async function dexes() {
+    return ((await info({ type: 'perpDexs' })) || []).filter(Boolean).map(x => ({ name: x.name, full_name: x.fullName || x.name }));
   }
   /** Predicted next funding per coin and venue (Hyperliquid, Binance, Bybit), annualized. */
   async function predictedAll() {
@@ -117,5 +149,5 @@ export function createHyperliquidPerps({ fetchImpl = fetch, now = () => Date.now
     return { ...last, running: false, stopped: true };
   }
 
-  return { trades, funding, openInterest, book, contexts, predictedAll, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
+  return { trades, funding, openInterest, book, contexts, dexes, predictedAll, feed: { start: startFeed, read: readFeed, stop: stopFeed }, close: () => { for (const f of feeds.values()) { clearInterval(f.idle); try { f.socket.close(); } catch {} } feeds.clear(); } };
 }

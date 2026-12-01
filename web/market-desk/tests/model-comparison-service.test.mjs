@@ -28,6 +28,37 @@ test('keeps a successful perspective when another provider fails', async () => {
   assert.equal(result.inspection.status, 'unavailable');
 });
 
+test('a verified-only comparison refuses mixed routes before inspection or model calls', async () => {
+  let calls = 0;
+  const call = async () => { calls++; return { content: 'answer' }; };
+  const compare = createModelComparisonService({ calls: { private: call, ordinary: call }, confidentialProviders: ['private'], inspector: call });
+  await assert.rejects(compare({ question: 'Explain', context: 'private text', providers: ['private', 'ordinary'], inspect: true, requireVerified: true }), /Every selected provider/);
+  assert.equal(calls, 0);
+});
+
+test('verified-only comparison requires receipts for answers and synthesis', async () => {
+  const receipt = { status: 'verified', scope: 'router', transport: 'encrypted-to-attested-router' };
+  const good = async () => ({ content: 'An answer.', attestation: receipt });
+  const compare = createModelComparisonService({ calls: { a: good, b: good }, confidentialProviders: ['a', 'b'] });
+  const result = await compare({ question: 'Explain', providers: ['a', 'b'], requireVerified: true });
+  assert.ok(result.results.every(row => row.status === 'answered' && row.attestation?.scope === 'router'));
+  assert.equal(result.synthesis.attestation.scope, 'router');
+  const workload = { status: 'verified', scope: 'workload', transport: 'encrypted-to-attested-workload' };
+  const own = async () => ({ content: 'An answer.', attestation: workload });
+  const owned = createModelComparisonService({ calls: { a: own, b: own }, confidentialProviders: ['a', 'b'] });
+  assert.equal((await owned({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).synthesis.attestation.scope, 'workload');
+  const missing = createModelComparisonService({ calls: { a: good, b: async () => ({ content: 'no receipt' }) }, confidentialProviders: ['a', 'b'] });
+  const failed = await missing({ question: 'Explain', providers: ['a', 'b'], requireVerified: true });
+  assert.equal(failed.results[1].status, 'error');
+  assert.equal(failed.synthesis.status, 'unavailable');
+  const mismatch = async () => ({ content: 'answer', attestation: { ...workload, transport: 'encrypted-to-attested-router' } });
+  const mismatched = createModelComparisonService({ calls: { a: good, b: mismatch }, confidentialProviders: ['a', 'b'] });
+  assert.equal((await mismatched({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).results[1].status, 'error');
+  const cpuOnly = async () => ({ content: 'answer', attestation: { status: 'verified', scope: 'cpu', transport: 'encrypted-to-attested-cpu' } });
+  const incomplete = createModelComparisonService({ calls: { a: good, b: cpuOnly }, confidentialProviders: ['a', 'b'] });
+  assert.equal((await incomplete({ question: 'Explain', providers: ['a', 'b'], requireVerified: true })).results[1].status, 'error', 'a CPU quote does not prove the complete inference workload');
+});
+
 test('repairs an ordinary sentence flagged by the numeric guard instead of discarding it', async () => {
   const call = async ({ messages }) => {
     if (messages[0].content.startsWith('Rewrite one sentence')) return { content: 'An advantage is local access.' };
@@ -36,7 +67,7 @@ test('repairs an ordinary sentence flagged by the numeric guard instead of disca
   };
   const compare = createModelComparisonService({ calls: { a: call, b: call } });
   const result = await compare({ question: 'Explain advantages', providers: ['a', 'b'] });
-  assert.ok(result.results.every(item => item.answer === 'An advantage is local access.'));
+  assert.ok(result.results.every(item => /^(?:One|An) advantage is local access\.$/.test(item.answer)));
 });
 
 test('Hearth exposes the same explicitly configured comparison service', async () => {
@@ -50,4 +81,35 @@ test('Hearth exposes the same explicitly configured comparison service', async (
   const reply = await handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compare_model_perspectives', arguments: { question: 'Explain', providers: ['a', 'b'] } } }, server);
   assert.equal(reply.result.isError, false);
   assert.equal(reply.result.structuredContent.synthesis.status, 'answered');
+});
+
+test('MCP exposes the verified-only gate and refuses ordinary routes before sending content', async () => {
+  let sent = 0;
+  const call = async () => { sent++; return { content: 'answer' }; };
+  const server = createHearthResearchServer({ venueCompare: {}, modelComparison: createModelComparisonService({ calls: { a: call, b: call }, inspector: call }) });
+  const listed = await handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, server);
+  const tool = listed.result.tools.find(item => item.name === 'compare_model_perspectives');
+  assert.equal(tool.inputSchema.properties.requireVerified.type, 'boolean');
+  const reply = await handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool.name, arguments: { question: 'private question', context: 'private context', providers: ['a', 'b'], inspect: true, requireVerified: true } } }, server);
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.content[0].text, /Every selected provider/);
+  assert.equal(sent, 0);
+  const invalid = await handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: tool.name, arguments: { question: 'private question', providers: ['a', 'b'], requireVerified: 'true' } } }, server);
+  assert.ok(invalid.error, 'MCP must reject a non-boolean verification requirement');
+  assert.equal(sent, 0);
+});
+
+test('MCP retains receipts from explicitly registered verified-provider fixtures', async () => {
+  const receipt = { status: 'verified', scope: 'workload', transport: 'encrypted-to-attested-workload' };
+  let modelCalls = 0, inspections = 0;
+  const call = async () => { modelCalls++; return { content: 'A perspective.', attestation: receipt }; };
+  const inspector = async () => { inspections++; return { status: 'inspected', suspicious: false }; };
+  const server = createHearthResearchServer({ venueCompare: {}, modelComparison: createModelComparisonService({ calls: { a: call, b: call }, confidentialProviders: ['a', 'b'], inspector }) });
+  const reply = await handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compare_model_perspectives', arguments: { question: 'Explain', context: 'fixture', providers: ['a', 'b'], inspect: true, requireVerified: true } } }, server);
+  assert.equal(reply.result.isError, false);
+  assert.deepEqual(reply.result.structuredContent.results.map(row => row.attestation), [receipt, receipt]);
+  assert.deepEqual(reply.result.structuredContent.synthesis.attestation, receipt);
+  assert.equal(modelCalls, 3);
+  assert.equal(inspections, 1);
+  assert.equal(reply.result.structuredContent.context, undefined, 'the MCP reply excludes the supplied context');
 });

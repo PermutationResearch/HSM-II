@@ -80,6 +80,49 @@ pub fn router() -> Router<ConsoleState> {
 
 // ── Eval-score helpers ────────────────────────────────────────────────────────
 
+/// The latest eval run that counts as evidence for one model: its quality
+/// score and, when the harness recorded one, its error rate (tasks that
+/// crashed, failed to parse, or never finished) from that same run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ModelEvidence {
+    pub(crate) mean_score: f64,
+    pub(crate) error_rate: Option<f64>,
+}
+
+/// Most recent eval evidence attributed to `model_id` for this company, if any.
+pub(crate) async fn latest_model_evidence_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    model_id: &str,
+) -> Result<Option<ModelEvidence>, sqlx::Error> {
+    let row = sqlx::query_as::<_, (Option<f64>, Option<f64>)>(
+        // Evidence only counts on the CURRENT dataset (never compare across
+        // instruments): a run pinned to an edited-away pack set is stale, and
+        // legacy rows with a NULL pin never match. Fail-closed — the parity
+        // probe regenerates fresh evidence cheaply.
+        //
+        // The same invariant holds on the model axis: a row only counts when a
+        // governed authority named model_id (model_source is CHECK-constrained
+        // to governed discriminants; NULL means unattributed). A host-chosen
+        // model therefore cannot become eval evidence.
+        r#"SELECT mean_score::float8, error_rate::float8 FROM company_eval_runs
+           WHERE company_id = $1 AND model_id = $2 AND mean_score IS NOT NULL
+             AND dataset_content_hash = company_eval_dataset_content_hash($1)
+             AND model_source IS NOT NULL
+           ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(model_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.and_then(|(mean_score, error_rate)| {
+        mean_score.map(|mean_score| ModelEvidence {
+            mean_score,
+            error_rate,
+        })
+    }))
+}
+
 /// Most recent eval mean-score attributed to `model_id` for this company, if any.
 /// This is the quality signal both features read.
 /// Transaction-bound core of `latest_model_score`, so an admitted route can commit this work in
@@ -90,27 +133,9 @@ pub async fn latest_model_score_tx(
     company_id: Uuid,
     model_id: &str,
 ) -> Result<Option<f64>, sqlx::Error> {
-    sqlx::query_scalar::<_, Option<f64>>(
-        // Evidence only counts on the CURRENT dataset (never compare across
-        // instruments): a run pinned to an edited-away pack set is stale, and
-        // legacy rows with a NULL pin never match. Fail-closed — the parity
-        // probe regenerates fresh evidence cheaply.
-        //
-        // The same invariant holds on the model axis: a row only counts when a
-        // governed authority named model_id (model_source is CHECK-constrained
-        // to governed discriminants; NULL means unattributed). A host-chosen
-        // model therefore cannot become eval evidence.
-        r#"SELECT mean_score::float8 FROM company_eval_runs
-           WHERE company_id = $1 AND model_id = $2 AND mean_score IS NOT NULL
-             AND dataset_content_hash = company_eval_dataset_content_hash($1)
-             AND model_source IS NOT NULL
-           ORDER BY created_at DESC LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(model_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map(Option::flatten)
+    Ok(latest_model_evidence_tx(tx, company_id, model_id)
+        .await?
+        .map(|evidence| evidence.mean_score))
 }
 
 pub async fn latest_model_score(
@@ -147,6 +172,63 @@ pub(crate) struct ParityVerdict {
     pub(crate) candidate_score: Option<f64>,
     pub(crate) baseline_score: Option<f64>,
     pub(crate) reason: String,
+    /// Blended price of candidate vs baseline from `model_pricing`. Recorded,
+    /// never gating: spend caps and the degradation ladder in
+    /// `spend_projection` bound what a pricier model can cost.
+    pub(crate) cost: Value,
+}
+
+/// An error-rate regression beyond `tolerance`, when both runs recorded one.
+/// A model can score well on the tasks it finishes while failing more of
+/// them outright (unparseable output, malformed tool calls), and the mean
+/// score alone does not show that.
+fn error_rate_regression(
+    candidate: Option<ModelEvidence>,
+    baseline: Option<ModelEvidence>,
+    tolerance: f64,
+) -> Option<String> {
+    let candidate_rate = candidate?.error_rate?;
+    let baseline_rate = baseline?.error_rate?;
+    (candidate_rate > baseline_rate + tolerance).then(|| {
+        format!(
+            "candidate fails more eval tasks: error rate {candidate_rate:.3} > baseline {baseline_rate:.3} + tolerance {tolerance:.3}"
+        )
+    })
+}
+
+/// Blended cost per million tokens for each side, from `model_pricing`.
+async fn parity_cost_evidence_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    candidate: &str,
+    baseline: Option<&str>,
+) -> Result<Value, sqlx::Error> {
+    async fn blended(
+        tx: &mut Transaction<'_, Postgres>,
+        model_id: &str,
+    ) -> Result<Option<f64>, sqlx::Error> {
+        let price = sqlx::query_as::<_, (f64, f64)>(
+            r#"SELECT input_cost_per_mtok::float8, output_cost_per_mtok::float8
+               FROM model_pricing WHERE model_id = $1"#,
+        )
+        .bind(model_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(price.map(|(input, output)| blended_cost(input, output)))
+    }
+    let candidate_cost = blended(&mut *tx, candidate).await?;
+    let baseline_cost = match baseline {
+        Some(b) if !b.is_empty() => blended(&mut *tx, b).await?,
+        _ => None,
+    };
+    let ratio = match (candidate_cost, baseline_cost) {
+        (Some(c), Some(b)) if b > 0.0 => Some(c / b),
+        _ => None,
+    };
+    Ok(json!({
+        "candidate_blended_cost_per_mtok": candidate_cost,
+        "baseline_blended_cost_per_mtok": baseline_cost,
+        "candidate_to_baseline_cost_ratio": ratio,
+    }))
 }
 
 /// Evaluate whether adopting `candidate` regresses the company's evals vs
@@ -170,11 +252,15 @@ pub(crate) async fn evaluate_swap_parity_tx(
     baseline: Option<&str>,
     tolerance: f64,
 ) -> Result<ParityVerdict, sqlx::Error> {
-    let candidate_score = latest_model_score_tx(&mut *tx, company_id, candidate).await?;
-    let baseline_score = match baseline {
-        Some(b) if !b.is_empty() => latest_model_score_tx(&mut *tx, company_id, b).await?,
+    let candidate_evidence = latest_model_evidence_tx(&mut *tx, company_id, candidate).await?;
+    let baseline_evidence = match baseline {
+        Some(b) if !b.is_empty() => latest_model_evidence_tx(&mut *tx, company_id, b).await?,
         _ => None,
     };
+    let candidate_score = candidate_evidence.map(|e| e.mean_score);
+    let baseline_score = baseline_evidence.map(|e| e.mean_score);
+    let error_regression = error_rate_regression(candidate_evidence, baseline_evidence, tolerance);
+    let cost = parity_cost_evidence_tx(&mut *tx, candidate, baseline).await?;
 
     // Both scores are measured evidence about the current instrument, so they
     // are recorded BEFORE the candidate is judged against the bound. Order
@@ -242,6 +328,7 @@ pub(crate) async fn evaluate_swap_parity_tx(
                 "candidate regresses evals: {c:.3} < baseline {b:.3} - tolerance {tolerance:.3}"
             ),
         ),
+        _ if error_regression.is_some() => (true, error_regression.clone().unwrap_or_default()),
         // Parity held against the (moving) incumbent — now the absolute one.
         _ => match ratchet.as_ref() {
             Some(verdict) if !verdict.passes() => (
@@ -305,6 +392,9 @@ pub(crate) async fn evaluate_swap_parity_tx(
         "blocked": blocked,
         "reason": reason,
         "quality_ratchet": ratchet.as_ref().map(|v| v.as_evidence()),
+        "candidate_error_rate": candidate_evidence.and_then(|e| e.error_rate),
+        "baseline_error_rate": baseline_evidence.and_then(|e| e.error_rate),
+        "cost": cost,
     })))
     .bind(if blocked { "warn" } else { "info" })
     .execute(&mut **tx)
@@ -316,6 +406,7 @@ pub(crate) async fn evaluate_swap_parity_tx(
         candidate_score,
         baseline_score,
         reason,
+        cost,
     })
 }
 
@@ -497,6 +588,7 @@ async fn adopt_model(
                 "candidate_score": verdict.candidate_score,
                 "baseline_score": verdict.baseline_score,
                 "reason": verdict.reason,
+                "cost": verdict.cost,
                 "override": "resubmit with force=true to adopt anyway (recorded)",
             })),
         ));
@@ -565,6 +657,7 @@ async fn adopt_model(
         "blocked": verdict.blocked,
         "forced": force,
         "reason": verdict.reason,
+        "cost": verdict.cost,
     })))
 }
 
@@ -651,6 +744,7 @@ async fn parity_check(
         "baseline_score": verdict.baseline_score,
         "blocked": verdict.blocked,
         "reason": verdict.reason,
+        "cost": verdict.cost,
     })))
 }
 
@@ -1021,6 +1115,135 @@ async fn recommend_cost_effective(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn evidence(mean_score: f64, error_rate: Option<f64>) -> Option<ModelEvidence> {
+        Some(ModelEvidence {
+            mean_score,
+            error_rate,
+        })
+    }
+
+    #[test]
+    fn error_rate_regression_needs_both_rates_and_a_real_gap() {
+        assert!(
+            error_rate_regression(evidence(0.9, Some(0.30)), evidence(0.9, Some(0.02)), 0.05)
+                .is_some(),
+            "0.30 vs 0.02 is a regression beyond 0.05"
+        );
+        assert_eq!(
+            error_rate_regression(evidence(0.9, Some(0.06)), evidence(0.9, Some(0.02)), 0.05),
+            None,
+            "a gap inside tolerance is not a regression"
+        );
+        assert_eq!(
+            error_rate_regression(evidence(0.9, None), evidence(0.9, Some(0.02)), 0.05),
+            None,
+            "a run without an error rate cannot be compared on it"
+        );
+        assert_eq!(
+            error_rate_regression(evidence(0.9, Some(0.30)), None, 0.05),
+            None,
+            "no baseline means nothing to regress against"
+        );
+    }
+
+    async fn seed_run_with_error_rate(
+        pool: &PgPool,
+        company_id: Uuid,
+        model_id: &str,
+        score: f64,
+        error_rate: f64,
+    ) {
+        sqlx::query(
+            r#"INSERT INTO company_eval_runs
+               (company_id, candidate, model_id, n_tasks, mean_score, error_rate, pass_threshold, passed, summary, finished_at, dataset_content_hash, model_source)
+               VALUES ($1, $2, $2, 5, $3, $4, 0.75, $5, '{"note":"seed"}'::jsonb, now(), company_eval_dataset_content_hash($1), 'parity_probe')"#,
+        )
+        .bind(company_id)
+        .bind(model_id)
+        .bind(score)
+        .bind(error_rate)
+        .bind(score >= 0.75)
+        .execute(pool)
+        .await
+        .expect("seed run with error rate");
+    }
+
+    async fn seed_price(pool: &PgPool, model_id: &str, input: f64, output: f64) {
+        sqlx::query(
+            r#"INSERT INTO model_pricing (model_id, input_cost_per_mtok, output_cost_per_mtok)
+               VALUES ($1, $2, $3)
+               ON CONFLICT (model_id) DO UPDATE
+               SET input_cost_per_mtok = EXCLUDED.input_cost_per_mtok,
+                   output_cost_per_mtok = EXCLUDED.output_cost_per_mtok"#,
+        )
+        .bind(model_id)
+        .bind(input)
+        .bind(output)
+        .execute(pool)
+        .await
+        .expect("seed price");
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn parity_gate_blocks_a_candidate_that_fails_more_tasks(pool: PgPool) {
+        let company_id = seed_company(&pool, "mg-error-rate").await;
+        let incumbent = "test/incumbent-error-rate";
+        let brittle = "test/brittle-candidate";
+        let steady = "test/steady-candidate";
+        seed_run_with_error_rate(&pool, company_id, incumbent, 0.90, 0.02).await;
+        seed_price(&pool, incumbent, 2.0, 10.0).await;
+        seed_price(&pool, brittle, 4.0, 20.0).await;
+
+        // Scores higher on the tasks it finishes, but breaks on far more.
+        seed_run_with_error_rate(&pool, company_id, brittle, 0.92, 0.30).await;
+        let verdict = evaluate_swap_parity(&pool, company_id, brittle, Some(incumbent), 0.05)
+            .await
+            .expect("parity");
+        assert!(
+            verdict.blocked,
+            "error rate 0.30 vs 0.02 must block: {}",
+            verdict.reason
+        );
+        assert!(
+            verdict.reason.contains("error rate"),
+            "the reason must name the error rate: {}",
+            verdict.reason
+        );
+        assert_eq!(
+            verdict.cost["candidate_to_baseline_cost_ratio"].as_f64(),
+            Some(2.0),
+            "cost evidence must compare blended prices: {}",
+            verdict.cost
+        );
+        let receipt: Value = sqlx::query_scalar(
+            r#"SELECT payload FROM governance_events
+               WHERE company_id = $1 AND action = 'model_parity_evaluated' AND subject_id = $2
+               ORDER BY created_at DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(brittle)
+        .fetch_one(&pool)
+        .await
+        .expect("parity receipt");
+        assert_eq!(receipt["candidate_error_rate"].as_f64(), Some(0.30));
+        assert_eq!(
+            receipt["cost"]["candidate_to_baseline_cost_ratio"].as_f64(),
+            Some(2.0)
+        );
+
+        // Inside tolerance on both axes: admitted, with no price on record.
+        seed_run_with_error_rate(&pool, company_id, steady, 0.89, 0.04).await;
+        let verdict = evaluate_swap_parity(&pool, company_id, steady, Some(incumbent), 0.05)
+            .await
+            .expect("parity");
+        assert!(
+            !verdict.blocked,
+            "steady candidate must pass: {}",
+            verdict.reason
+        );
+        assert!(verdict.cost["candidate_to_baseline_cost_ratio"].is_null());
+    }
 
     async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
         sqlx::query_scalar::<_, Uuid>(

@@ -120,6 +120,7 @@ async fn ingest_pooled_corpus_inner(
             admission: crate::company_os::memory_arbitrator::MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
+            supersession: None,
         };
         // Transactional insert WITHOUT the fire-and-forget embed spawn: the
         // artifact embeddings must stay authoritative for comparability with

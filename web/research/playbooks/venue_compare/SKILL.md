@@ -6,8 +6,8 @@ order: 4
 groups:
   - markets
 patterns:
-  - /\b(backpack|hyperliquid)\b.*\b(compare|vs\.?|versus|difference|basis|spread|cheaper)\b/i
-  - /\b(compare|vs\.?|versus)\b.*\b(backpack|hyperliquid)\b/i
+  - /^(?!.*\bfunding\b).*\b(backpack|hyperliquid)\b.*\b(compare|vs\.?|versus|difference|basis|spread|cheaper)\b/i
+  - /^(?!.*\bfunding\b).*\b(compare|vs\.?|versus)\b.*\b(backpack|hyperliquid)\b/i
 ---
 # BTC across Backpack and Hyperliquid
 

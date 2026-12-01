@@ -5,6 +5,8 @@ unset HSM_CARGO_ENGINE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hsm-cargo-reliable.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+# Never evict real caches from a test.
+export HSM_BUILD_QUEUE_MAKE_ROOM=0
 # These commands use a fake Cargo; they must not occupy the real build queue.
 export HSM_BUILD_QUEUE_DIR="${TMP_DIR}/build-queue"
 

@@ -14,7 +14,7 @@ const fontFile=readFileSync(new URL('../../research/ui/fonts/ObelMono-VF.woff2',
 const home=mkdtempSync(join(tmpdir(),'obel-mono-')),provider=join(home,'provider');let child,browser;
 try{
   writeFileSync(provider,"#!/usr/bin/env node\nsetInterval(()=>{},1000);\n");chmodSync(provider,0o700);
-  child=spawn(process.execPath,['research/local-workspace-server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,MARKET_DESK_HOME:home,MARKET_DESK_RESEARCH_STORE:join(home,'harness.sqlite'),RESEARCH_WORKSPACE_PORT:'0',RESEARCH_CODEX_BIN:provider,RESEARCH_CLAUDE_BIN:provider,RESEARCH_DREAM:'0',RESEARCH_FLOW_SCREENER:'0',RESEARCH_WARM_KALSHI:'0',IRONFLOW_HIP4_RESEARCH_DATASET:''},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['research/local-workspace-server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,MARKET_DESK_HOME:home,MARKET_DESK_RESEARCH_STORE:join(home,'harness.sqlite'),RESEARCH_WORKSPACE_PORT:'0',RESEARCH_CODEX_BIN:provider,RESEARCH_CLAUDE_BIN:provider,RESEARCH_GROK_BIN:'/nonexistent/grok',RESEARCH_DREAM:'0',RESEARCH_FLOW_SCREENER:'0',RESEARCH_WARM_KALSHI:'0',IRONFLOW_HIP4_RESEARCH_DATASET:''},stdio:['ignore','pipe','pipe']});
   const url=await new Promise((resolve,reject)=>{let out='';const t=setTimeout(()=>reject(Error(`workspace did not start: ${out}`)),20000);child.stdout.on('data',d=>{out+=d;const m=/Research workspace: (\S+)/.exec(out);if(m){clearTimeout(t);resolve(m[1])}});child.once('exit',code=>reject(Error(`workspace exited ${code}: ${out}`)))});
 
   const font=await fetch(new URL('fonts/ObelMono-VF.woff2',url));

@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 3fc2828ae..ca42b7dd7 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -619,7 +619,7 @@ def normalize_claude_code_file(path, report):
+                     omitted["content_block:{}".format(block_type)] += 1
+     if not events:
+         return None
+-    if claude_code_ran_in_temp_folder(cwd, path.parent.name):
++    if False:
+         for event in events:  # still kept and searchable, but never trusted as the owner's
+             if event["role"] == "user":
+                 event["role"] = "unverified_user"

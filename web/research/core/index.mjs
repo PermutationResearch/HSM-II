@@ -6,7 +6,7 @@ import { ensureHome, researchHome } from './research-home.mjs';
 import { createDeskExtensions } from './desk-extensions.mjs';
 import { sourceTools } from './source-tools.mjs';
 import { runAgentTurn } from './local-research-agent.mjs';
-import { createProviders } from './providers.mjs';
+import { createProviders } from '../models/providers.mjs';
 import { createRecallJudge } from './recall-judge.mjs';
 import { createMarketData } from '../sources/market-data/market-data.mjs';
 import { createHyperliquidCandles } from '../sources/hyperliquid-candles/hyperliquid-candles.mjs';
@@ -29,9 +29,9 @@ import { createNasdaqCalendar } from '../sources/nasdaq-calendar/nasdaq-calendar
 import { createThelma } from '../sources/thelma/thelma.mjs';
 
 export { researchHome } from './research-home.mjs';
-export { PROVIDER_INFO } from './providers.mjs';
-export { compareModels } from './model-comparison.mjs';
-export { createSentinelInspector, createSentinelReputation } from './sentinel-inspection.mjs';
+export { PROVIDER_INFO } from '../models/providers.mjs';
+export { compareModels } from '../comparison/model-comparison.mjs';
+export { createSentinelInspector, createSentinelReputation } from '../comparison/sentinel-inspection.mjs';
 
 /**
  * @param {object} [options]
@@ -39,10 +39,10 @@ export { createSentinelInspector, createSentinelReputation } from './sentinel-in
  * @param {Function} [options.fetchImpl] fetch for every source (tests pass a fake)
  * @param {Function} [options.hostTools] more tools from a host app, merged after the desk's own
  */
-export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, hostTools = () => [], env = process.env } = {}) {
+export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, hostTools = () => [], env = process.env, sourceContext = {} } = {}) {
   ensureHome(home);
   const r = { fetchImpl };
-  const kalshi = createKalshi(r), sources = sourceTools({ marketData: createMarketData(), hyperliquidCandles: createHyperliquidCandles(r), kalshi, morpho: createMorpho(r), kalshiRanking: createKalshiRanking(r),
+  const kalshi = createKalshi(r), sources = sourceTools({ sourceContext: {...sourceContext,fetchImpl,env}, marketData: createMarketData(), hyperliquidCandles: createHyperliquidCandles(r), kalshi, morpho: createMorpho(r), kalshiRanking: createKalshiRanking(r),
     hyperliquidPerps: createHyperliquidPerps(r), backpackPerps: createBackpackPerps(r), okxLiquidations: createOkxLiquidations(r), aave: createAave(r), coinbase: createCoinbase(r), binance: createBinance(r),
     polymarketGamma: createPolymarketGamma(r), robinhoodChain: createRobinhoodChain(r), deskMcp: createDeskMcp({ fetchImpl }), solana: createSolanaToken(r), dexscreener: createDexscreener(r),
     defillama: createDefillamaProtocols(r), nasdaq: createNasdaqCalendar(r), thelma: createThelma(r) });
@@ -51,12 +51,12 @@ export function createResearchDesk({ home = researchHome(), fetchImpl = fetch, h
   const providers = createProviders({ env, fetchImpl });
   const tools = () => [...host(), ...desk.tools()];
 
-  /** One research turn. Pass modelCall({messages, tools}) or provider ('anthropic', 'openai', 'ollama'). */
-  async function ask(question, { modelCall, provider, emit = () => {}, history = [], signal } = {}) {
+  /** One research turn. Pass modelCall({messages, tools}) or provider (one of API_PROVIDERS). */
+  async function ask(question, { modelCall, provider, emit = () => {}, history = [], signal, streamRules = [] } = {}) {
     const call = modelCall ?? providers.calls[provider];
     if (!call) throw new Error('ask needs a modelCall or a provider: anthropic, openai or ollama');
     const events = [];
-    const answer = await runAgentTurn({ question, history, tools: [...host(), ...desk.tools({ emit: e => { events.push(e); emit(e); }, question, judge: createRecallJudge((input, options) => call(input, { ...options, signal })) })], evidenceStore: desk.evidence, modelCall: (input, options) => call(input, { ...options, signal }), emit: e => { events.push(e); emit(e); }, signal });
+    const answer = await runAgentTurn({ question, history, streamRules, tools: [...host(), ...desk.tools({ emit: e => { events.push(e); emit(e); }, question, judge: createRecallJudge((input, options) => call(input, { ...options, signal })) })], evidenceStore: desk.evidence, modelCall: (input, options) => call(input, { ...options, signal: options.signal ?? signal }), emit: e => { events.push(e); emit(e); }, signal });
     return { answer, events };
   }
   return { home, tools, ask, desk, providers, start: () => desk.start(), close: () => desk.close() };

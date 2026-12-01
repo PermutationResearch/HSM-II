@@ -24,11 +24,10 @@ test('nothing in the package reaches outside web/research/', () => {
   assert.deepEqual(outside, [], 'pass the host capability in as an argument instead');
 });
 
-test('core has no package imports outside its visual catalog, and the Claude SDK stays optional', () => {
-  const found = code.filter(f => f.startsWith(join(PKG, 'core/')) && !f.includes('/json-runtime/'))
+test('core and the model providers have no package imports outside the visual catalog', () => {
+  const found = code.filter(f => (f.startsWith(join(PKG, 'core/')) && !f.includes('/json-runtime/')) || f.startsWith(join(PKG, 'models/')))
     .flatMap(f => bareSpecs(readFileSync(f, 'utf8')).map(s => `${relative(PKG, f)}: ${s}`));
-  assert.deepEqual(found, ['core/providers.mjs: @anthropic-ai/sdk'], 'core modules use Node built-ins; dependencies belong to json-runtime/');
-  assert.match(readFileSync(join(PKG, 'core/providers.mjs'), 'utf8'), /loadAnthropic = \(\) => import\('@anthropic-ai\/sdk'\)/, 'the SDK is loaded only when the anthropic provider is used');
+  assert.deepEqual(found, [], 'core and models use Node built-ins; dependencies belong to json-runtime/');
 });
 
 test('a source is one folder: manifest, a Node-only module beside it, under 20 KB, importing no other source', () => {
@@ -56,8 +55,11 @@ test('no captures, dumps or Python files ship in the package', () => {
 });
 
 // Measured at extraction (2026-11-08): core 549 KB without json-runtime/, above the brief's ~300 KB target. The ceiling
-// stops growth; lower it as core shrinks, never raise it.
+// stops growth; lower it as core shrinks, never raise it. 2026-11-18: the series store, computations and studies moved
+// to series/ (core 518 KB), so the ceiling came down from 560 to 520. 2026-11-22: the model providers moved to models/
+// (core 509 KB), so it came down to 510. Later that day the Codex and Claude CLI adapters (streaming-models.mjs) moved to
+// models/ too, beside the new Grok one (core 498 KB), so it came down to 500.
 test('core stays under its footprint ceiling', () => {
   const size = files.filter(f => f.startsWith(join(PKG, 'core/')) && !f.includes('/json-runtime/') && /\.(m?js|json)$/.test(f)).reduce((a, f) => a + statSync(f).size, 0);
-  assert.ok(size < 560 * 1024, `core is ${Math.round(size / 1024)} KB`);
+  assert.ok(size < 500 * 1024, `core is ${Math.round(size / 1024)} KB`);
 });

@@ -14,6 +14,7 @@ use axum::{
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Digest;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -46,6 +47,17 @@ const RECEIPT_LOOKBACK_GRACE_SECONDS: i64 = 30;
 const MAX_CALL_ID: usize = 256;
 const MAX_TOOL_NAME: usize = 128;
 const MAX_OPAQUE_ID: usize = 256;
+const CONTEXT_RESET_SCHEMA: &str = "hsm.company_os.agent_hook.context_reset.v1";
+const STATE_READBACK_SCHEMA: &str = "hsm.company_os.agent_hook.state_readback.v1";
+/// Admission refusal while a reported context wipe has no readback after it.
+const STATE_READBACK_REQUIRED: &str = "state_readback_required";
+/// Wipes a harness can report. `startup` is absent on purpose: a fresh
+/// session has nothing to have lost.
+const CONTEXT_RESET_SOURCES: &[&str] = &["compact", "resume", "clear"];
+
+fn state_readback_path(company_id: Uuid) -> String {
+    format!("/api/company/companies/{company_id}/agent-hooks/state-readback")
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +100,27 @@ struct ReceiptBody {
     input_digest: String,
     outcome: String,
     result_digest: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextResetBody {
+    schema: String,
+    company_id: Uuid,
+    task_id: Uuid,
+    source: String,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateReadbackBody {
+    schema: String,
+    company_id: Uuid,
+    task_id: Uuid,
     #[serde(default)]
     session_id: Option<String>,
 }
@@ -196,6 +229,141 @@ async fn insert_agent_hook_event(
     .map_err(|error| internal("insert agent hook governance event", error))
 }
 
+/// A separate human's approval of one exact high-stakes call, claimed for a
+/// single admission.
+struct ClaimedVerifier {
+    approval_request_id: Uuid,
+    decided_by: String,
+}
+
+/// Lock and consume the live approval for this exact call, decided by someone
+/// other than `actor`. The approval is one-shot: once claimed it is no longer
+/// `approved`, so a repeated or concurrent admission of the same call cannot
+/// reuse it. The caller links the consumption to its admission receipt with
+/// [`link_verifier_receipt_tx`] and commits both together.
+#[allow(clippy::too_many_arguments)]
+async fn claim_high_stakes_verifier_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    call_id: &str,
+    tool_name: &str,
+    input_digest: &str,
+    expected_effect: &Value,
+    actor: &str,
+) -> Result<Option<ClaimedVerifier>, sqlx::Error> {
+    // Match the approval to this exact call, not just its call_id: a call_id
+    // is client-chosen and reusable, so without pinning
+    // tool_name/input_digest/effect an approval granted for one benign input
+    // would admit any other high-stakes tool/input under the same call_id.
+    let row = sqlx::query(
+        r#"SELECT id,decided_by FROM company_approval_requests
+           WHERE company_id=$1 AND action_type='agent_tool_call'
+             AND subject_type='task' AND subject_id=$2
+             AND request_payload->>'call_id'=$3
+             AND request_payload->>'tool_name'=$4
+             AND request_payload->>'input_digest'=$5
+             AND request_payload->'effect'=$6
+             AND status='approved' AND decided_at IS NOT NULL
+             AND (expires_at IS NULL OR expires_at>clock_timestamp())
+             AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($7))
+           ORDER BY decided_at DESC,id DESC LIMIT 1
+           FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .bind(call_id)
+    .bind(tool_name)
+    .bind(input_digest)
+    .bind(expected_effect)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let approval_request_id: Uuid = row.get("id");
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET status='consumed', consumed_at=clock_timestamp(), updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2 AND status='approved'"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Some(ClaimedVerifier {
+        approval_request_id,
+        decided_by: row.get("decided_by"),
+    }))
+}
+
+/// Record which admission consumed a claimed verifier approval.
+async fn link_verifier_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    approval_request_id: Uuid,
+    admission_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE company_approval_requests
+           SET consumed_receipt_id=$3, updated_at=clock_timestamp()
+           WHERE company_id=$1 AND id=$2 AND status='consumed'"#,
+    )
+    .bind(company_id)
+    .bind(approval_request_id)
+    .bind(admission_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+impl LiveTaskLease {
+    /// `actor` holds this lease: the task is `in_progress`, not waiting on a
+    /// human, checked out to `actor` (trimmed, case-insensitive), and the
+    /// lease has not expired.
+    fn is_live_for(&self, actor: &str) -> bool {
+        self.state == "in_progress"
+            && !self.requires_human
+            && self
+                .checked_out_by
+                .as_deref()
+                .is_some_and(|owner| owner.trim().eq_ignore_ascii_case(actor.trim()))
+            && self
+                .checked_out_until
+                .is_some_and(|expires_at| expires_at > Utc::now())
+    }
+}
+
+/// Lock the task row and load its lease.
+async fn lock_task_lease_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+) -> Result<LiveTaskLease, ApiError> {
+    let lease_row = sqlx::query(
+        r#"SELECT state,requires_human,checked_out_by,checked_out_until
+           FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| internal("load agent hook task lease", error))?;
+    let Some(lease_row) = lease_row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "task not found"})),
+        ));
+    };
+    Ok(LiveTaskLease {
+        state: lease_row.get("state"),
+        requires_human: lease_row.get("requires_human"),
+        checked_out_by: lease_row.get("checked_out_by"),
+        checked_out_until: lease_row.get("checked_out_until"),
+    })
+}
+
 async fn refused(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -230,12 +398,16 @@ async fn refused(
     tx.commit()
         .await
         .map_err(|error| internal("commit refused agent hook admission", error))?;
-    Ok(Json(json!({
+    let mut response = json!({
         "allowed": false,
         "reason": reason,
         "refusal_receipt_id": receipt_id,
         "execution_lane": if effect.vcs { "vcs_broker" } else { "company_os" },
-    })))
+    });
+    if reason == STATE_READBACK_REQUIRED {
+        response["state_readback_path"] = json!(state_readback_path(company_id));
+    }
+    Ok(Json(response))
 }
 
 /// Outcome of the cost-incurring budget gate.
@@ -330,37 +502,8 @@ async fn post_admission(
         return Err(conflict("tool call already has a terminal receipt"));
     }
 
-    let lease_row = sqlx::query(
-        r#"SELECT state,requires_human,checked_out_by,checked_out_until
-           FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE"#,
-    )
-    .bind(company_id)
-    .bind(body.task_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| internal("load agent hook task lease", error))?;
-    let Some(lease_row) = lease_row else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "task not found"})),
-        ));
-    };
-    let lease = LiveTaskLease {
-        state: lease_row.get("state"),
-        requires_human: lease_row.get("requires_human"),
-        checked_out_by: lease_row.get("checked_out_by"),
-        checked_out_until: lease_row.get("checked_out_until"),
-    };
-    let lease_live = lease.state == "in_progress"
-        && !lease.requires_human
-        && lease
-            .checked_out_by
-            .as_deref()
-            .is_some_and(|owner| owner.trim().eq_ignore_ascii_case(actor.trim()))
-        && lease
-            .checked_out_until
-            .is_some_and(|expires_at| expires_at > Utc::now());
-    if !lease_live {
+    let lease = lock_task_lease_tx(&mut tx, company_id, body.task_id).await?;
+    if !lease.is_live_for(&actor) {
         return refused(
             tx,
             company_id,
@@ -372,6 +515,32 @@ async fn post_admission(
             &body.input_digest,
             &governance,
             "active_task_lease_required",
+        )
+        .await;
+    }
+
+    // Operating rule "memory loss": after a context wipe, no governed effect
+    // until the agent has read the task's current state back.
+    if company_os_core::operating_rules::state_readback_pending_tx(
+        &mut tx,
+        company_id,
+        body.task_id,
+        &actor,
+    )
+    .await
+    .map_err(|error| internal("check agent state readback", error))?
+    {
+        return refused(
+            tx,
+            company_id,
+            body.task_id,
+            &actor,
+            &body.call_id,
+            &body.tool_name,
+            &body.effect,
+            &body.input_digest,
+            &governance,
+            STATE_READBACK_REQUIRED,
         )
         .await;
     }
@@ -446,38 +615,23 @@ async fn post_admission(
         }
     }
 
+    let mut claimed_verifier = None;
     let verifier = if body.effect.high_stakes {
-        // Match the approval to this exact call, not just its call_id: a
-        // call_id is client-chosen and reusable, so without pinning
-        // tool_name/input_digest/effect an approval granted for one benign
-        // input would admit any other high-stakes tool/input submitted under
-        // the same call_id.
         let expected_effect = serde_json::to_value(&body.effect)
             .map_err(|error| internal("serialize hook effect for verifier match", error))?;
-        let row = sqlx::query(
-            r#"SELECT id,decided_by FROM company_approval_requests
-               WHERE company_id=$1 AND action_type='agent_tool_call'
-                 AND subject_type='task' AND subject_id=$2
-                 AND request_payload->>'call_id'=$3
-                 AND request_payload->>'tool_name'=$4
-                 AND request_payload->>'input_digest'=$5
-                 AND request_payload->'effect'=$6
-                 AND status='approved' AND decided_at IS NOT NULL
-                 AND (expires_at IS NULL OR expires_at>clock_timestamp())
-                 AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($7))
-               ORDER BY decided_at DESC,id DESC LIMIT 1"#,
+        let claimed = claim_high_stakes_verifier_tx(
+            &mut tx,
+            company_id,
+            body.task_id,
+            &body.call_id,
+            &body.tool_name,
+            &body.input_digest,
+            &expected_effect,
+            &actor,
         )
-        .bind(company_id)
-        .bind(body.task_id.to_string())
-        .bind(&body.call_id)
-        .bind(&body.tool_name)
-        .bind(&body.input_digest)
-        .bind(expected_effect)
-        .bind(&actor)
-        .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| internal("load separate hook verifier", error))?;
-        let Some(row) = row else {
+        .map_err(|error| internal("claim separate hook verifier", error))?;
+        let Some(claimed) = claimed else {
             return refused(
                 tx,
                 company_id,
@@ -492,11 +646,14 @@ async fn post_admission(
             )
             .await;
         };
-        json!({
+        let verifier = json!({
             "separate": true,
-            "receipt_id": row.get::<Uuid, _>("id"),
-            "verifier": row.get::<String, _>("decided_by"),
-        })
+            "receipt_id": claimed.approval_request_id,
+            "verifier": claimed.decided_by,
+            "one_shot": true,
+        });
+        claimed_verifier = Some(claimed.approval_request_id);
+        verifier
     } else {
         json!({"separate": false, "reason": "not_high_stakes"})
     };
@@ -530,6 +687,11 @@ async fn post_admission(
         "info",
     )
     .await?;
+    if let Some(approval_request_id) = claimed_verifier {
+        link_verifier_receipt_tx(&mut tx, company_id, approval_request_id, admission_id)
+            .await
+            .map_err(|error| internal("link hook verifier to admission", error))?;
+    }
     tx.commit()
         .await
         .map_err(|error| internal("commit agent hook admission", error))?;
@@ -825,6 +987,181 @@ async fn post_receipt(
     })))
 }
 
+fn validate_continuity_body(
+    schema: &str,
+    expected_schema: &str,
+    company_id: Uuid,
+    path_company_id: Uuid,
+    session_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if schema != expected_schema {
+        return Err(bad_request("unsupported agent-hook schema"));
+    }
+    if company_id != path_company_id {
+        return Err(bad_request("body company_id must match path"));
+    }
+    if session_id.is_some_and(|item| !bounded(item, MAX_OPAQUE_ID)) {
+        return Err(bad_request(
+            "session_id must contain at most 256 safe characters",
+        ));
+    }
+    Ok(())
+}
+
+/// A harness reports that the agent holding `task_id` lost its context
+/// (compaction, resume, clear). Governed tool admission then refuses that
+/// agent on that task until `post_state_readback` hands it the current state.
+async fn post_context_reset(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<ContextResetBody>,
+) -> Result<Json<Value>, ApiError> {
+    validate_continuity_body(
+        &body.schema,
+        CONTEXT_RESET_SCHEMA,
+        body.company_id,
+        company_id,
+        body.session_id.as_deref(),
+    )?;
+    if !CONTEXT_RESET_SOURCES.contains(&body.source.as_str()) {
+        return Err(bad_request("source must be compact, resume, or clear"));
+    }
+    admission.require_company(company_id)?;
+    let pool = state.company_db.as_ref().ok_or_else(no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| internal("begin agent context reset", error))?;
+    lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TOOLS).await?;
+    let (actor, _governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TOOLS).await?;
+    if !lock_task_lease_tx(&mut tx, company_id, body.task_id)
+        .await?
+        .is_live_for(&actor)
+    {
+        return Err(conflict(
+            "context reset requires the caller's live task lease",
+        ));
+    }
+    let seq = company_os_core::operating_rules::record_context_reset_tx(
+        &mut tx,
+        company_id,
+        body.task_id,
+        &actor,
+        &body.source,
+    )
+    .await
+    .map_err(|error| internal("record agent context reset", error))?;
+    let receipt_id = insert_agent_hook_event(
+        &mut tx,
+        company_id,
+        &actor,
+        "agent_context_reset",
+        body.task_id,
+        json!({
+            "schema": CONTEXT_RESET_SCHEMA,
+            "source": body.source,
+            "session_id": body.session_id,
+            "continuity_seq": seq,
+        }),
+        "recorded",
+        "info",
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit agent context reset", error))?;
+    Ok(Json(json!({
+        "recorded": true,
+        "receipt_id": receipt_id,
+        "state_readback_required": true,
+        "state_readback_path": state_readback_path(company_id),
+    })))
+}
+
+/// Hand the lease holder the task's current ledger-derived state (the handoff
+/// brief) and record that it was delivered. This is the only writer of a
+/// readback row, so a readback always names state the agent was given.
+async fn post_state_readback(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<StateReadbackBody>,
+) -> Result<Json<Value>, ApiError> {
+    validate_continuity_body(
+        &body.schema,
+        STATE_READBACK_SCHEMA,
+        body.company_id,
+        company_id,
+        body.session_id.as_deref(),
+    )?;
+    admission.require_company(company_id)?;
+    let pool = state.company_db.as_ref().ok_or_else(no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| internal("begin agent state readback", error))?;
+    lock_mutation_authority_tx(&mut tx, company_id, SCOPE_TOOLS).await?;
+    let (actor, _governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TOOLS).await?;
+    if !lock_task_lease_tx(&mut tx, company_id, body.task_id)
+        .await?
+        .is_live_for(&actor)
+    {
+        return Err(conflict(
+            "state readback requires the caller's live task lease",
+        ));
+    }
+    let brief = super::handoff_brief::build_handoff_brief(&mut *tx, body.task_id)
+        .await
+        .map_err(|error| internal("build agent state readback brief", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "task not found"})),
+            )
+        })?;
+    let brief_bytes = serde_json::to_vec(&brief)
+        .map_err(|error| internal("serialize agent state readback brief", error))?;
+    let state_digest = format!("{:x}", sha2::Sha256::digest(&brief_bytes));
+    let seq = company_os_core::operating_rules::record_state_readback_tx(
+        &mut tx,
+        company_id,
+        body.task_id,
+        &actor,
+        &state_digest,
+    )
+    .await
+    .map_err(|error| internal("record agent state readback", error))?;
+    let receipt_id = insert_agent_hook_event(
+        &mut tx,
+        company_id,
+        &actor,
+        "agent_state_readback",
+        body.task_id,
+        json!({
+            "schema": STATE_READBACK_SCHEMA,
+            "session_id": body.session_id,
+            "state_digest": format!("sha256:{state_digest}"),
+            "continuity_seq": seq,
+        }),
+        "recorded",
+        "info",
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| internal("commit agent state readback", error))?;
+    Ok(Json(json!({
+        "recorded": true,
+        "receipt_id": receipt_id,
+        "state_digest": format!("sha256:{state_digest}"),
+        "state": brief,
+        "context_recovery_path": format!("/api/company/companies/{company_id}/ops/overview"),
+    })))
+}
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -835,7 +1172,18 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/agent-hooks/receipts",
             post(post_receipt),
         )
+        .route(
+            "/api/company/companies/:company_id/agent-hooks/context-reset",
+            post(post_context_reset),
+        )
+        .route(
+            "/api/company/companies/:company_id/agent-hooks/state-readback",
+            post(post_state_readback),
+        )
 }
+
+#[cfg(test)]
+mod continuity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -998,5 +1346,128 @@ mod tests {
             ..effect
         };
         assert_ne!(serde_json::to_value(&mismatched).unwrap(), value);
+    }
+
+    const HOOK_DIGEST: &str =
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn high_stakes_effect() -> Value {
+        serde_json::to_value(ToolEffect {
+            mutating: true,
+            cost_incurring: false,
+            vcs: false,
+            high_stakes: true,
+        })
+        .expect("serialize effect")
+    }
+
+    /// Record a separate person's decision on one exact high-stakes call.
+    async fn seed_hook_verifier(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        decided_by: &str,
+        expires_in_seconds: i64,
+    ) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO company_approval_requests
+                 (company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+                  request_payload,policy_reason,status,requested_by,decided_by,decided_at,
+                  expires_at)
+               VALUES($1,'agent_tool_calls','high','agent_tool_call','task',$2,$3,
+                      'high-stakes hook call','approved','agent:deployer',$4,
+                      clock_timestamp(),
+                      clock_timestamp() + ($5::bigint * interval '1 second'))
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id.to_string())
+        .bind(json!({
+            "call_id": "call-1",
+            "tool_name": "deploy",
+            "input_digest": HOOK_DIGEST,
+            "effect": high_stakes_effect(),
+        }))
+        .bind(decided_by)
+        .bind(expires_in_seconds)
+        .fetch_one(pool)
+        .await
+        .expect("seed hook verifier approval")
+    }
+
+    async fn claim(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        actor: &str,
+    ) -> Option<Uuid> {
+        let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+            .await
+            .expect("begin");
+        let claimed = claim_high_stakes_verifier_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            "call-1",
+            "deploy",
+            HOOK_DIGEST,
+            &high_stakes_effect(),
+            actor,
+        )
+        .await
+        .expect("claim verifier");
+        tx.commit().await.expect("commit");
+        claimed.map(|claimed| claimed.approval_request_id)
+    }
+
+    async fn seed_hook_company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_high_stakes_verifier_admits_its_call_only_once(pool: sqlx::PgPool) {
+        let company_id = seed_hook_company(&pool, "hook-verifier-once").await;
+        let task_id = Uuid::new_v4();
+        let approval = seed_hook_verifier(&pool, company_id, task_id, "operator:alice", 600).await;
+
+        let first = claim(&pool, company_id, task_id, "agent:deployer").await;
+        assert_eq!(first, Some(approval), "the approved call is admitted");
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
+                .bind(approval)
+                .fetch_one(&pool)
+                .await
+                .expect("load approval");
+        assert_eq!(status, "consumed", "admission consumes the approval");
+
+        let replay = claim(&pool, company_id, task_id, "agent:deployer").await;
+        assert_eq!(
+            replay, None,
+            "a consumed approval cannot admit the call again"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn a_lapsed_or_self_decided_verifier_admits_nothing(pool: sqlx::PgPool) {
+        let company_id = seed_hook_company(&pool, "hook-verifier-refused").await;
+        let lapsed_task = Uuid::new_v4();
+        seed_hook_verifier(&pool, company_id, lapsed_task, "operator:alice", -1).await;
+        assert_eq!(
+            claim(&pool, company_id, lapsed_task, "agent:deployer").await,
+            None,
+            "an expired approval admits nothing"
+        );
+
+        let own_task = Uuid::new_v4();
+        seed_hook_verifier(&pool, company_id, own_task, "agent:deployer", 600).await;
+        assert_eq!(
+            claim(&pool, company_id, own_task, " Agent:Deployer ").await,
+            None,
+            "the acting agent cannot verify its own call"
+        );
     }
 }

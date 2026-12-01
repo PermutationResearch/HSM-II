@@ -52,11 +52,19 @@ unauthorized, it sends you to `/operator-login`, remembering the page you came
 from.
 
 1. Open the **Operator sign-in** page (`/operator-login`).
-2. Choose **Continue on this device**. This signs you in without a key when the
-   device is running Company OS locally.
-3. If that is unavailable, choose **Use an operator key instead**, enter the
-   **Operator key**, and select **Open Company OS**. The key is kept in an
-   HttpOnly session cookie and is not exposed to workspace scripts.
+2. Enter the **Operator key** and select **Open Company OS**. The key is kept in
+   an HttpOnly session cookie and is not exposed to workspace scripts. When you
+   start the Console with `./company-os up` and have not set `OPERATOR_SECRET`,
+   the launcher generates a key once and keeps it in
+   `~/.hsmii/company-os-operator.secret` (mode `0600`, next to
+   `company-os-api.bearer`); it prints that path, never the key. Set
+   `OPERATOR_SECRET` yourself, or `HSM_OPERATOR_SECRET_FILE` to move the file,
+   to use your own.
+3. **Continue on this device** (no key) appears only in explicit development
+   open mode: start the launcher with `HSM_OPERATOR_AUTH_OPEN=1` and no
+   `OPERATOR_SECRET`. Open mode lets every request reach the operator routes
+   and the Console refuses it under `NODE_ENV=production`. The launcher no
+   longer turns it on by itself.
 4. After the operator session, the page establishes a human session for the
    device. If that fails it shows: "This device could not be signed in. Ask your
    administrator to authorize it."

@@ -222,6 +222,43 @@ fn fingerprint(category: &str, summary: &str, tool_name: Option<&str>) -> String
     format!("{:x}", Sha256::digest(canonical.as_bytes()))
 }
 
+/// Append one occurrence of the papercut for a failed agent run, in its own
+/// tenant transaction. The same lane, status and failure code always yield the
+/// same summary, so `company_record_papercut` aggregates repeats into one
+/// recurring papercut. `actor` is who settled the run: its host, or a
+/// reconciler.
+pub(crate) async fn record_run_failure_papercut(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    draft: &company_os_core::run_failure::PapercutDraft,
+    actor: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let summary = redact_text(&draft.summary);
+    let context = draft.context.as_deref().map(redact_text);
+    let fingerprint = fingerprint(draft.category, &summary, None);
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let papercut_id: Uuid = sqlx::query_scalar(
+        "SELECT company_record_papercut($1,$2,$3,$4,$5,$6,$7,$8,NULL,NULL,NULL,NULL,$9)",
+    )
+    .bind(company_id)
+    .bind(&fingerprint)
+    .bind(&summary)
+    .bind(&context)
+    .bind(draft.category)
+    .bind(draft.severity)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(papercut_id)
+}
+
 fn bad_request(message: &'static str) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(json!({"error": message})))
 }

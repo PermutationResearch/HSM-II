@@ -239,7 +239,7 @@ clients.
 |---|---|
 | unset | `strict` (default). Mutating and approval-sensitive tools return `approval_required` unless called with `confirm=true`. |
 | `permissive` | Skips the check. README: only for trusted local automation. |
-| `bound` | In the client code, not the README. A mutation must cite an `approval_id` that is approved, decided by someone other than its requester, unconsumed, and unexpired. The binding is consumed whether or not it verifies. |
+| `bound` | The remote bridge, always. `confirm=true` is intent, never authority. A write on one of the capped confirm-gated tools (`REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS`, only for the bridge's own principal) proceeds on it. Any other write is first sent to Company OS's external-effect approval route, keyed by a digest of the exact planned request (company, method, path, query and body, ignoring `idempotency_key` and `invocationId`). A grant a person approved for exactly that request is consumed once, with a host receipt. Otherwise a pending request is recorded (24 h) and its id is returned, or a recent rejection refuses it. Nothing is sent until admission succeeds. The admitting principal needs `company_os:tools`. Approvals cannot be decided through a bound session. |
 
 `confirm=true` is an intent check, not authority. `src/client.ts` says it is
 "asserted by whoever calls the tool, which may be a model, so `strict` is an
@@ -375,6 +375,129 @@ does not read or store Company OS credentials.
 
 ## 7. Remote MCP bridge (Grok and other remote clients)
 
+### Grok in one command (macOS with Tailscale)
+
+With Company OS running and Tailscale connected:
+
+```bash
+npm --prefix services/company-os-mcp-server run build   # once
+node scripts/company-os-grok.mjs connect
+```
+
+`connect` does the whole setup and then checks it the way Grok would:
+
+1. Creates a `grok-remote` worker (adapter `grok`) for the active company, using
+   the owner binding, and issues it its own 720-hour credential. It grants no
+   delegations, so the host refuses Grok's writes even if the bridge allowlist is
+   widened. Tool calls are attributed to `grok-remote`.
+2. Generates a separate connector token for Grok to present. Both secrets live in
+   `~/.hsmii/remote-agents/grok/<company>.json` (mode 0600). The token is copied
+   to the clipboard and never printed unless you pass `--print-token`.
+3. Starts the bridge below on `127.0.0.1:3850` with the 16 default read-only
+   tools and pairing sign-in for grok.com (below). Its log is
+   `~/.hsmii/remote-agents/grok/bridge.log`.
+4. Publishes the bridge at `https://<machine>.<tailnet>.ts.net` with
+   `tailscale funnel --https=443 --set-path=/`. The bridge answers `/mcp`,
+   `/.well-known/oauth-*`, `/oauth/*` and `/healthz`, and 404 for every other
+   path. A bridge built without `pairing-oauth.ts` publishes only `/mcp`. Other
+   Serve and Funnel entries are left alone.
+5. Probes the public URL. A request without the token must get 401. Sign-in
+   discovery must name the bridge's registration endpoint. Then it runs
+   initialize, `tools/list`, and `company_os_health`.
+
+Then add the printed URL to Grok:
+
+- **xAI API** (Responses API remote MCP tool):
+  `{"type": "mcp", "server_label": "company_os", "server_url": "<url>", "authorization": "Bearer <token>"}`.
+  xAI's docs say only that `authorization` is "set in the Authorization header".
+  If a call fails with 401, try the bare token.
+- **grok.com** (Connectors > New Connector > Custom): paste the URL and connect.
+  Grok signs in with OAuth. It opens a Company OS page that asks for a pairing
+  code. Run `node scripts/company-os-grok.mjs pair` on the Mac and type the code.
+  Grok is then connected read-only as `grok-remote`.
+
+#### Pairing sign-in (`src/pairing-oauth.ts`)
+
+The live Company OS runtime does not have the outside-agent sign-in
+(`agent_app_auth`, migration `20261007150000`). So for grok.com the bridge is its
+own OAuth authorization server, enabled by `HSM_COMPANY_OS_REMOTE_MCP_PAIRING_STATE_FILE`
+and `HSM_COMPANY_OS_REMOTE_MCP_PUBLIC_URL`:
+
+- Discovery: RFC 9728 resource metadata and RFC 8414 server metadata, with the
+  bridge's public origin as issuer. A 401 from `/mcp` points to the metadata.
+- Registration (RFC 7591) is open and stores nothing. The client id carries the
+  client's name and redirect URIs and is signed with a key kept in the state
+  file. Clients are public: PKCE S256 is required, and no client secret is issued.
+- Approval is the pairing code. `pair` asks the running bridge, using the
+  operator token, for an 8-character code. It works once and lasts 10 minutes.
+  Ten wrong codes within 10 minutes void every outstanding code. The page shows the
+  client's own name and the host it returns to. Codes are sent only to a
+  registered redirect URI, and the response carries `iss` (RFC 9207).
+- Tokens: authorization codes last 5 minutes and work once. Access tokens last
+  1 hour. Refresh tokens last 30 days and rotate; replaying an old refresh token
+  ends that connection. Only SHA-256 hashes are kept, in the 0600 state file, so
+  connections survive a bridge restart.
+- Authority: every paired connection acts as the bridge's own `grok-remote`
+  principal through the same read-only tool allowlist. A connection adds a way
+  in, never new authority, and each MCP session stays bound to one connection.
+- `status` lists connected clients. `disconnect --revoke` ends all of them, and
+  the client can revoke its own through `/oauth/revoke`.
+
+Once the runtime includes the agent-app sign-in, prefer it: each person approves
+in the Console and the agent gets its own scoped principal.
+
+| Command | Effect |
+|---|---|
+| `connect` | Set up, or renew a credential within 7 days of expiry, restart the bridge, and probe |
+| `pair` | Print a one-time pairing code for the grok.com sign-in page |
+| `status` | Credential expiry, bridge process, funnel, connected clients, and a public probe |
+| `token [--print-token]` | Copy the connector token again |
+| `rotate` | New connector token and credential; the old credential is revoked |
+| `grant-write [--days N] [--owner-file PATH]` | Give `grok-remote` scoped task writes for up to 30 days (below) and restart the bridge |
+| `revoke-write` | Revoke that delegation and restart the bridge read-only |
+| `disconnect [--revoke]` | Remove the funnel and stop the bridge; `--revoke` also ends paired connections and revokes the credential |
+
+The bridge is a background process and does not survive a reboot or logout:
+rerun `connect`. The Mac must stay awake and online.
+
+#### Scoped write access for `grok-remote`
+
+The owner decided on 2026-10-15 that Grok may do task work without a human
+approval for each write. `grant-write` sets this up in two layers:
+
+- **Host:** the owner grants `grok-remote` a `company_os:tasks` delegation that
+  expires (30 days by default). The host admits each write only under that
+  delegation and records the receipt as `grok-remote`.
+- **Bridge:** five write tools are added to the allowlist. On the remote boundary
+  they may run on Grok's own `confirm=true`, one write per call. Without
+  `confirm`, nothing is sent. The cap is hard-coded in
+  `REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS`. These five are
+  `company_os_create_task`, `company_os_append_task_evidence`,
+  `company_os_execute_task`, `company_os_steer`, and
+  `company_os_set_task_state`. Every other write keeps `bound` mode. A person's
+  agent-app session never inherits confirm-gated writes.
+
+These stay refused. Deciding approvals is not an MCP tool. Delete, admin,
+policy, credential, Passport, catalog, generic dispatch, and runtime-control
+tools are not on the allowlist. Requests for any other company are refused at
+the bridge.
+
+`company_os_set_task_state` follows a host rule (`http_tasks.rs`,
+`agent_own_task_state_authority_tx`). An active model-backed worker with a live
+`company_os:tasks` delegation may move a task it created itself. "Created
+itself" means a `task_created` receipt names it. Allowed moves are from open,
+blocked, or in_progress to open, blocked, done, or cancelled. The rule does not
+apply while `requires_human` is set or a channel decision is pending. Everyone
+else still needs an owner or admin person.
+
+Starting a run (`company_os_execute_task`) also needs the company to have
+adopted a model for unattended runs. Without one, the host refuses with
+`host_model_authority_invalid`.
+
+Undo it with `node scripts/company-os-grok.mjs revoke-write`.
+
+### Manual setup
+
 The package includes a stateful Streamable HTTP MCP server for a remote MCP
 connector such as xAI/Grok. It reuses the stdio handlers and operator contract; it
 is not a second agent runtime or policy engine. Start it after the API is up:
@@ -401,7 +524,7 @@ npm run start:http
 | Company binding | Each session is bound to the configured company; a request naming another `company_id` is refused. |
 | Non-loopback bind | Also set `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS`, or startup fails. `..._ALLOWED_ORIGINS` is optional. |
 | Limits | `..._MAX_BODY_BYTES` (1048576); `..._MAX_REQUESTS_PER_MINUTE` (120 per source); session cap and idle timeout. |
-| Approval mode | Always `bound`. Every mutation must cite an `approval_id` a human already decided; the model's `confirm=true` is not accepted. |
+| Approval mode | Always `bound`. A write needs `confirm=true`, and then a person approves that exact request in Company OS. The exception is the capped confirm-gated tools, which `grant-write` enables. |
 
 Put the bridge behind an HTTPS reverse proxy before giving the URL to Grok.
 
@@ -443,7 +566,7 @@ Messages are quoted from the source. Run `companyos mcp doctor` first; its
 | Client does not show `company-os` | Reload or restart the client as `connect` printed. Windsurf's file is global. |
 | Agent says the Passport must start | No commissioned company exists. See [section 3](#3-first-use-the-company-passport). |
 | `Company OS credential file must have mode 0600: <path>` | `chmod 600` the file; it must be a regular file you own. |
-| Tool returns `approval_required` | Expected in strict mode. A person approves, then the agent retries with `confirm=true`. In `bound` mode, pass an `approval_id` a human already decided. |
+| Tool returns `approval_required` | Expected in strict mode: a person approves, then the agent retries with `confirm=true`. In `bound` mode the result names a pending approval request. A person approves it in the Console (Approvals), then the agent retries the same call with the same arguments. |
 | Agent wants to approve its own request | Not possible. Decide in the Console or with `companyos approval approve\|reject ID --confirm`. |
 | `Company OS host is unreachable. Start or reconnect the host, then retry companyos connect omp.` | Start the host (`companyos up`), then retry. |
 | `An authorized Company OS CLI session is required for OMP connection` | `companyos login --company COMPANY_ID`. |

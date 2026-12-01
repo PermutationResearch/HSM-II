@@ -8,7 +8,7 @@
 //   - when the pipeline turns from working to failing, or back, once per change.
 // Each says how old THELMA's data is (the last good run). Messages carry categories and dates
 // only, never log text, and reach osascript as arguments, not as script source.
-import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -27,6 +27,28 @@ export function capLog(path, maxBytes = MONITOR_LOG_MAX_BYTES) {
     renameSync(path, `${path}.1`);
     return true;
   } catch { return false; }
+}
+
+// Logs a running process holds open in append mode: the workspace (started with its output appended to this file) and
+// the two launchd collectors. They had no bound before 2026-11-18.
+export const OPEN_LOGS = Object.freeze(['research-chat.log', 'trenches.log', 'collector.log']);
+
+/**
+ * The same bound for those logs, at each monitor run. A renamed file would keep growing under the writer's open
+ * descriptor, so the file is copied to `<path>.1` (0600) and emptied in place; an appending writer carries on at the
+ * new end. Lines written between the copy and the truncation are lost. Never throws. Returns the names it capped.
+ */
+export function capOpenLogs(deskHome, maxBytes = MONITOR_LOG_MAX_BYTES) {
+  return OPEN_LOGS.filter(name => {
+    const path = join(deskHome, 'logs', name);
+    try {
+      if (statSync(path).size <= maxBytes) return false;
+      copyFileSync(path, `${path}.1`);
+      chmodSync(`${path}.1`, 0o600);
+      truncateSync(path, 0);
+      return true;
+    } catch { return false; }
+  });
 }
 
 const FAILURE_TEXT = {

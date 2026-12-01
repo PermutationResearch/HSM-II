@@ -1,5 +1,5 @@
 // Public Hyperliquid perpetual market contexts; mark/mid prices are not spot quotes.
-const instruments=[['S&P 500','xyz:SP500','xyz'],['Gold','xyz:GOLD','xyz'],['Silver','xyz:SILVER','xyz'],['Copper','xyz:COPPER','xyz'],['Natural gas','xyz:NATGAS','xyz'],['Brent oil','xyz:BRENTOIL','xyz'],['EUR','xyz:EUR','xyz'],['JPY','xyz:JPY','xyz'],['TLT','xyz:TLT','xyz'],['Bitcoin','BTC','']];
+const instruments=[['S&P 500','xyz:SP500','xyz'],['Gold','xyz:GOLD','xyz'],['Silver','xyz:SILVER','xyz'],['Copper','xyz:COPPER','xyz'],['Natural gas','xyz:NATGAS','xyz'],['Brent oil','xyz:BRENTOIL','xyz'],['EUR','xyz:EUR','xyz'],['JPY','xyz:JPY','xyz'],['TLT','xyz:TLT','xyz'],['Bitcoin','BTC',''],['Ether','ETH',''],['Solana','SOL','']];
 export function createMacroBoard({fetchImpl=fetch,now=()=>Date.now()}={}) {
  let cached=null;
  return async function macroBoard(){if(cached&&now()-cached.time<30000)return cached.value;

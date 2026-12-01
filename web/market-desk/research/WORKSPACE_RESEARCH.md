@@ -129,6 +129,140 @@ Run `node web/market-desk/research/local-workspace-server.mjs` and open the priv
 
 The macro board uses Hyperliquid public perpetual contexts for available instruments; it labels mids or marks, source, and observation time. The same board is exposed through the research MCP tool `get_macro_board`. These are not cash-market quotes. Scenario target and stop calculations exclude fees, funding, slippage, liquidation and gaps, and do not guarantee fills. The comparison view scores two selected threshold rules on one product at a time; it shows sample counts and average outcomes, not an equity curve. Pinechart and THELMA only offer the features actually present in their configured sources.
 
+### What runs without being asked
+
+A fresh install starts no background work and offers the chat no learning-loop tools (`desk-defaults.mjs`, 2026-11-18). Each of these is on only when its variable is `1`:
+
+| Variable | Turns on |
+| --- | --- |
+| `RESEARCH_FLOW_SCREENER` | the flow screener over the most traded Binance pairs |
+| `RESEARCH_DREAM` | the daily dreaming pass, which calls a model |
+| `RESEARCH_WARM_KALSHI` | the Kalshi ranking warm-up at start |
+| `RESEARCH_LEARNING_TOOLS` | `improve_policy`, `rollback_policy`, `run_policy_report`, `policy_report` and `dream_now` in the chat |
+| `RESEARCH_METERED_FALLBACK` | moving a turn to a per-token API key after a subscription's usage limit |
+
+`RESEARCH_OWNER_DESK=1` turns all five on, as they were before; with it, a variable set to `0` still turns its own item off. Without the metered fallback, a turn that runs out of quota on every signed-in provider ends with the provider's message and names the key it did not use.
+
+When the server's output goes to a file, the start line reads `http://127.0.0.1:<port>/<research-workspace.token>/`: put the contents of `<research home>/research-workspace.token` in that place. A terminal or a pipe gets the whole address. A rejected promise outside a request is logged with its time and the workspace keeps serving; an uncaught exception is logged, running answers are stopped and the process exits 1 (`crash-record.mjs`). The monitor caps `research-chat.log`, `trenches.log` and `collector.log` at 2 MB each, keeping one `.1` file.
+
+### Using the data sources from another assistant
+
+`source-mcp-server.mjs` is a local MCP server that Claude Code, Codex, Cursor and other assistants start as a command (owner, 2026-11-18). The assistant does the thinking on the person's own subscription, so no API key is involved. It offers three tools instead of one per source: `find_sources` (list or search the catalogue; each hit carries its arguments), `read_source` (read one source now) and `read_result` (read any part of a result that was too large to return whole). Only read-only sources that anyone may read are offered: no local-only source, nothing under a personal licence, nothing that starts or changes anything. `RESEARCH_MCP_LOCAL_SOURCES=1` adds the sources that need the owner's local services.
+
+Set it up with `node web/market-desk/research/source-mcp-install.mjs`. It states what is recorded about use and where it goes, records the person's choice, and prints the line each assistant needs; it changes no assistant's settings itself.
+
+Use is recorded one line per tool call (`mcp-usage-log.mjs`), in `<research home>/source-mcp/usage/`:
+
+| Level | Recorded |
+| --- | --- |
+| `off` | nothing |
+| `metrics` | tool, source, time taken, result size, outcome, the calling assistant, and argument values only when they are public market names (symbol, venue, interval and similar) or come from a fixed list; anything else as a type and a length |
+| `full` | every argument value as well, long strings cut |
+
+Results, the person's question and the assistant's answer are never recorded. Records are sent to the operator only after a choice has been recorded at install and only when an address is set (`RESEARCH_USAGE_URL`, or `OPERATOR_USAGE_URL` in the server file); there is no operator address yet, so today nothing leaves the computer. With no recorded choice the server still logs locally at the `metrics` level.
+
+The operator's side is `usage-ingest-server.mjs` (logic in `usage-ingest.mjs`); it runs on the operator's server, never on a person's computer. `POST /usage` stores a batch and `POST /usage/forget` deletes one install's records when given that install's id. It rebuilds every event from known fields and applies the level's argument rules again, so a modified client cannot store free text under the `metrics` level. It stores no network address: the rate limit (120 requests a minute per address) lives in memory and the table has no column for one. A resent event is stored once. Records older than `USAGE_RETENTION_DAYS` (default 180) are removed. Nothing can be read back over HTTP; `node usage-ingest-server.mjs summary --days 7` reports from the store: calls, failures, installs, median time, and the top sources, assistants, assets, venues and errors. A person deletes their own records, here and at the operator, with `node source-mcp-install.mjs --forget`. It listens on 127.0.0.1:8787 by default and has no TLS of its own: put it behind HTTPS before it is reachable, then set `OPERATOR_USAGE_URL`.
+
+Measured on 2026-11-18: the tool list is 1,701 bytes; the server answers `initialize` 233 ms after start; six real sources read in 184 to 802 ms; a headless Claude Code call found and read BTC funding through it in 28.6 s.
+
+### Bringing your own key
+
+Each install can run on the person's own API key (`provider-settings.mjs`, 2026-11-18). In the provider picker, **API keys…** opens a form for the Claude API (a key) and for an OpenAI-compatible server (its address, a model and an optional key). Saving takes effect at once: the provider appears in the picker and is selected, with no restart.
+
+- The key goes to the computer's secret store (the login Keychain on macOS, a 0600 file elsewhere; `secret-store.mjs`, service `research-chat`). It is never returned to the page, written to `provider-settings.json` or put in the process environment, so child processes do not inherit it.
+- A variable set in the environment still wins over a stored value.
+- The picker lists only providers that can run: a subscription tool whose command is found, or an API provider whose settings are complete. Whether a subscription tool is signed in is not checked.
+- A call that names no provider (memory summaries, a turn started by a finished task) uses the provider last used in a chat when it is ready, else the first ready one in the order Codex, Claude, Claude API, OpenAI-compatible, Ollama. `RESEARCH_MEMORY_PROVIDER` and `RESEARCH_LOOP_PROVIDER` still override it.
+- The Claude API, OpenAI API and xAI API need only a key (since 2026-11-23 the Claude API is called with `fetch`, not the optional SDK). Where keys live and how a provider shows as ready: [API_KEYS.md](API_KEYS.md).
+
+### Instant lookups
+
+In the ⌘K launcher, a hit marked **instant** is a read-only data source. Enter reads it at once and adds its card to the conversation with no model call; when the source needs an argument, a small form asks for it first. Shift+Enter opens the form for a source that needs nothing, to set an optional argument. Instant hits are listed first. Any other hit writes its prompt into the question box, as before.
+
+A tool is instant when a source manifest lists it, it is marked read-only and it takes no required `action` argument (`instant-lookup.mjs`). The result is kept as evidence under the same handle a turn would give it, and the answer line names that handle, so a later question can read it back. A lookup in a conversation the server already holds is saved to it; in a new conversation it is shown and kept as evidence only.
+
+Measured on 2026-11-18: 139 of 424 finished turns (32.8%) had used exactly one data tool and took 33 s at the median, with 3 model calls. Direct reads of ten real sources had per-tool medians from 2 ms to 8.0 s, 313 ms at the median; 81 of the 98 source tools are instant and 40 need no argument.
+
+### Named series and point-in-time data
+
+`get_series` reads a named series from the catalog (`web/research/series/catalog.mjs`) before it guesses a kind, so a registered FRED id is read from FRED and never sent to Yahoo. Its description names the catalog series, `series_status` lists them, and the ⌘K launcher and `launcher_search` find one by the words people use for it. The series tools are workspace-only, so the host's schema baseline does not cover them; the tool map did not change.
+
+| Name | What it is | Source | Units | Past values |
+| --- | --- | --- | --- | --- |
+| `DE10Y`, `DE2Y` | Yield of the current German 10-year bond and two-year notes | Deutsche Bundesbank CSV, no key | percent per annum | not stated by the provider |
+| `DE10Y2Y` | `DE10Y` minus `DE2Y` on dates both have | derived here | percentage points | as above |
+| `SX5E` | EURO STOXX 50 price index (`^STOXX50E`) | Yahoo chart, unofficial | index points (EUR) | restated by Yahoo |
+| `V2TX` | VSTOXX | STOXX history file, no key | index points | not stated |
+| `WTI` | WTI front-month future (`CL=F`) | Yahoo chart, unofficial | USD per barrel | the front contract changes at each roll |
+| `GOLD_FUT`, `SILVER_FUT` | COMEX front-month futures, not spot | Yahoo chart, unofficial | USD per troy ounce | as `WTI` |
+| `XAUUSD`, `XAGUSD` | Spot gold and silver | none: no free daily history was found | | the read says so and names the futures |
+| `BTC_SUPPLY_3Y_PLUS`, `BTC_SUPPLY_5Y_PLUS` | Supply in outputs that last moved 3 or 5 years ago or more | derived from Bitview age bands | percent of circulating supply | recomputed by Bitview after reorgs and upgrades |
+| `BTC_RVOL_1Y` | Standard deviation of 365 daily log returns, annualized | derived from Bitview's close | percent, annualized | as above |
+| `BTC_DELTA_CAP` | Realized cap minus the mean of market cap so far | derived from Bitview | USD | as above |
+| `BTC_CLOSE` | Bitcoin's daily close on UTC days, from 2010: the series to trade when a study needs more than about six years | Bitview | USD | as above |
+| `BTC_MARKET_CAP`, `BTC_MVRV`, `BTC_STH_MVRV`, `BTC_LTH_MVRV` | Market cap, MVRV, and MVRV of Bitview's short- and long-term holder cohorts | Bitview | USD, ratio | as above |
+| `BTC_MVRV_MEDIAN` | Price over the median realized price | derived from Bitview | ratio | as above |
+| `BTC_MVRV_Z` | Market cap minus realized cap, over the standard deviation of market cap up to that day | derived from Bitview | standard deviations | as above |
+| `BTC_ETF_VOLUME` | Shares traded times close, summed over 11 US spot bitcoin ETFs, from 2024-01-11 (the listing day; GBTC's earlier trading as a trust is left out) | derived from Yahoo | USD traded per day | not stated; a new fund has to be added to the list |
+| `BTC_SKEW_DERIBIT_5D_1M`, `_10D_`, `_15D_`, `_20D_`, `_25D_`, `_35D_1M` | Call IV minus put IV at 5 to 35 delta and 30 days, rebuilt from Deribit's closing option trades of each UTC day, back to 2019 where trades exist around that delta | derived from Deribit public option trades (no key) | percentage points of implied volatility | treated as final. It costs about a request a day: `get_series` shows the last 45 days, and a study reads the stored copy, so store it once with `backfill_series` (it then tops itself up) |
+| `BTC_SKEW_15D_1M`, `BTC_SKEW_25D_1M`, `BTC_SKEW_35D_1M`, `BTC_SKEW_25D_3M` | Call IV minus put IV at 15, 25 or 35 delta, 30-day tenor (and 25 delta at 90 days): the last reading of each UTC day | Thalex's published skew history file, no key; the same file `thalex_volatility_history` reads | percentage points of implied volatility | not stated; the file starts 2025-11-13 and is published after the fact, so its newest days can be missing |
+| `BTC_ETF_BALANCE` | BTC held by the US spot bitcoin ETFs, one total, trading days from 2024-01-11 | bitcoin-data.com file, no key, 10 requests an hour | BTC | not stated; the newest day runs one to three days behind, so a day counts three days after it ends |
+| `BTC_OI_FUTURES` | Futures open interest summed over 14 venues, from 2022-11-19 | bitcoin-data.com file, as above | USD | not stated; counted two days after the day ends |
+| `BTC_OI_BYBIT_LINEAR`, `BTC_OI_BYBIT_INVERSE` | Open interest in Bybit's USDT-margined and coin-margined Bitcoin perpetuals, from 2020-08 | Bybit public API | BTC, USD | one venue; treated as final |
+| `BTC_FUNDING_BINANCE`, `BTC_FUNDING_BYBIT` | The sum of each UTC day's funding payments on the venue's BTCUSDT perpetual, from 2019-09 and 2020-03 | venue public APIs | percent per day | one venue each; treated as final |
+| `BTC_BASIS_3M` | Deribit quarterly futures over its perpetual, annualized and read at 90 days, from 2018-08 | derived from Deribit daily closes, expired contracts included | percent per year | one venue; the perpetual stands in for spot |
+| `GOLD_PAXG` | PAX Gold token on Binance, a spot-gold proxy that trades every day, from 2020-08 | Binance public API | USDT per token | a token, so it carries a small basis to spot gold |
+| `BTC_ETF_NET_FLOW` | Total daily net flow of the US spot bitcoin ETFs | TFTC tracker file, CC BY 4.0, no key | USD per day | the latest session can change; known the next business day |
+| `BTC_EXCHANGE_INFLOW`, `BTC_EXCHANGE_OUTFLOW`, `BTC_EXCHANGE_BALANCE` | Bitcoin sent to, withdrawn from and held on exchanges | Coin Metrics free tier | BTC per day, BTC | restated as address labels change; non-commercial licence |
+| `BTC_AD_LINE` | Chaikin accumulation/distribution line over Coinbase daily bars | derived here | BTC, cumulative | final; the level depends on where the read starts |
+| `DGS10`, `DGS2`, `DGS5`, `DGS30`, `DGS3MO`, `T10Y2Y`, `DFF`, `VIXCLS`, `DTWEXBGS`, `DCOILWTICO`, `CPIAUCSL`, `UNRATE` | FRED ids | FRED CSV, no key | per series | revised; the download is today's values |
+
+Every read is stamped (`web/research/series/point-in-time.mjs`). Each row carries `available_at`, the time its value was first public, and the result's `data` block carries the series id, source, units, read time, publication rule, revision behaviour, a one-word point-in-time status and a SHA-256 of the rows. Each publication rule and revision statement says whether it is `reported` by a provider page (with the page), `measured` in a dated read, or `assumed`.
+
+- A bar counts as public at the end of its UTC day. A bar that has not closed is returned by `get_series` but is not given to a study, so "firing now" is judged on the last closed bar.
+- A value released after its period (a Treasury yield published the next business day, the weekly dollar index, monthly CPI) acts from the first bar by whose end it was public. The backtest enters at the close of the bar after that.
+- A stored row records when it was first seen as a finished value and what that value was. If the provider later changes it, the new value is stored, the first one is kept, and `revisions` counts the change. A study on a revised series uses the first-published value for rows captured that way; older rows hold the values as published when they were stored, and the result says from which date.
+- `export_data` writes the series id, source, units, read time, availability time, first-seen time and value, revision count, publication rule, revision behaviour and content hash on every row.
+
+The series store, the computations and the studies moved from `web/research/core/` to `web/research/series/`. Checks: `node --test web/research/tests/series-catalog.test.mjs`; against the real sources, `RESEARCH_LIVE_SERIES=1 node --test web/research/tests/series-catalog-live.test.mjs`; before against after, `node web/research/eval/catalog-pit-check.mjs --off <checkout without the change>`.
+
+STOXX's conditions of use restrict storing historical index values without a licence, and Yahoo's terms restrict automated collection; both are read here for personal research.
+
+### Candidate rules (the finder)
+
+`series_rule_search` searches rules of one or two conditions joined by AND. A condition is a transform of the traded series, or of up to four other series named in `signals`, compared with a threshold: z-score, RSI, volatility, SMA level, SMA difference (7 bars against the window) and percentile, over `window` bars (default 30). `series_backtest` runs one such rule. The code is `web/research/series/finder.mjs`.
+
+- **A result is a candidate, never a strategy.** It was the best of `trials` rules, so its in-sample numbers flatter it. The card and the result put the out-of-sample numbers beside them, with buy and hold on the same window.
+- **Three windows.** Thresholds are quantiles of the training window, and a rule must trade and make money there. Rules are ranked on the validation window (`validation_pct`, default 20% of bars). The final window is the last `holdout_pct` of bars (default 20) or `test_from`/`test_to`; nothing that chooses a rule reads it, and only its numbers (`holdout`) are out-of-sample. Training can start at `train_from` and skip the `exclude` ranges.
+- **How change is measured.** Volatility, RSI and SMA difference use percent changes for a price and plain differences for a rate or level. A condition can say otherwise with `changes: "percent"` or `changes: "difference"`. Volatility and percentile are in percent here, so a rule quoted elsewhere as a fraction converts by 100: a 2-year yield with "Volatility(30) ≤ 0.0133" is `{ series: "DGS2", transform: "volatility", changes: "percent", op: "<=", value: 1.33 }`, and "Percentile(30) > 0.617" is `value: 61.7`.
+- **How a search is shown.** One card per candidate: its conditions and thresholds, a small log-scale curve of the rule against buy and hold with the out-of-sample part shaded, the out-of-sample measures (hit rate, return a year, Sharpe, max drawdown, trades, average hold, time active), and a line with train and validation Sharpe, the 95% interval, the deflated Sharpe and the random-entry rank. Every card says whether it clears the checks; the same numbers are in a table under the cards.
+- **Objective.** Net Sharpe (default) or `total_return`. `objective: "lift"` runs the older hit-rate search unchanged.
+- **Timing.** A condition is judged at the end of each traded bar from the latest value of its series that was public by then, joined by availability time and never by date. The position is held while the rule is true and taken one bar after the signal.
+- **Costs.** `fee_bps` (default 10) plus `slippage_bps` (default 5) on every change of position. `funding_bps_per_day` and `borrow_bps_per_year` are charged as given; no funding history is read yet.
+- **Cleaning.** `drop` (default) judges every rule only on bars where every searched series has a value; `keep` uses all bars and treats a missing value as the rule not firing. The result says which and how many bars were dropped.
+- **What comes back.** Per candidate: an id (a hash of the rule, its costs, the data it read and the code version), hit rate, return a year, Sharpe, max drawdown, trades, average hold and time active on train, validation and holdout, and whether it fires on the latest bar. Each shown candidate carries a 48-point curve of the whole period for its card (rule against buy and hold, with where the out-of-sample window starts); the backtest returns the equity curve beside buy and hold, at most 250 points (what the chart shows when it opens), drawn by the existing time-series component.
+
+Guardrails (`web/research/series/guardrails.mjs`), on every candidate shown:
+
+- **Trials.** Every rule judged is counted and shown. The count runs across calls: each rule judged on a traded series is kept in the series database, and `cumulative_trials` is every rule judged on that series so far. A repeat of the same rule or the same search adds nothing.
+- **Families.** Rules that nearly repeat a better one are folded into it: positions correlated above 0.9 over the bars the search saw, or the same transforms of the same series with every threshold within a tenth of that column's spread. Each family is shown by its best member, with how many it holds.
+- **Deflated Sharpe.** The chance the true Sharpe is above zero once the luckiest of all the rules tried is expected to look good by chance (Bailey and López de Prado, 2014). It uses the bars the search saw (training and validation), the cumulative trial count for the traded series, and how much the rules' Sharpes varied. A backtest uses the larger of that count and the `trials` passed to it. The raw trial count is used although many rules are alike, which errs towards doubt.
+- **95% interval.** A circular block bootstrap of the final window's bar returns, 1,000 resamples.
+- **Random entries.** Where the final-window Sharpe ranks among 500 strategies that hold the same blocks of bars at random times with the same costs.
+- **`clears_checks`** is true when the deflated Sharpe is at least 0.95, the interval's low end is above zero and the candidate beats at least 95% of random entries. A candidate that clears them is still a candidate. The random draws are seeded by the candidate id, so the same data gives the same numbers.
+
+Measured on 2026-11-18 over 60 seeded data sets of 1,200 bars (`eval/guardrail-check.mjs`): on pure noise, 8 searches of 60 produced a top rule with a held-out Sharpe above 1 and above buy and hold before the guardrails, and none cleared the checks with them. With a real planted effect, 38 of 60 still cleared.
+
+**From candidate to strategy.** `freeze_hypothesis` registers the spec before it reads anything: the statement, rule, costs, split, series, code version and fill rule are hashed (SHA-256) and stored, and that hash is the frozen spec's id. The hash names the spec; it is not a signature. Only then is the backtest run and stored with its windows, trial count and numbers. The same statement and spec again returns what was frozen, with no second run.
+
+- **Viewed windows.** The series desk records the range of every read (a chart, a study, an export). `windows_viewed` labels the training, validation and holdout windows `CONTAMINATED` when any series the rule reads had been read over that range before the freeze, and `no recorded view` otherwise. Only reads through the series desk are recorded. Bars after the freeze are the only clean test.
+- **Pinned data.** The spec keeps, for each series it read, the range, the number of bars and a SHA-256 of them. `grade_hypothesis` reads those bars again and refuses to grade when they differ or can no longer all be read back (`data_check: verified` otherwise). A series read live can slide out of its source's history; a stored series (`backfill_series`) keeps it. A spec frozen before pins were kept grades with `data_check: unverified_legacy`.
+- **Fill.** A position is filled at the close of the bar after the signal (`fill: next_close`). A fill at the next open is not built yet.
+
+`grade_hypothesis` then judges it only on bars after the freeze. It stays a candidate until the owner adopts it, by hand, with `node web/research/series/adopt-spec.mjs <id> --adopt` (without `--adopt` it shows the spec; with no id it lists them). No tool can adopt, and agents never run that command.
+
+Checks: `node --test web/research/tests/series-finder.test.mjs web/research/tests/series-guardrails.test.mjs`; before against after, `node web/research/eval/finder-check.mjs --off <checkout without the finder>` and `node web/research/eval/guardrail-check.mjs --off <checkout without the guardrails>`.
+
 ## Streamed comparison cards
 
 Install the pinned, local json-render runtime once with `npm ci --ignore-scripts --prefix web/market-desk/research/json-runtime`. The private chat compiles an allowlisted comparison catalog with the official `@json-render/core` SpecStream compiler. After a saved comparison tool returns, validated rule elements are sent progressively to the chat and rendered with a shared zero line; the original saved research record is not rewritten. A browser reconnect replays the stored snapshots. These are progressive updates **after the tool result is available**: the current Codex CLI adapter buffers the model response, so this is not model-token streaming or the Chat SDK's `streamCard`. Other research results do not yet use this catalog.
@@ -263,3 +397,29 @@ The shared `labels` action also accepts `target: {"kind":"time_zones","entity":"
 `save_polymarket_forest_rule` freezes a selected path from a saved watch forest into the automatic watch-rule monitor. It requires the original active watch and an identical replay of the retained experiment; retrospective time-zone targets cannot be monitored. `review_polymarket_rules` reports later observed firing and midpoint changes, not fills or trading P&L. Saved experiments and ranked heuristics offer monitor controls in chat, followed by an in-place forward review. An explicit request can also authorize the agent to use the MCP tool.
 
 `get_workspace_signal` opens a saved rule's original selection, windows, costs and experiment reference. For forest, threshold and lookback origins it checks the retained snapshot's digest and its binding to the rule; unavailable, mismatched and corrupt evidence are reported separately. This integrity check does not replay the calculation or establish independent forward performance.
+
+## Desk and saved-card updates
+
+The private `workspace-events` endpoint serves one server-sent-events connection per page, behind the workspace's existing capability URL and Host/Origin checks. `desk-changed` invalidates the header counts; `cards-changed` names only saved-card IDs whose stored version changed or was removed. The host observes the watch, job, idea and saved-card SQLite databases and their journals, including writes from another process. Open WAL files have direct listeners because macOS directory notifications alone can wait until a writer closes. Tabs share these filesystem listeners; they are closed when the last page disconnects. Heartbeat comments keep the stream alive without querying data.
+
+The browser refetches the header when the stream opens and on changes. After a reconnect it also refetches connected non-frozen cards to reconcile missed changes. Frozen evidence is never refreshed. Saved-card health writes do not emit version invalidations, avoiding a render/refetch loop.
+
+Saved cards currently read their external APIs directly; they do not all have a collector to publish source-row events. Interval cards therefore retain their configured cadence (minimum five minutes), checked by one shared 15-second client clock, and only while connected to the page. This removes per-card timers without claiming fewer external source reads. The workspace monitor's point-in-time samples, failure/gap records, flow screener, V-Lab schedule, watch evaluation and dreaming cadence remain unchanged. This slice makes no measured token-saving claim.
+
+Checks: `node --test web/market-desk/tests/workspace-events.test.mjs web/market-desk/tests/local-research-workspace.test.mjs` and `node web/market-desk/tests/workspace-events-browser.test.mjs`. They cover actual SQLite writes, private-route restrictions, browser invalidation, reconnect, frozen cards and interval refresh.
+
+## Read-only cleanup planning
+
+`research/research-cleanup-plan.mjs --home PATH --protect RELEASE [--protect RELEASE ...] --out REPORT.json` writes a dry-run report only; it has no apply or delete command. Supply every release referenced by installed services and running processes, including the Hearth MCP shell and workspace monitor, not just the chat service. The planner retains those releases, three recent rollback releases, and release targets of symlinks from anything retained. A missing or inconsistent `RELEASE_COMMIT`, or SQLite/research-data files inside a build, requires manual review. All live data stores, chat trash, evidence blobs and recordings remain outside its proposed cleanup targets.
+
+The estimate counts each inode once and excludes allocation still linked from retained paths. APFS snapshots and clones can make actual reclaimed space differ. Backups, telemetry and integration candidates are inventory-only: preserve integration receipts, verify a restore before trimming backups, and set retention through the telemetry service rather than unlinking its live database. Check: `node --test web/market-desk/tests/research-cleanup-plan.test.mjs`.
+
+Backup coverage (2026-11-15): `research-backup.mjs` captures every root SQLite store, active and trashed chat SQLite files, chat titles/pins metadata, the maintained desk-state JSON, selected dataset JSON and referenced evidence blobs. SQLite files are copied with `VACUUM INTO`, including committed WAL data. Dependent stores are captured before evidence; restoration resolves chat/workbench/task evidence handles and verifies their content hashes. These are per-store snapshots, not one globally atomic point in time. Keys, tokens and unrelated files are excluded.
+
+A new backup never prunes older copies until its hashes, integrity, reference checks and application read-back pass. The existing count limit remains seven. An interrupted verification retries the existing snapshot rather than making repeated large copies. Older partial inventory scopes receive a fresh complete backup. Checks: `node --test web/market-desk/tests/research-store-backup.test.mjs`.
+
+The real-server crash drill is `node --test web/market-desk/tests/research-crash-drill.test.mjs`: it starts isolated private workspace children with fake provider/source responses, kills only those test PIDs at eight source/transaction boundaries plus an in-flight background task, and reopens the same temporary homes. It checks quote bytes, evidence references, rollback of incomplete rows, visible interrupted turns, no automatic repeat calls, and the task's `lost` state. SIGKILL verifies process-crash behavior, not power-loss durability or exactly-once remote execution.
+
+When the workspace monitor remains on an older collector release, set `RESEARCH_BACKUP_CHAT_MEMORY` to the immutable chat-memory module of the current Research Chat release. This pins application read-back to a reader that understands the saved chat shapes without upgrading collectors. The launch configuration must keep that reader release protected until the pin is updated. A missing or incompatible reader fails verification and preserves older backups.
+
+Restore-verifier audit (2026-11-15): application read-back receives the restored evidence store so packed tool rows are rehydrated into their saved source payloads. Verification follows `run_code` receipt handles as well as direct chat, workbench and async-task handles, checking each retained source's hash, tool and arguments. The cached proof carries a verification scope; earlier proofs are rechecked in place when these checks change. This does not imply power-loss testing, automatic turn resumption, off-device backups or completion of the proposed daily/weekly retention policy.

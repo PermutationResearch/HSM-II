@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSentinelInspector, createSentinelReputation } from '../core/sentinel-inspection.mjs';
+import { createSentinelInspector, createSentinelReputation } from '../comparison/sentinel-inspection.mjs';
 
 test('sends selected content to Sentinel in observe mode and reports its assessment', async () => {
   let request;

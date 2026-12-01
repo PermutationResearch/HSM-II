@@ -241,16 +241,53 @@ traces as they become available.
    its DAG edge (`Call A before calling B.`), never from the task prompt. The
    loop skips a rule that asks for a tool no valid rollout called, or a rule
    already in `--baseline-policy`.
-3. **Evaluate.** Run a fresh baseline arm and a candidate arm, interleaved per
-   seed. The rule is injected as a task note (`injection: task_note` in the
-   verdict), not as a RuntimePolicy layer.
-4. **Gate.** Accept only when every rollout ran, the target task passes more
-   often, no other golden task passes less often, and finalize rate does not
-   drop.
+3. **Evaluate.** Run three fresh arms, interleaved per seed: a baseline, the
+   candidate, and a second untouched baseline (the replica). The rule is
+   injected as a task note (`injection: task_note` in the verdict), not as a
+   RuntimePolicy layer.
+4. **Gate.** Accept only when all of these hold:
+   - every rollout ran;
+   - the target task passes more often than the baseline (`target_improves`);
+   - it clears the noise floor (`target_beats_noise`, below);
+   - no other golden task passes less often;
+   - the finalize rate does not drop.
+5. **Second model (optional).** With `--cross-runner-arg`, an accepted
+   candidate is evaluated again. The baseline and candidate arms run under a
+   second runner, usually another `--host-model-binding-file`. The candidate
+   is rejected if any golden task passes less often there, or if the finalize
+   rate drops (`cross_model_*` checks). The target does not have to improve
+   under the second model. The rule only must not cost anything there. The
+   cross arms use only the `--cross-runner-arg` values, not `--runner-arg`.
+   `verdict.cross_model` is one of:
+   - `evaluated`;
+   - `skipped_primary_rejected`;
+   - `not_requested`.
+
+**Noise floor.** Two runs of an unchanged agent can disagree on their own. On
+HarnessDev (arXiv:2609.01437), rerunning one harness commit moved scores by
+about ±4.75 points. Visible-set gains matched held-out gains in only about half
+of version switches. So the gate measures how far apart the baseline and the
+replica land on the target, and calls that gap the spread. It accepts only
+when both of these hold:
+- the candidate passes more often than each of the two baselines;
+- its gain over their mean is larger than the spread.
+
+A rule that does nothing, and wins 2 of 3 by luck while the replica also wins
+2 of 3, is rejected. `verdict.noise` records the target counts and the
+pack-wide `golden_pass_rate` spread.
+
+With few seeds, the noise estimate is itself rough. A wide spread means you
+should add seeds; it does not mean the gate should be loosened. HarnessDev also
+saw a harness lose more than half its score under a different executor model,
+because it hard-coded one model's step limits and stopping rules. That is why
+the second-model check is there.
 
 An accepted candidate directory holds `golden_delta.filled.json`,
 `before_metrics.json`, `after_metrics.json`, `verdict.json`, and, with
 `--baseline-policy`, `baseline_policy.json` plus `candidate_policy.json`.
+Every evaluated candidate directory also holds the `baseline`, `candidate`,
+and `baseline_replica` scorecards. When the second-model arm ran, it also
+holds the `cross_model_baseline` and `cross_model_candidate` scorecards.
 Those files are the inputs `company_os_promote_delta.py` takes. The loop
 never posts, approves, or activates anything. Exit status is 0 when a
 candidate is accepted, 1 when it is rejected, and 2 when there is nothing
@@ -278,6 +315,57 @@ promotion step.
 The loop drives the agent-chat tool surface. A golden step that names a tool
 which exists only on the external MCP server (`services/company-os-mcp-server`)
 can never be fixed by a prompt rule, so the loop reports it as skipped.
+
+#### Any vertical
+
+`scripts/meta-harness/golden_vertical.py` runs the same loop for any industry
+pack in `config/company-passport-industry-packs.v1.json`. Each starter-roster
+agent gets one golden task. The persona is its `template_id`, and the
+trajectory is the one the worker prompt's task patterns already require:
+
+| Shape | When | Golden trajectory |
+|---|---|---|
+| `approval` | the pack requires approval for external communications or customer messages, and the agent has an email connector | `company_memory_search` → `company_task_requires_human` → `finalize_response` |
+| `intake` | the agent has `task_management` | `company_memory_search` → `company_create_task` → `finalize_response` |
+| `review` | any other agent | `company_list_tasks` → `finalize_response`; it must never call `company_create_task` or `company_update_task` |
+
+Prompts are built only from pack fields, so a new pack needs no code change.
+
+`run` provisions a disposable company with `lifecycle: fixture`, hires the
+pack roster, and puts the roster under the owner. Company OS lets work be
+assigned only down a reporting line. Each AgentChat turn needs a host model
+binding, and unattended work may run only the company's adopted model.
+`provision` therefore adopts `--model`, which defaults to the runtime's
+`HSM_AGENT_CHAT_MODEL`. A new fixture has no parity evidence, so it passes
+`force: true`, and the server records the adoption as forced. `run` then sends
+the matching Company-adopted fallback binding through
+`evaluate_turn.py --host-model-binding-file`. The eval runner created the fixture, so
+it uses that company's bootstrap owner token from
+`${HSMII_HOME:-~/.hsmii}/eval-fixtures/<company id>.json` (mode 0600).
+`company_os_eval_auth.load()` accepts the file only for that company and only
+when it says `lifecycle: fixture`. `run --company-id` refuses any company it
+did not provision, so it never writes to an operating company.
+
+Each turn runs as its own roster agent. Company OS refuses a task checkout
+whose acting agent differs from the authenticated principal. So the owner
+grants every roster agent `company_os:tasks`, `company_os:assignments`
+(creating a task assigns it), `company_os:tools`, and `company_os:memory`,
+and issues it a 24-hour principal token. The tokens are
+kept in the same fixture file, and `run` re-issues any token older than 20
+hours. `load(company_id, ..., persona=...)` returns that agent's token and
+refuses a persona with no identity. It never falls back to the owner token.
+
+```bash
+python3 scripts/meta-harness/golden_vertical.py list
+python3 scripts/meta-harness/golden_vertical.py run --industry retail_ecommerce \
+  --out-dir runs/golden-retail --seeds 1 --discovery-only
+python3 scripts/meta-harness/golden_vertical.py run --industry retail_ecommerce \
+  --out-dir runs/golden-retail-loop --company-id <fixture uuid> --seeds 3
+```
+
+`--discovery-only` scores the baseline rollouts and proposes nothing. Without
+it, the run continues into `golden_loop.py`, and the result lands under
+`<out-dir>/loop`.
 
 
 ### Judge model contract

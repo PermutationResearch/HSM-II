@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { handleMcpMessage } from './agent-mcp.mjs';
 import { researchTools } from './research-mcp.mjs';
 import { runAgentTurn } from '../research/core/local-research-agent.mjs';
-import { createProviders } from '../research/core/providers.mjs';
+import { createProviders } from '../research/models/providers.mjs';
 
 const ALLOWED = new Set(['get_hyperliquid_candles', 'top_prediction_markets', 'earnings_calendar']);
 

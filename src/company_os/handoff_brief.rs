@@ -81,7 +81,26 @@ async fn get_handoff_brief(
             Json(json!({ "error": error.to_string() })),
         )
     };
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    match build_handoff_brief(&mut conn, task_id)
+        .await
+        .map_err(db_err)?
+    {
+        Some(brief) => Ok(Json(brief)),
+        None => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        )),
+    }
+}
 
+/// Build the brief for `task_id` on `conn`. A caller inside a tenant
+/// transaction passes `&mut *tx`, so row-level security scopes every read.
+/// `None` when the task is not visible.
+pub(crate) async fn build_handoff_brief(
+    conn: &mut sqlx::PgConnection,
+    task_id: Uuid,
+) -> Result<Option<Value>, sqlx::Error> {
     let task: Option<(
         Uuid,
         String,
@@ -96,9 +115,8 @@ async fn get_handoff_brief(
              FROM tasks WHERE id = $1"#,
     )
     .bind(task_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+    .fetch_optional(&mut *conn)
+    .await?;
     let Some((
         company_id,
         title,
@@ -109,10 +127,7 @@ async fn get_handoff_brief(
         SqlxJson(notes),
     )) = task
     else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "task not found" })),
-        ));
+        return Ok(None);
     };
 
     let latest_run: Option<(Uuid, String)> = sqlx::query_as(
@@ -122,9 +137,8 @@ async fn get_handoff_brief(
     )
     .bind(company_id)
     .bind(task_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+    .fetch_optional(&mut *conn)
+    .await?;
 
     let refusal_rows: Vec<(String, String, SqlxJson<Value>)> = sqlx::query_as(
         r#"SELECT event_type, created_at::text, payload
@@ -137,9 +151,8 @@ async fn get_handoff_brief(
     .bind(task_id)
     .bind(company_id)
     .bind((MAX_REFUSALS + 1) as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+    .fetch_all(&mut *conn)
+    .await?;
 
     // Notes newest-first: the successor reads the recent state of the work
     // before its history, and the caps then keep what matters most.
@@ -225,7 +238,7 @@ async fn get_handoff_brief(
         None
     };
 
-    Ok(Json(json!({
+    Ok(Some(json!({
         "schema": HANDOFF_BRIEF_SCHEMA,
         "task_id": task_id,
         "company_id": company_id,

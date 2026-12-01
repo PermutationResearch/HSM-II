@@ -15,6 +15,8 @@ trap cleanup EXIT
 
 export HSM_BUILD_QUEUE_DIR="${TMP_DIR}/queue"
 export HSM_BUILD_QUEUE_POLL_SECS=0.1
+# Never evict real build caches from a test run.
+export HSM_BUILD_QUEUE_MAKE_ROOM=0
 unset HSM_BUILD_QUEUE HSM_BUILD_QUEUE_TICKET HSM_BUILD_QUEUE_TIMEOUT_SECS
 QUEUE="${ROOT}/scripts/build-queue.sh"
 LOG="${TMP_DIR}/events.log"
@@ -29,10 +31,14 @@ fail() {
   exit 1
 }
 
+# Process start-up is slow on a loaded macOS host (security scanning of each
+# exec), so positive waits get a generous budget; negative checks use fixed
+# sleeps and still fail fast.
+WAIT_TICKS=$((${HSM_QUEUE_TEST_WAIT_SECS:-60} * 10))
 wait_for() { # wait_for <description> <command...>
   local description="$1" i
   shift
-  for i in $(seq 1 100); do
+  for i in $(seq 1 "${WAIT_TICKS}"); do
     "$@" && return 0
     sleep 0.1
   done

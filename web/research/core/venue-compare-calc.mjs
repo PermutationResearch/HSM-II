@@ -63,17 +63,9 @@ export function calculateVenueCompareV1({ backpack, hyperliquid, polymarket }) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Version 2 (2026-11-07, after an independent review). Differences from v1:
-// - A book level that does not parse refuses the book instead of being skipped,
-//   so a malformed best level can no longer leave a worse level looking best.
-// - Backpack's own timestamp is checked: a book older than the limit refuses
-//   the comparison, and its age is in the output.
-// - Prices that round to zero give a reason instead of a division error.
-// - Polymarket markets with a missing or invalid outcome price are dropped with
-//   a reason rather than shrinking silently.
-// - Large venue gaps, wide spreads and a Hyperliquid mid far from its mark are
-//   flagged. Flags are policy checks, not market facts; the numbers stay shown.
+// A book level that does not parse, or a Backpack book older than the limit (its age is shown), refuses the
+// comparison; prices rounding to zero and Polymarket markets without a valid outcome price give reasons. Flags (large
+// gaps, wide spreads, a Hyperliquid mid far from its mark) are policy checks, not market facts; numbers stay shown.
 
 export const POLICY = Object.freeze({
   max_book_age_ms: 10_000,

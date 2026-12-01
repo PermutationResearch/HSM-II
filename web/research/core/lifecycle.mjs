@@ -5,7 +5,8 @@
 // rate. The exploration score adds a bonus for little evidence, so new hypotheses get tested instead of the book
 // freezing around early winners.
 const Z80 = 1.2816;
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+export const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
+export const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 /** Beta(1 + hits, 1 + misses): mean and an 80% interval (normal approximation, clamped to [0, 1]). */
 export function betaConfidence(hits, n) {

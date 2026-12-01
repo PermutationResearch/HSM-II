@@ -1,0 +1,14 @@
+{
+  "schema": "research-source/v1",
+  "id": "bgeometrics",
+  "title": "bitcoin-data.com (BGeometrics) daily files",
+  "module": "./bgeometrics.mjs",
+  "provider": "https://bitcoin-data.com",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+    "get_series"
+  ],
+  "limits": "measured 2026-11-19: a keyless client gets 10 requests an hour, then every path answers 429; each file is read whole and kept for an hour; ETF total from 2024-01-11, futures open interest from 2022-11-19; the newest row runs one to three days behind",
+  "terms": "The site offers a free tier; no licence or terms page was read, so reuse beyond personal research is not established"
+}

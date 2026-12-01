@@ -14,8 +14,6 @@ from governed OMP/Pi launches.
 | Surface | Default history location | Identity |
 |---|---|---|
 | Pi Durable sketch | `~/.hsmii/company-os/pi-durable/sessions/<session>/companyos.sqlite` | Explicit `COMPANYOS_SESSION`, otherwise hash of common Git directory or non-Git working directory |
-| Claude harness | `~/.hsmii/company-os/claude-harness/sessions/<task>.json` | Existing task key |
-| AgentChat harness | `~/.hsmii/company-os/agent-chat-harness/sessions/<run>.json` | Existing run key |
 | Governed Pi broker | `~/.hsmii/company-os/runs/<company>/<run>/pi/launch-<unique>/session.jsonl` | Grant-bound company/run plus a distinct launch attempt |
 | Governed OMP broker | `~/.hsmii/company-os/runs/<company>/<run>/omp/launch-<unique>/sessions/` | Grant-bound company/run plus a distinct launch attempt; provider owns individual session filenames |
 | Governed Codex broker | `~/.hsmii/company-os/runs/<company>/<run>/codex/launch-<unique>/{sessions,archived_sessions}/` | Grant-bound company/run plus a distinct launch attempt; provider owns rollout IDs |
@@ -51,6 +49,16 @@ This preserves evidence, not a promise of native-provider resume from every
 deleted profile. Retained logs must be queried or explicitly recovered using the
 provider's supported mechanisms; a new grant starts a separate launch.
 
+These transcripts are the provider's working copy, not the company record.
+Every governed ACP launch runs through `scripts/company-os-acp-recorder.py`,
+which writes each user prompt and final reply to Company OS
+(`POST …/agent-runs/<run>/capability-actions/conversation`, the grant
+principal's `chat_threads` row keyed `acp-session:<desktop session id>`). When
+a provider refuses `session/load` because its transcript is gone, the recorder
+reads the conversation back from Company OS, opens a fresh provider session,
+replays the stored turns to the desktop, and gives the provider that history
+with the next prompt. The desktop keeps its session id throughout.
+
 Harness JSON files remain snapshots, not new append-only ledgers. Their writes
 publish a complete private temporary file with atomic rename. Corrupt JSON and
 identity mismatches fail visibly; they are not treated as empty history to overwrite.
@@ -62,9 +70,7 @@ and any JSON sessions in the old checkout-local defaults. When a requested sessi
 exists only in that old location, access fails with recovery guidance. Stop the
 harness, copy missing files to the new directory without overwriting destinations,
 and verify them through the session endpoint before removing the old checkout.
-An explicit `HSM_CLAUDE_HARNESS_SESSION_DIR` or
-`HSM_AGENT_CHAT_HARNESS_SESSION_DIR` override preserves its prior semantics, including
-relative paths. Put production overrides outside disposable directories.
+Put production overrides outside disposable directories.
 
 The Pi Durable sketch provides `--storage-info` and `--import-storage PATH`.
 SQLite import includes committed WAL data, retains the source and sidecars, and
@@ -116,10 +122,6 @@ claim to reproduce provider-private transcript or cache files.
 
 ```sh
 node --test services/companyos-durable/*.test.mjs
-npm --prefix services/claude-harness test
-npm --prefix services/agent-chat-harness test
-npm --prefix services/claude-harness run typecheck
-npm --prefix services/agent-chat-harness run typecheck
 bash scripts/company-os-provider-history.test.sh
 bash scripts/company-os-provider-broker.test.sh
 ```

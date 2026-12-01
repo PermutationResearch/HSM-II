@@ -1,0 +1,1 @@
+python3 -m unittest tests.test_ai_history_vault.VaultImageTests.test_a_lock_left_by_a_capture_that_is_gone_is_cleared

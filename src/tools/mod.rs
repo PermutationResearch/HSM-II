@@ -64,9 +64,9 @@ pub mod scored_tool_router;
 pub mod secret_scanner;
 pub mod security;
 pub mod shell_tools;
-pub(crate) mod workspace_baseline;
 pub mod subprocess_env;
 pub mod tool_permissions;
+pub(crate) mod workspace_baseline;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
 pub use bundle::ToolBundle;
@@ -98,6 +98,7 @@ pub mod descriptive_statistics_tool;
 #[cfg(feature = "email-imap")]
 pub mod email_tools;
 pub mod git_tools;
+pub mod github_app;
 pub mod schema_catalog_tools;
 pub mod system_tools;
 pub mod text_tools;
@@ -210,10 +211,15 @@ pub use company_goal_tools::CompanyPlanMaterializeTool;
 pub(crate) mod application_authority;
 pub mod company_application;
 pub mod company_belief_audit;
+pub mod company_instance_tools;
 mod company_os_command_tool;
 pub mod company_os_tools;
 pub mod company_papercut;
 pub(crate) mod company_tool_http;
+pub use company_instance_tools::{
+    CompanyInstanceAlarmTool, CompanyInstanceEventsTool, CompanyInstanceJournalTool,
+    CompanyInstanceSendTool,
+};
 pub mod decision_engine_tools;
 pub use company_application::CompanyApplicationTool;
 pub use company_belief_audit::CompanyBeliefAuditTool;
@@ -523,6 +529,8 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_agent_mail_inbox"
         | "company_agent_mail_read"
         | "company_agent_mail_overdue"
+        | "company_instance_events"
+        | "company_instance_journal"
         | "company_chat_history_zoom"
         | "company_tool_discover"
         | "company_tool_describe"
@@ -548,6 +556,10 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         "company_agent_mail_send" | "company_agent_mail_ack" | "agent_channel" => {
             "database_mutation"
         }
+        // The send writes a channel message and wake, or records an approval
+        // request / outbox row; an email still needs a person's decision on
+        // the server and is transmitted by the external mail worker.
+        "company_instance_send" | "company_instance_alarm" => "database_mutation",
         // Typed registry operations run on the Company OS host through the
         // command ledger; their declared side effects range up to external
         // systems, so the tool is classified at that ceiling.
@@ -734,6 +746,8 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_agent_mail_inbox"
             | "company_agent_mail_read"
             | "company_agent_mail_overdue"
+            | "company_instance_events"
+            | "company_instance_journal"
             | "company_chat_history_zoom"
             | "company_tool_discover"
             | "company_tool_describe"
@@ -1231,6 +1245,8 @@ mod descriptor_tests {
             "company_snapshot_session_run",
             "company_agent_mail_send",
             "company_agent_mail_ack",
+            "company_instance_send",
+            "company_instance_alarm",
             "company_world_propose",
             "company_world_repair",
             "company_world_call",
@@ -1251,6 +1267,8 @@ mod descriptor_tests {
             "company_agent_mail_inbox",
             "company_agent_mail_read",
             "company_agent_mail_overdue",
+            "company_instance_events",
+            "company_instance_journal",
             "company_chat_history_zoom",
             "company_persona_sidecar_status",
             "company_tool_discover",
@@ -1617,6 +1635,10 @@ pub(crate) fn register_all_tools_with_file_tools(
     registry.register(Arc::new(CompanyAgentMailSendTool::new()));
     registry.register(Arc::new(CompanyAgentMailAckTool::new()));
     registry.register(Arc::new(CompanyAgentMailOverdueTool::new()));
+    registry.register(Arc::new(CompanyInstanceSendTool::new()));
+    registry.register(Arc::new(CompanyInstanceAlarmTool::new()));
+    registry.register(Arc::new(CompanyInstanceEventsTool::new()));
+    registry.register(Arc::new(CompanyInstanceJournalTool::new()));
     registry.register(Arc::new(CompanyChatHistoryZoomTool::new()));
     registry.register(Arc::new(WebhookSendTool::new()));
     registry.register(Arc::new(JsonParseTool::new()));

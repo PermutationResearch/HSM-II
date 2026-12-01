@@ -30,7 +30,6 @@ flowchart LR
     Py --> Rlm --> Tools
   end
   subgraph sidecar["Observe only"]
-    Ax["optional claude-harness POST /run-ax"]
     Cont["continual JSONL + refiner deltas"]
   end
   subgraph separate["Separate gate"]
@@ -47,7 +46,6 @@ flowchart LR
 |------|-------------------|-------|-------------------|
 | **Agent-chat worker** | `POST /api/agent-chat-reply/stream` -> **HSM native worker** (`hsm_native_worker`) | `openai/gpt-oss-120b:free` via OpenRouter | **Yes** — `tool_start`, `finalize_response`, mean score |
 | **Smol-style code agent** | `HSM_META_HARNESS_EXECUTE=smol_code` → `scripts/meta-harness/smol_code_turn.py` → **`rlm-tools`** | Optional explicit Ollama lane | **Yes** — same `score_turn` KPIs; fewer LLM steps; no Next worker poll |
-| **Ax gate** | Optional `claude-harness` **`POST /run-ax`** (`@ax-llm/ax`) | Provider configured through `HSM_AX_*` | **No** — ship/approve overlay only |
 | **Harbor** | `bash scripts/company-os-harness.sh harbor` | OpenRouter free | **No** — isolated verdict task |
 | **Continual** | `~/.hsm/meta-harness/live/agent_chat_turns.jsonl` | — | Review until promote |
 

@@ -9,6 +9,7 @@ import { compare, isDecimal } from './decimal.mjs';
 import { canonicalJson, createSnapshot, sha256, snapshotIntact } from './evidence-snapshot.mjs';
 import { calculateVenueCompare, calculateVenueCompareV1, CALC_ID, CALC_VERSION, POLICY, providerTimeMs } from './venue-compare-calc.mjs';
 import { openRunStore } from './research-run-store.mjs';
+import { recordingFetch as createRecordingFetch, packVenueResponses, venueResponsesDigest, venueResponseIntegrity, venueMarketsFromResponses } from './json-runtime/venue-response-evidence.mjs';
 
 const BACKPACK_SYMBOL = 'BTC_USDC_PERP';
 const HYPERLIQUID_COIN = 'BTC';
@@ -20,33 +21,7 @@ const CARD_RULES_CHARACTERS = 600;
 // Every calculation version a saved receipt may name; old ones stay so their runs reproduce.
 const calculations = new Map([[`${CALC_ID}@1`, calculateVenueCompareV1], [`${CALC_ID}@${CALC_VERSION}`, calculateVenueCompare]]);
 
-// Keeps the exact provider bytes while the existing market-data code parses them for its card.
-function recordingFetch(fetchImpl, signal) {
-  const records = [];
-  const fetchAndRecord = async (url, options = {}) => {
-    const signals = [options.signal, signal].filter(Boolean);
-    const response = await fetchImpl(url, signals.length ? { ...options, signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) } : options);
-    const reader = response.body?.getReader();
-    const chunks = [];
-    let size = 0;
-    if (reader) {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > LIMITS.max_response_bytes) {
-          await reader.cancel();
-          throw new Error('Provider response exceeded the size limit');
-        }
-        chunks.push(value);
-      }
-    }
-    const bytes = Buffer.concat(chunks);
-    records.push({ url: String(url), request_body: options.body ?? null, status: response.status, text: bytes.toString('utf8'), bytes: bytes.length });
-    return new Response(bytes, { status: response.status, headers: response.headers });
-  };
-  return { fetch: fetchAndRecord, records };
-}
+const recordingFetch = (fetchImpl, signal, options = {}) => createRecordingFetch(fetchImpl, signal, { ...options, maxResponseBytes: LIMITS.max_response_bytes });
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -138,19 +113,20 @@ function polymarketSource(fetchImpl, now, query, signal) {
     units: { price: 'USDC per outcome share, 0 to 1, indicative' },
     request: { query, limit: 3 },
     run: async () => {
-      const recorder = recordingFetch(fetchImpl, signal);
+      const recorder = recordingFetch(fetchImpl, signal, {maxTotalBytes:LIMITS.max_response_bytes});
       const card = await createMarketData({ fetchImpl: recorder.fetch, now }).searchPolymarket({ query, limit: 3 });
-      const raw = recorder.records.at(-1), body = JSON.parse(raw.text);
-      const markets = (Array.isArray(body.events) ? body.events : []).flatMap(event => (Array.isArray(event.markets) ? event.markets : []))
+      const multi=recorder.records.some(r=>new URL(r.url).searchParams.get('optimized')==='true'),raw = recorder.records.at(-1), body = multi?null:JSON.parse(raw.text);
+      const markets = multi?venueMarketsFromResponses(recorder.records,query):(Array.isArray(body.events) ? body.events : []).flatMap(event => (Array.isArray(event.markets) ? event.markets : []))
         .filter(market => market.closed === false).slice(0, MAX_POLYMARKET_MARKETS)
         .map(market => {
           const labels = parseList(market.outcomes), prices = parseList(market.outcomePrices);
           return { question: String(market.question ?? 'Market').slice(0, 300), outcomes: labels.slice(0, 10).map((label, i) => ({ label: String(label).slice(0, 100), price: prices[i] ?? null })) };
         });
+      const responses=multi?packVenueResponses(recorder.records):null;
       return createSnapshot({
-        source_id: 'polymarket-gamma-public-search', source_url: raw.url, request: { query, limit: 3 }, observed_at_ms: now(),
-        units: { price: 'USDC per outcome share, 0 to 1, indicative' }, fields: { query, markets }, card: { ...compactPolymarketCard(card), query },
-        coverage: { time_basis: 'local_receipt', markets_kept: markets.length }, raw_sha256: sha256(raw.text), raw_bytes: raw.bytes, truncated: true,
+        source_id: 'polymarket-gamma-public-search', source_url: multi?recorder.records[0].url:raw.url, request: { query, limit: 3 }, observed_at_ms: now(),
+        units: { price: 'USDC per outcome share, 0 to 1, indicative' }, fields: { query, markets, ...(multi?{provider_responses:responses}:{}) }, card: { ...compactPolymarketCard(card), query },
+        coverage: { time_basis: 'local_receipt', markets_kept: markets.length, ...(multi?{response_count:responses.length,raw_digest_method:'response-manifest/v1'}: {}) }, raw_sha256: multi?venueResponsesDigest(responses):sha256(raw.text), raw_bytes: multi?responses.reduce((n,r)=>n+r.bytes,0):raw.bytes, truncated: true,
       });
     },
   };
@@ -174,8 +150,7 @@ function calculationRecords(calc, snapshots) {
   ];
 }
 
-// Render v1, kept so receipts saved before render versions still reproduce. It hashes
-// the visual after the catalog validator, so a catalog change can break those receipts.
+// Render v1, kept for old receipts; it hashes after the catalog validator.
 function buildRenderV1({ snapshots, calculation }) {
   const observed = Math.max(...Object.values(snapshots).map(snapshot => snapshot.observed_at_ms));
   const metric = (label, value, detail) => (value === null ? null : { label, value, detail });
@@ -197,12 +172,10 @@ function buildRenderV1({ snapshots, calculation }) {
   return { book: snapshots.backpack?.card ?? null, macro: snapshots.hyperliquid?.card ?? null, market: snapshots.polymarket?.card ?? null, visual };
 }
 
-// Any change to buildRender's output for the same run must bump RENDER_VERSION and keep
-// the previous renderer in `renderers`, so receipts it drew keep reproducing.
+// A change to buildRender's output bumps RENDER_VERSION and keeps the old renderer in `renderers`.
 export const RENDER_VERSION = '4';
 
-// Render v2, kept for receipts it drew. Pure. The hash covers only what this module builds; the
-// catalog validates the visual when it is drawn (runEvents), so a catalog change cannot alter a saved hash.
+// Render v2, kept for its receipts. Pure; the hash covers only this module's output (validated when drawn).
 function buildRenderV2({ snapshots, calculation }) {
   const observed = Math.max(...Object.values(snapshots).map(snapshot => snapshot.observed_at_ms));
   const metric = (label, value, detail) => (value === null ? null : { label, value, detail });
@@ -230,9 +203,7 @@ function buildRenderV2({ snapshots, calculation }) {
   return { book: snapshots.backpack?.card ?? null, macro: snapshots.hyperliquid?.card ?? null, market: snapshots.polymarket?.card ?? null, visual };
 }
 
-// Render v3, kept for receipts it drew: v2's table plus the Backpack book age, every policy check
-// that fired, the USDC = USD assumption, and a note when the Hyperliquid card shows mark because
-// there is no mid.
+// Render v3, kept for its receipts: v2 plus book age, fired checks, USDC = USD, and mark-for-mid.
 function buildRenderV3({ snapshots, calculation }) {
   const base = buildRenderV2({ snapshots, calculation });
   const records = [...base.visual.grid.records];
@@ -255,10 +226,8 @@ const trimDecimal = value => (typeof value === 'string' && /^-?\d+\.\d+$/.test(v
 const withUnit = (value, unit) => (value === null || value === undefined ? 'Unavailable' : `${trimDecimal(String(value))} ${unit}`);
 const clip = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-// Render v4 (2026-11-08, after the owner found v3's table unreadable): the figures as a two-column
-// table, measure then value with a short unit. One sentence of finding and checks above it; two
-// short caveats under it. Sources, their freshness and the time are the run receipt's one line
-// (citations), so the card does not repeat them. Every figure is still the calculation's exact decimal.
+// Render v4 (2026-11-08): measure and value in two columns, a finding above, two caveats under; sources
+// and time stay in the receipt line. Every figure is the calculation's exact decimal.
 export function buildRender({ snapshots, calculation }) {
   const { backpack: bp, hyperliquid: hl, basis } = calculation;
   const bps = basis.bps_of_hyperliquid;
@@ -380,11 +349,14 @@ export function modelEnvelope(payload) {
 }
 
 // Pure. Ordered events the existing client already draws, then the save state.
-export function runEvents(payload, verification = null) {
+export function runEvents(payload, verification = null, question = null) {
   const events = [];
   if (payload.render?.book) events.push({ type: 'book', data: payload.render.book });
-  if (payload.render?.macro) events.push({ type: 'macro', data: payload.render.macro });
-  if (payload.render?.market) events.push({ type: 'market', data: payload.render.market });
+  // Preserve snapshots in the receipt; show broad context only when requested.
+  const asksMacro = question == null || /\b(?:macro|commodit(?:y|ies)|gold|treasur(?:y|ies)|broad(?:er)? markets?)\b/i.test(question);
+  const asksPrediction = question == null || /\b(?:polymarket|prediction markets?|betting odds|event odds)\b/i.test(question);
+  if (asksMacro && payload.render?.macro) events.push({ type: 'macro', data: payload.render.macro });
+  if (asksPrediction && payload.render?.market) events.push({ type: 'market', data: payload.render.market });
   const visual = payload.render?.visual ? validateVisual(payload.render.visual) : null;
   if (visual) {
     const patches = [], snapshots = [...visualSpecStream(visual, patch => patches.push(patch))];
@@ -398,6 +370,7 @@ function verifyStored(stored) {
   const mismatches = [];
   for (const [role, snapshot] of Object.entries(stored.snapshots)) {
     if (!snapshotIntact(snapshot)) mismatches.push(`snapshot:${role}`);
+    if(role==='polymarket'&&!venueResponseIntegrity(snapshot))mismatches.push('snapshot:polymarket-provider-responses');
   }
   const { calculation, receipt } = stored;
   const calculate = calculations.get(`${calculation.calc_id}@${calculation.calc_version}`);
@@ -431,9 +404,7 @@ export function createVenueCompare({ home, fetchImpl = fetch, now = () => Date.n
       }
       const calculation = calculateVenueCompare(snapshots);
       const render = buildRender({ snapshots, calculation });
-      // The commit is synchronous, so nothing runs between this check and the save. Today no
-      // await separates the batch from here (the batch race already rejects on Stop), so no
-      // test can reach this line; it guards against an await being added later.
+      // Guard the synchronous commit if an await is added after the batch.
       signal?.throwIfAborted();
       const receipt = store.commit(runId, { calculation, render, renderVersion: RENDER_VERSION });
       return payloadFrom({ runId, snapshots, calculation, render, receipt });
@@ -460,12 +431,12 @@ export function createVenueCompare({ home, fetchImpl = fetch, now = () => Date.n
     const { run, snapshots, calculation, receipt } = stored;
     if (run.status !== 'committed') {
       const payload = { run_id: runId, committed: false, receipt_id: null, comparable: false, reasons: [run.failure ?? 'This run was not saved'], citations: citationsFrom(snapshots) };
-      return { run, snapshots, calculation: null, receipt: null, reproduced: false, mismatches: [], events: runEvents(payload, { reproduced: false, status: run.status }) };
+      return { run, snapshots, calculation: null, receipt: null, reproduced: false, mismatches: [], events: runEvents(payload, { reproduced: false, status: run.status }, run.question) };
     }
     const { recomputed, render, mismatches } = verifyStored(stored);
     const reproduced = mismatches.length === 0;
     const payload = payloadFrom({ runId, snapshots, calculation: recomputed ?? calculation.output, render: reproduced ? render : null, receipt });
-    return { run, snapshots, calculation: calculation.output, receipt, reproduced, mismatches, events: runEvents(payload, { reproduced, mismatches, status: run.status }) };
+    return { run, snapshots, calculation: calculation.output, receipt, reproduced, mismatches, events: runEvents(payload, { reproduced, mismatches, status: run.status }, run.question) };
   }
 
   return { tool, reopen, close: store.close };

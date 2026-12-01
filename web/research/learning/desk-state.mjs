@@ -59,7 +59,7 @@ export function createDeskState({ home, summaries = () => ({}), now = () => Date
   /** The header every run starts from: live counts, confirmed entries first, then unconfirmed, then links; bounded. */
   function text() {
     const live = (() => { try { return summaries() ?? {}; } catch { return {}; } })();
-    if (!state.updated_at && !state.entries.length) return null;
+    if (!state.updated_at && !state.entries.length && !live.in_flight?.length) return null;
     const t = sec(), c = live;
     const counts = [c.active_watches != null && `${c.active_watches} watches`, c.unseen_alerts && `${c.unseen_alerts} unseen alerts`, c.open_ideas != null && `${c.open_ideas} open ideas`, c.flow_crossings_1h != null && `${c.flow_crossings_1h} flow crossings in the last hour`, c.jobs_running && `${c.jobs_running} jobs running`].filter(Boolean);
     const line = e => `- [${e.kind}${e.status === 'confirmed' ? ', confirmed' : ', unconfirmed'}] ${e.text} (${e.evidence.join(', ')})`;
@@ -71,6 +71,8 @@ export function createDeskState({ home, summaries = () => ({}), now = () => Date
       state.recent.length ? ['Recent runs:', ...state.recent.map(r => `- ${ago(r.at, t)}: "${r.question}" → ${r.outcome}${r.handles.length ? ` [${r.handles.join(', ')}]` : ''}`)] : [],
       Object.keys(state.assets).length ? [`Assets last researched: ${Object.entries(state.assets).map(([e, a]) => `${e} ${ago(a.at, t)}${a.handle ? ` (${a.handle})` : ''}`).join('; ')}.`] : [],
       state.archive.length ? [`Archived: ${state.archive.length} entries (asset_memory and the dream log hold them).`] : [],
+      // Background tasks still open at run start (brief §15 step 4); check_async_task reads one.
+      live.in_flight?.length ? ['In flight:', ...live.in_flight.slice(0, 6).map(l => `- ${l}`)] : [],
     ];
     // Bound it by dropping whole lines, least important first: assets, then old runs, then unconfirmed entries; confirmed stay.
     const flat = () => sections.flat().join('\n');

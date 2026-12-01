@@ -31,6 +31,16 @@ export function normalizeDataset(product, input) {
     }; });
     outcome={unit:'modeled_net_pnl_usd',description:'baseline near-best independent simulated market P&L'};
     costs={description:'Replay fees and fill assumptions included; latency and queue modeled; no live execution.',source:'hip4-regime-study/v1'};
+  } else if (product === 'thelma' && Array.isArray(input?.decisions) && input.decisions.length && input.decisions.every(r => !r.factors && typeof r.as_of === 'string' && r.outcomes && typeof r.outcomes === 'object')) {
+    // The ledger THELMA writes today (2026-11-10): a date (as_of), the decision's own numbers and raw forward returns by
+    // trading-day horizon, with no factors and no benchmark. Assumed: a decision is known at its day's US close (21:00
+    // UTC) and a return at the close of the day it was observed. The outcome is the raw 21-day return, not excess.
+    const ids=['predicted_return_pct','target_weight','current_weight','delta_weight','estimated_cost_bps'].filter(id=>input.decisions.some(r=>finite(r[id])));
+    const close=day=>/^\d{4}-\d{2}-\d{2}$/.test(day||'')?Date.parse(`${day}T21:00:00Z`)/1000:null;
+    features=ids.map(id=>({id,variant:'observed',unit:id.endsWith('_pct')?'percent':id.endsWith('_bps')?'basis_points':'portfolio_weight_fraction',sources:['THELMA decision ledger'],warmup:'none'}));
+    rows=input.decisions.map(r=>{const at=close(r.as_of),o=r.outcomes?.['21'];return {entity:String(r.symbol||''),at,facts:Object.fromEntries(ids.map(id=>[id,{value:finite(r[id])?r[id]:null,available_at:at,source:'THELMA decision ledger'}])),outcome:{value:finite(o?.return_pct)?o.return_pct:null,end_at:close(o?.observed_on),available_at:close(o?.observed_on)}}});
+    outcome={unit:'percent',description:'raw return over 21 trading days after the decision (no benchmark in this ledger)'};
+    costs={description:'Not modeled; estimated_cost_bps is the ledger\'s own estimate.',source:'THELMA decision ledger'};
   } else if (product === 'thelma') {
     if (!Array.isArray(input?.decisions)) throw new Error('Expected THELMA decision ledger');
     const ids=[...new Set(input.decisions.flatMap(r=>Object.keys(r.factors || {})))].sort();

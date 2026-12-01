@@ -50,8 +50,9 @@ export async function applicationOperation(client: CompanyOsMcpClient, params: A
   }
   if (params.action.action !== "preview" && client.approvalMode === "strict" && params.confirm !== true) throw new ApprovalRequiredError("application operation");
   if (params.action.action !== "preview" && client.approvalMode === "bound") {
-    if (!params.approval_id) throw new ApprovalRequiredError("application operation");
-    client.bindApproval(params.approval_id, companyId);
+    // confirm=true asks a person to approve this exact operation on the host.
+    if (params.confirm !== true) throw new ApprovalRequiredError("application operation");
+    client.requestHostAdmission("application operation");
   }
   const input: JsonObject = { operation: "application", namespace: params.namespace,
     applicationId: params.application_id, expectedVersion: params.expected_version ?? null, action: params.action };

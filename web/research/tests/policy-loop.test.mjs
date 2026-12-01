@@ -214,7 +214,7 @@ test('a proposal changes only the fields the cadence allows; too few failures is
 test('the critic stays outside: the loop and store write no files, no desk tool labels or acknowledges, and labels come only from the owner\'s terminal', async t => {
   for (const f of ['learning/policy-loop.mjs', 'learning/policy-store.mjs']) assert.doesNotMatch(readFileSync(join(PKG, f), 'utf8'), /writeFile|appendFile|createWriteStream|\.acknowledge\(|\.label\(|critic-ack/, `${f} touches the critic`);
   const { createDeskExtensions } = await import('../core/desk-extensions.mjs'), { createLearning } = await import('../learning/index.mjs');
-  const home = temp(t), desk = createDeskExtensions({ home }), learning = createLearning({ home, tools: () => desk.tools(), research: desk.research, reputation: desk.reputation, jobs: desk.jobs, loopModelCall: async () => ({ content: '' }) });
+  const home = temp(t), desk = createDeskExtensions({ home }), learning = createLearning({ home, tools: () => desk.tools(), research: desk.research, reputation: desk.reputation, jobs: desk.jobs, operatorTools: true, loopModelCall: async () => ({ content: '' }) });
   t.after(() => { learning.close(); desk.close(); });
   const names = [...desk.tools(), ...learning.tools()].map(x => x.name);
   for (const n of ['improve_policy', 'policy_versions', 'rollback_policy', 'policy_review', 'judge_decisions']) assert.ok(names.includes(n), n);

@@ -69,6 +69,16 @@ test('history uses the last trade, or the midpoint when a period had none, and d
   assert.match(out.note, /bid\/ask midpoint for the 1 period without a trade/);
 });
 
+// One-minute periods (2026-11-09): a market opened today has a single hourly period, so its hover line reads minutes.
+test('a one-minute history asks for one-minute periods over a day at most, and says so', async () => {
+  const { kalshi, calls } = kalshiFixture();
+  const out = await kalshi.history({ ticker: 'KXFEDDECISION-26DEC-H25', interval: '1m', days: 30 });
+  const end = Math.floor(NOW / 1000);
+  assert.ok(calls.includes(`/series/KXFEDDECISION/markets/KXFEDDECISION-26DEC-H25/candlesticks?start_ts=${end - 86400}&end_ts=${end}&period_interval=1`), `one day of one-minute periods was asked for:\n${calls.join('\n')}`);
+  assert.equal(out.interval, '1m');
+  assert.match(out.note, /^Close price per minute/);
+});
+
 test('a venue pair compares both books at the same moments and carries both rules', async () => {
   const { kalshi } = kalshiFixture();
   const gamma = async url => { assert.match(url, /clob_token_ids=123/); return json([{ question: 'Will the Fed increase rates by 25 bps after the December 2026 meeting?', clobTokenIds: '["123","456"]', outcomes: '["Yes","No"]', description: 'Resolves Yes if the upper bound rises 25 bps.' }]); };
@@ -84,4 +94,15 @@ test('a venue pair compares both books at the same moments and carries both rule
   assert.deepEqual(out.history.map(r => [r.polymarket, r.kalshi]), [[0.66, 0.65]]);
   assert.equal(out.history.length, 1, 'each Kalshi close is paired with the latest Polymarket price within a day before it; older prices are not carried forward');
   await assert.rejects(pair.compare({ polymarket_token_id: 'abc', kalshi_ticker: 'KXFEDDECISION-26DEC-H25' }), /outcome token id/);
+});
+
+// Review, 2026-11-12: the model called compare_prediction_venues first with guessed ids, and the failure gave it no way
+// forward. A pair that cannot be looked up now names the tools that find both ids.
+test('a pair lookup that fails names the tools that find the ids', async () => {
+  const { kalshi } = kalshiFixture();
+  const find = /search_polymarket[\s\S]*search_kalshi[\s\S]*divergence_scan/;
+  const pair = createVenuePair({ kalshi: { ...kalshi, book: async () => { throw new Error('Kalshi has no market KXNOPE'); } }, fetchImpl: async () => json([{ question: 'Q', clobTokenIds: '["123"]', outcomes: '["Yes"]' }]), now: () => NOW,
+    polymarketBook: async () => ({ best_bid: 0.5, best_ask: 0.52, midpoint: 0.51 }), polymarketHistory: async () => ({ rows: [] }) });
+  await assert.rejects(pair.compare({ polymarket_token_id: 'fed-december-cut', kalshi_ticker: 'KXFED' }), find, 'a guessed slug');
+  await assert.rejects(pair.compare({ polymarket_token_id: '123', kalshi_ticker: 'KXNOPE' }), e => /Kalshi has no market KXNOPE/.test(e.message) && find.test(e.message), 'an unknown ticker keeps its own reason too');
 });

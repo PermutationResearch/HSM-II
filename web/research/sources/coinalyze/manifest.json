@@ -1,0 +1,19 @@
+{
+  "schema": "research-source/v1",
+  "id": "coinalyze",
+  "title": "Coinalyze liquidations",
+  "module": "./coinalyze.mjs",
+  "provider": "https://api.coinalyze.net/v1",
+  "auth": "api key (free): COINALYZE_API_KEY or secrets/coinalyze-api-key in the research home",
+  "tools": [
+    {
+      "name": "liquidation_history",
+      "group": "perps",
+      "label": "Reading liquidations from Coinalyze"
+    }
+  ],
+  "feeds": [],
+  "limits": "no Hyperliquid liquidations (Coinalyze lists its markets but publishes none, measured 2026-11-21); 40 calls a minute per key, one per symbol; at most 8 markets a read; intraday intervals keep 1,500 to 2,000 points, daily points are kept; markets list cached 6 h; 15 s timeout; Retry-After honoured with no automatic retry",
+  "terms": "https://api.coinalyze.net/v1/doc/ (free; cite Coinalyze when shown publicly)",
+  "factory": "createTools"
+}

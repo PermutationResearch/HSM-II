@@ -104,9 +104,11 @@ test('Dexscreener pairs sorted by liquidity; DefiLlama protocol found by name wi
   assert.deepEqual(p.pairs.map(x => x.dex), ['b', 'a']);
   assert.equal(p.liquidity_usd, 109);
   const seen = [];
-  const llama = createDefillamaProtocols({ now: () => NOW, fetchImpl: async url => { seen.push(url); return url.includes('/protocols') ? ok([{ name: 'Aave V3', slug: 'aave-v3', parentProtocol: 'parent#aave', category: 'Lending', tvl: 2e10, change_1d: 1.5, chainTvls: { Ethereum: 1.5e10, Base: 2e9, 'Ethereum-borrowed': 9e9 } }, { name: 'Aave V2', slug: 'aave-v2', tvl: 1e8 }]) : ok({ total24h: 3e6, total7d: 2e7, total30d: 9e7 }); } });
+  const llama = createDefillamaProtocols({ now: () => NOW, fetchImpl: async url => { seen.push(url); return url.includes('/protocols') ? ok([{ name: 'Aave V3', slug: 'aave-v3', parentProtocol: 'parent#aave', category: 'Lending', tvl: 2e10, change_1d: 1.5, chainTvls: { Ethereum: 1.5e10, Base: 2e9, 'Ethereum-borrowed': 9e9, borrowed: 9.5e9 } }, { name: 'Aave V2', slug: 'aave-v2', tvl: 1e8 }]) : ok({ total24h: 3e6, total7d: 2e7, total30d: 9e7 }); } });
   const a = await llama.protocol({ name: 'aave v3' });
   assert.deepEqual(a.chains.map(c => c.chain), ['Ethereum', 'Base'], 'borrowed and staking splits are not chains');
+  assert.equal(a.borrowed, 9.5e9, 'outstanding borrowing is reported, so "how much is borrowed" has an answer (2026-11-10)');
+  assert.equal((await llama.protocol({ name: 'aave-v2' })).borrowed, null, 'a protocol without the figure says null, never 0');
   assert.equal(a.fees.h24, 3e6);
   assert.equal(a.fees_scope, 'the aave family');
   assert.ok(seen.some(u => u.includes('/summary/fees/aave?')), 'fees read for the parent protocol');
@@ -128,7 +130,9 @@ test('Nasdaq earnings skip weekends, parse money, filter symbols; THELMA states 
   assert.deepEqual(t.targets.map(x => x.symbol), ['NVDA', 'MSFT']);
   assert.equal(t.age_days, 41);
   assert.match(t.note, /41 days old/);
-  await assert.rejects(thelma.panel({ symbol: 'ZZZ' }), /do not include ZZZ \(2 names\)/);
+  const outside = await thelma.panel({ symbol: 'ZZZ' });
+  assert.deepEqual([outside.covered, outside.universe, outside.targets.length], [false, 2, 0], 'a stock outside the universe is an answer with its size, not an error');
+  assert.match(outside.note, /cover 2 names and do not include ZZZ/);
 });
 
 test('holder and transfer tools take a stock ticker and resolve it to the official token', async () => {

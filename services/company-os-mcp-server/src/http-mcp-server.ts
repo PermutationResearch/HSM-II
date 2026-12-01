@@ -40,6 +40,7 @@ import {
   resolveCompanyOsRemoteMcpConfig,
   type CompanyOsRemoteMcpConfig,
 } from "./remote-mcp-config.js";
+import { PairingOAuthServer } from "./pairing-oauth.js";
 
 /** Who opened a session: the operator's shared bearer, or one agent-app session. */
 type RemoteMcpCaller = { key: string; principal?: AgentAppPrincipal };
@@ -289,6 +290,9 @@ function createDefaultRuntime(
     });
   }
 
+  // Only the bridge's own server-held principal gets confirm-gated writes;
+  // a person's agent-app session keeps citing human approvals.
+  client.remoteConfirmTools = config.confirmTools ?? new Set();
   return createCompanyOsMcpServer({
     client,
     toolScope: config.toolScope,
@@ -296,9 +300,18 @@ function createDefaultRuntime(
     protocol: "mcp_streamable_http",
     reloadAuth: () => {
       // Credential files may rotate, but a rotation that changes the tenant
-      // binding is never adopted by an existing remote session.
-      loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
+      // binding is never adopted by an existing remote session. Only an
+      // explicit binding file (HSM_COMPANY_OS_BINDING_FILE) may rotate this
+      // bridge's principal: the machine's active company selection belongs to
+      // the person at the keyboard, and adopting it would let a remote caller
+      // act as them (seen live on 2026-10-15: writes went out as the owner).
+      const explicitBinding = Boolean(process.env.HSM_COMPANY_OS_BINDING_FILE?.trim());
+      loadCompanyOsAuthFiles(process.env, { refreshHostBinding: explicitBinding });
       client.reloadAuthFromEnv();
+      if (!explicitBinding && client.principalToken !== config.principalToken) {
+        client.principalToken = config.principalToken;
+        throw new Error("Company OS remote MCP principal changed outside its binding file; restart the bridge");
+      }
       if (
         client.defaultCompanyId === undefined ||
         normalizeCompanyId(client.defaultCompanyId) !== normalizeCompanyId(config.companyId) ||
@@ -320,7 +333,10 @@ function createDefaultRefusalRecorder(config: CompanyOsRemoteMcpConfig): RecordR
     principalCompanyId: config.principalCompanyId,
     defaultCompanyId: config.companyId,
     actor: config.actor,
-    approvalMode: "bound",
+    // The bridge writes this receipt itself; no tool call and no model input
+    // reach this client. Bound mode would demand a human approval for every
+    // refusal receipt, so none could ever be recorded.
+    approvalMode: "strict",
   });
   return async (observation) => {
     await client.recordRemoteMcpRefusal(observation);
@@ -376,11 +392,14 @@ export function createCompanyOsRemoteMcpHttpServer(
         companyId: config.companyId,
       }))
     : undefined;
+  const pairing = config.pairingOAuth ? new PairingOAuthServer(config.pairingOAuth) : undefined;
   console.error(
     `[company-os-mcp-http] auth: ${
       agentAppAuth
         ? `per-person OAuth (issuer ${agentAppAuth.issuer})${config.inboundToken ? " + shared operator token" : ""}`
-        : "shared operator token only"
+        : pairing
+          ? `pairing-code OAuth (issuer ${config.pairingOAuth?.issuer}) + shared operator token`
+          : "shared operator token only"
     }`,
   );
 
@@ -388,6 +407,12 @@ export function createCompanyOsRemoteMcpHttpServer(
   const authenticate = async (authorization: string | undefined): Promise<RemoteMcpCaller | undefined> => {
     if (hasValidRemoteMcpBearer(authorization, config.inboundToken)) return { key: "shared" };
     const token = extractBearerToken(authorization);
+    if (pairing) {
+      // A paired connection acts as the bridge's own principal; only its
+      // session key differs, so MCP sessions stay bound to one connection.
+      const paired = token ? pairing.authenticate(token) : undefined;
+      return paired ? { key: `pairing:${paired.grantId}` } : undefined;
+    }
     if (!token || !introspectAgentApp) return undefined;
     const principal = await introspectAgentApp(token);
     return principal ? { key: `agent-app:${principal.sessionId}`, principal } : undefined;
@@ -508,6 +533,13 @@ export function createCompanyOsRemoteMcpHttpServer(
       writeJson(res, 200, { ok: true, service: "company-os-remote-mcp" });
       return;
     }
+    if (pairing?.handles(requestPath)) {
+      if (rateLimited(req, res)) return;
+      await pairing.handle(req, res, requestPath, () =>
+        hasValidRemoteMcpBearer(headerValue(req, "authorization"), config.inboundToken),
+      );
+      return;
+    }
     if (
       agentAppAuth &&
       req.method === "GET" &&
@@ -563,6 +595,11 @@ export function createCompanyOsRemoteMcpHttpServer(
       return;
     }
     if (!caller) {
+      if (pairing) {
+        console.error(
+          `[company-os-mcp-http] 401 ${req.method} ${requestPath} (${extractBearerToken(authorization) ? "unknown token" : "no token"})`,
+        );
+      }
       writeJson(
         res,
         401,
@@ -572,9 +609,11 @@ export function createCompanyOsRemoteMcpHttpServer(
           id: null,
         },
         {
-          "WWW-Authenticate": agentAppAuth
-            ? agentAppChallenge(agentAppAuth, extractBearerToken(authorization) ? "invalid_token" : undefined)
-            : "Bearer",
+          "WWW-Authenticate": pairing
+            ? pairing.challenge(Boolean(extractBearerToken(authorization)))
+            : agentAppAuth
+              ? agentAppChallenge(agentAppAuth, extractBearerToken(authorization) ? "invalid_token" : undefined)
+              : "Bearer",
         },
       );
       return;

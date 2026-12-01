@@ -1,0 +1,17 @@
+{
+  "name": "@research/model-comparison",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./model-comparison.mjs",
+    "./sentinel": "./sentinel-inspection.mjs",
+    "./tinfoil": "./tinfoil.mjs",
+    "./owned-snp": "./owned-snp-transport.mjs",
+    "./owned-snp-receipt": "./owned-snp-receipt.mjs",
+    "./owned-snp-record": "./owned-snp-record.mjs",
+    "./solana-memo": "./solana-memo.mjs",
+    "./owned-snp-gateway": "./owned-snp-gateway.mjs"
+  },
+  "peerDependencies": { "tinfoil": "1.4.0" },
+  "peerDependenciesMeta": { "tinfoil": { "optional": true } }
+}

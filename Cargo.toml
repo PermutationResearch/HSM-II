@@ -20,9 +20,9 @@ members = [
     "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
     "crates/company-os-world",
+    "crates/company-os-vcs-merge",
     "crates/companyos-device",
     "crates/companyos-ida-broker",
-    "external_integrations/hermes/hermes-bridge",
     "crates/hsm-agent-adapters",
     "crates/hsm-agent-bindings",
     "crates/hsm-agent-cli",
@@ -38,6 +38,7 @@ members = [
     "crates/hsm-api-contract",
     "crates/hsm-core",
     "crates/hsm-hashline",
+    "crates/hsm-lsp-bridge",
     "crates/hsm-extension-sdk",
     "crates/hsm-extension-wasi-runtime",
     "crates/hsm-session-mux",
@@ -73,8 +74,6 @@ company-os-command-runner = { path = "crates/company-os-command-runner" }
 company-os-run-capability = { path = "crates/company-os-run-capability" }
 company-os-decision-engine = { path = "crates/company-os-decision-engine" }
 company-os-world = { path = "crates/company-os-world" }
-# Hermes Bridge - real tool execution via Hermes Agent
-hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
 # of truth shared between handlers and all internal callers (hsm_daemon, etc.).
 hsm-api-contract = { path = "crates/hsm-api-contract" }
@@ -91,6 +90,9 @@ hsm-core = { path = "crates/hsm-core" }
 hsm-extension-sdk = { path = "crates/hsm-extension-sdk" }
 hsm-extension-wasi-runtime = { path = "crates/hsm-extension-wasi-runtime", optional = true }
 hsm-hashline = { path = "crates/hsm-hashline" }
+# Read-only LSP JSON-RPC client behind lsp_bridge_request (references,
+# definition, rename_preview).
+hsm-lsp-bridge = { path = "crates/hsm-lsp-bridge" }
 
 # Async Runtime
 tokio = { version = "1.36", features = ["full", "rt-multi-thread"] }

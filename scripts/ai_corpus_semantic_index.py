@@ -312,7 +312,7 @@ def _database_schema(connection):
             ON documents(conversation_id, ordinal, chunk_index);
         CREATE INDEX documents_kind_source ON documents(kind, conversation_id);
         CREATE VIRTUAL TABLE document_fts USING fts5(
-            text, content='', detail=full, tokenize='unicode61 remove_diacritics 2'
+            text, content='', detail=column, tokenize='unicode61 remove_diacritics 2'
         );
         CREATE TABLE conversation_vectors(
             conversation_id TEXT PRIMARY KEY,
@@ -380,12 +380,12 @@ def _index_record_identity(record):
     normalized_id = record["conversation_id"]
     provenance = dict(record.get("provenance") or {})
     input_ref = provenance.get("input_file_ref") or "unknown_file"
+    # The input digest separates copies of one file name with different content,
+    # such as a session file left in two project folders after a worktree move.
     input_sha = provenance.get("input_sha256") or ""
     corpus_id = NORMALIZER.hash_ref(
         "corpus",
-        "{}\0{}\0{}\0{}".format(
-            record.get("source") or "unknown", normalized_id, input_ref, input_sha
-        ),
+        "{}\0{}\0{}\0{}".format(record.get("source") or "unknown", normalized_id, input_ref, input_sha),
     )
     indexed = dict(record)
     provenance["normalized_conversation_id"] = normalized_id

@@ -54,7 +54,7 @@ impl Default for AgentConfig {
             enable_streaming: true,
             max_tool_calls_per_message: 5,
             model: crate::model_config::resolve_model_from_env(
-                "hf.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M",
+                crate::model_config::defaults::LOCAL_CODER,
             ),
             api_url: "http://localhost:11434".to_string(),
             supports_thinking: true,

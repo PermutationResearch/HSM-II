@@ -38,8 +38,8 @@ Two words keep their launcher meaning in a checkout for compatibility:
 | `company-os status` | Workspace readiness: prints the workspace URL (Tern and `action` parse it). | `company-os stack status` |
 | `company-os run RUN_ID` | Database dump of one run. | `company-os run dump RUN_ID` |
 
-For CLI sign-in state use `company-os auth status`. With the installed binary,
-bare `status` is an alias of `auth status`.
+For CLI sign-in state use `company-os auth status` or `company-os whoami`. With
+the installed binary, bare `status` is an alias of `auth status`.
 
 ## Signing in
 
@@ -48,7 +48,7 @@ Operator commands need a signed-in session.
 ```bash
 company-os login                                       # local host, opens a browser
 company-os login --console-url https://HOST --device   # remote or headless
-company-os auth status                                 # who, which company, which host
+company-os auth status                                 # who, which company, which host (also: whoami)
 company-os logout
 ```
 
@@ -91,7 +91,8 @@ the same everywhere. A `--` ends them; anything after it belongs to the command.
 | `--no-input` | `COS_NO_INPUT=1` | Never prompt; fail with the missing flag instead. Prompting is already off unless both stdin and stderr are terminals. |
 | `--no-color` | `NO_COLOR` | Disable color. Also off when `TERM=dumb` or stdout is not a terminal. |
 | `--help`, `-h` | | Help for the command. With `--json`, the command's machine-readable schema. |
-| `--version` | | Print the CLI version. |
+| `--version`, `-V` | | Print the CLI version. |
+| `--map[=tree\|paths\|json]` | | Print every visible command in one call (first argument only). Offline. |
 
 The `mcp` and `action` sub-CLIs keep their own flag handling (see their help).
 
@@ -135,7 +136,7 @@ parsing stderr. `company-os schema` publishes the same table.
 | Code | Kind | Retryable | Meaning |
 |------|------|-----------|---------|
 | 0 | | | Success. |
-| 1 | `error` | no | Unexpected failure; read the message. |
+| 1 | `error` | no | Unexpected failure, including a host defect (HTTP 500); read the message. |
 | 2 | `usage` | no | Bad command, flag, or argument. Also HTTP 400/422 input refusals. |
 | 3 | `auth_required` | no | Not signed in, or the session expired or was revoked (HTTP 401). |
 | 4 | `confirmation_required` | no | A mutation ran without `--confirm` in strict mode, or you declined the prompt. |
@@ -143,7 +144,7 @@ parsing stderr. `company-os schema` publishes the same table.
 | 6 | `not_found` | no | The company, task, run, approval, or receipt does not exist (HTTP 404). |
 | 7 | `conflict` | no | Idempotency-key reuse or stale state (HTTP 409/412). |
 | 8 | `policy_denied` | no | Principal, Gate, spend, or policy refusal (HTTP 403). |
-| 9 | `unavailable` | yes | Host unreachable, timed out, rate limited (429), or 5xx. Safe to retry. |
+| 9 | `unavailable` | yes | Host unreachable, timed out, rate limited (429), or 502/503/504. Safe to retry. A plain 500 is a host defect and exits 1 (`error`). |
 | 10 | `check_failed` | no | `doctor` found a failing check, or `verify task|run|receipt` found drift or a failed verification. |
 
 Off a terminal, an error is one JSON line on stderr, so the last stderr line is
@@ -406,6 +407,13 @@ the change, and never to decide an approval on their own.
 |---------|---------|
 | `company-os schema [COMMAND…]` | The command tree as versioned JSON (`company_os.cli.schema.v1`): every command's path, aliases, arguments, flags with types and ranges, effect, mutation contract, output kind, paging, handler, and examples, plus the global flags and exit codes. Works offline, without signing in. |
 | `company-os COMMAND --help --json` | The same, for one command. |
+| `company-os --map[=tree\|paths\|json]` | Every visible command with its summary, as an indented tree, one path per line, or JSON with effects and aliases. |
+
+When a coding agent runs the CLI (it sets `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`,
+`CODEX_SANDBOX`, `CURSOR_AGENT`, `GEMINI_CLI`, `CLINE_ACTIVE`, `OPENCODE`, or
+`AI_AGENT`), root help ends with an `[Agent guidance]` block: how to discover
+commands, preview with `--dry-run`, read exit codes, and hand sign-in links to
+a person. People running the CLI never see it.
 | `company-os api [METHOD] PATH [--query K=V]… [-f K=V]… [--input FILE\|-] [--idempotency-key KEY] [--confirm \| --dry-run]` | Call any host API path with this session's credentials. |
 | `company-os completion bash\|zsh\|fish` | Print a shell completion script. |
 

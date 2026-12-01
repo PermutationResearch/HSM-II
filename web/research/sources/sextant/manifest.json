@@ -8,11 +8,13 @@
   "tools": [
     {
       "name": "get_swap_quote",
-      "group": "onchain"
+      "group": "onchain",
+      "label": "Pricing the swap at size with Sextant"
     },
     {
       "name": "get_sextant_health",
-      "group": "onchain"
+      "group": "onchain",
+      "label": "Checking the local Sextant solver"
     }
   ],
   "feeds": [],

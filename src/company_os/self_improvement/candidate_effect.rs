@@ -361,7 +361,9 @@ fn shadow_model() -> String {
         .or_else(|| named_model("HSM_SI_LLM_MODEL"))
         .or_else(|| named_model("HSM_AGENT_CHAT_MODEL"))
         .or_else(|| named_model("DEFAULT_LLM_MODEL"))
-        .unwrap_or_else(|| crate::model_config::resolve_model_from_env("gpt-4o-mini"))
+        .unwrap_or_else(|| {
+            crate::model_config::resolve_model_from_env(crate::model_config::defaults::REMOTE_CHAT)
+        })
 }
 
 pub(super) fn configured_runs() -> usize {

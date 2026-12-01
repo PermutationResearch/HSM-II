@@ -37,7 +37,10 @@ test("the capability document exposes one fixed recovery action", () => {
   assert.equal(document.actions.length, 1);
   assert.equal(document.actions[0].name, RECOVERY_ACTION);
   assert.equal(document.actions[0].method, "POST");
-  assert.deepEqual(document.actions[0].input_schema, { type: "object", additionalProperties: false });
+  assert.deepEqual(document.actions[0].input_schema, {
+    type: "object",
+    additionalProperties: false,
+  });
   assert.match(document.actions[0].operator_equivalent, /company-os-agentchat\.sh/);
   assert.match(document.actions[0].effect, /no caller-supplied command/);
 });
@@ -129,23 +132,32 @@ test("a healthy local workspace is not restarted", async () => {
 });
 
 test("protected health probes use the existing operator secret without publishing it or restarting a healthy app", async () => {
-  const requests = [], bearer = "existing-private-operator-secret";
+  const requests = [],
+    bearer = "existing-private-operator-secret";
   const controller = createHostRecoveryController({
     operatorSecret: bearer,
     serveRepair: false,
     fetchImpl: async (url, options) => {
-      requests.push({url, authorization: options.headers?.authorization});
+      requests.push({ url, authorization: options.headers?.authorization });
       const ok = options.headers?.authorization === `Bearer ${bearer}`;
-      return {ok, status: ok ? 200 : 401};
+      return { ok, status: ok ? 200 : 401 };
     },
-    serveStatusImpl: async () => ({available: true, configured: true, ports: [3050, 3847, 3070]}),
-    launcherOwnerImpl: async () => ({active: false}),
-    spawnImpl: () => { throw Error("a healthy authenticated app must not restart"); },
+    serveStatusImpl: async () => ({ available: true, configured: true, ports: [3050, 3847, 3070] }),
+    launcherOwnerImpl: async () => ({ active: false }),
+    spawnImpl: () => {
+      throw Error("a healthy authenticated app must not restart");
+    },
   });
   const result = await controller.recover();
   assert.equal(result.status, "already_healthy");
   assert.equal(requests.length, 2);
-  assert.ok(requests.every(request => request.url.startsWith("http://127.0.0.1:3050/") && request.authorization === `Bearer ${bearer}`));
+  assert.ok(
+    requests.every(
+      (request) =>
+        request.url.startsWith("http://127.0.0.1:3050/") &&
+        request.authorization === `Bearer ${bearer}`,
+    ),
+  );
   assert.equal(JSON.stringify(result).includes(bearer), false);
   assert.equal(JSON.stringify(await controller.localStatus()).includes(bearer), false);
 });
@@ -188,22 +200,30 @@ test("a live existing launcher stays pending at the observation deadline and ret
     fetchImpl: async () => ({ ok: false, status: 503 }),
     serveStatusImpl: async () => ({ available: true, configured: true, ports: [3050, 3847, 3070] }),
     launcherOwnerImpl: async () => ({ active: true, pid: 1234, repo_owned: true }),
-    spawnImpl: () => { spawnCalls++; throw Error("must reuse the live launcher"); },
+    spawnImpl: () => {
+      spawnCalls++;
+      throw Error("must reuse the live launcher");
+    },
   });
-  await withServer(createHostRecoveryServer({ token: "test-token", controller }), async origin => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetch(`${origin}/recover`, {
-        method: "POST", headers: { authorization: "Bearer test-token" }, body: "{}",
-      });
-      assert.equal(response.status, 202);
-      const result = await response.json();
-      assert.equal(result.status, "in_progress");
-      assert.equal(result.process.exited, false);
-      assert.equal(result.local.after.healthy, false);
-      assert.equal(result.verification.agent_chat, false);
-      assert.equal(result.error, undefined);
-    }
-  });
+  await withServer(
+    createHostRecoveryServer({ token: "test-token", controller }),
+    async (origin) => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await fetch(`${origin}/recover`, {
+          method: "POST",
+          headers: { authorization: "Bearer test-token" },
+          body: "{}",
+        });
+        assert.equal(response.status, 202);
+        const result = await response.json();
+        assert.equal(result.status, "in_progress");
+        assert.equal(result.process.exited, false);
+        assert.equal(result.local.after.healthy, false);
+        assert.equal(result.verification.agent_chat, false);
+        assert.equal(result.error, undefined);
+      }
+    },
+  );
   assert.equal(spawnCalls, 0);
 });
 
@@ -217,7 +237,11 @@ for (const exited of [false, true]) {
         startTimeoutMs: 1,
         pollIntervalMs: 1,
         fetchImpl: async () => ({ ok: false, status: 503 }),
-        serveStatusImpl: async () => ({ available: true, configured: true, ports: [3050, 3847, 3070] }),
+        serveStatusImpl: async () => ({
+          available: true,
+          configured: true,
+          ports: [3050, 3847, 3070],
+        }),
         launcherOwnerImpl: async () => ({ active: false }),
         spawnImpl: () => {
           const child = new EventEmitter();

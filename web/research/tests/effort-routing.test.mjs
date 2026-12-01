@@ -6,7 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
-import { codexStreamingModelCall, claudeStreamingModelCall } from '../core/streaming-models.mjs';
+import { codexStreamingModelCall, claudeStreamingModelCall } from '../models/streaming-models.mjs';
 import { loadToolsDefinition } from '../core/tool-map.mjs';
 
 const tool = name => ({ name, description: `${name}.`, inputSchema: { type: 'object', properties: {}, additionalProperties: true }, handler: () => ({ kind: 'x', ok: true }) });
@@ -18,7 +18,8 @@ test('the loader tag sets each later call: standard by default, mechanical for p
   const script = [load(['perps'], 'mechanical'), call('get_funding'), load(['ideas'], 'deep'), call('market_pulse'), { content: 'Done.' }];
   let step = 0;
   await runAgentTurn({ question: 'Explain the market mood today', tools: [tool('get_funding'), tool('market_pulse')], emit: e => events.push(e), modelCall: async (input, options) => { efforts.push(options.effort); return script[step++]; } });
-  assert.deepEqual(efforts, ['medium', 'low', 'low', 'high', 'high']);
+  // Once a tool result is in, a mechanical tag no longer lowers the level (2026-11-11: 28 of 110 turns answered at low).
+  assert.deepEqual(efforts, ['medium', 'low', 'medium', 'high', 'high']);
   assert.deepEqual(events.filter(e => e.type === 'route' && e.path === 'map' && e.groups.length).map(e => e.effort), ['mechanical', 'deep']);
   const def = loadToolsDefinition(['get_funding']);
   assert.deepEqual(def.inputSchema.properties.effort.enum, ['mechanical', 'standard', 'deep']);

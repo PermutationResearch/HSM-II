@@ -27,8 +27,8 @@ import { pathToFileURL } from 'node:url';
 import { createMcpHttpHandler } from '../agent-mcp.mjs';
 import { deskHome } from '../desk-home.mjs';
 import { createVenueCompare, modelEnvelope } from '../../research/core/venue-compare.mjs';
-import { createProviders } from '../../research/core/providers.mjs';
-import { codexStreamingModelCall, claudeStreamingModelCall } from '../../research/core/streaming-models.mjs';
+import { createProviders, API_PROVIDERS } from '../../research/models/providers.mjs';
+import { codexStreamingModelCall, claudeStreamingModelCall } from '../../research/models/streaming-models.mjs';
 import { createModelComparisonService, sentinelFromEnv, sentinelReputationFromEnv } from './model-comparison-service.mjs';
 
 export const HEARTH_MCP_PATH = '/mcp';
@@ -102,7 +102,7 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
   const compare = {
     name: 'compare_venue_prices',
     title: 'Compare BTC across venues',
-    description: 'Read Backpack and Hyperliquid BTC perpetual prices and Polymarket markets in one bounded batch, save pinned evidence, and return exact decimal figures with citations and a commit receipt. Read-only: places no orders. Quote figures exactly as given in figures_decimal.',
+    description: 'Read Backpack and Hyperliquid BTC perpetual prices and Polymarket markets in one bounded batch, save pinned evidence, and return exact decimal figures with citations and a commit receipt. Read-only: places no orders. Quote figures exactly as given in figures_decimal.\nUse for BTC prices or spreads across Backpack, Hyperliquid and Polymarket now. Pass question; optional polymarket_query, caller_thread.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -144,7 +144,7 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
   const verify = {
     name: 'verify_research_run',
     title: 'Verify a saved research run',
-    description: 'Reopen a saved research run from its pinned evidence snapshots, recompute it, and report whether the calculation and its receipt reproduce. Makes no network requests.',
+    description: 'Reopen a saved research run from its pinned evidence snapshots, recompute it, and report whether the calculation and its receipt reproduce. Makes no network requests.\nUse to check a run compare_venue_prices saved before citing it again. Pass run_id from its receipt.',
     inputSchema: { type: 'object', properties: { run_id: { type: 'string', pattern: RUN_ID } }, required: ['run_id'], additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler({ run_id }) {
@@ -169,8 +169,8 @@ export function createHearthResearchServer({ venueCompare, modelComparison = nul
     tools: [compare, verify, ...(modelComparison ? [{
       name: 'compare_model_perspectives',
       title: 'Compare model perspectives',
-      description: 'Send the supplied question and optional context to the explicitly selected model providers. No research sources are fetched; results are unverified opinions. Optional Sentinel inspection sends the supplied context to the configured Sentinel service.',
-      inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', maxLength: 15000 }, providers: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'string' } }, inspect: { type: 'boolean' }, reputationSubject: { type: 'string', maxLength: 200 } }, required: ['question', 'providers'], additionalProperties: false },
+      description: 'Send the supplied question and optional context to the explicitly selected model providers. No research sources are fetched; results are unverified opinions. Optional Sentinel inspection sends the supplied context to the configured Sentinel service.\nUse for a second opinion from other models, not for market data. Pass question and 2 or 3 providers; optional context.',
+      inputSchema: { type: 'object', properties: { question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', maxLength: 15000 }, providers: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'string' } }, inspect: { type: 'boolean' }, reputationSubject: { type: 'string', maxLength: 200 }, requireVerified: { type: 'boolean', description: 'Refuse routes without verified confidential transport; Sentinel and local storage are separate trust boundaries.' } }, required: ['question', 'providers'], additionalProperties: false },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       handler: async args => { const { context, ...result } = await modelComparison({ ...args, signal: requestSignal.getStore() }); return result; },
     }] : [])],
@@ -199,9 +199,12 @@ export function loadToken(home) {
   return { token, path };
 }
 
-/** The HTTP edge: path, bearer and Origin checks around the MCP handler. */
-export function createHearthMcpHttpServer({ server, token }) {
-  const handle = createMcpHttpHandler({ server, originAllowed: request => request.headers.origin === undefined });
+/**
+ * The HTTP edge: path, bearer and Origin checks around the MCP handler. The hosted Research MCP
+ * (hosted-mcp-server.mjs) reuses it with `respond`, its per-request replies, in place of `server`.
+ */
+export function createHearthMcpHttpServer({ server, token, respond }) {
+  const handle = createMcpHttpHandler({ server, ...(respond ? { respond } : {}), originAllowed: request => request.headers.origin === undefined });
   return createServer(async (request, response) => {
     const send = (status, body, headers = {}) => {
       response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
@@ -223,9 +226,10 @@ async function main() {
   const host = process.env.HEARTH_RESEARCH_MCP_HOST ?? '127.0.0.1';
   const venueCompare = createVenueCompare({ home });
   const api = createProviders(), ready = new Set();
-  for (const name of ['anthropic', 'openai', 'ollama']) if ((await api.configured(name)).ok) ready.add(name);
-  const calls = { codex: codexStreamingModelCall, claude: claudeStreamingModelCall, ...api.calls };
-  const modelComparison = createModelComparisonService({ calls, available: name => ['codex', 'claude'].includes(name) || ready.has(name), inspector: sentinelFromEnv(), reputationLookup: sentinelReputationFromEnv() });
+  for (const name of API_PROVIDERS) if ((await api.configured(name)).ok) ready.add(name);
+  const codexHome2 = process.env.RESEARCH_CODEX_HOME_2 || join(home, 'codex-home-2');
+  const calls = { codex: codexStreamingModelCall, 'codex-sol': (input, options) => codexStreamingModelCall(input, { ...options, modelOverride: 'gpt-6.1-sol' }), 'codex-luna': (input, options) => codexStreamingModelCall(input, { ...options, modelOverride: 'gpt-6-luna' }), codex2: (input, options) => codexStreamingModelCall(input, { ...options, codexHome: codexHome2 }), claude: claudeStreamingModelCall, ...api.calls };
+  const modelComparison = createModelComparisonService({ calls, available: name => name === 'codex2' ? existsSync(join(codexHome2, 'auth.json')) : ['codex', 'codex-sol', 'codex-luna', 'claude'].includes(name) || ready.has(name), inspector: sentinelFromEnv(), reputationLookup: sentinelReputationFromEnv() });
   const http = createHearthMcpHttpServer({ server: createHearthResearchServer({ venueCompare, modelComparison }), token });
   http.listen(port, host, () => {
     const { port: bound } = http.address();

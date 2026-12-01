@@ -21,6 +21,12 @@
 //! Absence of a close is recorded, not fatal: existing children do not emit
 //! one yet, and refusing to settle them would wedge the spawn ledger. The
 //! contract ratchets — first visible, then required.
+//!
+//! A child emits its close as the last fenced ```subagent_close block of its
+//! final reply ([`CLOSE_BLOCK_INSTRUCTIONS`] is the text its task carries);
+//! [`extract_close_block`] recovers it from the untruncated reply. The
+//! optional `lessons` list is how a child's durable learnings outlive it:
+//! settlement offers them to governed memory as review candidates.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,8 +36,8 @@ pub const SUBAGENT_CLOSE_SCHEMA: &str = "hsm.company_os.subagent_close.v1";
 
 /// Largest `completed` summary accepted, in bytes.
 pub const CLOSE_COMPLETED_MAX_BYTES: usize = 2_000;
-/// Most entries accepted in `omitted`, `needs_confirmation`, or declared
-/// mutation domains.
+/// Most entries accepted in `omitted`, `needs_confirmation`, `lessons`, or
+/// declared mutation domains.
 pub const CLOSE_MAX_LIST_ENTRIES: usize = 16;
 /// Largest single list entry accepted, in bytes.
 pub const CLOSE_LIST_ENTRY_MAX_BYTES: usize = 500;
@@ -108,6 +114,8 @@ struct CloseWire {
     needs_confirmation: Vec<String>,
     executable: bool,
     declared_authority: DeclaredAuthority,
+    #[serde(default)]
+    lessons: Vec<String>,
 }
 
 /// A validated close block.
@@ -123,6 +131,9 @@ pub struct SubagentClose {
     pub executable: bool,
     /// The authority the child claims it exercised.
     pub declared_authority: DeclaredAuthority,
+    /// Durable, reusable learnings worth keeping beyond this run (gotchas,
+    /// dead ends, environment facts). Not a restatement of `completed`.
+    pub lessons: Vec<String>,
 }
 
 fn bounded_list(field: &'static str, entries: Vec<String>) -> Result<Vec<String>, CloseRejection> {
@@ -174,6 +185,7 @@ impl SubagentClose {
             needs_confirmation: bounded_list("needs_confirmation", wire.needs_confirmation)?,
             executable: wire.executable,
             declared_authority,
+            lessons: bounded_list("lessons", wire.lessons)?,
         })
     }
 
@@ -189,6 +201,107 @@ impl SubagentClose {
             DeclaredAuthority::Mutating { .. } => Some(CloseViolation::MutationNotPermittedForRole),
         }
     }
+}
+
+/// Fence tag a child uses for its close block.
+pub const CLOSE_BLOCK_FENCE_TAG: &str = "subagent_close";
+
+/// The close-block instructions a delegated child's task carries. Kept beside
+/// the schema so the template and the parser cannot drift apart.
+pub const CLOSE_BLOCK_INSTRUCTIONS: &str = concat!(
+    "End your final reply with exactly one fenced code block tagged `subagent_close` ",
+    "holding this JSON (replace the example values):\n\n",
+    "```subagent_close\n",
+    "{\"schema\": \"hsm.company_os.subagent_close.v1\", ",
+    "\"completed\": \"what you finished, in one or two sentences\", ",
+    "\"omitted\": [\"anything the directive asked for that you did not do\"], ",
+    "\"needs_confirmation\": [\"claims the parent must check before relying on them\"], ",
+    "\"executable\": false, ",
+    "\"declared_authority\": {\"mode\": \"read_only\"}, ",
+    "\"lessons\": [\"a durable gotcha or fact a later agent should know\"]}\n",
+    "```\n\n",
+    "`declared_authority` is `{\"mode\": \"read_only\"}` unless you changed state, then ",
+    "`{\"mode\": \"mutating\", \"domains\": [\"workspace\"]}` naming every domain you changed. ",
+    "Lists may be empty. Put only reusable learnings in `lessons`, not a recap of the work. ",
+    "If you are told to stop early, finish the current tool call and still end with this block."
+);
+
+/// Recovers the child's close block from its final reply: the last fenced
+/// block tagged [`CLOSE_BLOCK_FENCE_TAG`], or the last fenced block whose JSON
+/// names [`SUBAGENT_CLOSE_SCHEMA`].
+///
+/// Returns `None` when the reply declares no close. A tagged block that is
+/// not valid JSON is returned as a string so [`SubagentClose::parse`] records
+/// it as malformed instead of the settlement calling it missing.
+pub fn extract_close_block(reply: &str) -> Option<Value> {
+    close_block_spans(reply)
+        .pop()
+        .map(|(_, _, declared)| declared)
+}
+
+/// The reply with every close block removed, for the stored run summary: the
+/// close travels as its own run event, and consumers that parse the summary
+/// (for example as one JSON result object) must see only the child's result.
+pub fn strip_close_blocks(reply: &str) -> String {
+    let spans = close_block_spans(reply);
+    if spans.is_empty() {
+        return reply.to_owned();
+    }
+    reply
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| {
+            !spans
+                .iter()
+                .any(|(first, last, _)| (*first..=*last).contains(index))
+        })
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_owned()
+}
+
+/// Line spans (`first..=last`, fences included) of every fenced block that
+/// declares a close, with the declared value.
+fn close_block_spans(reply: &str) -> Vec<(usize, usize, Value)> {
+    let mut spans = Vec::new();
+    let mut lines = reply.lines().enumerate();
+    while let Some((first, line)) = lines.next() {
+        let Some(info) = line.trim_start().strip_prefix("```") else {
+            continue;
+        };
+        let tagged = info.trim().eq_ignore_ascii_case(CLOSE_BLOCK_FENCE_TAG);
+        let mut body = String::new();
+        let mut last = None;
+        for (index, inner) in lines.by_ref() {
+            if inner.trim() == "```" {
+                last = Some(index);
+                break;
+            }
+            body.push_str(inner);
+            body.push('\n');
+        }
+        // An unterminated fence is not a declaration.
+        let Some(last) = last else {
+            break;
+        };
+        let declared = match serde_json::from_str::<Value>(&body) {
+            Ok(value)
+                if tagged
+                    || value.get("schema").and_then(Value::as_str)
+                        == Some(SUBAGENT_CLOSE_SCHEMA) =>
+            {
+                Some(value)
+            }
+            Err(_) if tagged => Some(Value::String(body.trim().to_owned())),
+            _ => None,
+        };
+        if let Some(declared) = declared {
+            spans.push((first, last, declared));
+        }
+    }
+    spans
 }
 
 #[cfg(test)]
@@ -261,6 +374,87 @@ mod tests {
             SubagentClose::parse(&close).unwrap_err(),
             CloseRejection::Unbounded("needs_confirmation")
         );
+    }
+
+    #[test]
+    fn lessons_are_optional_and_bounded() {
+        let close = SubagentClose::parse(&valid_close()).unwrap();
+        assert!(
+            close.lessons.is_empty(),
+            "a close without lessons stays valid"
+        );
+        let mut with_lessons = valid_close();
+        with_lessons["lessons"] = json!(["sqlx tests need the 5499 cluster"]);
+        assert_eq!(
+            SubagentClose::parse(&with_lessons).unwrap().lessons,
+            vec!["sqlx tests need the 5499 cluster".to_string()]
+        );
+        with_lessons["lessons"] = json!(vec!["entry"; CLOSE_MAX_LIST_ENTRIES + 1]);
+        assert_eq!(
+            SubagentClose::parse(&with_lessons).unwrap_err(),
+            CloseRejection::Unbounded("lessons")
+        );
+    }
+
+    #[test]
+    fn extracts_the_last_tagged_close_and_ignores_other_code() {
+        let reply = format!(
+            "Findings below.\n\n```rust\nfn main() {{}}\n```\n\n```subagent_close\n{}\n```\n\n```subagent_close\n{}\n```\n",
+            json!({"schema": SUBAGENT_CLOSE_SCHEMA, "completed": "first"}),
+            valid_close(),
+        );
+        let extracted = extract_close_block(&reply).expect("tagged close is found");
+        assert_eq!(extracted, valid_close(), "the last close block wins");
+        assert!(SubagentClose::parse(&extracted).is_ok());
+    }
+
+    #[test]
+    fn an_untagged_json_block_counts_only_when_it_names_the_schema() {
+        let reply = format!("```json\n{}\n```", valid_close());
+        assert_eq!(extract_close_block(&reply), Some(valid_close()));
+        assert_eq!(
+            extract_close_block("```json\n{\"schema\": \"other\"}\n```"),
+            None
+        );
+        assert_eq!(extract_close_block("no close at all"), None);
+    }
+
+    #[test]
+    fn a_broken_tagged_block_is_malformed_not_missing() {
+        let extracted = extract_close_block("```subagent_close\n{not json\n```")
+            .expect("a tagged block is a declaration even when broken");
+        assert!(matches!(
+            SubagentClose::parse(&extracted).unwrap_err(),
+            CloseRejection::Malformed(_)
+        ));
+        assert_eq!(
+            extract_close_block("```subagent_close\n{\"schema\": 1}"),
+            None,
+            "an unterminated fence declares nothing"
+        );
+    }
+
+    #[test]
+    fn stripping_leaves_only_the_childs_result() {
+        let result =
+            json!({"schema": "hsm.company_os.delegated_child_result.v1", "status": "pass"});
+        let reply = format!("{result}\n\n```subagent_close\n{}\n```\n", valid_close());
+        let stripped = strip_close_blocks(&reply);
+        assert_eq!(
+            serde_json::from_str::<Value>(&stripped).expect("summary stays one JSON object"),
+            result
+        );
+        let plain = "no close here\n```rust\nfn main() {}\n```";
+        assert_eq!(strip_close_blocks(plain), plain, "other code is untouched");
+    }
+
+    #[test]
+    fn the_instruction_template_parses_as_a_valid_close() {
+        let template = extract_close_block(CLOSE_BLOCK_INSTRUCTIONS)
+            .expect("the instructions carry a fenced example");
+        let close = SubagentClose::parse(&template).expect("the example is a valid close");
+        assert_eq!(close.declared_authority, DeclaredAuthority::ReadOnly);
+        assert_eq!(close.lessons.len(), 1);
     }
 
     #[test]

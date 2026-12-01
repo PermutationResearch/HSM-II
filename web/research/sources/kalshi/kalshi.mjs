@@ -5,7 +5,7 @@
 // rules: compare them only as an explicit pair, with both rules shown.
 const BASE = 'https://api.elections.kalshi.com/trade-api/v2';
 const TICKER = /^[A-Z0-9][A-Z0-9._-]{1,80}$/;
-export const KALSHI_INTERVAL_MINUTES = Object.freeze({ '1h': 60, '1d': 1440 });
+export const KALSHI_INTERVAL_MINUTES = Object.freeze({ '1m': 1, '1h': 60, '1d': 1440 });
 const dollars = v => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 const num = dollars;
 
@@ -119,7 +119,7 @@ export function createKalshi({ fetchImpl = fetch, now = () => Date.now(), sleep 
     const t = checkTicker(ticker);
     const minutes = KALSHI_INTERVAL_MINUTES[interval];
     if (!minutes) throw new Error(`interval must be one of ${Object.keys(KALSHI_INTERVAL_MINUTES).join(', ')}`);
-    const span = Math.min(Math.max(Number.isInteger(days) ? days : 90, 1), interval === '1h' ? 41 : 1000) * 86400;
+    const span = Math.min(Math.max(Number.isInteger(days) ? days : 90, 1), interval === '1m' ? 1 : interval === '1h' ? 41 : 1000) * 86400;
     const { series, market } = await seriesFor(t);
     const end = Math.min(Math.floor(now() / 1000), Number.isFinite(until) ? Math.floor(until) : Infinity), start = end - span;
     const body = await get(`/series/${encodeURIComponent(series)}/markets/${encodeURIComponent(t)}/candlesticks?start_ts=${start}&end_ts=${end}&period_interval=${minutes}`);
@@ -132,7 +132,7 @@ export function createKalshi({ fetchImpl = fetch, now = () => Date.now(), sleep 
     const midpoints = rows.filter(r => r.basis === 'midpoint').length;
     return { kind: 'kalshi_history', source: 'Kalshi public candlesticks', ticker: t, title: market.title, outcome: market.yes_sub_title || null, interval, observed_at: end, rows,
       rules: market.rules_primary?.slice(0, 600) || null,
-      note: `Close price per ${interval === '1d' ? 'day' : 'hour'}: last trade${midpoints ? `, or the bid/ask midpoint for the ${midpoints} period${midpoints === 1 ? '' : 's'} without a trade` : ''}. Indicative, not a calibrated probability.` };
+      note: `Close price per ${interval === '1d' ? 'day' : interval === '1m' ? 'minute' : 'hour'}: last trade${midpoints ? `, or the bid/ask midpoint for the ${midpoints} period${midpoints === 1 ? '' : 's'} without a trade` : ''}. Indicative, not a calibrated probability.` };
   }
 
   /** Open single markets closing within `hours`, most traded first (up to five pages of 1000 scanned). */

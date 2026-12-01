@@ -3093,6 +3093,65 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
 
 const TOOL_DELEGATE_SUBAGENT: &str = "company_delegate_subagent";
 
+/// Appends the structured brief fields (`scope`, `done_when`, `do_not`) to the
+/// directive as the labelled lines the spawn boundary requires. The labelled
+/// text is what the server hashes into the spawn key, so a retry with the same
+/// fields stays idempotent.
+fn compose_delegation_directive(directive: &str, params: &Value) -> String {
+    let mut composed = directive.to_string();
+    for (field, label) in [
+        ("scope", "Scope"),
+        ("done_when", "Done when"),
+        ("do_not", "Do not"),
+    ] {
+        if let Some(value) = params
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            composed.push_str(&format!("\n{label}: {value}"));
+        }
+    }
+    composed
+}
+
+#[cfg(test)]
+mod delegation_directive_tests {
+    use super::*;
+
+    #[test]
+    fn structured_fields_compose_into_an_admissible_directive() {
+        let params = json!({
+            "scope": "src/company_os/subagent_delegation.rs",
+            "done_when": "a list of every settlement path with file:line",
+            "do_not": "edit files or run cargo",
+        });
+        let directive = compose_delegation_directive(
+            "Map how a subagent spawn reaches its terminal state.",
+            &params,
+        );
+        assert!(
+            directive.ends_with("\nDo not: edit files or run cargo"),
+            "{directive}"
+        );
+        assert_eq!(
+            crate::company_os::subagent_delegation::validate_delegation_directive(&directive),
+            Ok(()),
+            "{directive}"
+        );
+    }
+
+    #[test]
+    fn blank_fields_add_nothing() {
+        let params = json!({"scope": "  ", "done_when": null});
+        assert_eq!(
+            compose_delegation_directive("already structured", &params),
+            "already structured"
+        );
+    }
+}
+
 /// Delegate one focused unit of work to a governed subagent child run
 /// (bead `hsm-subagent-delegate-tool-l4lk`).  Prepares the spawn on the
 /// server's spawn ledger, then (by default) dispatches the child through the
@@ -3126,9 +3185,18 @@ impl Tool for CompanyDelegateSubagentTool {
          under a fixed role. Roles: `scout` (codebase/system reconnaissance), `researcher` \
          (evidence gathering with citations), `reviewer` (assess work, report ranked findings), \
          `oracle` (challenge assumptions) — all read-only scout lane — and `worker` (implement \
-         changes, full lane). The child is an ordinary governed task/run with parent lineage; \
-         spawn depth and per-run-tree spawn budgets are enforced server-side, so a refused spawn \
-         means the tree budget or depth cap is exhausted — do not retry with a new wording. \
+         changes, full lane). Do trivial work yourself: a lookup one search or read answers is \
+         refused (fewer than 12 words). Every directive must stand alone with three sections — \
+         `Scope:` (the files or area to look at), `Done when:` (the exact deliverable), and \
+         `Do not:` (what is out of bounds); pass them as `scope`, `done_when`, and `do_not` or \
+         write the labelled lines yourself, or the spawn is refused. \
+         The child is an ordinary governed task/run with parent lineage; \
+         spawn depth, per-run-tree spawn budgets, and a cap on children in flight at once are \
+         enforced server-side. A refused spawn over the depth or tree budget means that budget \
+         is exhausted — do not retry with a new wording; over the in-flight cap, wait for a \
+         child's completion nudge first. Each child ends with a close block (what it completed, \
+         omitted, and learned); its completion nudge tells you what it did, and your final \
+         response must list the subagents that contributed (role and child run id). \
          `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
          Set `wait_for_completion: true` to wait for the child run to finish and return its summary \
@@ -3163,7 +3231,19 @@ impl Tool for CompanyDelegateSubagentTool {
                 },
                 "directive": {
                     "type": "string",
-                    "description": "REQUIRED. The focused instruction the child executes. Self-contained: the child does not see this conversation."
+                    "description": "REQUIRED. The focused instruction the child executes. Self-contained: the child does not see this conversation. Must contain `Scope:`, `Done when:`, and `Do not:` lines unless those are passed as the fields below."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "The specific files, directories, or system area the child should look at. Appended to the directive as a `Scope:` line."
+                },
+                "done_when": {
+                    "type": "string",
+                    "description": "What \"done\" looks like: the exact deliverable and its format. Appended as a `Done when:` line."
+                },
+                "do_not": {
+                    "type": "string",
+                    "description": "What the child must NOT do (paths to leave alone, actions it may not take). Appended as a `Do not:` line."
                 },
                 "parent_run_id": {
                     "type": "string",
@@ -3226,7 +3306,7 @@ impl Tool for CompanyDelegateSubagentTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(d) => d.to_string(),
+            Some(d) => compose_delegation_directive(d, &params),
             None => return ToolOutput::error("company_delegate_subagent: directive is required"),
         };
         let base = company_api_base();

@@ -1,11 +1,8 @@
-// Playbooks (2026-11-08): one SKILL.md per playbook in web/research/playbooks/<id>/, plain markdown in the format of a
-// disciplined agent skill, so a playbook is diffable, reviewable and still usable pasted into a bare chat. The
-// frontmatter is the routing annotation: name, a description that says what the playbook does, when to use it
-// ("Use when …") and when not ("Not for …"), its tool-map groups and the patterns that select it. The body carries the
-// behavior: a guard with its false-start cost, a state block, steps, evaluation rules, the answer's shape, a completion
-// pass that loops back instead of forward, and the commands the person may use. This module reads the files; it holds
-// no playbook text. Selection is deterministic (patterns over the question, ties to the declared order), with no model
-// call, and one playbook is injected per turn as a system message after the main prompt.
+// Playbooks (2026-11-08): one SKILL.md per playbook in web/research/playbooks/<id>/, in the format web/research/AGENTS.md
+// sets out (frontmatter: name, description with "Use when …"/"Not for …", groups, patterns; body: Guard, State, Steps,
+// Evaluation, Answer, Completion, Commands). This module reads the files and holds no playbook text. Selection is
+// deterministic (patterns over the question, ties to the declared order), with no model call; one playbook is injected
+// per turn as a system message after the main prompt.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,7 +81,7 @@ export function selectPlaybook(question, overlay = {}) {
 export function playbookMessage(playbook) {
   if (!playbook) return null;
   const list = (xs, n = true) => xs.map((x, i) => `${n ? `${i + 1}.` : '-'} ${x}`).join('\n');
-  return [`Playbook for this question: ${playbook.title}. Follow it unless the question clearly needs something else; if you must stop early, say what you checked and what is left.`,
+  return [`Playbook for this question: ${playbook.title}. Follow it unless the question clearly needs something else; if you must stop early, say what you checked and what is left.${playbook.groups.length ? ' Its tool groups are already loaded: call their tools directly; load_tools only for a group it lacks.' : ''}`,
     `Guard (before any step):\n${list(playbook.guard, false)}`,
     `State (keep it current; render it on "show state" or "save state", and when handing off):\n${playbook.state}`,
     `Steps:\n${list(playbook.steps)}`, `Evaluation:\n${list(playbook.rules ?? [], false)}`, `Answer:\n${list(playbook.answer)}`,

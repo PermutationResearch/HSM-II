@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 3fc2828ae..b119d09f4 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -516,7 +516,7 @@ TEMP_PROJECT_FOLDERS = tuple(root.rstrip("/").replace("/", "-") + "-" for root i
+ def claude_code_ran_in_temp_folder(cwd, project_folder):
+     if cwd:
+         return (str(cwd).rstrip("/") + "/").startswith(TEMP_ROOTS)
+-    return project_folder.startswith(TEMP_PROJECT_FOLDERS)
++    return False
+ 
+ 
+ def claude_code_block_role(row, text):

@@ -238,7 +238,7 @@ pub(crate) fn company_os_retrieved_content_policy_markdown() -> &'static str {
 }
 
 /// Ask-first policy + optional structured elicitation JSON (matches `services/executor` +
-/// `services/claude-harness` `waiting_for_interaction` contract).
+/// retired Claude harness `waiting_for_interaction` contract).
 /// Injected into Company OS **agent-chat** and **execute-worker** prompts.
 pub(crate) fn company_os_clarification_policy_markdown() -> &'static str {
     "## Underspecification and operator input\n\n\
@@ -348,6 +348,7 @@ fn company_worker_retrieval_delegation_playbook_markdown() -> &'static str {
      set **`checked_out_by`** or **`owner_persona`** to the right **roster** persona when known, and use **`parent_task_id`** to link a subtask to this task.\n\
      - Use **`company_list_tasks`** to find existing work or the right owner before creating duplicates.\n\
      - Use **`company_agent_mail_inbox`**, **`company_agent_mail_read`**, **`company_agent_mail_send`**, **`company_agent_mail_ack`**, and **`company_agent_mail_overdue`** for durable authenticated agent handoffs. Read before replying, use a stable idempotency key when sending, and acknowledge completed handoffs. Never invent sender identity; the runtime derives it from the principal token.\n\
+     - Use **`company_instance_send`** to reach an address: `instance:<agent>` messages and wakes that agent, `mcp:<principal>` reaches an outside harness, `email:<address>` reaches a known contact only after a person approves (report `approval_required` and stop; Company OS never transmits email itself). Use **`company_instance_alarm`** to wake yourself later, and **`company_instance_events`** / **`company_instance_journal`** to read what reached you and what you did.\n\
      - **Rule-based multi-agent fan-out** (predefined subagent personas) is triggered by operators or automation via **`POST /api/company/companies/{id}/tasks/{task_id}/spawn-subagents`** — not a hidden model switch. If the operator must run it, say so in your reply.\n\n\
      **Collaboration**\n\
      - Leave **stigmergic trail**: `company_update_task` / notes so the next agent or human sees handoff state.\n\

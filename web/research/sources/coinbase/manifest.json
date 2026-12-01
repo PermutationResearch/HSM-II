@@ -5,7 +5,7 @@
   "module": "./coinbase.mjs",
   "provider": "https://api.exchange.coinbase.com",
   "auth": "none",
-  "tools": [],
+  "tools": [{"name":"coinbase_realized_jump_variation","group":"options","label":"Estimating realized jump variation"},{"name":"coinbase_spot_volatility","group":"options","label":"Reading Coinbase spot volatility"}],
   "feeds": [
     "get_series",
     "basis_check",

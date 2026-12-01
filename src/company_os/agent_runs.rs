@@ -29,11 +29,57 @@ use super::host_model_binding::{
 };
 use super::normalize_capability_refs;
 use super::self_improvement;
-use super::work_package_governance::redact_value;
+use super::work_package_governance::{redact_text, redact_value};
 use super::workspace_attachment_paths_json;
 use super::TaskRow;
+use company_os_core::run_failure::{self, RunFailure, FAILURE_META_KEY};
 pub(super) mod feedback_learning;
 mod world_builder_capability;
+
+/// Route a failed run to the papercut ledger once its settlement committed.
+/// Best effort: the run row already carries `meta.failure`, so a ledger error
+/// is logged instead of failing the settlement that succeeded.
+#[allow(clippy::too_many_arguments)]
+async fn route_run_failure_to_papercuts(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    external_system: &str,
+    status: &str,
+    failure: &RunFailure,
+    actor: &str,
+) {
+    let draft = failure.papercut(external_system, status);
+    if let Err(error) = super::papercuts::record_run_failure_papercut(
+        pool, company_id, run_id, task_id, &draft, actor,
+    )
+    .await
+    {
+        tracing::warn!(
+            target: "hsm.company_os.papercuts",
+            %company_id,
+            %run_id,
+            code = %failure.code,
+            error = %error,
+            "failed to record the papercut for a failed agent run"
+        );
+    }
+}
+
+/// `meta` with the server-established `failure` object merged in.
+fn with_failure_meta(
+    meta: Option<SqlxJson<Value>>,
+    failure: Option<&RunFailure>,
+) -> Option<SqlxJson<Value>> {
+    let Some(failure) = failure else { return meta };
+    let mut merged = meta
+        .map(|SqlxJson(value)| value)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    merged[FAILURE_META_KEY] = failure.to_meta()[FAILURE_META_KEY].clone();
+    Some(SqlxJson(merged))
+}
 
 /// Terminally classify `running` rows that no liveness mechanism can reach:
 /// no worker lease was ever taken (`worker_lease_expires_at IS NULL`), no
@@ -137,6 +183,10 @@ pub(crate) async fn reconcile_leaseless_running_runs(
             },
         )
         .await?;
+        let failure = RunFailure::server(
+            "run_liveness_evidence_missing",
+            Some("running_without_lease_or_heartbeat_past_stale_window"),
+        );
         let updated = sqlx::query(
             r#"UPDATE agent_runs
                   SET status='cancelled',finished_at=now(),
@@ -145,11 +195,12 @@ pub(crate) async fn reconcile_leaseless_running_runs(
                           'terminal_reconciliation','hsm.leaseless_running_reconciliation.v1',
                           'historical_original_status','running',
                           'reason','run_liveness_evidence_missing',
-                          'outcome_inferred',false)
+                          'outcome_inferred',false)||$3::jsonb
                 WHERE company_id=$1 AND id=$2 AND status='running'"#,
         )
         .bind(candidate.company_id)
         .bind(candidate.id)
+        .bind(SqlxJson(failure.to_meta()))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -172,6 +223,17 @@ pub(crate) async fn reconcile_leaseless_running_runs(
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        route_run_failure_to_papercuts(
+            pool,
+            candidate.company_id,
+            candidate.id,
+            candidate.task_id,
+            &candidate.external_system,
+            "cancelled",
+            &failure,
+            "liveness_reconciler",
+        )
+        .await;
         reconciled += 1;
         if reconciled_sample.len() < 5 {
             reconciled_sample.push(format!("{}/{}", candidate.company_id, candidate.id));
@@ -329,6 +391,18 @@ pub(crate) async fn reconcile_expired_host_runs(
             tx.commit().await?;
             continue;
         };
+        let failure = RunFailure::server(
+            if grant_missing {
+                labels.grant_missing_code
+            } else {
+                labels.settlement_missing_code
+            },
+            Some(if grant_missing {
+                "orphaned_without_signed_grant_after_grace"
+            } else {
+                "orphaned_after_grant_expiry_grace"
+            }),
+        );
         super::run_execution_events::append_guarded_tx(
             &mut tx,
             candidate.id,
@@ -364,12 +438,14 @@ pub(crate) async fn reconcile_expired_host_runs(
         .await?;
         let updated = sqlx::query(
             r#"UPDATE agent_runs
-                  SET status='cancelled',finished_at=now(),summary=$3
+                  SET status='cancelled',finished_at=now(),summary=$3,
+                      meta=COALESCE(meta,'{}'::jsonb)||$4::jsonb
                 WHERE company_id=$1 AND id=$2 AND status='running'"#,
         )
         .bind(candidate.company_id)
         .bind(candidate.id)
         .bind(labels.summary)
+        .bind(SqlxJson(failure.to_meta()))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -397,6 +473,17 @@ pub(crate) async fn reconcile_expired_host_runs(
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        route_run_failure_to_papercuts(
+            pool,
+            candidate.company_id,
+            candidate.id,
+            candidate.task_id,
+            &candidate.external_system,
+            "cancelled",
+            &failure,
+            labels.actor,
+        )
+        .await;
         reconciled += 1;
     }
     Ok(reconciled)
@@ -485,6 +572,9 @@ fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
         object.remove("policy_version");
         object.remove("request_allow_subagents");
         object.remove("request_desktop_control");
+        // Only the server writes the failure record, from the validated
+        // `failure` field or its own reconcilers.
+        object.remove(FAILURE_META_KEY);
     }
     SqlxJson(value)
 }
@@ -888,6 +978,10 @@ struct PatchRunBody {
     meta: Option<Value>,
     #[serde(default)]
     finished_at: Option<bool>,
+    /// Why the run ended in `error` or `cancelled`. An `error` without one is
+    /// recorded as `host_reason_unreported`.
+    #[serde(default)]
+    failure: Option<run_failure::ReportedFailure>,
 }
 
 #[derive(Deserialize)]
@@ -2436,6 +2530,16 @@ async fn patch_agent_run(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let meta_upd = body.meta.as_ref().map(sanitize_agent_run_meta_patch);
+    let reported_failure = body
+        .failure
+        .as_ref()
+        .map(RunFailure::reported)
+        .transpose()
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?
+        .map(|mut failure| {
+            failure.detail = failure.detail.as_deref().map(redact_text);
+            failure
+        });
     let finished = body.finished_at.unwrap_or(false);
     let requested_mutation =
         status_upd.is_some() || summary_upd.is_some() || meta_upd.is_some() || finished;
@@ -2481,6 +2585,13 @@ async fn patch_agent_run(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    // A failure is recorded only on the transition into `error`/`cancelled`,
+    // so an idempotent retry that omits `failure` cannot erase the reason.
+    let failure = status_upd
+        .as_deref()
+        .filter(|status| *status != current_status.as_str())
+        .and_then(|status| run_failure::failure_for_transition(status, reported_failure));
+    let meta_upd = with_failure_meta(meta_upd, failure.as_ref());
     let observational = current_meta
         .0
         .get("task_lifecycle_authority")
@@ -2604,6 +2715,18 @@ async fn patch_agent_run(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    if matches!(row.status.as_str(), "success" | "error" | "cancelled") {
+        // A settled run's model-provider session credentials die now, not at
+        // their expiry.
+        let revoked = super::session_gateway::issuer().revoke_run(row.id);
+        if revoked > 0 {
+            tracing::info!(
+                target: "hsm_worker_receipts",
+                %company_id, run_id = %row.id, revoked,
+                "session credentials revoked at run settlement"
+            );
+        }
+    }
     if matches!(row.status.as_str(), "error" | "cancelled") || finished {
         // Best-effort telemetry: the run update already committed above, so a
         // failure here must not fail the request, but it must not vanish
@@ -2631,6 +2754,19 @@ async fn patch_agent_run(
                 "failed to record terminal run failure event for self-improvement"
             );
         }
+    }
+    if let Some(failure) = &failure {
+        route_run_failure_to_papercuts(
+            pool,
+            company_id,
+            row.id,
+            row.task_id,
+            &row.external_system,
+            &row.status,
+            failure,
+            &actor,
+        )
+        .await;
     }
     Ok(Json(json!({ "run": row.public_projection() })))
 }
@@ -3025,6 +3161,7 @@ mod tests {
     mod auto_parent_close_tests;
     mod canonical_running_reconciliation_tests;
     mod pending_feedback_tests;
+    mod run_failure_tests;
     mod verification_tests;
     mod worker_dispatch_lifecycle_tests;
 
@@ -3538,6 +3675,7 @@ mod tests {
                     "result_classification":"observational_nonterminal",
                 })),
                 finished_at: Some(true),
+                failure: None,
             }),
         )
         .await
@@ -3575,6 +3713,7 @@ mod tests {
                 summary: Some("generic writer content".into()),
                 meta: Some(json!({"caller_result":"must not persist"})),
                 finished_at: None,
+                failure: None,
             }),
         )
         .await
@@ -3615,6 +3754,7 @@ mod tests {
                 summary: None,
                 meta: None,
                 finished_at: None,
+                failure: None,
             }),
         )
         .await
@@ -3707,6 +3847,7 @@ mod tests {
                     "caller_result":"kept",
                 })),
                 finished_at: Some(true),
+                failure: None,
             }),
         )
         .await
@@ -3761,6 +3902,7 @@ mod tests {
                 summary: None,
                 meta: None,
                 finished_at: Some(true),
+                failure: None,
             }),
         )
         .await
@@ -4376,6 +4518,7 @@ mod tests {
                     "caller_secret":"still never public",
                 })),
                 finished_at: None,
+                failure: None,
             }),
         )
         .await

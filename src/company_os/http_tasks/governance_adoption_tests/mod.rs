@@ -9,8 +9,10 @@ use axum::http::{Method, Request};
 use chrono::DateTime;
 use tower::ServiceExt;
 
+mod agent_own_task_state_tests;
 mod assignment_authority_tests;
 mod close_pending_state_regression_tests;
+mod conversation_delete_tests;
 mod evidence_class_tests;
 mod verification_tests;
 

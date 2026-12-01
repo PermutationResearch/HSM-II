@@ -291,6 +291,149 @@ async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPo
     );
 }
 
+/// A scout (Lite) run gets the lane's 4 turns, not the 10 the ambient
+/// `HSM_HERMES_MAX_TURNS` asks for. Four journaled tool turns replay without a
+/// provider. The loop's stop event must report the lane cap: a recovery scope
+/// with no fifth journaled response also ends the run without a provider, so
+/// the reply alone cannot tell a capped loop from an uncapped one.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn lite_lane_caps_the_native_loop_below_the_ambient_turn_setting(pool: PgPool) {
+    let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let _max_turns = RestoredEnvVar::set("HSM_HERMES_MAX_TURNS", "10");
+    // Four identical replayed calls would otherwise trip the repeat guard first.
+    let _loop_guard = RestoredEnvVar::set("HSM_WORKER_LOOP_GUARD", "off");
+    let _credentials = RestoredEnvVar::set(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    let _credentials_id =
+        RestoredEnvVar::set("HSM_COMPANY_CREDENTIALS_KEY_ID", "lite-lane-turn-cap-test");
+    let lane = crate::company_os::worker_lane::WorkerLane::Lite;
+
+    let (company_id, task_id) = seed_native_receipt_task(&pool, "lite-lane-turn-cap").await;
+    let first = begin_native_worker_dispatch(
+        &pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        "worker-test",
+        "hsm_native_worker",
+        lane,
+    )
+    .await
+    .expect("start original native worker");
+    let first_scope = native_worker_private_tool_cycle_scope(
+        pool.clone(),
+        company_id,
+        task_id,
+        first.identity(),
+        first.native_session_id().to_string(),
+    )
+    .expect("construct original private scope");
+    let mut original_registry = crate::tools::registry::ToolRegistry::new_with_permissions(
+        crate::tools::tool_permissions::ToolPermissionContext::permissive(),
+    );
+    original_registry.set_private_tool_cycle_journal_scope(first_scope);
+    for turn in 0..4 {
+        assert!(original_registry
+            .checkpoint_private_provider_dispatch_intent(turn)
+            .await
+            .expect("persist provider intent"));
+        original_registry
+            .checkpoint_private_provider_accepted_response(
+                turn,
+                r#"{"tool":"system_info","parameters":{}}"#,
+            )
+            .await
+            .expect("persist accepted non-finalizing tool response");
+    }
+    drop(original_registry);
+
+    sqlx::query(
+        "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
+    )
+    .bind(first.identity().run_id)
+    .execute(&pool)
+    .await
+    .expect("expire crashed worker lease");
+    let reclaimed = begin_native_worker_dispatch_with_resume(
+        &pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        "worker-test",
+        "hsm_native_worker",
+        lane,
+        true,
+    )
+    .await
+    .expect("reclaim exact native run");
+
+    let home = tempfile::tempdir().expect("fresh agent home");
+    let mut agent = PrivateRecoveryTestAgent::initialize_fresh(home.path())
+        .await
+        .expect("construct replacement agent");
+    agent.tool_registry.set_private_tool_cycle_journal_scope(
+        native_worker_private_tool_cycle_scope(
+            pool.clone(),
+            company_id,
+            task_id,
+            reclaimed.identity(),
+            reclaimed.native_session_id().to_string(),
+        )
+        .expect("construct reclaimed private scope"),
+    );
+    apply_worker_lane_turn_cap(&mut agent, lane);
+    let mut events = crate::runtime_control::subscribe_completions();
+    let usage_before = agent.llm.usage_snapshot();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        agent.handle_message(Message {
+            id: format!("lite-lane-turn-cap-{task_id}"),
+            platform: Platform::Web,
+            channel_id: "company-os".to_string(),
+            channel_name: Some("company-os".to_string()),
+            user_id: "worker-test".to_string(),
+            user_name: "worker-test".to_string(),
+            content: "/agent ## Your execution identity\ncontinue recovered task".to_string(),
+            timestamp: Utc::now(),
+            attachments: Vec::new(),
+            reply_to: None,
+            thread_workspace_root: None,
+        }),
+    )
+    .await
+    .expect("a capped Lite run must not wait on a fifth provider turn")
+    .expect("Lite agent loop completes at its lane cap");
+    assert!(
+        reply.contains("## Work result") && reply.contains("final synthesis pending"),
+        "expected the locally synthesized turn-cap artifact, got: {reply}"
+    );
+    assert_eq!(
+        agent.llm.usage_snapshot(),
+        usage_before,
+        "a Lite run must stop at 4 replayed turns instead of asking a provider for a fifth"
+    );
+    let mut stops = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event)
+                if event.event_type == crate::personal::enhanced_agent::AGENT_LOOP_STOP_EVENT =>
+            {
+                stops.push(event.input.unwrap_or_default());
+            }
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(
+        stops.iter().any(|stop| stop["reason"] == "turn_cap"
+            && stop["max_turns"] == 4
+            && stop["turns_used"] == 4),
+        "the Lite run must stop on its lane cap of 4 turns; stop events: {stops:?}"
+    );
+}
+
 const PROCESS_RESTART_CHILD_MODE: &str = "HSM_QD7_PROCESS_RESTART_CHILD_MODE";
 const PROCESS_RESTART_DATABASE_URL: &str = "HSM_QD7_PROCESS_RESTART_DATABASE_URL";
 const PROCESS_RESTART_COMPANY_ID: &str = "HSM_QD7_PROCESS_RESTART_COMPANY_ID";

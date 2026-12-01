@@ -7,9 +7,11 @@ on:
     branches: [main]
   merge_group:
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: benchmark-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
-  cancel-in-progress: true
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 env:
   PERF_FAIL_THRESHOLD: ${{ vars.PERF_FAIL_THRESHOLD || '0.10' }}
@@ -19,7 +21,7 @@ env:
 jobs:
   benchmark:
     name: benchmark
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -28,16 +30,18 @@ jobs:
       - name: Check out head
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          filter: blob:none
           path: head
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Check out comparison base
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          filter: blob:none
           path: base
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable
@@ -179,7 +183,7 @@ jobs:
     name: benchmark PR comment
     if: always() && github.event_name == 'pull_request'
     needs: benchmark
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read
