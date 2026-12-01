@@ -91,6 +91,8 @@ function preparation(root, selected) {
     const console = "web/company-console";
     if (["node:scripts", "node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
       installPackage(console);
+    // The research tests import the visual catalog, whose json-render packages live in their own package.
+    if (suite.id === "node:web/research/tests") installPackage("web/research/core/json-runtime");
     if (suite.id === "node:console-orphans") {
       installPackage("integrations/company-os-openui");
       requiredArtifacts.push("web/company-console/.next/BUILD_ID");
