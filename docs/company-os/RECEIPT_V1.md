@@ -78,20 +78,51 @@ with its line and reason), and 2 means the file could not be read.
 Each system keeps its own chain, with no shared database and no coordination
 between systems. Anyone holding the receipts can check them offline.
 
+## Company OS export
+
+```bash
+node scripts/company-os-receipts.mjs --company <company-id> > receipts.jsonl
+node scripts/receipt-verify.mjs receipts.jsonl
+```
+
+- One receipt per row of the governed ledger (`governance_events`), numbered
+  in the company journal's order. Only sealed rows are included, so a later
+  export starts with the same receipts and hashes.
+- The chain starts when the company journal started (2026-10-01). Older rows
+  are covered only by the journal's baseline entry and are not exported. Rows
+  written since the runtime last sealed the journal appear after its next seal.
+- The actor's kind comes from who acted, not from the row's `origin`, which is
+  `system` on every governed receipt. Kinds:
+  - `human`: a human membership, or an agent row with no model adapter.
+  - `agent`: an agent row with an adapter.
+  - `service`: anything else, such as workers and reconcilers.
+- `external` is true for review deliveries, and for extension effects whose
+  class can leave the system (external, financial, communication, identity or
+  permission, destructive) once they are committed.
+- Approvals come from `company_review_delivery_approvals` and from the passkey
+  approvals of extension effects. Each is bound to the digest the human approved.
+- Evidence is the hash of the ledger row plus the journal's `entry_hash`, which
+  ties the receipt to Company OS's own chain.
+- The exporter runs `psql` with the read-only login, preferring
+  `HSM_COMPANY_OS_READ_ONLY_DATABASE_URL`. It sets the `hsm_company_readonly`
+  role, because login roles hold no privileges until they set a group role.
+  Everything runs in a read-only transaction under the company's tenant context.
+- It refuses a company whose sealed rows are partly hidden, for example by a
+  retention cutoff, because that chain would change between exports.
+
 ## The five systems today
 
 Surveyed on 2026-12-01 from the code, not from live data.
 
-| System        | Records today                                                                                            | Already has                                                                         | Missing for v1                                                                                                                                                                   |
-| ------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Company OS    | `company_terminal_receipts`; approvals with decision envelopes                                           | Per-company hash chain; approval bound to `request_digest`; human decider           | Hashes use Postgres `jsonb::text`, not RFC 8785. `governance:` events carry no hash.                                                                                             |
-| Hearth        | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events` | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms.                                                                           |
-| MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                | Approval bound to `arguments_hash`; an agent role cannot decide                     | Emits receipts itself (see [MailOps](#mailops)). The decider's name is typed by hand.                                                                                            |
-| Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                    | Ed25519 signature; append-only in Postgres                                          | Emits receipts itself (see [Sentinel](#sentinel)). Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
-| Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                      | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                     |
+| System        | Records today                                                                                               | Already has                                                                         | Missing for v1                                                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Company OS    | `governance_events` and the company journal; `company_terminal_receipts`; approvals with decision envelopes | Per-company hash chain; approvals bound to a digest; human decider                  | Exported by `scripts/company-os-receipts.mjs` (see [Company OS export](#company-os-export)). Native hashes use Postgres `jsonb::text`, not RFC 8785.                             |
+| Hearth        | `thread_tool_calls` and `thread_events` (`tool.pending`, `tool.approved`, `tool.result`); `audit_events`    | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Approval linked by `call_id`, not by request hash. No `external` flag. Hashes use Postgres text forms.                                                                           |
+| MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                   | Approval bound to `arguments_hash`; an agent role cannot decide                     | Emits receipts itself (see [MailOps](#mailops)). The decider's name is typed by hand.                                                                                            |
+| Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                       | Ed25519 signature; append-only in Postgres                                          | Emits receipts itself (see [Sentinel](#sentinel)). Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
+| Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                         | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                     |
 
-Company OS and Hearth already chain their records, so they are the cheapest to
-move first: each needs one writer that emits `receipt.v1` beside its own row.
+Hearth already chains its records, so it is the cheapest system to move next.
 
 ## MailOps
 
