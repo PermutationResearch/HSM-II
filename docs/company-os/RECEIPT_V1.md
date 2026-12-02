@@ -160,6 +160,64 @@ transaction that records it, and seals the events into one chain per company
 - Print a company's chain with
   `python3 -m velora_mailops --company <id> receipts`.
 
+## Vercel Board
+
+[Vercel Board](https://vercel.com/docs/board) coordinates people and agents
+through channels, threads and tasks with leases. It has no approval records
+and no receipts, so
+[`services/board-receipts/receipts.mjs`](../../services/board-receipts/receipts.mjs)
+adds them. It is a watcher, mounted on a Board kept on our own Postgres with
+`postgres()`, and it writes one chain per board under the tenant it is given.
+
+A task asks for approval with Board's own commands:
+
+| Step | Command | Receipt |
+|---|---|---|
+| The agent asks | `tasks block <id> "<request>" --kind awaiting_approval` | none yet. The reason is the exact request the person is shown |
+| A person approves | `tasks unblock <id>` | none yet. This is the approval |
+| The agent runs it | `tasks complete <id> "<request it ran>"` | `executed` |
+| The run fails | `tasks fail <id> "<reason>"` | `failed`, for the request that was held. A reopened task must ask again |
+| A person refuses | `tasks cancel <id>` while it is held | `refused`, with the agent who asked as `actor` |
+
+- `request` is SHA-256 of the hold's reason, and of the completion's result.
+  When an agent runs something other than what was approved, the two differ
+  and the verifier reports `approval_request_mismatch`.
+- A new hold replaces the last one and its approval. A hold of another kind,
+  such as Board's own `edited`, voids the request.
+- `action` and `external` come from the task root's labels, `action=<name>`
+  and `external=true`, read when the task is created. Changing them later
+  changes nothing.
+- `actor` and `approval.by` come from Board's actor kind: `person` is
+  `human:`, `agent` (a profile) is `agent:`, and a deployment or workflow is
+  `service:`, so a CI run that lifts a hold is not a person's approval.
+- `evidence` is the hash of the Board event that ended the task and of the
+  one that approved it.
+
+What this needs from the deployment, and what it cannot prove:
+
+- **Pin each agent's profile.** In Board, a profile is a name, not a
+  permission: an agent holding its owner's credential can drop `--as` and lift
+  its own hold. Give agents the board through a proxy that sets
+  `x-board-profile` and `x-board-can`, as Board's `sandboxPolicy()` does.
+- **The receipt follows Board's write; it is not in the same transaction.**
+  A watcher retries a failed run, but off Vercel its retries live in the
+  process, so a restart at the wrong moment can lose a receipt.
+- **What ran is the agent's word.** Board coordinates and runs nothing, and
+  its middleware does not see task changes, so nothing stops a run that
+  differs from the approval: the verifier only reports it. Proof of what ran
+  comes from the executor, such as Hearth or MailOps.
+
+```bash
+npm --prefix services/board-receipts test
+npm --prefix services/board-receipts ci --ignore-scripts && bash services/board-receipts/test/e2e/run.sh
+```
+
+The second command plays three stories through Board's CLI against a real
+Board on a throwaway Postgres: an approved run, a refusal, and a run that
+differs from its approval. It needs PostgreSQL 16 binaries
+(`HSM_TEST_PG_BIN`). Checked with `@vercel/board` 0.57.0, which is
+experimental.
+
 ## Not in v1
 
 Added only when a real need appears:
