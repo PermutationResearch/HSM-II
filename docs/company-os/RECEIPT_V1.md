@@ -1,7 +1,24 @@
 # Receipt v1
 
-Every action leaves a receipt. If the action touches the outside world, the
-receipt proves a human approved that exact request first.
+A receipt records one action: who did it, on whose approval, and with what
+evidence. Receipts are chained per system and customer, so anyone holding them
+can check offline that none was changed or removed. A receipt marked
+`external` must also show that a human approved that exact request first.
+
+That approval rule covers only what each producer marks `external`. The
+verifier cannot see an outside action a producer left unmarked, or one that
+wrote no receipt.
+
+| Producer | One receipt per | Marked `external` |
+|---|---|---|
+| Company OS | sealed row of the governed ledger (`governance_events`) since 2026-10-01, by export | review deliveries, and committed extension effects whose class can leave the system |
+| Hearth | finished tool call | calls of `class = 'outside'` |
+| MailOps | outcome of an approval-gated action | all of them |
+| Vercel Board | completed or failed task, or refused request, on a board running the watcher | tasks labelled `external=true` when created |
+
+Sentinel and the research desk write no receipt.v1 yet (see
+[The five systems today](#the-five-systems-today)). Actions outside these
+ledgers leave no receipt.
 
 - Schema: [`schemas/receipt.v1.json`](../../schemas/receipt.v1.json)
 - Verifier: [`scripts/receipt-verify.mjs`](../../scripts/receipt-verify.mjs), no dependencies
