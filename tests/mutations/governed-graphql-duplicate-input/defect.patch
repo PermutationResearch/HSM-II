@@ -1,0 +1,11 @@
+--- a/crates/company-os-governed-compiler/src/graphql/limits.rs
++++ b/crates/company-os-governed-compiler/src/graphql/limits.rs
+@@ -79,7 +79,7 @@
+                 i += 3;
+             }
+             b'#' => {
+-                while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
++                while i < bytes.len() && bytes[i] != b'\n' {
+                     i += 1;
+                 }
+             }

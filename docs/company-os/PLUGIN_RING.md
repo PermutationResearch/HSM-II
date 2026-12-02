@@ -59,7 +59,7 @@ into a core-owned module and every family module can be gated independently.
 | `external-adapters` | R2a | `external_adapter`, `adapter_protocol`, `executor_bridge`, `gateway`, `trigger_delivery` | adapter reconciler boot hook |
 | `vcs-broker` | R2a | `vcs_broker`, `vcs_backend`, `vcs_workspace_ledger`, `vcs_rewind` | `hsm_vcs_broker`, `_probe`, `_supervisor` binaries |
 | `flywheel` | R2b | `flywheel_selector`, `flywheel_dynamics`, `flywheel_calibration`, `flywheel_context` | |
-| `self-improvement` | R2b | `self_improvement`, `trace_skill_promotion`, `store_promotion`, `promotion_registry`, `context_map_promotion`, `improvement_episodes_http`, `quality_ratchet`, `dsh_adaptation_catalog` | |
+| `self-improvement` | R2b | `self_improvement`, `decision_curation`, `trace_skill_promotion`, `store_promotion`, `promotion_registry`, `context_map_promotion`, `improvement_episodes_http`, `quality_ratchet`, `dsh_adaptation_catalog` | |
 | `review-intelligence` | R2b | `review_delivery_store`, `review_artifacts`, `review_calibration_store`, `review_intelligence`, `review_maps`, `review_readiness_store`, `review_annotation_store` | |
 | `decision-calibration` | R2b | `decision_calibration`, `decision_episodes_http`, `decision_outcomes_http`, `decision_action_bindings_http` | |
 | `scenario-lab` | R2b | `scenario_lab`, `company_resilience`, `company_navigator`, `workflow_economics`, `outcome_radar`, `outcome_quality` | `company_scenario_run` tool; `economics_backfill` binary |

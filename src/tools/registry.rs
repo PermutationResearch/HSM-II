@@ -2758,11 +2758,14 @@ impl ToolRegistry {
 
     async fn apply_governed_spill(
         &self,
+        tool_name: &str,
         output: &mut ToolOutput,
         turn: u64,
         call_id: &str,
     ) -> Result<(), String> {
-        if !output.success {
+        // Recall already returns bounded, digest-checked pages. Spilling them again
+        // would make the original output unreachable at a small preview budget.
+        if !output.success || tool_name == hsm_agent_transport::TOOL_OUTPUT_RECALL_NAME {
             return Ok(());
         }
         let (Some(store), Some(session_id)) =
@@ -3115,7 +3118,12 @@ impl ToolRegistry {
                         }
                     };
                     if let Err(error) = self
-                        .apply_governed_spill(&mut output, scope.key().turn, &call.call_id)
+                        .apply_governed_spill(
+                            &call.name,
+                            &mut output,
+                            scope.key().turn,
+                            &call.call_id,
+                        )
                         .await
                     {
                         output = receipt_failure_after_execution(&output, &error);
@@ -4172,7 +4180,7 @@ impl ToolRegistry {
                 .map(|scope| scope.key().turn)
                 .unwrap_or_default();
             if let Err(error) = self
-                .apply_governed_spill(&mut result, turn, &call.call_id)
+                .apply_governed_spill(&call.name, &mut result, turn, &call.call_id)
                 .await
             {
                 result = receipt_failure_after_execution(&result, &error);

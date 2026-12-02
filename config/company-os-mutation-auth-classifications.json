@@ -457,8 +457,8 @@
       "classification": "specialized_auth",
       "reason": "The handler executes exact approved SQL inside a tenant-bound repeatable-read read-only transaction, validates the typed result, then owns a separate canonical SCOPE_TOOLS transaction that revalidates the admitted principal and atomically appends the immutable execution receipt before publication.",
       "evidence": [
-        "begin_read_only_tenant_transaction",
-        "record_execution_receipt"
+        "execute_approved_query_inner",
+        "record_refusal"
       ]
     },
     {

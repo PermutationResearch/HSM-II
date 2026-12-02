@@ -140,6 +140,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     entries: [
       { href: "/workspace/together", label: "Together", title: "Invite a partner, follow the work, and review together" },
       { href: "/workspace/agents", label: "Agents", title: "Team roster, skills, workspace files" },
+      { href: "/workspace/agent-work", label: "Agent work", title: "Which agent holds each task, what has stalled, and what finished" },
       // Its only link used to be the always-on hub grid. That grid is gone, so
       // without this entry the surface would still route but nothing would point
       // at it — the exact orphaning WORKSPACE_SURFACE_DIRECTORY exists to prevent.
@@ -304,6 +305,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
       { label: "Agent", href: null },
     ];
   }
+  if (pathname.startsWith("/workspace/agent-work")) return [root, { label: "Agent work", href: null }];
   if (pathname.startsWith("/workspace/agents")) return [root, { label: "Agents", href: null }];
   if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
   if (pathname.startsWith("/workspace/extensions")) return [root, { label: "Extensions", href: null }];

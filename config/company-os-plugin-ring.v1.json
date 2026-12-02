@@ -139,6 +139,7 @@
       "router_fn": "self_improvement_routes",
       "modules": [
         "self_improvement",
+        "decision_curation",
         "trace_skill_promotion",
         "store_promotion",
         "promotion_registry",

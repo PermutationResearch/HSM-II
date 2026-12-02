@@ -131,25 +131,45 @@ function implRanges(source) {
   return ranges
 }
 
-// Names a file imports by an explicit `use a::module::{name, other as alias}`
-// or `use a::module::name;`: local name -> { path, name }. Glob and nested
-// brace imports are skipped, so they stay unresolved.
+// Flatten Rust use trees, including grouped module aliases such as
+// `use super::{store::{self, Admission}, helper as local};`. Globs remain
+// unresolved; conflicting local bindings stay ambiguous rather than borrowing
+// a same-named function from another module.
 function useBindings(source) {
   const out = new Map()
-  const bind = (path, item) => {
-    const parts = item.trim().split(/\s+as\s+/)
-    const name = parts[0].trim()
-    const local = (parts[1] ?? parts[0]).trim()
-    if (/^[a-z_][A-Za-z0-9_]*$/.test(name) && /^[a-z_][A-Za-z0-9_]*$/.test(local)) {
-      out.set(local, out.has(local) ? null : { path, name })
+  const bind = (segments, alias) => {
+    const name = segments.at(-1)
+    const local = alias ?? name
+    if (!name || !local || name === '*') return
+    out.set(local, out.has(local) ? null : { path: segments.slice(0, -1), name })
+  }
+  for (const match of source.matchAll(/\buse\s+([^;]+);/g)) {
+    const tokens = match[1].match(/::|[A-Za-z_][A-Za-z0-9_]*|[{},*]/g) ?? []
+    let cursor = 0
+    const tree = (prefix) => {
+      const segments = [...prefix]
+      while (cursor < tokens.length) {
+        const token = tokens[cursor++]
+        if (token === '{') {
+          while (cursor < tokens.length && tokens[cursor] !== '}') {
+            tree(segments)
+            if (tokens[cursor] === ',') cursor += 1
+            else if (tokens[cursor] !== '}') return
+          }
+          if (tokens[cursor] === '}') cursor += 1
+          return
+        }
+        if (token === '*' || token === '}' || token === ',') return
+        segments.push(token)
+        if (tokens[cursor] === '::') { cursor += 1; continue }
+        let alias
+        if (tokens[cursor] === 'as') { cursor += 1; alias = tokens[cursor++] }
+        if (segments.at(-1) === 'self') segments.pop()
+        bind(segments, alias)
+        return
+      }
     }
-  }
-  for (const match of source.matchAll(/\buse\s+([A-Za-z0-9_:]+)::\{([^{}]*)\}\s*;/g)) {
-    const path = match[1].split('::')
-    for (const item of match[2].split(',')) if (item.trim()) bind(path, item)
-  }
-  for (const match of source.matchAll(/\buse\s+([A-Za-z0-9_:]+)::([A-Za-z0-9_]+(?:\s+as\s+[A-Za-z0-9_]+)?)\s*;/g)) {
-    bind(match[1].split('::'), match[2])
+    tree([])
   }
   return out
 }
@@ -233,7 +253,9 @@ function receiptWritingSqlFunctions() {
 
 const RECEIPT_RUST =
   /record_governed_receipt(?:_returning_id)?_tx\s*\(|INSERT\s+INTO\s+governance_events/i
-const ADMISSION = /revalidate_mutation_admission_tx\s*\(/
+// Both public canonical forms own the same authority revalidation. The auth
+// inventory verifies that the tuple wrapper delegates to the envelope form.
+const ADMISSION = /revalidate_mutation_admission(?:_envelope)?_tx\s*\(/
 // A call is followed only when it plausibly stays inside the request's
 // transaction: it must be handed a transaction/executor argument.
 const TX_ARG =
@@ -267,17 +289,18 @@ function directCalls(body) {
   return calls
 }
 
-// Whether a `use`/call path names the module at `modulePath` (its path under
-// src/, e.g. `company_os/tool_catalog`). `crate`/`super`/`self` are dropped and
-// the remaining segments must be a suffix of the module path, so
-// `crate::tools::registry` never matches `company_os/extensions/registry`.
-function moduleFileMatches(pathSegments, modulePath) {
-  const named = pathSegments.filter((segment) => !['crate', 'super', 'self'].includes(segment))
-  if (named.length === 0 || named.some((segment) => !/^[a-z_][a-z0-9_]*$/.test(segment))) {
-    return false
+// Resolve lexical Rust module coordinates, never a global filename suffix.
+function modulePathFor(pathSegments, callerPath) {
+  const path = callerPath.split('/')
+  for (const segment of pathSegments) {
+    if (segment === 'crate') path.length = 0
+    else if (segment === 'self') continue
+    else if (segment === 'super') {
+      if (path.length === 0) return null
+      path.pop()
+    } else path.push(segment)
   }
-  const suffix = named.join('/')
-  return modulePath === suffix || modulePath.endsWith(`/${suffix}`)
+  return path.join('/')
 }
 
 // The `a::b::` path segments written before a call name, outermost first.
@@ -320,6 +343,7 @@ if (process.argv.includes('--self-test')) {
       };
       use crate::company_os::tool_catalog::record_tx;
       use super::nested::{a::{b}, c};
+      use super::{store::{self, Admission}, other as alias};
       use super::globbed::*;
     `),
   )
@@ -327,14 +351,18 @@ if (process.argv.includes('--self-test')) {
     idempotency_key: { path: ['super', 'decision_episodes_http'], name: 'idempotency_key' },
     decision_receipt: { path: ['super', 'decision_episodes_http'], name: 'receipt' },
     record_tx: { path: ['crate', 'company_os', 'tool_catalog'], name: 'record_tx' },
+    b: { path: ['super', 'nested', 'a'], name: 'b' },
+    c: { path: ['super', 'nested'], name: 'c' },
+    store: { path: ['super'], name: 'store' },
+    Admission: { path: ['super', 'store'], name: 'Admission' },
+    alias: { path: ['super'], name: 'other' },
   }
   const modules = [
-    moduleFileMatches(['super', 'decision_episodes_http'], 'company_os/decision_episodes_http'),
-    moduleFileMatches(['crate', 'company_os', 'tool_catalog'], 'company_os/tool_catalog'),
-    moduleFileMatches(['crate', 'tools', 'registry'], 'company_os/extensions/registry'),
-    moduleFileMatches(['super'], 'company_os/decision_episodes_http'),
+    modulePathFor(['super', 'store'], 'company_os/workspace_baseline/http'),
+    modulePathFor(['crate', 'company_os', 'tool_catalog'], 'company_os/other'),
+    modulePathFor(['self'], 'company_os/workspace_baseline/http'),
   ]
-  const expectedModules = [true, true, false, false]
+  const expectedModules = ['company_os/workspace_baseline/store', 'company_os/tool_catalog', 'company_os/workspace_baseline/http']
   const free = freeFunctions(`
     fn receipt(tx: &mut Tx) {}
     impl Store { fn helper(tx: &mut Tx) {} fn get(&self) {} }
@@ -391,16 +419,24 @@ for (const file of rustFiles(sourceRoot)) {
   )
 }
 
-// Resolve a globally ambiguous name the way rustc would, or refuse. A
-// `module::name(` path names the one file of that module; an unqualified call
-// names the caller file's own free function when it defines exactly one, else
-// the function an explicit `use module::name` binds. Anything else (types,
-// `super::` alone, re-exports, glob imports) stays null.
-function moduleFunction(pathSegments, name) {
-  const candidates = [...modulePaths]
-    .filter(([, modulePath]) => moduleFileMatches(pathSegments, modulePath))
-    .map(([file]) => file)
-  return (candidates.length === 1 && fileFunctions.get(candidates[0])?.get(name)) || null
+// Resolve module aliases in the caller's lexical namespace before looking up
+// a helper. A second `store.rs` elsewhere cannot hide or supply its evidence.
+function moduleFunction(pathSegments, name, callerFile, seen = new Set()) {
+  const key = `${callerFile}::${pathSegments.join('::')}::${name}`
+  if (seen.has(key)) return null
+  seen.add(key)
+  const [first, ...rest] = pathSegments
+  if (first && !['crate', 'super', 'self'].includes(first)) {
+    const imported = fileImports.get(callerFile)?.get(first)
+    if (imported) return moduleFunction([...imported.path, imported.name, ...rest], name, callerFile, seen)
+  }
+  const path = modulePathFor(pathSegments, modulePaths.get(callerFile))
+  const target = [...modulePaths].find(([, modulePath]) => modulePath === path)?.[0]
+  if (!target) return null
+  const local = fileFunctions.get(target)?.get(name)
+  if (local !== undefined) return local
+  const imported = fileImports.get(target)?.get(name)
+  return imported ? moduleFunction(imported.path, imported.name, target, seen) : null
 }
 
 function resolveAmbiguous(name, qualifier, callerFile) {
@@ -409,16 +445,20 @@ function resolveAmbiguous(name, qualifier, callerFile) {
     if (local !== undefined) return local
     if (qualifier.length > 0) return null
     const imported = fileImports.get(callerFile)?.get(name)
-    return imported ? moduleFunction(imported.path, imported.name) : null
+    return imported ? moduleFunction(imported.path, imported.name, callerFile) : null
   }
-  return moduleFunction(qualifier, name)
+  return moduleFunction(qualifier, name, callerFile)
 }
 
-// The definition a call runs, or null when the scan cannot tell.
+// Qualified calls always carry namespace identity, even if the helper happens
+// to have a globally unique name today. Preserve the older conservative free
+// function fallback only for otherwise unresolved unqualified names.
 function resolveCall(call, callerFile) {
   if (!allFunctions.has(call.name)) return null
-  if (!ambiguous.has(call.name)) return allFunctions.get(call.name)
-  return resolveAmbiguous(call.name, call.qualifier, callerFile)
+  if (call.qualifier.length > 0 || ambiguous.has(call.name)) {
+    return resolveAmbiguous(call.name, call.qualifier, callerFile)
+  }
+  return resolveAmbiguous(call.name, call.qualifier, callerFile) ?? allFunctions.get(call.name)
 }
 
 const keyOf = (entry) => `${entry.file}::${entry.name}`

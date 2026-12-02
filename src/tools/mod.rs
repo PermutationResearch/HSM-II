@@ -64,9 +64,9 @@ pub mod scored_tool_router;
 pub mod secret_scanner;
 pub mod security;
 pub mod shell_tools;
-pub(crate) mod workspace_baseline;
 pub mod subprocess_env;
 pub mod tool_permissions;
+pub(crate) mod workspace_baseline;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
 pub use bundle::ToolBundle;
@@ -422,13 +422,15 @@ impl ToolAnnotations {
         // Read-only tools are idempotent by contract: their stale outputs may
         // be cleared from context and re-run on demand. Everything else is
         // pinned so an effect's evidence is never dropped by microcompaction.
-        // Original-output recall is pinned to retain recovered evidence too.
-        let compaction =
-            if effect == "read_only" && !tool_name.eq_ignore_ascii_case("recall_tool_output") {
-                "rerun"
-            } else {
-                "pinned"
-            };
+        // Original-output recall and exact semantic contracts retain their evidence.
+        let compaction = if effect == "read_only"
+            && !tool_name.eq_ignore_ascii_case("recall_tool_output")
+            && !tool_name.eq_ignore_ascii_case("company_analytics_contract_get")
+        {
+            "rerun"
+        } else {
+            "pinned"
+        };
         Self {
             safety: Some(safety.into()),
             effect: Some(effect.into()),
@@ -529,6 +531,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_schema_catalog"
         | "company_schema_search"
         | "company_schema_describe"
+        | "company_analytics_contract_get"
         | "company_sql_query"
         | "company_schema_evolution"
         | "company_validation_claims_list"
@@ -630,6 +633,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "browser_close"
         | "browser_webmcp_list_tools" => "network_request",
         "company_create_task"
+        | "company_analytics_compile"
         | "company_delegate_subagent"
         | "company_update_task"
         | "company_os_application"
@@ -740,6 +744,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_schema_catalog"
             | "company_schema_search"
             | "company_schema_describe"
+            | "company_analytics_contract_get"
             | "company_sql_query"
             | "recall_tool_output"
             | "company_schema_evolution" => vec!["database:read"],
@@ -1219,6 +1224,7 @@ mod descriptor_tests {
     fn company_os_annotations_distinguish_real_mutations_from_reads() {
         for name in [
             "company_create_task",
+            "company_analytics_compile",
             "company_delegate_subagent",
             "company_update_task",
             "company_memory_append",
@@ -1569,6 +1575,12 @@ pub(crate) fn register_all_tools_with_file_tools(
         schema_catalog_tools::CompanySchemaDescribeTool::new(),
     ));
     registry.register(Arc::new(schema_catalog_tools::CompanySqlQueryTool::new()));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanyAnalyticsContractGetTool::new(),
+    ));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanyAnalyticsCompileTool::new(),
+    ));
     registry.register(Arc::new(
         schema_catalog_tools::CompanySchemaEvolutionTool::new(),
     ));

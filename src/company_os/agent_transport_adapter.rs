@@ -52,6 +52,8 @@ use crate::company_os::{
     tool_cycle_resume::{CheckpointRecord, ProviderRecoveryCapability},
 };
 
+mod recall;
+
 const MAX_PROVIDER_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_ERROR_PREVIEW_BYTES: usize = 2 * 1024;

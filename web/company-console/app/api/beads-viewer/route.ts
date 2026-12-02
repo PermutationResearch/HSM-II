@@ -138,6 +138,8 @@ const COMMAND_SPECS: CommandSpec[] = [
   { key: "brRobotDocs", label: "Upstream robot docs", area: "system", command: "br", args: ["robot-docs", "guide", "--format", "json"] },
   { key: "coordination", label: "Coordination status", area: "planning", command: "br", args: ["coordination", "status", "--json"] },
   { key: "scheduler", label: "Scheduler evidence", area: "planning", command: "br", args: ["scheduler", "--json", "--limit", "10"] },
+  { key: "blocked", label: "Blocked work", area: "planning", command: "br", args: ["blocked", "--json"] },
+  { key: "recentlyClosed", label: "Recently closed", area: "planning", command: "br", args: ["list", "--status", "closed", "--sort", "updated_at", "--limit", "25", "--json"] },
   { key: "docs", label: "Robot docs", area: "system", command: "bv", args: ["-robot-docs", "commands"] },
   { key: "schema", label: "Robot schema", area: "system", command: "bv", args: ["-robot-schema"] },
   { key: "next", label: "Next bead", area: "core", command: "bv", args: ["-robot-next", "-format", "json"], required: true },
@@ -169,6 +171,8 @@ const MODE_COMMAND_KEYS = {
   fast: CORE_COMMAND_KEYS,
   graph: GRAPH_COMMAND_KEYS,
   planning: ["ready", "next", "triage", "scheduler", "coordination", "plan", "priority", "suggest", "triageByTrack", "alerts"],
+  // The Agent work page: who holds what, what is ready, blocked, and just closed.
+  agents: ["coordination", "ready", "blocked", "recentlyClosed"],
   labels: ["triageByLabel", "labelHealth", "labelFlow", "labelAttention"],
   history: ["history", "orphans", "drift", "fileHotspots"],
   forecast: ["forecast", "capacity", "sprints"],

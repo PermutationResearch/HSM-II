@@ -159,6 +159,7 @@ pub mod dead_star;
 mod decision_action_bindings_http;
 #[cfg(feature = "decision-calibration")]
 pub(crate) mod decision_calibration;
+mod decision_curation;
 mod decision_episodes_http;
 pub(crate) mod decision_evidence;
 #[cfg(feature = "decision-calibration")]

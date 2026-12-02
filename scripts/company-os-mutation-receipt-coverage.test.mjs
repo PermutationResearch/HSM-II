@@ -71,6 +71,20 @@ test('generic transaction helper keeps papercut receipts visible', () => {
   }
 })
 
+test('compiled analytics envelope admission retains each mutation receipt', () => {
+  const result = run()
+  for (const path of [
+    '/api/company/companies/:company_id/governed-analytics/compile',
+    '/api/company/companies/:company_id/governed-analytics/queries/:query_key/versions/:query_version/review',
+    '/api/company/companies/:company_id/governed-analytics/certifications',
+    '/api/company/companies/:company_id/governed-analytics/certifications/:certificate_id/deprecate',
+  ]) {
+    const route = result.routes.find((row) => row.method === 'POST' && row.path === path)
+    assert.ok(route, `envelope-admitted route missing from receipt inventory: ${path}`)
+    assert.equal(route.carries_receipt, true, `governed receipt missing: ${path}`)
+  }
+})
+
 test('worker admission receipts remain visible through nested request wrappers', () => {
   const result = run()
   const route = result.routes.find((row) => row.path === '/api/company/tasks/:task_id/execute-worker')
@@ -122,7 +136,7 @@ test('same-named receipt helpers resolve the way rustc resolves them', () => {
     // `receipt` imported by an explicit `use super::decision_episodes_http::{..}`.
     ['/api/company/companies/:company_id/decision-episodes/:episode_id/executions', /^bind_execution -> receipt$/],
     // `receipt` defined privately in the handler's own module.
-    ['/api/company/companies/:company_id/intelligence/enterprise-context/snapshots', /^record_snapshot -> receipt$/],
+    ['/api/company/companies/:company_id/intelligence/enterprise-context/snapshots', /^record_snapshot -> record_snapshot_inner -> receipt$/],
   ]
   for (const [path, via] of cases) {
     const route = result.routes.find((row) => row.path === path)
@@ -167,7 +181,8 @@ test('candidate publication receipt is required by the public coverage gate', ()
       { cwd: fixture, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
     const path = '/api/company/companies/:company_id/world/repairs/:episode_id/candidate'
     const candidate = (inventory) => inventory.routes.find((row) => row.path === path)
-    assert.equal(candidate(inspect())?.carries_receipt, true, 'the fixed candidate must carry its own receipt')
+    const originalInventory = inspect()
+    assert.equal(candidate(originalInventory)?.carries_receipt, true, 'the fixed candidate must carry its own receipt')
     const sourcePath = join(fixture, 'src/company_os/world_repairs/verification.rs')
     const source = readFileSync(sourcePath, 'utf8')
     const withoutReceipt = source.replace(
@@ -177,16 +192,91 @@ test('candidate publication receipt is required by the public coverage gate', ()
     writeFileSync(sourcePath, withoutReceipt)
     const unreceipted = inspect()
     assert.equal(candidate(unreceipted)?.carries_receipt, false, 'a removed receipt must be detected')
-    assert.equal(unreceipted.summary.missing_receipt, 1)
+    assert.equal(unreceipted.summary.missing_receipt, originalInventory.summary.missing_receipt + 1)
     assert.ok(unreceipted.ratchet_errors.some((error) => error.includes(path)))
     const refusal = spawnSync(process.execPath,
       [join(fixture, 'scripts/company-os-mutation-receipt-coverage.mjs'), '--check', '--summary'],
       { cwd: fixture, encoding: 'utf8' })
     assert.equal(refusal.status, 1, 'the public --check gate must reject the removed receipt')
+    assert.ok(JSON.parse(refusal.stdout).ratchet_errors.some((error) => error.includes(path)),
+      'the public rejection must identify this removed receipt independently of existing debt')
     writeFileSync(sourcePath, source)
     const restored = inspect()
     assert.equal(candidate(restored)?.carries_receipt, true, 'restoring the fix restores coverage')
-    assert.equal(restored.summary.missing_receipt, 0)
-    assert.deepEqual(restored.ratchet_errors, [])
+    assert.equal(restored.summary.missing_receipt, originalInventory.summary.missing_receipt)
+    assert.deepEqual(restored.ratchet_errors, originalInventory.ratchet_errors)
+  } finally { rmSync(fixture, { recursive: true, force: true }) }
+})
+
+test('grouped module imports preserve a missing receipt beside an unrelated store', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'hsm-receipt-module-identity-'))
+  try {
+    const put = (path, source) => {
+      const target = join(fixture, path)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, source)
+    }
+    const rows = ['a', 'b'].map((name) => ({
+      method: 'POST', path: `/api/company/${name}`, handler: `run_${name}`,
+      file: `src/company_os/${name}/http.rs`,
+    }))
+    put('scripts/company-os-mutation-auth-inventory.mjs', `console.log(${JSON.stringify(JSON.stringify({ routes: rows }))})`)
+    put('config/company-os-mutation-receipt-baseline.json', JSON.stringify({
+      handler_owned_routes_baseline: 2, receipt_writer_baseline: 1, missing_receipt_baseline: 1,
+    }))
+    mkdirSync(join(fixture, 'migrations'))
+    for (const name of ['a', 'b']) {
+      put(`src/company_os/${name}/http.rs`, `
+        use super::{store::{self, Admission}, OTHER};
+        async fn run_${name}(tx: &mut Tx) { store::admit(&mut tx).await; }
+      `)
+      put(`src/company_os/${name}/store.rs`, `
+        async fn admit(tx: &mut Tx) {
+          revalidate_mutation_admission_tx(&mut tx).await;
+          ${name === 'b' ? 'record_governed_receipt_tx(&mut tx).await;' : ''}
+        }
+      `)
+    }
+    put('src/company_os/b/facade.rs', 'pub use super::store::admit;')
+    put('src/company_os/b/http.rs', `
+      use super::{facade as ledger, OTHER};
+      async fn run_b(tx: &mut Tx) { ledger::admit(&mut tx).await; }
+    `)
+    const original = readFileSync(script, 'utf8')
+    put('scripts/company-os-mutation-receipt-coverage.mjs', original)
+    const inspect = () => JSON.parse(execFileSync(process.execPath,
+      [join(fixture, 'scripts/company-os-mutation-receipt-coverage.mjs')],
+      { cwd: fixture, encoding: 'utf8' }))
+    const assertIdentity = (result) => {
+      assert.equal(result.summary.handler_owned_routes, 2, 'both module-qualified admission paths remain visible')
+      assert.equal(result.routes.find((row) => row.path.endsWith('/a'))?.carries_receipt, false,
+        'store b must never supply a receipt to store a')
+      assert.equal(result.routes.find((row) => row.path.endsWith('/b'))?.carries_receipt, true)
+      assert.deepEqual(result.ratchet_errors, [])
+    }
+    assertIdentity(inspect())
+    // Replay the previous global-suffix lookup inside this isolated fixture.
+    // The new unrelated store erases both admission paths under that resolver.
+    const withoutFix = original.replace(
+      /function moduleFunction\([\s\S]*?(?=\nfunction resolveAmbiguous)/,
+      `function moduleFunction(pathSegments, name) {
+        const suffix = pathSegments.filter((part) => !['crate', 'super', 'self'].includes(part)).join('/')
+        const candidates = [...modulePaths].filter(([, path]) => path === suffix || path.endsWith('/' + suffix))
+        return (candidates.length === 1 && fileFunctions.get(candidates[0][0])?.get(name)) || null
+      }\n`,
+    )
+    assert.notEqual(withoutFix, original, 'the resolver counterfactual must apply')
+    put('scripts/company-os-mutation-receipt-coverage.mjs', withoutFix)
+    const otherStore = join(fixture, 'src/company_os/b/store.rs')
+    const otherSource = readFileSync(otherStore, 'utf8')
+    rmSync(otherStore)
+    assert.equal(inspect().routes.find((row) => row.path.endsWith('/a'))?.carries_receipt, false,
+      'the old resolver sees the original store and its missing receipt before a second store is added')
+    writeFileSync(otherStore, otherSource)
+    assert.equal(inspect().routes.find((row) => row.path.endsWith('/a')), undefined,
+      'adding the unrelated store erases the original missing-receipt route under the old resolver')
+    assert.throws(() => assertIdentity(inspect()), /both module-qualified admission paths remain visible/)
+    put('scripts/company-os-mutation-receipt-coverage.mjs', original)
+    assertIdentity(inspect())
   } finally { rmSync(fixture, { recursive: true, force: true }) }
 })

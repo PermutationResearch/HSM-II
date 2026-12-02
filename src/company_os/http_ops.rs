@@ -1083,6 +1083,8 @@ fn company_root_erasure_admission(
 
 #[cfg(test)]
 mod company_root_admission_tests;
+#[cfg(test)]
+mod governed_analytics_admission_tests;
 mod world_repair_admission;
 use world_repair_admission::world_repair_executor_route;
 
@@ -1241,6 +1243,11 @@ pub(crate) const HUMAN_APPROVAL_SCOPE: &str = "company_os:human_approval";
 /// the decision. `*` is exactly one non-empty path segment, so a caller-chosen
 /// identifier can never steer another route into this lane.
 const HUMAN_APPROVAL_ROUTES: &[&str] = &[
+    "api/company/companies/*/decision-curations/*/review",
+    "api/company/companies/*/decision-curations/*/promote",
+    "api/company/companies/*/governed-analytics/queries/*/versions/*/review",
+    "api/company/companies/*/governed-analytics/certifications",
+    "api/company/companies/*/governed-analytics/certifications/*/deprecate",
     "api/company/companies/*/tool-call-approvals/decision",
     "api/company/companies/*/native-action-approvals/*/decision",
     "api/company/companies/*/approval-requests/*/decision",
@@ -1374,6 +1381,11 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // admits catalog calls and batch dispatch admits registry operations. The
     // command ledger, not the scope, decides approval-gated operations.
     MutationScopeRule::contains("/commands/dispatch", SCOPE_TOOLS),
+    MutationScopeRule::template(
+        "/api/company/companies/*/decision-episodes/*/curations",
+        SCOPE_VALIDATION,
+    ),
+    MutationScopeRule::contains("/decision-curations", SCOPE_VALIDATION),
     MutationScopeRule::contains("/decision-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/improvement-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/packs", SCOPE_POLICY),
@@ -1761,6 +1773,22 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "POST",
         "/api/company/companies/*/governed-analytics/query",
     ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/compile",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/queries/*/versions/*/review",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/certifications",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/certifications/*/deprecate",
+    ),
     MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/connectors/*"),
     MutationRoutePattern::template("/api/company/companies/*/credentials/rewrap"),
     MutationRoutePattern::template("/api/company/companies/*/migrations/legacy-agent-data"),
@@ -2078,6 +2106,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // transaction-owned promotion guard. The rerun route is intentionally absent:
     // it crosses an external worker dispatch and later reconciliation transactions.
     MutationRoutePattern::template("/api/company/companies/*/traces/*/skill-proposals"),
+    // Curation owns admission, source-head fencing, publication and receipts
+    // in one transaction. Review and promotion require a device-backed human.
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/curations"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/promote"),
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/verify"),
     // Each separated trace release transition locks and revalidates authenticated human authority in its own transaction.
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/review"),
@@ -3337,14 +3370,25 @@ pub(crate) async fn require_company_mutation_admission(
         }
     }
     if is_company_mutation(request.method(), request.uri().path()) {
-        require_company_api_transport(request.headers(), request.uri().path()).map_err(
-            |status| {
-                (
-                    status,
-                    Json(json!({ "error": "valid Company OS transport bearer required" })),
-                )
-            },
-        )?;
+        if let Err(status) = require_company_api_transport(request.headers(), request.uri().path())
+        {
+            let body = json!({ "error": "valid Company OS transport bearer required" });
+            super::decision_curation::record_admission_refusal(
+                &state,
+                request.uri().path(),
+                status,
+                &body,
+            )
+            .await;
+            super::governed_analytics::record_admission_refusal(
+                &state,
+                request.uri().path(),
+                status,
+                &body,
+            )
+            .await;
+            return Err((status, Json(body)));
+        }
     }
     if super::run_capability_actions::run_capability_transport_authorized(
         request.headers(),
@@ -3352,13 +3396,33 @@ pub(crate) async fn require_company_mutation_admission(
     ) {
         return Ok(next.run(request).await);
     }
-    let guarded_admission = admit_company_mutation_guard(
+    let guarded_admission = match admit_company_mutation_guard(
         &state,
         request.headers(),
         request.method(),
         request.uri().path(),
     )
-    .await?;
+    .await
+    {
+        Ok(admission) => admission,
+        Err(refusal) => {
+            super::decision_curation::record_admission_refusal(
+                &state,
+                request.uri().path(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            super::governed_analytics::record_admission_refusal(
+                &state,
+                request.uri().path(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+    };
     let mut guard = None;
     if let Some((admission, mut admission_guard)) = guarded_admission {
         // A suspended model-driven principal takes no company action; humans

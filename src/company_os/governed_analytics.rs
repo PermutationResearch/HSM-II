@@ -1,4 +1,4 @@
-//! Approved-query execution and canonical numerical-result receipts.
+//! Approved analytical-query execution and canonical result receipts.
 
 use axum::{
     extract::{Extension, Path, State},
@@ -18,15 +18,26 @@ use crate::console::ConsoleState;
 
 use super::{db_err, no_db};
 
+mod bound;
+mod certifications;
+mod compiled;
+mod domain;
+mod evidence;
+mod policy;
+mod receipts;
+
 const DEFAULT_QUERY_LIMIT: i64 = 100;
 const MAX_QUERY_LIMIT: i64 = 500;
 const QUERY_TIMEOUT_SECS: u64 = 30;
 
 pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/governed-analytics/query",
-        post(execute_approved_query),
-    )
+    Router::new()
+        .merge(compiled::router())
+        .merge(certifications::router())
+        .route(
+            "/api/company/companies/:company_id/governed-analytics/query",
+            post(execute_approved_query),
+        )
 }
 
 fn empty_object() -> Value {
@@ -46,6 +57,8 @@ struct ApprovedQueryBody {
     request_id: Option<Uuid>,
     #[serde(default)]
     trace_id: Option<Uuid>,
+    #[serde(default)]
+    certificate_id: Option<Uuid>,
 }
 
 #[derive(Debug, FromRow)]
@@ -89,11 +102,80 @@ fn api_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Jso
     (status, Json(json!({ "error": message.into() })))
 }
 
+async fn record_refusal(
+    state: &ConsoleState,
+    company_id: Uuid,
+    actor: &str,
+    subject: &str,
+    result: &Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)>,
+) {
+    if let Err((status, Json(body))) = result {
+        if status.is_client_error() || *status == StatusCode::GATEWAY_TIMEOUT {
+            super::http_worker::record_governance_refusal(
+                state,
+                company_id,
+                actor,
+                "tool_admission_refused",
+                "analytics_query",
+                subject.to_string(),
+                *status,
+                body,
+            )
+            .await;
+        }
+    }
+}
+
+/// The outer middleware records analytics refusals that occur before a handler
+/// can authenticate or extract its body. No supplied actor header is trusted.
+pub(super) async fn record_admission_refusal(
+    state: &ConsoleState,
+    path: &str,
+    status: StatusCode,
+    body: &Value,
+) {
+    let segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
+    let analytics_route = segments.len() >= 6 && segments[4] == "governed-analytics";
+    let snapshot_intake =
+        segments.len() == 7 && segments[4..] == ["intelligence", "enterprise-context", "snapshots"];
+    if segments.len() < 6
+        || segments[..3] != ["api", "company", "companies"]
+        || !(analytics_route || snapshot_intake)
+        || !status.is_client_error()
+    {
+        return;
+    }
+    let Ok(company_id) = segments[3].parse::<Uuid>() else {
+        return;
+    };
+    super::http_worker::record_governance_refusal(
+        state,
+        company_id,
+        "unauthenticated",
+        "company_mutation_refused",
+        "http_route",
+        path.to_string(),
+        status,
+        body,
+    )
+    .await;
+}
+
 async fn load_approved_query(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     query_key: &str,
     query_version: i32,
+) -> Result<ApprovedQueryDefinition, (StatusCode, Json<Value>)> {
+    load_query_version(tx, company_id, query_key, query_version, true).await
+}
+
+async fn load_query_version(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    query_key: &str,
+    query_version: i32,
+    approved_only: bool,
 ) -> Result<ApprovedQueryDefinition, (StatusCode, Json<Value>)> {
     sqlx::query_as::<_, ApprovedQueryDefinition>(
         r#"SELECT d.id AS definition_id,
@@ -122,17 +204,19 @@ async fn load_approved_query(
                   WHERE e.company_id=v.company_id AND e.version_id=v.id
                   ORDER BY e.sequence DESC
                   LIMIT 1
-             ) approval ON approval.status='approved'
+             ) approval ON (NOT $4 OR approval.status='approved')
             WHERE d.company_id=$1 AND d.query_key=$2 AND v.version=$3"#,
     )
     .bind(company_id)
     .bind(query_key)
     .bind(query_version)
+    .bind(approved_only)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| db_err("load approved analytics query", error))?
     .ok_or_else(|| {
-        api_error(
+        policy::refusal(
+            "approved_query_not_found",
             StatusCode::NOT_FOUND,
             "exact approved analytics query/version not found",
         )
@@ -219,6 +303,30 @@ fn validate_parameter_contract(
     })
 }
 
+/// Begin the read-only analytics transaction with its database deadline
+/// already installed.
+///
+/// The read-only role keeps `statement_timeout` disabled for long analytical
+/// reads (see `company_os_core::database`), and a cancelled client future alone
+/// need not stop PostgreSQL work. Installing the deadline before the first
+/// admission read bounds every statement in the transaction — the registry,
+/// policy and certification reads as well as the approved query — so none can
+/// wait on a lock indefinitely while holding a pooled connection and snapshot.
+/// `set_config(..., true)` is transaction-local: it leaves the pool's session
+/// defaults alone and never takes caller-controlled settings.
+async fn begin_bounded_read_only_transaction(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
+    let mut tx =
+        company_os_core::database::begin_read_only_tenant_transaction(pool, company_id).await?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(format!("{QUERY_TIMEOUT_SECS}s"))
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 async fn run_typed_query(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ApprovedQueryDefinition,
@@ -247,17 +355,31 @@ async fn run_typed_query(
         };
     }
     let rows = tokio::time::timeout(
-        std::time::Duration::from_secs(QUERY_TIMEOUT_SECS),
+        std::time::Duration::from_secs(QUERY_TIMEOUT_SECS + 1),
         query.fetch_all(&mut **tx),
     )
     .await
     .map_err(|_| {
-        api_error(
+        policy::refusal(
+            "analytics_query_timeout",
             StatusCode::GATEWAY_TIMEOUT,
             "approved analytics query timeout",
         )
     })?
-    .map_err(|error| api_error(StatusCode::BAD_REQUEST, error.to_string()))?;
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|database| database.code().as_deref() == Some("57014"))
+        {
+            policy::refusal(
+                "analytics_query_cancelled",
+                StatusCode::GATEWAY_TIMEOUT,
+                "approved analytics query was cancelled by the database",
+            )
+        } else {
+            api_error(StatusCode::BAD_REQUEST, error.to_string())
+        }
+    })?;
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
@@ -297,6 +419,7 @@ async fn validate_result(
     company_id: Uuid,
     definition: &ApprovedQueryDefinition,
     rows: &[Value],
+    compiled_request: Option<&domain::DomainRequest>,
 ) -> ValidationOutcome {
     let mut failures = Vec::new();
     let mut warnings = Vec::new();
@@ -347,7 +470,25 @@ async fn validate_result(
                     }
                 }
                 for column in &required {
-                    if !object.contains_key(*column) || object[*column].is_null() {
+                    let Some(value) = object.get(*column) else {
+                        failures.push(format!(
+                            "result row {index} lacks required column {column:?}"
+                        ));
+                        continue;
+                    };
+                    let nullable = definition
+                        .result_schema
+                        .0
+                        .get("properties")
+                        .and_then(|properties| properties.get(*column))
+                        .and_then(|schema| schema.get("type"))
+                        .is_some_and(|kind| {
+                            kind.as_str() == Some("null")
+                                || kind.as_array().is_some_and(|types| {
+                                    types.iter().any(|kind| kind.as_str() == Some("null"))
+                                })
+                        });
+                    if value.is_null() && !nullable {
                         failures.push(format!(
                             "result row {index} lacks required non-null column {column:?}"
                         ));
@@ -377,38 +518,44 @@ async fn validate_result(
         }
     }
 
-    match (
-        policy
-            .pointer("/freshness/as_of_column")
-            .and_then(Value::as_str),
-        policy
-            .pointer("/freshness/max_age_seconds")
-            .and_then(Value::as_i64),
-    ) {
-        (Some(column), Some(max_age)) if max_age >= 0 => {
-            for (index, row) in rows.iter().enumerate() {
-                let timestamp = row
-                    .get(column)
-                    .and_then(Value::as_str)
-                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                    .map(|value| value.with_timezone(&Utc));
-                match timestamp {
-                    Some(as_of)
-                        if Utc::now().signed_duration_since(as_of).num_seconds() <= max_age => {}
-                    Some(_) => failures.push(format!(
-                        "row {index} is stale under the approved freshness policy"
-                    )),
-                    None => failures.push(format!(
-                        "row {index} lacks parseable freshness column {column:?}"
-                    )),
+    if let Some(request) = compiled_request.filter(|request| request.has_bound_freshness()) {
+        if let Err((_, Json(reason))) = request.validate_bound_rows_tx(tx, rows).await {
+            failures.push(format!("bound source freshness failed: {}", reason["code"]));
+        }
+    } else {
+        match (
+            policy
+                .pointer("/freshness/as_of_column")
+                .and_then(Value::as_str),
+            policy
+                .pointer("/freshness/max_age_seconds")
+                .and_then(Value::as_i64),
+        ) {
+            (Some(column), Some(max_age)) if max_age >= 0 => {
+                for (index, row) in rows.iter().enumerate() {
+                    let timestamp = row
+                        .get(column)
+                        .and_then(Value::as_str)
+                        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                        .map(|value| value.with_timezone(&Utc));
+                    match timestamp {
+                        Some(as_of)
+                            if Utc::now().signed_duration_since(as_of).num_seconds() <= max_age => {}
+                        Some(_) => failures.push(format!(
+                            "row {index} is stale under the approved freshness policy"
+                        )),
+                        None => failures.push(format!(
+                            "row {index} lacks parseable freshness column {column:?}"
+                        )),
+                    }
                 }
             }
+            (Some(_), Some(max_age)) => failures.push(format!(
+                "validation policy freshness.max_age_seconds is negative ({max_age}); it must be >= 0"
+            )),
+            _ => failures
+                .push("validation policy lacks freshness.as_of_column/max_age_seconds".to_string()),
         }
-        (Some(_), Some(max_age)) => failures.push(format!(
-            "validation policy freshness.max_age_seconds is negative ({max_age}); it must be >= 0"
-        )),
-        _ => failures
-            .push("validation policy lacks freshness.as_of_column/max_age_seconds".to_string()),
     }
 
     let requested_checks = policy
@@ -504,7 +651,9 @@ async fn validate_result(
                     .and_then(Value::as_str)
                     .is_some_and(|reason| !reason.trim().is_empty()) =>
         {
-            warnings.push("approved policy declares reconciliation not applicable".to_string());
+            if compiled_request.is_none() {
+                warnings.push("approved policy declares reconciliation not applicable".to_string());
+            }
         }
         _ => failures.push(
             "validation policy must require reconciliation or provide an approved reason"
@@ -534,106 +683,33 @@ async fn validate_result(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn record_execution_receipt(
-    state: &ConsoleState,
-    company_id: Uuid,
-    headers: &HeaderMap,
-    admission: &super::http_api::VerifiedMutationAdmission,
-    principal: &str,
-    permission_context: &Value,
-    definition: &ApprovedQueryDefinition,
-    request_id: Uuid,
-    trace_id: Option<Uuid>,
-    parameters: &Value,
-    data_snapshot: &str,
-    rows: &[Value],
-    validation: &ValidationOutcome,
-) -> Result<Uuid, (StatusCode, Json<Value>)> {
-    let Some(ref pool) = state.company_db else {
-        return Err(no_db());
-    };
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
-        .await
-        .map_err(|error| db_err("begin analytics receipt transaction", error))?;
-    super::http_api::lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_TOOLS,
-    )
-    .await?;
-    let (current_principal, current_permissions) =
-        super::http_api::revalidate_mutation_admission_tx(
-            &mut tx,
-            headers,
-            admission,
-            super::work_package_governance::SCOPE_TOOLS,
-        )
-        .await?;
-    if current_principal != principal
-        || digest_json(&current_permissions) != digest_json(permission_context)
-    {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "permissions changed during analytics execution; result was not published",
-        ));
-    }
-
-    let result = Value::Array(rows.to_vec());
-    let receipt_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO company_analytics_query_execution_receipts
-               (company_id, request_id, principal, permission_context, permission_digest,
-                query_definition_id, query_version_id, approval_event_id, approval_sequence,
-                query_key, query_version, sql_digest,
-                bound_parameters, parameters_digest, data_snapshot, data_snapshot_digest,
-                result, result_digest, validation_state, quality_state, warnings, trace_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
-           ON CONFLICT (company_id, request_id) DO NOTHING
-           RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(request_id)
-    .bind(principal)
-    .bind(SqlxJson(permission_context.clone()))
-    .bind(digest_json(permission_context))
-    .bind(definition.definition_id)
-    .bind(definition.version_id)
-    .bind(definition.approval_event_id)
-    .bind(definition.approval_sequence)
-    .bind(&definition.query_key)
-    .bind(definition.query_version)
-    .bind(&definition.sql_digest)
-    .bind(SqlxJson(parameters.clone()))
-    .bind(digest_json(parameters))
-    .bind(data_snapshot)
-    .bind(digest_bytes(data_snapshot.as_bytes()))
-    .bind(SqlxJson(result.clone()))
-    .bind(digest_json(&result))
-    .bind(SqlxJson(validation.validation_state.clone()))
-    .bind(SqlxJson(validation.quality_state.clone()))
-    .bind(SqlxJson(validation.warnings.clone()))
-    .bind(trace_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| db_err("insert analytics execution receipt", error))?
-    .ok_or_else(|| {
-        api_error(
-            StatusCode::CONFLICT,
-            "analytics request_id already has a canonical receipt",
-        )
-    })?;
-    tx.commit()
-        .await
-        .map_err(|error| db_err("commit analytics execution receipt", error))?;
-    Ok(receipt_id)
-}
-
 async fn execute_approved_query(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
-    Json(body): Json<ApprovedQueryBody>,
+    body: Result<Json<ApprovedQueryBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let result = match body {
+        Ok(Json(body)) => {
+            execute_approved_query_inner(&st, company_id, &headers, &admission, body).await
+        }
+        Err(error) => Err(policy::refusal(
+            "invalid_query_request",
+            StatusCode::BAD_REQUEST,
+            &error.body_text(),
+        )),
+    };
+    record_refusal(&st, company_id, &admission.actor, "query", &result).await;
+    result
+}
+
+async fn execute_approved_query_inner(
+    st: &ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    body: ApprovedQueryBody,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let profile =
         company_os_core::deployment_profile::CompanyOsDeploymentProfile::from_environment()
@@ -658,21 +734,16 @@ async fn execute_approved_query(
             "query_key and a positive exact query_version are required",
         ));
     }
-    let limit = body
-        .limit
-        .unwrap_or(DEFAULT_QUERY_LIMIT)
-        .clamp(1, MAX_QUERY_LIMIT);
     let request_id = body.request_id.unwrap_or_else(Uuid::new_v4);
 
-    let mut tx =
-        company_os_core::database::begin_read_only_tenant_transaction(read_only_pool, company_id)
-            .await
-            .map_err(|error| db_err("begin read-only analytics transaction", error))?;
-    let (principal, permission_context) =
+    let mut tx = begin_bounded_read_only_transaction(read_only_pool, company_id)
+        .await
+        .map_err(|error| db_err("begin read-only analytics transaction", error))?;
+    let (principal, mut permission_context) =
         super::tool_catalog::require_governed_principal_read_only_tx(
             &mut tx,
             company_id,
-            &headers,
+            headers,
             super::work_package_governance::SCOPE_TOOLS,
         )
         .await?;
@@ -680,26 +751,108 @@ async fn execute_approved_query(
         load_approved_query(&mut tx, company_id, query_key, body.query_version).await?;
     validate_definition_integrity(&definition)?;
     let names = validate_parameter_contract(&definition, &body.parameters)?;
+    let compiled_request =
+        compiled::execution_request(&mut tx, &definition, &body.parameters, company_id).await?;
+    if compiled_request.is_none()
+        && profile
+            == company_os_core::deployment_profile::CompanyOsDeploymentProfile::GovernedAnalytics
+    {
+        return Err(policy::refusal(
+            "certified_compiled_query_required",
+            StatusCode::FORBIDDEN,
+            "the governed analytics profile requires a certified compiled semantic query",
+        ));
+    }
+    let (limit, certification) = if let Some(request) = &compiled_request {
+        let limit = company_os_governed_compiler::enforced_execution_limit(body.limit).map_err(
+            |error| policy::refusal(error.code(), StatusCode::BAD_REQUEST, &error.to_string()),
+        )?;
+        let certification = certifications::admit_tx(
+            &mut tx,
+            company_id,
+            &definition,
+            &body.parameters,
+            body.certificate_id,
+            request,
+        )
+        .await?;
+        certification.bind_permissions(&mut permission_context);
+        (limit, Some(certification))
+    } else {
+        if body.certificate_id.is_some() {
+            return Err(policy::refusal(
+                "certificate_requires_compiled_query",
+                StatusCode::BAD_REQUEST,
+                "query-instance certificates bind compiled semantic queries only",
+            ));
+        }
+        (
+            body.limit
+                .unwrap_or(DEFAULT_QUERY_LIMIT)
+                .clamp(1, MAX_QUERY_LIMIT),
+            None,
+        )
+    };
     let data_snapshot: String = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| db_err("capture analytics data snapshot", error))?;
-    let rows = run_typed_query(&mut tx, &definition, &body.parameters, &names, limit).await?;
-    let validation = validate_result(&mut tx, company_id, &definition, &rows).await;
+    let mut rows = run_typed_query(&mut tx, &definition, &body.parameters, &names, limit).await?;
+    if let Some(request) = &compiled_request {
+        request.canonicalize_rows(&mut rows);
+    }
+    let mut validation = validate_result(
+        &mut tx,
+        company_id,
+        &definition,
+        &rows,
+        compiled_request.as_ref(),
+    )
+    .await;
+    let mut comparison_refusal = None;
+    if let (Some(request), Some(certification)) = (&compiled_request, &certification) {
+        validation.validation_state["schema"] =
+            json!("hsm.company_os.governed_analytics.validation.v2");
+        validation.validation_state["query_instance_certification"] =
+            certification.permission_context["query_instance_certification"].clone();
+        validation.quality_state["query_instance_certification"] =
+            certification.permission_context["query_instance_certification"].clone();
+        match certifications::compare_rows(certification, request, &rows) {
+            Ok(()) => {
+                validation.validation_state["measurement_comparison"] = json!({"status":"pass"});
+            }
+            Err((_, Json(reason))) => {
+                validation.accepted = false;
+                validation.validation_state["status"] = json!("refused");
+                validation.validation_state["measurement_comparison"] =
+                    json!({"status":"refused","code":reason["code"]});
+                if let Some(failures) = validation.validation_state["failures"].as_array_mut() {
+                    failures.push(reason["code"].clone());
+                }
+                validation.quality_state["status"] = json!("fail");
+                comparison_refusal = Some(reason);
+            }
+        }
+        validation.quality_state["measurement_comparison"] =
+            validation.validation_state["measurement_comparison"].clone();
+    }
     tx.commit()
         .await
         .map_err(|error| db_err("commit read-only analytics transaction", error))?;
 
-    let receipt_id = record_execution_receipt(
-        &st,
+    let receipt_id = receipts::record_execution_receipt(
+        st,
         company_id,
-        &headers,
-        &admission,
+        headers,
+        admission,
         &principal,
         &permission_context,
         &definition,
         request_id,
         body.trace_id,
+        certification
+            .as_ref()
+            .map(|certificate| certificate.certificate_id),
         &body.parameters,
         &data_snapshot,
         &rows,
@@ -708,10 +861,17 @@ async fn execute_approved_query(
     .await?;
 
     if !validation.accepted {
+        let code = comparison_refusal
+            .as_ref()
+            .and_then(|reason| reason.get("code"))
+            .and_then(Value::as_str)
+            .unwrap_or("analytics_result_validation_failed");
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
-                "error": "validated numerical result could not be established",
+                "error": "validated analytical result could not be established",
+                "code": code,
+                "reason_code": code,
                 "disposition": "refused",
                 "request_id": request_id,
                 "execution_receipt_id": receipt_id,
@@ -725,9 +885,11 @@ async fn execute_approved_query(
     Ok((
         StatusCode::OK,
         Json(json!({
-            "schema": "hsm.company_os.governed_analytics.result.v1",
+            "schema": if compiled_request.is_some() { "hsm.company_os.governed_analytics.result.v2" } else { "hsm.company_os.governed_analytics.result.v1" },
             "request_id": request_id,
             "execution_receipt_id": receipt_id,
+            "certificate_id": certification.as_ref().map(|certificate| certificate.certificate_id),
+            "value_encoding": compiled_request.as_ref().map_or("postgres_json", domain::DomainRequest::value_encoding),
             "query": {
                 "key": definition.query_key,
                 "version": definition.query_version,
@@ -756,232 +918,12 @@ async fn execute_approved_query(
                 "database_lane": "company_db_read_only",
                 "max_rows": limit,
                 "timeout_secs": QUERY_TIMEOUT_SECS,
+                "statement_timeout_enforced": true,
+                "compiled_execution_limit_enforced": compiled_request.is_some(),
             }
         })),
     ))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sqlx::PgPool;
-
-    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
-    async fn approved_query_preserves_typed_postgres_values(pool: PgPool) {
-        let company_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO companies(slug,display_name) \
-             VALUES('governed-typed-query','Governed typed query') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("create company");
-
-        sqlx::query(
-            r#"CREATE TABLE analytics_typed_probe (
-                   company_id uuid NOT NULL,
-                   id uuid NOT NULL,
-                   quantity integer NOT NULL,
-                   amount numeric(12,2) NOT NULL,
-                   is_active boolean NOT NULL,
-                   created_at timestamptz NOT NULL,
-                   tags text[] NOT NULL,
-                   meta jsonb NOT NULL
-               )"#,
-        )
-        .execute(&pool)
-        .await
-        .expect("create typed probe table");
-
-        let row_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO analytics_typed_probe
-                   (company_id,id,quantity,amount,is_active,created_at,tags,meta)
-               VALUES($1,$2,7,12.50,true,'2026-01-02T03:04:05Z',
-                      ARRAY['a','b'],'{"k":"v"}'::jsonb)"#,
-        )
-        .bind(company_id)
-        .bind(row_id)
-        .execute(&pool)
-        .await
-        .expect("insert typed probe row");
-
-        let bootstrap =
-            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
-                .await
-                .expect("bootstrap analytics owner");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
-            bootstrap["principal_token"]
-                .as_str()
-                .expect("show-once owner token")
-                .parse()
-                .expect("principal token header"),
-        );
-        let admission = super::super::http_api::VerifiedMutationAdmission {
-            company_id,
-            actor: "owner".to_string(),
-            platform_authority: false,
-        };
-
-        let sql_text = r#"SELECT id, quantity, amount, is_active, created_at, tags, meta
-                           FROM analytics_typed_probe
-                          WHERE company_id = app_current_company_id()"#;
-        let definition_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO company_analytics_query_definitions
-                   (company_id,query_key,created_by)
-               VALUES($1,'typed-probe','owner') RETURNING id"#,
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .expect("insert approved-query definition");
-        let version_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO company_analytics_query_versions
-                   (company_id,definition_id,version,sql_text,sql_digest,
-                    parameter_order,parameter_schema,result_schema,units,
-                    ontology_version,ontology_entities,ontology_relationships,
-                    definition_versions,validation_policy,created_by)
-               VALUES($1,$2,1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'owner')
-               RETURNING id"#,
-        )
-        .bind(company_id)
-        .bind(definition_id)
-        .bind(sql_text)
-        .bind(digest_bytes(sql_text.as_bytes()))
-        .bind(SqlxJson(json!([])))
-        .bind(SqlxJson(json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": [],
-            "properties": {},
-        })))
-        .bind(SqlxJson(json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-                "id", "quantity", "amount", "is_active", "created_at", "tags", "meta"
-            ],
-            "properties": {
-                "id": {"type": "string"},
-                "quantity": {"type": "integer"},
-                "amount": {"type": "number"},
-                "is_active": {"type": "boolean"},
-                "created_at": {"type": "string"},
-                "tags": {"type": "array"},
-                "meta": {"type": "object"},
-            },
-        })))
-        .bind(SqlxJson(json!({
-            "quantity": "count",
-            "amount": "usd",
-        })))
-        .bind("typed-probe.v1")
-        .bind(SqlxJson(json!(["analytics_typed_probe"])))
-        .bind(SqlxJson(json!([])))
-        .bind(SqlxJson(json!({"analytics_typed_probe": "v1"})))
-        .bind(SqlxJson(json!({
-            "completeness": {"min_rows": 1, "max_rows": 1},
-            "freshness": {
-                "as_of_column": "created_at",
-                "max_age_seconds": 3_155_760_000_i64,
-            },
-            "quality_checks": [],
-            "no_quality_checks_reason": "isolated deterministic fixture row",
-            "reconciliation": {
-                "required": false,
-                "reason": "single deterministic fixture row",
-            },
-        })))
-        .fetch_one(&pool)
-        .await
-        .expect("insert approved-query version");
-
-        for (status, evidence) in [
-            ("draft", json!({"source": "test fixture"})),
-            (
-                "approved",
-                json!({
-                    "review": "typed projection regression",
-                    "approved_for": "test execution",
-                }),
-            ),
-        ] {
-            sqlx::query(
-                r#"INSERT INTO company_analytics_query_approval_events
-                       (company_id,definition_id,version_id,status,evidence,created_by)
-                   VALUES($1,$2,$3,$4,$5,'owner')"#,
-            )
-            .bind(company_id)
-            .bind(definition_id)
-            .bind(version_id)
-            .bind(status)
-            .bind(SqlxJson(evidence))
-            .execute(&pool)
-            .await
-            .expect("append query approval transition");
-        }
-
-        let request_id = Uuid::new_v4();
-        let state = ConsoleState::new(
-            std::path::PathBuf::from("/tmp/hsm-governed-typed-query"),
-            Some(pool.clone()),
-        );
-        let (status, Json(response)) = execute_approved_query(
-            State(state),
-            Path(company_id),
-            headers,
-            Extension(admission),
-            Json(ApprovedQueryBody {
-                query_key: "typed-probe".to_string(),
-                query_version: 1,
-                parameters: json!({}),
-                limit: Some(1),
-                request_id: Some(request_id),
-                trace_id: None,
-            }),
-        )
-        .await
-        .expect("approved query should execute");
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            response["schema"],
-            json!("hsm.company_os.governed_analytics.result.v1")
-        );
-        assert_eq!(response["request_id"], json!(request_id));
-        assert_eq!(response["query"]["key"], json!("typed-probe"));
-        assert_eq!(response["query"]["version"], json!(1));
-        assert_eq!(response["row_count"], json!(1));
-        assert_eq!(response["validation"]["status"], json!("validated"));
-
-        let row = &response["rows"][0];
-        assert_eq!(row["id"], json!(row_id.to_string()));
-        assert_eq!(row["quantity"], json!(7));
-        assert_eq!(row["amount"].as_f64(), Some(12.5));
-        assert_eq!(row["is_active"], json!(true));
-        assert_eq!(row["created_at"], json!("2026-01-02T03:04:05+00:00"));
-        assert_eq!(row["tags"], json!(["a", "b"]));
-        assert_eq!(row["meta"], json!({"k": "v"}));
-        assert!(
-            row.as_object()
-                .expect("result row is an object")
-                .values()
-                .all(|value| !value.is_null()),
-            "typed values must not collapse to JSON null: {row}"
-        );
-
-        let receipt: (String, SqlxJson<Value>) = sqlx::query_as(
-            r#"SELECT principal,result
-                 FROM company_analytics_query_execution_receipts
-                WHERE company_id=$1 AND request_id=$2"#,
-        )
-        .bind(company_id)
-        .bind(request_id)
-        .fetch_one(&pool)
-        .await
-        .expect("canonical analytics execution receipt");
-        assert_eq!(receipt.0, "owner");
-        assert_eq!(receipt.1 .0, response["rows"]);
-    }
-}
+mod tests;

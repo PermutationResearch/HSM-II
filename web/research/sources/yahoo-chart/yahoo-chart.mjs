@@ -12,6 +12,20 @@ export function equitySymbol(input) {
 }
 
 export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } = {}) {
+  async function search({ query, limit = 8 } = {}) {
+    const text = String(query || '').trim();
+    if (text.length < 2 || text.length > 120) throw Error('Search needs 2–120 characters');
+    const count = Math.min(12, Math.max(1, Number(limit) || 8));
+    const url = new URL('https://query1.finance.yahoo.com/v1/finance/search');
+    url.searchParams.set('q', text); url.searchParams.set('quotesCount', String(count)); url.searchParams.set('newsCount', '0');
+    const response = await fetchImpl(url, { headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0 research-desk' }, signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw Error(`Yahoo symbol search returned HTTP ${response.status}`);
+    const body = await response.json();
+    return { source: 'Yahoo Finance symbol search (unofficial public endpoint)', observed_at: Math.floor(now() / 1000),
+      instruments: (body.quotes || []).filter(quote => typeof quote.symbol === 'string' && SYMBOL.test(quote.symbol.toUpperCase())).slice(0, count)
+        .map(quote => ({ symbol: quote.symbol.toUpperCase(), name: quote.longname || quote.shortname || quote.symbol,
+          exchange: quote.exchDisp || quote.exchange || null, instrument_type: quote.quoteType || quote.typeDisp || null })) };
+  }
   async function chart({ symbol, interval = '1d', days = 365 } = {}) {
     const s = equitySymbol(symbol), [iv] = RANGES[interval] || [];
     if (!iv) throw new Error(`interval must be one of ${Object.keys(RANGES).join(', ')}`);
@@ -27,5 +41,5 @@ export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } =
       last_price: num(m.regularMarketPrice), last_time: num(m.regularMarketTime), rows,
       note: 'Exchange-session bars from Yahoo; close is split-adjusted, adj_close also includes dividends. Unofficial endpoint; not exchange data you can redistribute.' };
   }
-  return { chart };
+  return { chart, search };
 }

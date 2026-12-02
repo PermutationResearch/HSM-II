@@ -6,6 +6,12 @@ workflow:
   gates:
     "open -> closed":
       require_if:
+        - label: macos-runtime-integration
+          gate: macos_runtime_integration
+        - label: macos-workspace-observers
+          gate: macos_observer_integration
+        - label: macos-workspace-host-transport
+          gate: macos_host_transport_integration
         - label: macos-workspace-pilot-package0
           gate: package0_macos_local_checks
         - label: macos-workspace-pilot-package0
@@ -44,6 +50,12 @@ workflow:
           gate: bv_claim_integrity
     "in_progress -> closed":
       require_if:
+        - label: macos-runtime-integration
+          gate: macos_runtime_integration
+        - label: macos-workspace-observers
+          gate: macos_observer_integration
+        - label: macos-workspace-host-transport
+          gate: macos_host_transport_integration
         - label: macos-workspace-pilot-package0
           gate: package0_macos_local_checks
         - label: macos-workspace-pilot-package0
