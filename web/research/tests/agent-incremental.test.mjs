@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {runAgentTurn} from '../core/local-research-agent.mjs';
 import {createVisualTool} from '../core/json-runtime/visual-catalog.mjs';
+import test from 'node:test';
+
+test('agent streams text early and draws visuals from handles', async () => {
 // visualize_data takes a handle (2026-11-10): the rows come from the stored result, so the model streams no rows and
 // nothing is previewed from its typing; the visual is drawn from the handle as soon as the call lands.
 const stored={ev_00000000000000b1:{tool:'example_rows',payload:{source:'User example',rows:[{label:'A',value:1},{label:'B',value:2}]}}};
@@ -16,3 +19,4 @@ const guarded=[];await runAgentTurn({question:'Price?',tools:[],emit:e=>guarded.
 const direct=[];await runAgentTurn({question:'chart',tools:[],emit:e=>direct.push(e),modelCall:async(_,{onDelta,onReset})=>{onReset();for(const c of JSON.stringify({arguments_json:visual,name:'visualize_data'}))onDelta(c);onReset();for(const c of JSON.stringify({content:'Done.',tool_calls:[]}))onDelta(c);return {content:'Done.',tool_calls:[]}}});assert.ok(!direct.some(e=>e.type==='visual_preview'),'a handle in a direct argument block is not previewed');assert.ok(direct.some(e=>e.type==='answer_preview'&&e.text==='Done'),'a new structured block resets the decoder');
 const wrapped=[];await runAgentTurn({question:'Hello',tools:[],emit:e=>wrapped.push(e),modelCall:async(_,{onDelta})=>{for(const c of JSON.stringify({arguments_json:{content:'Hello there.',tool_calls:[]}}))onDelta(c);return {content:'Hello there.',tool_calls:[]}}});assert.ok(wrapped.some(e=>e.type==='answer_preview'&&e.text==='Hello'),'Claude structured-output wrapper streams the answer');
 console.log('Agent streams text before provider completion and draws visuals from handles; numerical guard preserved');
+});

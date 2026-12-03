@@ -87,6 +87,25 @@ test("npm package plans use npm ci and do not execute dependency installation", 
   assert.equal(existsSync(stub.calls), false, "a dry-run plan invoked the installer");
 });
 
+test("the Research test suite installs its locked JSON runtime", (t) => {
+  const runtime = "web/research/core/json-runtime";
+  const suite = "node:web/research/tests";
+  const root = fixture(t, {
+    "web/research/tests/fixture.test.mjs":
+      'import test from "node:test"; test("fixture", () => {});\n',
+    "web/package.json": JSON.stringify({ dependencies: { dashboard: "1.0.0" } }),
+    [`${runtime}/package.json`]: JSON.stringify({ dependencies: { fixture: "1.0.0" } }),
+    [`${runtime}/package-lock.json`]: "{}\n",
+  });
+
+  assert.deepEqual(plan(root, suite).commands, [
+    { phase: "setup", label: `install ${runtime}`, runner: "npm", args: ["ci"], cwd: runtime },
+  ]);
+
+  const cached = plan(root, suite, { CI_DEPENDENCIES_CACHED: "true" });
+  assert.deepEqual(cached.requiredDependencyRoots, [`${runtime}/node_modules`]);
+});
+
 test("Bun-lock packages use frozen Bun installation without a packageManager declaration", (t) => {
   const root = fixture(t, {
     "services/durable/package.json": packageWithDependencies,

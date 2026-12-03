@@ -3,6 +3,9 @@ import {mkdtemp,writeFile,chmod,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {codexStreamingModelCall,claudeStreamingModelCall} from '../models/streaming-models.mjs';
+import test from 'node:test';
+
+test('streams provider events and preserves the final response schema', async () => {
 const dir=await mkdtemp(join(tmpdir(),'research-stream-test-'));
 try {
  const bin=join(dir,'provider');
@@ -92,3 +95,4 @@ process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({ty
  process.env.FORCE_PROMPT_CACHING_5M='0';try{assert.equal(await asks(),'0','an owner setting wins')}finally{delete process.env.FORCE_PROMPT_CACHING_5M}
  console.log('Codex and Claude streaming: incremental events and final schema passed');
 } finally {await rm(dir,{recursive:true,force:true})}
+});

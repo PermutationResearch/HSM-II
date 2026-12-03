@@ -305,6 +305,22 @@ for (const [behavior, body, expected] of [
   });
 }
 
+test("live Research series remain inventoried separately from offline Research tests", (t) => {
+  const offline = "web/research/tests/series-catalog.test.mjs";
+  const live = "web/research/tests/series-catalog-live.test.mjs";
+  const repo = fixture(t, { [offline]: pass, [live]: pass });
+
+  const result = listing(repo.root);
+  const offlineSuite = result.suites.find(({ id }) => id === "node:web/research/tests");
+  assert.deepEqual(offlineSuite.inputs, [offline]);
+  assert.equal(offlineSuite.profile, "full");
+  const liveSuite = result.suites.find(({ inputs }) => inputs.includes(live));
+  assert.deepEqual(liveSuite.inputs, [live]);
+  assert.equal(liveSuite.profile, "scenario");
+  assert.ok(liveSuite.requirements.notes.some((note) => note.includes("RESEARCH_LIVE_SERIES=1")));
+  assert.deepEqual(result.unassignedJavaScriptTests, []);
+});
+
 test("external Harbor verifiers remain declared scenario profiles with their prerequisites", (t) => {
   const repo = fixture(t, {
     "eval/harbor-tasks/example/tests/test_outputs.py": "def test_example(): assert True\n",
