@@ -48,6 +48,11 @@ const BASELINE_READ_ONLY_TOOLS: &[&str] = &[
     "grep",
     "list_directory",
     "read",
+    // Deferred discovery (`require_deferred_tool_discovery`) exposes only this
+    // schema, so without it no tool is reachable. It searches the turn's own
+    // registry, which holds only contract-allowed tools, and grants nothing:
+    // each activated tool still meets this contract on every call.
+    hsm_agent_tools::tool_search::TOOL_SEARCH_NAME,
 ];
 
 fn baseline_tool_policy() -> BTreeMap<String, ToolDisposition> {
@@ -433,6 +438,49 @@ mod tests {
         // `bash` has no decision (fails closed), a `prompt` cannot be parked
         // on an advertising route, and a task-layer `deny` narrows the baseline.
         assert_eq!(advertised, vec!["read", "list_directory"]);
+    }
+
+    #[test]
+    fn a_fresh_company_can_discover_its_baseline_tools() {
+        // No runtime policy and no task policy: the contract a new company gets.
+        let contract = resolve_admission_contract(AdmissionGuardrailEvidence {
+            runtime_composition_digest: "sha256:composition",
+            configured_providers: vec!["openrouter".into()],
+            active_runtime_policy: None,
+            task_id: None,
+            task_policy: None,
+            requested_provider: None,
+        })
+        .expect("valid admitted contract");
+        assert!(
+            contract.require_deferred_tool_discovery,
+            "deferred discovery is the default disclosure mode"
+        );
+        assert_eq!(
+            tool_decision_from_contract(&contract, hsm_agent_tools::tool_search::TOOL_SEARCH_NAME)
+                .disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Allow,
+            "deferred discovery exposes only tool_search, so refusing it hides every tool"
+        );
+    }
+
+    #[test]
+    fn a_task_can_still_deny_tool_search() {
+        let contract = resolve_admission_contract(AdmissionGuardrailEvidence {
+            runtime_composition_digest: "sha256:composition",
+            configured_providers: vec!["openrouter".into()],
+            active_runtime_policy: None,
+            task_id: Some(uuid::Uuid::nil()),
+            task_policy: Some(&json!({"guardrails": {"tool_policy": {"tool_search": "deny"}}})),
+            requested_provider: None,
+        })
+        .expect("valid admitted contract");
+        assert_eq!(
+            tool_decision_from_contract(&contract, hsm_agent_tools::tool_search::TOOL_SEARCH_NAME)
+                .disposition,
+            hsm_agent_tools::ToolPolicyDisposition::Deny,
+            "a narrower layer's deny wins over the baseline allow"
+        );
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
