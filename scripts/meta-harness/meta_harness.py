@@ -80,9 +80,54 @@ LOGS_DIR = META_HARNESS_ROOT / "logs"
 CANDIDATES_DIR = META_HARNESS_ROOT / "candidates"
 FRONTIER_FILE = META_HARNESS_ROOT / "frontier.json"
 EVOLUTION_LOG = META_HARNESS_ROOT / "evolution_log.jsonl"
+# What the auto-proposer tried and what it did, kept across runs and models (improvement_memory.py).
+IMPROVEMENT_MEMORY = META_HARNESS_ROOT / "improvement_memory.jsonl"
 
 for d in (LOGS_DIR, CANDIDATES_DIR):
     d.mkdir(parents=True, exist_ok=True)
+
+def _git_head() -> Optional[str]:
+    """The checkout's commit, or None outside git. The proposer's own edits sit uncommitted on top of it."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
+def evaluated_model() -> Optional[str]:
+    """`provider/effective_model` from the HostModelBinding the evaluations run under, or None.
+
+    The binding is what evaluate_turn.py sends to AgentChat; a model label in the
+    environment can disagree with it.
+    """
+    from evaluate_turn import resolve_host_model_binding
+    try:
+        binding = resolve_host_model_binding()
+    except ValueError:
+        return None
+    return f"{binding['provider'].lower()}/{binding['effective_model']}"
+
+
+def record_measured_change(memory_path: Path, proposal, before: Optional[dict], after: dict) -> None:
+    """Record what the change applied after the last evaluation did, better or worse.
+
+    Its prediction was recorded when it was applied. With no change applied, or nothing to
+    compare against, there is nothing to record.
+    """
+    if proposal is None or before is None:
+        return
+    from improvement_memory import record_outcome
+    record_outcome(
+        memory_path,
+        attempt_id=proposal.candidate_id,
+        score_before=before["mean_score"],
+        score_after=after["mean_score"],
+    )
+    print(f"  [memory] {proposal.candidate_id}: {before['mean_score']:.3f} → {after['mean_score']:.3f} ({after['mean_score'] - before['mean_score']:+.3f})")
+
 
 def _base_url() -> str:
     for key in ("HSM_URL", "HSM_CONSOLE_URL", "HSM_COMPANY_API_BASE"):
@@ -1418,12 +1463,8 @@ async def main():
         agg = data["agg"]
         results = data["results"]
 
-        # GEPA continuous learning: if score improved from last iteration, store the pattern
-        if prev_agg and last_proposal and agg["mean_score"] > prev_agg["mean_score"]:
-            from proposer import store_pattern
-            for m in last_proposal.mutations:
-                store_pattern(m, prev_agg["mean_score"], agg["mean_score"])
-            print(f"  [learning] Pattern stored! Score: {prev_agg['mean_score']:.3f} → {agg['mean_score']:.3f} (+{agg['mean_score'] - prev_agg['mean_score']:.3f})")
+        record_measured_change(IMPROVEMENT_MEMORY, last_proposal, prev_agg, agg)
+        last_proposal = None
 
         prev_agg = agg
         last_agg = agg
@@ -1457,6 +1498,13 @@ async def main():
                     candidate_dir=CANDIDATES_DIR / candidate_id,
                     harness_dir=HARNESS_ROOT,
                     generation=iteration,
+                    memory_path=IMPROVEMENT_MEMORY,
+                    provenance={
+                        "model": evaluated_model(),
+                        "pack": Path(args.pack).name if args.pack else "builtin",
+                        "company_id": company_id,
+                        "git_head": _git_head(),
+                    },
                 )
                 if proposal:
                     last_proposal = proposal
