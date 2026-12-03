@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {runAgentTurn} from '../core/local-research-agent.mjs';
 import {createHtmlRenderTool} from '../core/html-render.mjs';
+import test from 'node:test';
+
+test('preserves research tool, evidence, and monitoring rules during a turn', async () => {
 let thresholdSaves=0;
 const thresholdTool={name:'save_threshold_experiment',description:'Save',inputSchema:{type:'object',properties:{}},handler:async()=>{thresholdSaves++;return {id:'fixture'}}};
 let thresholdCalls=0;await runAgentTurn({question:'Inspect this threshold search',tools:[thresholdTool],emit:()=>{},modelCall:async()=>++thresholdCalls===1?{tool_calls:[{function:{name:'save_threshold_experiment',arguments:{}}}]}:{content:'Inspected.'}});assert.equal(thresholdSaves,0,'inspection alone must not save an experiment');
@@ -91,3 +94,4 @@ shadowCalls=0;await runAgentTurn({question:'Monitor this forest path',tools:[sha
 let polySaves=0,polyCalls=0;const polyForestTool={...shadowTool,name:'save_polymarket_forest_rule',handler:async()=>{polySaves++;return {id:'saved'}}};
 await runAgentTurn({question:'Inspect this forest path',tools:[polyForestTool],emit:()=>{},modelCall:async()=>++polyCalls===1?{tool_calls:[{function:{name:'save_polymarket_forest_rule',arguments:{id:'one'}}}]}:{content:'Done.'}});assert.equal(polySaves,0,'inspection cannot freeze a Polymarket path');
 polyCalls=0;await runAgentTurn({question:'Monitor this forest path',tools:[polyForestTool],emit:()=>{},modelCall:async()=>++polyCalls===1?{tool_calls:[{function:{name:'save_polymarket_forest_rule',arguments:{id:'one'}}}]}:{content:'Done.'}});assert.equal(polySaves,1,'explicit monitoring request can freeze a Polymarket path');
+});

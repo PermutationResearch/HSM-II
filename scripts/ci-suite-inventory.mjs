@@ -237,6 +237,22 @@ function inventory(root) {
       },
     });
   }
+  const researchLiveSeries = "web/research/tests/series-catalog-live.test.mjs";
+  if (canonical.includes(researchLiveSeries)) {
+    suites.push({
+      id: "node:web/research/tests/series-catalog-live",
+      kind: "node",
+      runner: "node",
+      cwd: ".",
+      profile: "scenario",
+      args: ["--test", researchLiveSeries],
+      inputs: [researchLiveSeries],
+      requirements: {
+        notes: ["Run with RESEARCH_LIVE_SERIES=1 and network access to the market data providers"],
+      },
+    });
+  }
+
   const packageDirs = suites.filter(({ kind }) => kind === "package").map(({ cwd }) => cwd);
   const standalone = canonical.filter(
     (path) =>
