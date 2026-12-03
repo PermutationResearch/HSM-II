@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const SHA256 = /^[0-9a-f]{64}$/;
-const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+const UTC = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
 const PRINCIPAL = /^(agent|human|service):.+$/;
 const OUTCOMES = new Set(["executed", "refused", "failed"]);
 
@@ -33,14 +33,28 @@ export function receiptHash(receipt) {
   return sha256(canonical(body));
 }
 
+// Fixed-width UTC timestamps can be compared without losing fractions to Date's milliseconds.
+function utcKey(value) {
+  if (typeof value !== "string") return null;
+  const match = UTC.exec(value);
+  if (!match) return null;
+  const [, second, fraction = ""] = match;
+  const wholeSecond = new Date(`${second}Z`);
+  if (!Number.isFinite(wholeSecond.getTime()) || wholeSecond.toISOString() !== `${second}.000Z`)
+    return null;
+  return `${second}.${fraction.padEnd(9, "0")}Z`;
+}
+
+const isPrincipal = (value) => typeof value === "string" && PRINCIPAL.test(value);
+
 // The first field a receipt is missing or malforms, or null.
 function invalidField(r) {
   const string = (v) => typeof v === "string" && v.length > 0;
   const approvalOk = (a) =>
     a === null ||
     (typeof a === "object" &&
-      PRINCIPAL.test(a.by ?? "") &&
-      UTC.test(a.at ?? "") &&
+      isPrincipal(a.by) &&
+      utcKey(a.at) !== null &&
       SHA256.test(a.request ?? ""));
   const checks = {
     schema: r.schema === "receipt.v1",
@@ -49,8 +63,8 @@ function invalidField(r) {
     tenant: string(r.tenant),
     seq: Number.isInteger(r.seq) && r.seq >= 1,
     prev: r.prev === null || SHA256.test(r.prev ?? ""),
-    at: UTC.test(r.at ?? ""),
-    actor: PRINCIPAL.test(r.actor ?? ""),
+    at: utcKey(r.at) !== null,
+    actor: isPrincipal(r.actor),
     action: string(r.action),
     external: typeof r.external === "boolean",
     request: SHA256.test(r.request ?? ""),
@@ -91,8 +105,7 @@ export function verifyReceipts(receipts) {
       else if (a.by === r.actor) fail("self_approved", a.by);
       else if (a.request !== r.request)
         fail("approval_request_mismatch", "the approval covers a different request");
-      else if (Date.parse(a.at) > Date.parse(r.at))
-        fail("approved_after_action", `${a.at} > ${r.at}`);
+      else if (utcKey(a.at) > utcKey(r.at)) fail("approved_after_action", `${a.at} > ${r.at}`);
     }
   });
   return { ok: problems.length === 0, checked: receipts.length, chains: heads.size, problems };

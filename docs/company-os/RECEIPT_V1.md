@@ -1,9 +1,10 @@
 # Receipt v1
 
 A receipt records one action: who did it, on whose approval, and with what
-evidence. Receipts are chained per system and customer, so anyone holding them
-can check offline that none was changed or removed. A receipt marked
-`external` must also show that a human approved that exact request first.
+evidence. Anyone holding the receipts can verify their hashes, check for gaps
+in each system and customer's chain, and confirm the recorded approval for an
+external action covers the exact request. An independently trusted chain head
+is needed to establish completeness and detect a rehashed log.
 
 That approval rule covers only what each producer marks `external`. The
 verifier cannot see an outside action a producer left unmarked, or one that
@@ -78,9 +79,9 @@ Every hash is SHA-256 in lowercase hex.
 
 ## The three rules
 
-1. **Not edited.** `hash` matches the receipt.
-2. **Nothing removed.** In each chain, `seq` goes up by one and `prev` equals
-   the previous receipt's `hash`.
+1. **Matching hash.** `hash` matches the receipt.
+2. **Continuous sequence.** In each supplied chain, `seq` goes up by one and
+   `prev` equals the previous receipt's `hash`.
 3. **Approved first.** If `external` is true and the outcome is not `refused`,
    then `approval` exists, comes from a human other than the actor, covers the
    same `request`, and is dated no later than `at`.
