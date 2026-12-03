@@ -106,6 +106,10 @@ jobs:
         run: node scripts/validate-sensitive-dsls.mjs --all
       - name: Vendored upstream integrity
         run: bash scripts/check-vendored-nanocodex.sh
+      # The two authority checks below search with rg, which the hosted runner
+      # does not ship; without it the run-status check printed OK unchecked.
+      - name: Install ripgrep for the authority checks
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep && rg --version
       - name: Run-status terminality authority
         run: bash scripts/check-run-status-authority.sh
       - name: Task-state transition authority ratchet
