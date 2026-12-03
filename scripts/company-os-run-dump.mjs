@@ -11,12 +11,12 @@
 // The database URL comes from --database-url, then the environment
 // (HSM_COMPANY_OS_DATABASE_URL, DATABASE_URL), then the env files listed in
 // config/env-files.txt, the same contract the launcher and hsm_console read.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  databaseUrl as configuredDatabaseUrl,
+  NO_DATABASE_URL,
+  runPsqlReadOnly,
+} from "./lib/company-os-db.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCHEMA = "hsm.company_os.run_dump.v1";
 
@@ -66,68 +66,16 @@ function parseArgs(argv) {
   return options;
 }
 
-function envFileValue(name) {
-  const listPath = join(ROOT, "config", "env-files.txt");
-  if (!existsSync(listPath)) return undefined;
-  let value;
-  for (const line of readFileSync(listPath, "utf8").split("\n")) {
-    const relative = line.trim();
-    if (!relative || relative.startsWith("#")) continue;
-    const file = join(ROOT, relative);
-    if (!existsSync(file)) continue;
-    for (const raw of readFileSync(file, "utf8").split("\n")) {
-      const match = raw.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-      if (!match || match[1] !== name) continue;
-      // Later files win, as in the launcher and hsm_console.
-      value = match[2].replace(/^(['"])(.*)\1$/, "$2");
-    }
-  }
-  return value || undefined;
-}
-
 function databaseUrl(explicit) {
-  const url =
-    explicit ||
-    process.env.HSM_COMPANY_OS_DATABASE_URL ||
-    process.env.DATABASE_URL ||
-    envFileValue("HSM_COMPANY_OS_DATABASE_URL") ||
-    envFileValue("DATABASE_URL");
-  if (!url) {
-    fail(
-      "no database URL: pass --database-url or set HSM_COMPANY_OS_DATABASE_URL (the launcher's env files are read too)",
-    );
-  }
-  return url;
-}
-
-function psqlBinary() {
-  if (process.env.HSM_PSQL) return process.env.HSM_PSQL;
-  for (const candidate of [
-    "/opt/homebrew/opt/postgresql@16/bin/psql",
-    "/usr/local/opt/postgresql@16/bin/psql",
-  ]) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return "psql";
+  return configuredDatabaseUrl(explicit) ?? fail(NO_DATABASE_URL);
 }
 
 function runPsql(url, sql, variables) {
-  const args = ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"];
-  for (const [name, value] of Object.entries(variables)) args.push("-v", `${name}=${value}`);
-  args.push("-d", url, "-f", "-");
-  const readOnly = "-c default_transaction_read_only=on";
-  const result = spawnSync(psqlBinary(), args, {
-    input: sql,
-    encoding: "utf8",
-    maxBuffer: 512 * 1024 * 1024,
-    env: {
-      ...process.env,
-      PGOPTIONS: [process.env.PGOPTIONS, readOnly].filter(Boolean).join(" "),
-    },
-  });
-  if (result.error) fail(`could not run psql: ${result.error.message}`);
-  if (result.status !== 0) fail(`query failed: ${(result.stderr || "").trim() || `exit ${result.status}`}`);
-  return result.stdout.trim();
+  try {
+    return runPsqlReadOnly(url, sql, variables);
+  } catch (error) {
+    return fail(error.message);
+  }
 }
 
 const COMPANY_SQL = `SELECT company_id FROM agent_runs WHERE id = :'run'::uuid;\n`;
