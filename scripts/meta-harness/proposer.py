@@ -2,8 +2,9 @@
 proposer.py — Automated GEPA-style proposer that turns failure taxonomy into harness mutations.
 
 DSPy-inspired: each "program" is a prompt template; optimization = mutate prompts toward
-the Pareto frontier (score × latency × cost). Continuous learning stores successful
-mutations as reusable patterns.
+the Pareto frontier (score × latency × cost). Every applied mutation goes into the
+improvement memory (improvement_memory.py) with its reason and prediction, and its
+measured effect once evaluated, better or worse.
 
 Architecture:
   ┌──────────────┐     ┌────────────────┐     ┌──────────────────┐
@@ -11,12 +12,12 @@ Architecture:
   │ Taxonomy     │     │ (generates     │     │ (applied to      │
   │ + Harness    │     │  edit proposal)│     │  harness files)  │
   └──────────────┘     └────────────────┘     └──────────────────┘
-          │                                            │
-          ▼                                            ▼
-  ┌──────────────┐                            ┌──────────────────┐
-  │ Pattern      │ ◄───────────────────────── │ Eval result      │
-  │ Memory       │   (if score improved)      │ (next iteration) │
-  └──────────────┘                            └──────────────────┘
+          ▲                    ▲                       │
+          │                    │ reads all of it       ▼
+          │            ┌──────────────┐  attempt  ┌──────────────────┐
+          │            │ Improvement  │ ◄──────── │ Eval result      │
+          └─────────── │ Memory       │  outcome  │ (next iteration) │
+                       └──────────────┘           └──────────────────┘
 
 Mutation types (inspired by GEPA genetic operators):
   - PROMPT_INJECT: Add/modify instruction in system prompt
@@ -41,14 +42,17 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
+
+from improvement_memory import load as load_memory, record_attempt, render as render_memory
 
 MAX_HARNESS_FILE_BYTES = 2 * 1024 * 1024
 
@@ -87,6 +91,7 @@ class Mutation:
     new_text: str  # replacement text
     confidence: float = 0.5
     failure_type: str = ""  # which failure this addresses
+    predicted_delta: Optional[float] = None  # expected change in mean score, before it is measured
 
     def to_dict(self) -> dict:
         return {
@@ -99,6 +104,7 @@ class Mutation:
             "new_text": self.new_text,
             "confidence": self.confidence,
             "failure_type": self.failure_type,
+            "predicted_delta": self.predicted_delta,
         }
 
 
@@ -120,50 +126,6 @@ class Proposal:
             "generation": self.generation,
         }
 
-
-# ── Pattern Memory (continuous learning) ─────────────────────────────────────
-
-PATTERN_MEMORY_FILE = Path(__file__).parent / "proposer_patterns.json"
-
-
-def load_patterns() -> list[dict]:
-    """Load successful mutation patterns from memory."""
-    if PATTERN_MEMORY_FILE.exists():
-        try:
-            return json.loads(PATTERN_MEMORY_FILE.read_text())
-        except (json.JSONDecodeError, IOError):
-            return []
-    return []
-
-
-def store_pattern(mutation: Mutation, score_before: float, score_after: float):
-    """Store a successful mutation as a reusable pattern."""
-    patterns = load_patterns()
-    patterns.append({
-        "mutation_type": mutation.mutation_type.value,
-        "failure_type": mutation.failure_type,
-        "target_function": mutation.target_function,
-        "description": mutation.description,
-        "hypothesis": mutation.hypothesis,
-        "score_before": score_before,
-        "score_after": score_after,
-        "improvement": round(score_after - score_before, 3),
-        "timestamp": time.time(),
-        "applied_count": 1,
-    })
-    # Keep only the best 50 patterns (sorted by improvement)
-    patterns.sort(key=lambda p: p.get("improvement", 0), reverse=True)
-    patterns = patterns[:50]
-    PATTERN_MEMORY_FILE.write_text(json.dumps(patterns, indent=2))
-
-
-def get_relevant_patterns(failure_type: str, limit: int = 3) -> list[dict]:
-    """Find patterns that worked for this failure type before."""
-    patterns = load_patterns()
-    relevant = [p for p in patterns if p.get("failure_type") == failure_type]
-    # Sort by improvement (best first)
-    relevant.sort(key=lambda p: p.get("improvement", 0), reverse=True)
-    return relevant[:limit]
 
 
 # ── Template-based proposer (no LLM needed) ─────────────────────────────────
@@ -484,20 +446,22 @@ def build_trajectory_context(
 def build_proposer_llm_prompt(
     taxonomy: dict,
     harness_excerpt: str,
-    patterns: list[dict],
+    memory_text: str,
     generation: int,
     trajectory_context: str = "",
 ) -> str:
-    """Build the prompt for the LLM proposer (trajectory-aware)."""
+    """Build the prompt for the LLM proposer (trajectory-aware, with the whole improvement memory)."""
     dominant = taxonomy.get("dominant_failure", "UNKNOWN")
     counts = taxonomy.get("summary", {}).get("failure_type_counts", {})
     interventions = taxonomy.get("intervention_priority", [])
 
-    patterns_text = ""
-    if patterns:
-        patterns_text = "\n\nPrevious successful patterns for this failure type:\n"
-        for p in patterns:
-            patterns_text += f"  - {p['description']} (improved score by {p['improvement']:.2f})\n"
+    memory_section = ""
+    if memory_text:
+        memory_section = (
+            f"\n\n{memory_text}\n\n"
+            "Do not repeat a change that regressed for the same root cause on the same model. "
+            "When the memory shows why a change was made, say in your hypothesis whether that reason still holds.\n"
+        )
 
     trajectory_section = ""
     if trajectory_context:
@@ -538,7 +502,7 @@ Priority interventions: {json.dumps(interventions, indent=2)}
 - CONTEXT_LOSS: Agent retrieves data but ignores it. Fix: add grounding instruction.
 - REASONING_FAILURE: Agent has data but wrong conclusion. Fix: add chain-of-thought.
 - TIMEOUT_INFRA: Agent times out. Fix: simplify prompt, reduce steps.
-{patterns_text}
+{memory_section}
 {trajectory_section}
 
 ## Current harness code (relevant sections):
@@ -559,20 +523,31 @@ Priority interventions: {json.dumps(interventions, indent=2)}
   "target_function": "buildSystemPrompt|buildCompactedContextBundle|workerCompanionSystemPrompt",
   "description": "One sentence describing what this mutation does",
   "hypothesis": "One sentence: what metric will improve and why",
+  "predicted_delta": 0.05,
   "old_text": "exact text to find in the harness (enough context to be unique)",
   "new_text": "replacement text (the edit)",
   "correct_tool_sequence": ["tool1", "tool2", "finalize_response"]
 }}
 
+`predicted_delta` is your prediction of the change in mean score (scores run from 0 to 1)
+on the next evaluation. It is recorded before that evaluation and compared with the result.
+
 The `correct_tool_sequence` field is optional — include it when you can infer what the
-agent SHOULD have done. This gets stored in pattern memory for future few-shot generation.
+agent SHOULD have done.
 """
+
+
+def parse_predicted_delta(value: Any) -> Optional[float]:
+    """The proposer's predicted score change, or None when it gave no usable number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 async def propose_with_llm(
     taxonomy: dict,
     harness_excerpt: str,
-    patterns: list[dict],
+    memory_text: str,
     generation: int,
     trajectory_context: str = "",
 ) -> Optional[Mutation]:
@@ -590,7 +565,7 @@ async def propose_with_llm(
     model = os.environ.get("HSM_PROPOSER_MODEL", "openai/gpt-4o-mini")
     base_url = (os.environ.get("OPENROUTER_API_BASE") or "https://openrouter.ai/api/v1").rstrip("/")
 
-    prompt = build_proposer_llm_prompt(taxonomy, harness_excerpt, patterns, generation, trajectory_context)
+    prompt = build_proposer_llm_prompt(taxonomy, harness_excerpt, memory_text, generation, trajectory_context)
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(
@@ -633,7 +608,7 @@ async def propose_with_llm(
                 try:
                     obj = json.loads(match.group())
                 except json.JSONDecodeError:
-                    print(f"[proposer] Could not parse LLM response as JSON", file=sys.stderr)
+                    print("[proposer] Could not parse LLM response as JSON", file=sys.stderr)
                     return None
             else:
                 return None
@@ -648,6 +623,7 @@ async def propose_with_llm(
             new_text=obj.get("new_text", ""),
             confidence=0.6,
             failure_type=taxonomy.get("dominant_failure", ""),
+            predicted_delta=parse_predicted_delta(obj.get("predicted_delta")),
         )
 
 
@@ -730,13 +706,16 @@ async def propose(
     use_llm: bool = True,
     apply: bool = False,
     logs_dir: Optional[Path] = None,
+    memory_path: Optional[Path] = None,
+    model: Optional[str] = None,
+    company_id: Optional[str] = None,
 ) -> Optional[Proposal]:
     """
     Main proposer entry point (trajectory-aware).
 
     1. Load failure taxonomy
     2. Load harness code
-    3. Check pattern memory for relevant prior successes
+    3. Read this company's improvement memory, flagging what was measured on another model
     4. Build trajectory context from NDJSON traces (Continual Harness)
     5. Generate mutation (LLM or template)
     6. Optionally apply to harness
@@ -754,10 +733,17 @@ async def propose(
     harness_file = harness_dir / "agent-chat-stream-server.ts"
     harness_code = harness_file.read_text() if harness_file.exists() else ""
 
-    # 3. Check pattern memory
-    patterns = get_relevant_patterns(dominant)
-    if patterns:
-        print(f"[proposer] Found {len(patterns)} successful patterns for {dominant}")
+    # The proposer may send this text to a model provider.
+    entries = []
+    if memory_path and company_id:
+        entries = [
+            entry
+            for entry in load_memory(memory_path)
+            if entry.attempt.get("provenance", {}).get("company_id") == company_id
+        ]
+    memory_text = render_memory(entries, model=model)
+    if entries:
+        print(f"[proposer] Improvement memory: {len(entries)} changes tried so far")
 
     # 4. Build trajectory context from NDJSON traces
     trajectory_context = ""
@@ -773,7 +759,7 @@ async def propose(
     if use_llm:
         from meta_harness import read_harness_excerpt
         excerpt = read_harness_excerpt()
-        mutation = await propose_with_llm(taxonomy, excerpt, patterns, generation, trajectory_context)
+        mutation = await propose_with_llm(taxonomy, excerpt, memory_text, generation, trajectory_context)
         if mutation:
             print(f"[proposer] LLM proposed: {mutation.description}")
 
@@ -813,12 +799,17 @@ async def auto_propose_and_apply(
     candidate_dir: Path,
     harness_dir: Path,
     generation: int = 0,
+    *,
+    memory_path: Path,
+    provenance: dict[str, Any],
 ) -> Optional[Proposal]:
     """
     Called by meta_harness.py between iterations (replaces the manual ENTER prompt).
 
     Reads failure_taxonomy.json from candidate_dir, proposes a mutation,
-    applies it to harness_dir, returns the proposal for logging.
+    applies it to harness_dir, records it in the improvement memory with its
+    prediction before anything evaluates it, and returns the proposal.
+    meta_harness.py records the outcome after the next evaluation.
 
     Trajectory-aware: loads NDJSON traces from candidate_dir/results/ so the
     teacher model can see what the agent actually did (Continual Harness pattern).
@@ -842,6 +833,9 @@ async def auto_propose_and_apply(
         use_llm=use_llm,
         apply=True,
         logs_dir=logs_dir,
+        memory_path=memory_path,
+        model=provenance.get("model"),
+        company_id=provenance.get("company_id"),
     )
 
     if proposal:
@@ -849,6 +843,17 @@ async def auto_propose_and_apply(
         proposal_path = candidate_dir / "proposal.json"
         proposal_path.write_text(json.dumps(proposal.to_dict(), indent=2))
         print(f"[proposer] Proposal saved: {proposal_path}")
+
+        mutation = proposal.mutations[0]
+        record_attempt(
+            memory_path,
+            attempt_id=proposal.candidate_id,
+            root_cause=mutation.failure_type,
+            change=f"{mutation.mutation_type.value} on {mutation.target_function}: {mutation.description}",
+            rationale=mutation.hypothesis,
+            predicted_delta=mutation.predicted_delta,
+            provenance={**provenance, "generation": generation},
+        )
 
     return proposal
 
@@ -900,6 +905,8 @@ async def _cli_main():
     ap.add_argument("--generation", type=int, default=0, help="GEPA generation number")
     ap.add_argument("--no-llm", action="store_true", help="Use template-only mode (no LLM)")
     ap.add_argument("--apply", action="store_true", help="Apply mutation directly to harness")
+    ap.add_argument("--memory", default="", help="Improvement memory to read (JSONL); this command records nothing in it")
+    ap.add_argument("--model", default="", help="provider/model the harness runs on, to flag memory entries measured on another")
     ap.add_argument(
         "--proposal-kind",
         choices=("prompt-mutation", "runtime-policy"),
@@ -955,6 +962,8 @@ async def _cli_main():
         use_llm=not args.no_llm,
         apply=args.apply,
         logs_dir=logs_dir,
+        memory_path=Path(args.memory) if args.memory else None,
+        model=args.model or None,
     )
 
     if proposal:
