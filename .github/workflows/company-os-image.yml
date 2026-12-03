@@ -7,8 +7,8 @@ name: Company OS Image
 # a release publish in the tens of minutes.
 
 on:
+  # Release tags and by hand: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 

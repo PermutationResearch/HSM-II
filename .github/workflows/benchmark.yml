@@ -1,11 +1,10 @@
 name: Performance benchmark
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-  merge_group:
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
 
 # Main, merge-group and scheduled revisions each keep their own run.
 # Branch feedback supersedes older commits on the same ref.
@@ -101,7 +100,7 @@ jobs:
 
       - name: Download latest accepted main baseline
         id: historical_base
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -116,7 +115,7 @@ jobs:
           fi
 
       - name: Compare historical main cliff
-        if: github.event_name == 'push' && steps.historical_base.outputs.available == 'true'
+        if: github.event_name != 'pull_request' && steps.historical_base.outputs.available == 'true'
         run: |
           python3 head/scripts/compare_bench.py \
             --base "$RUNNER_TEMP/bench-historical.json" \
@@ -171,7 +170,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Publish passing main baseline
-        if: github.event_name == 'push' && success()
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: benchmark-baseline

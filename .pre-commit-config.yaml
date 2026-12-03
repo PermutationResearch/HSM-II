@@ -100,3 +100,10 @@ repos:
         language: system
         files: ^web/research/
         pass_filenames: false
+      # GitHub runs these weekly only, so the per-change gate is here.
+      - id: workflow-contracts
+        name: "[ci] workflows: pinned actions, weekly-or-manual triggers"
+        entry: node --test scripts/company-os-workflow-pinning.test.mjs scripts/ci-validation-events.test.mjs
+        language: system
+        files: ^(\.github/(workflows|actions)/|scripts/(company-os-workflow-pinning|ci-validation-events)\.test\.mjs$)
+        pass_filenames: false

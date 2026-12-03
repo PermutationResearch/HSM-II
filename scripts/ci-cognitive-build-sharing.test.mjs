@@ -389,11 +389,8 @@ globalThis.fetch = async () => { appendFileSync(process.env.TRACE, 'request\\n')
   }
 });
 
-test("full-event routing and unrelated validation lanes are preserved", () => {
-  assert.ok("merge_group" in workflow.on);
-  assert.ok("pull_request" in workflow.on);
-  assert.ok(workflow.on.push.branches.includes("main"));
-  assert.equal(workflow.on.push.paths, undefined);
+test("weekly and manual routing and unrelated validation lanes are preserved", () => {
+  assert.deepEqual(Object.keys(workflow.on).sort(), ["schedule", "workflow_dispatch"]);
   assert.ok(source.includes("github.run_id || github.ref"));
   for (const id of [
     "clippy",

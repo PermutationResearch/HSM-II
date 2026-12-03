@@ -3,22 +3,10 @@
 name: docs-site
 
 on:
-  merge_group:
-  push:
-    branches: [main]
-  pull_request:
-    paths:
-      - "docs-site/**"
-      - "docs/company-os/**"
-      - "docs/HSMII_ACTION_LAYER.md"
-      - "docs/EVAL_AND_META_HARNESS.md"
-      - "docs/BENCHMARK_STACK.md"
-      - "docs/HSM_NATIVE_BENCH.md"
-      - "docs/AGENT_SKILLS.md"
-      - ".github/workflows/docs-site.yml"
-      - ".github/actions/node-dependencies/**"
-      - ".bun-version"
-      - "scripts/ci-budget.mjs"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
 
 permissions:
   contents: read
