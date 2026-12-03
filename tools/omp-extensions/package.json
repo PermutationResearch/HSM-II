@@ -2,20 +2,11 @@
   "name": "company-os-omp-extensions",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Audited additive extensions for the Company OS Oh My Pi harness",
+  "type": "module",
   "scripts": {
     "test:company-os-governance": "bun test tests/company-os-governance.test.ts",
     "test:sandbox": "bun test tests/sandbox-fail-closed.test.ts && bun test tests/sandbox-cancellation.test.ts"
-  },
-  "pi": {
-    "extensions": [
-      "./extensions/unified-edit.ts",
-      "./extensions/btw.ts",
-      "./extensions/papercut.ts",
-      "./extensions/git-guard.ts",
-      "./extensions/sandbox/index.ts"
-    ]
   },
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.26",
@@ -25,5 +16,13 @@
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/unified-edit.ts",
+      "./extensions/papercut.ts",
+      "./extensions/git-guard.ts",
+      "./extensions/sandbox/index.ts"
+    ]
   }
 }

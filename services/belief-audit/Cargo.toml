@@ -1,0 +1,40 @@
+[package]
+name = "belief-audit"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Small embeddable founder evidence ledger with deterministic belief replay"
+license = "MIT"
+
+# Deliberately independently buildable; never resolves the Company OS graph.
+[workspace]
+
+[features]
+default = ["bundled"]
+bundled = ["rusqlite/bundled"]
+http = ["dep:httparse"]
+ingest = ["dep:mailparse"]
+integrations = ["ingest", "dep:base64"]
+
+[dependencies]
+rusqlite = { version = "0.32", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+httparse = { version = "1", optional = true }
+mailparse = { version = "0.16", optional = true }
+base64 = { version = "0.22", optional = true }
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

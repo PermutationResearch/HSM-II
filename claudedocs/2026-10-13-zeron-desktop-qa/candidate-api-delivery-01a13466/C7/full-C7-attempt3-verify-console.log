@@ -1,0 +1,17 @@
+integration: initialize temporary cluster: passed
+integration: start temporary cluster: passed
+integration: create integration_fresh: passed
+integration: integration_fresh role bootstrap: passed
+integration: integration_fresh ownership: passed
+integration: fresh migrations: passed
+integration: integration_fresh build: actual frozen candidate API and typed wrappers build; verified private fixture binary: passed
+integration: integration_fresh runtime: signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health: failed
+integration: temporary cluster cleanup: passed
+integration: integration_fresh runtime: signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health failed: AssertionError [ERR_ASSERTION]: POST /api/company/companies/731eb614-f988-4108-a786-a9872b910856/openui: expected 200, got HTTP 400: {"error":"Compiler backend transcript mismatch"}
+    at request (file:///private/tmp/zeron-candidate-api-acceptance-01a13466/private-candidate-api.mjs:146:10)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async file:///private/tmp/zeron-candidate-api-acceptance-01a13466/private-candidate-api.mjs:197:21
+private candidate console joined; diagnostics: /private/tmp/zeron-private-api-01a13466-NHq7dT
+
+Log: /Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906417103-db38194b/08.log
+Verification receipt: /Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/verification.json

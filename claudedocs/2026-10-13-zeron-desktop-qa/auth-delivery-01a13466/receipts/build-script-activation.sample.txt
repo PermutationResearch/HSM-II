@@ -1,0 +1,32 @@
+Analysis of sampling build-script-build (pid 6988) every 1 millisecond
+Process:         build-script-build [6988]
+Path:            /private/tmp/*/build-script-build
+Load Address:    0x102800000
+Identifier:      build-script-build
+Version:         ???
+Code Type:       ARM64
+Parent Process:  cargo [65038]
+Target Type:     live task
+
+Date/Time:       2026-10-13 07:03:47.062 -0400
+Launch Time:     2026-10-13 06:57:32.237 -0400
+OS Version:      macOS 26.5.1 (25F80)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         96K
+Physical footprint (peak):  96K
+Idle exit:                  untracked
+----
+
+Call graph:
+    805 Thread_15548681: Main Thread   DispatchQueue_<multiple>
+      805 _dyld_start  (in dyld) + 0  [0x102bf89c0]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Sort by top of stack, same collapsed (when >= 5):
+        _dyld_start  (in dyld)        805
+
+Binary images description not available
+

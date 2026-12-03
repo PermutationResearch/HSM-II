@@ -1,0 +1,103 @@
+integration: initialize temporary cluster: passed
+integration: start temporary cluster: passed
+integration: create integration_fresh: passed
+integration: integration_fresh role bootstrap: passed
+integration: integration_fresh ownership: passed
+integration: fresh migrations: passed
+integration: create integration_upgrade: passed
+integration: integration_upgrade role bootstrap: passed
+integration: integration_upgrade ownership: passed
+integration: baseline migrations: passed
+integration: upgrade migrations: passed
+integration: temporary cluster cleanup: passed
+{
+  "schema": "hsm.integration_verification.v1",
+  "base": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "picks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869"
+  ],
+  "tree": "cade1450f3d228361008ae89bb129d0ae60c3a7f",
+  "started_at": "2026-10-13T11:24:39.389Z",
+  "status": "schema_verified",
+  "checks": [],
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_upgrade",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/07.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade role bootstrap",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/08.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade ownership",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/09.log",
+      "exit_code": 0
+    },
+    {
+      "name": "baseline migrations",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/10.log",
+      "exit_code": 0
+    },
+    {
+      "name": "upgrade migrations",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/11.log",
+      "exit_code": 0
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/logs-1791890679465-3b03fd6e/12.log",
+      "exit_code": 0
+    }
+  ],
+  "production_promoted": false,
+  "upgrade_scope": "baseline schema replay; no operating data copied",
+  "finished_at": "2026-10-13T11:25:26.333Z"
+}
+

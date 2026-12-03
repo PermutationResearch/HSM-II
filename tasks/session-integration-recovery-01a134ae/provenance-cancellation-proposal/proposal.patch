@@ -1,0 +1,543 @@
+--- a/crates/company-os-core/src/migration_history.rs
++++ b/crates/company-os-core/src/migration_history.rs
+@@ -99,7 +99,7 @@
+         intent: MigrationIntent,
+     ) -> Result<()> {
+         self.validate_ledger(&read_ledger(connection).await?, intent)?;
+-        crate::migration_provenance::verify_selected_profile(self)
++        crate::migration_provenance::verify_selected_profile(self).await
+     }
+ 
+     /// Serve using a validated runtime role without exposing owner credentials
+@@ -117,7 +117,7 @@
+             .context("owner-installed migration history attestation is required to serve without migration credentials")?;
+             let ledger: Vec<_> = rows.into_iter().map(|(version, checksum, success)| LedgerMigration { version, checksum, success }).collect();
+             self.validate_ledger(&ledger, MigrationIntent::Serve)?;
+-            crate::migration_provenance::verify_selected_profile(self)?;
++            crate::migration_provenance::verify_selected_profile(self).await?;
+             connection.unlock().await?;
+             Ok(())
+         }.await;
+--- a/crates/company-os-core/src/migration_profile_provenance.rs
++++ b/crates/company-os-core/src/migration_profile_provenance.rs
+@@ -5,7 +5,6 @@
+ use sha2::{Digest, Sha384};
+ use std::collections::BTreeMap;
+ use std::path::Path;
+-use std::process::Command;
+ 
+ const MANIFEST: &[u8] = include_bytes!(concat!(
+     env!("OUT_DIR"),
+@@ -13,7 +12,7 @@
+ ));
+ const SOURCE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+ 
+-pub(crate) fn verify(profile: &ResolvedMigrationProfile) -> Result<()> {
++pub(crate) async fn verify(profile: &ResolvedMigrationProfile) -> Result<()> {
+     let expected: BTreeMap<_, _> = profile
+         .sources
+         .iter()
+@@ -32,8 +31,8 @@
+     );
+     // No unpublished allowlist is accepted for this explicit history exception.
+     let root = Path::new(SOURCE_ROOT);
+-    git(root, &["rev-parse", "--verify", "origin/main"])?;
+-    let remote = git(root, &["remote", "get-url", "origin"])?;
++    git(root, &["rev-parse", "--verify", "origin/main"]).await?;
++    let remote = git(root, &["remote", "get-url", "origin"]).await?;
+     ensure!(
+         matches!(
+             std::str::from_utf8(&remote)?.trim(),
+@@ -44,7 +43,7 @@
+         "legacy profile requires the canonical publication remote"
+     );
+     for (path, checksum) in &expected {
+-        let published = git(root, &["show", &format!("origin/main:{path}")])?;
++        let published = git(root, &["show", &format!("origin/main:{path}")]).await?;
+         ensure!(
+             hex(&Sha384::digest(published)) == *checksum,
+             "profile source {path} differs from published embedded bytes"
+@@ -53,12 +52,9 @@
+     Ok(())
+ }
+ 
+-fn git(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
+-    let output = Command::new("git")
+-        .arg("-C")
+-        .arg(root)
+-        .args(arguments)
+-        .output()
++async fn git(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
++    let output = crate::provenance_git::output(root, arguments)
++        .await
+         .context("inspect profile publication")?;
+     ensure!(
+         output.status.success(),
+--- a/crates/company-os-core/src/migration_provenance.rs
++++ b/crates/company-os-core/src/migration_provenance.rs
+@@ -103,16 +103,22 @@
+ }
+ 
+ /// Publication for the selected immutable profile; canonical rules are unchanged.
+-pub(crate) fn verify_selected_profile(
++pub(crate) async fn verify_selected_profile(
+     profile: &crate::migration_profile::ResolvedMigrationProfile,
+ ) -> anyhow::Result<()> {
+-    if profile.kind == crate::migration_profile::MigrationProfile::Legacy493 {
+-        return crate::migration_profile_provenance::verify(profile);
+-    }
+-    let versions = profile.migrations().map(|m| m.version).collect();
+-    let blocked = classify_runtime(&versions);
+-    anyhow::ensure!(blocked.is_empty(), "{}", refusal_message(&blocked));
+-    Ok(())
++    tokio::time::timeout(std::time::Duration::from_secs(60), async {
++        if profile.kind == crate::migration_profile::MigrationProfile::Legacy493 {
++            return crate::migration_profile_provenance::verify(profile).await;
++        }
++        let versions = profile.migrations().map(|m| m.version).collect();
++        let blocked = classify_runtime_async(&versions).await;
++        anyhow::ensure!(blocked.is_empty(), "{}", refusal_message(&blocked));
++        Ok(())
++    })
++    .await
++    .map_err(|_| {
++        anyhow::anyhow!("source publication verification exceeded its 60-second startup budget")
++    })?
+ }
+ 
+ /// Classify pending migrations against the compile-time source tree.
+@@ -131,6 +137,16 @@
+ /// irreversible without the original artifact.
+ pub fn unpublished_applied(applied: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+     classify_runtime(applied)
++}
++
++async fn classify_runtime_async(versions: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
++    if !RELEASE_MANIFEST.is_empty() {
++        let migrator = sqlx::migrate!("../../migrations");
++        let embedded = migrator.iter().map(|m| (m.version, m.checksum.as_ref()));
++        return classify_release_manifest(RELEASE_MANIFEST, versions, embedded);
++    }
++    let allowed = allowlist_from_env(std::env::var(ALLOWLIST_ENV).ok().as_deref());
++    classify_in_async(Path::new(SOURCE_MIGRATIONS_DIR), versions, &allowed).await
+ }
+ 
+ fn classify_runtime(versions: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+@@ -262,40 +278,76 @@
+     file_name.split("__").next()?.parse::<i64>().ok()
+ }
+ 
++fn local_inventory(
++    migrations_dir: &Path,
++    pending: &BTreeSet<i64>,
++    allowed: &BTreeSet<i64>,
++) -> (Vec<(i64, PathBuf)>, Vec<UnpublishedMigration>) {
++    let to_check: BTreeSet<i64> = pending.difference(allowed).copied().collect();
++    if to_check.is_empty() {
++        return (Vec::new(), Vec::new());
++    }
++    if !migrations_dir.is_dir() {
++        return (
++            Vec::new(),
++            unavailable_versions(&to_check, UnpublishedReason::SourceDirectoryUnavailable),
++        );
++    }
++
++    // Files on disk for the versions we care about.
++    let mut local: Vec<(i64, PathBuf)> = Vec::new();
++    let Ok(entries) = std::fs::read_dir(migrations_dir) else {
++        return (
++            Vec::new(),
++            unavailable_versions(&to_check, UnpublishedReason::SourceDirectoryUnavailable),
++        );
++    };
++    for entry in entries.flatten() {
++        let name = entry.file_name().to_string_lossy().to_string();
++        if !name.ends_with(".sql") {
++            continue;
++        }
++        if let Some(version) = version_of(&name) {
++            if to_check.contains(&version) {
++                local.push((version, entry.path()));
++            }
++        }
++    }
++    local.sort();
++
++    let found: BTreeSet<i64> = local.iter().map(|(version, _)| *version).collect();
++    let missing: BTreeSet<i64> = to_check.difference(&found).copied().collect();
++    let blocked = unavailable_versions(&missing, UnpublishedReason::SourceMigrationUnavailable);
++    (local, blocked)
++}
++
++fn compare_local(
++    version: i64,
++    file: String,
++    published_sha: Option<&str>,
++    local_sha: Option<&str>,
++) -> Option<UnpublishedMigration> {
++    let reason = match published_sha {
++        None => UnpublishedReason::NotCommitted,
++        Some(sha) if Some(sha) != local_sha => UnpublishedReason::ModifiedLocally,
++        Some(_) => return None,
++    };
++    Some(UnpublishedMigration {
++        version,
++        file,
++        reason,
++    })
++}
++
+ fn classify_in(
+     migrations_dir: &Path,
+     pending: &BTreeSet<i64>,
+     allowed: &BTreeSet<i64>,
+ ) -> Vec<UnpublishedMigration> {
+-    let to_check: BTreeSet<i64> = pending.difference(allowed).copied().collect();
+-    if to_check.is_empty() {
+-        return Vec::new();
+-    }
+-    if !migrations_dir.is_dir() {
+-        return unavailable_versions(&to_check, UnpublishedReason::SourceDirectoryUnavailable);
+-    }
+-
+-    // Files on disk for the versions we care about.
+-    let mut local: Vec<(i64, PathBuf)> = Vec::new();
+-    let Ok(entries) = std::fs::read_dir(migrations_dir) else {
+-        return unavailable_versions(&to_check, UnpublishedReason::SourceDirectoryUnavailable);
+-    };
+-    for entry in entries.flatten() {
+-        let name = entry.file_name().to_string_lossy().to_string();
+-        if !name.ends_with(".sql") {
+-            continue;
+-        }
+-        if let Some(version) = version_of(&name) {
+-            if to_check.contains(&version) {
+-                local.push((version, entry.path()));
+-            }
+-        }
+-    }
+-    local.sort();
+-
+-    let found: BTreeSet<i64> = local.iter().map(|(version, _)| *version).collect();
+-    let missing: BTreeSet<i64> = to_check.difference(&found).copied().collect();
+-    let mut blocked = unavailable_versions(&missing, UnpublishedReason::SourceMigrationUnavailable);
++    let (local, mut blocked) = local_inventory(migrations_dir, pending, allowed);
++    if local.is_empty() {
++        return blocked;
++    }
+ 
+     let Some(root) = repo_root(migrations_dir) else {
+         blocked.extend(unavailable_local(
+@@ -327,21 +379,73 @@
+ 
+     for (version, path) in local {
+         let name = file_name_of(&path);
+-        match published.iter().find(|(n, _)| n == &name) {
+-            None => blocked.push(UnpublishedMigration {
+-                version,
+-                file: name,
+-                reason: UnpublishedReason::NotCommitted,
+-            }),
+-            Some((_, published_sha)) => {
+-                if hash_object(&root, &path).as_deref() != Some(published_sha.as_str()) {
+-                    blocked.push(UnpublishedMigration {
+-                        version,
+-                        file: name,
+-                        reason: UnpublishedReason::ModifiedLocally,
+-                    });
+-                }
+-            }
++        let published_sha = published
++            .iter()
++            .find(|(n, _)| n == &name)
++            .map(|(_, sha)| sha.as_str());
++        let local_sha = if published_sha.is_some() {
++            hash_object(&root, &path)
++        } else {
++            None
++        };
++        if let Some(refusal) = compare_local(version, name, published_sha, local_sha.as_deref()) {
++            blocked.push(refusal);
++        }
++    }
++    blocked
++}
++
++async fn classify_in_async(
++    migrations_dir: &Path,
++    pending: &BTreeSet<i64>,
++    allowed: &BTreeSet<i64>,
++) -> Vec<UnpublishedMigration> {
++    let (local, mut blocked) = local_inventory(migrations_dir, pending, allowed);
++    if local.is_empty() {
++        return blocked;
++    }
++
++    let Some(root) = repo_root_async(migrations_dir).await else {
++        blocked.extend(unavailable_local(
++            local,
++            UnpublishedReason::SourceNotInRepository,
++        ));
++        return blocked;
++    };
++    if !has_origin_remote_async(&root).await {
++        blocked.extend(unavailable_local(
++            local,
++            UnpublishedReason::OriginRemoteMissing,
++        ));
++        return blocked;
++    }
++
++    let published = match published_blobs_async(&root, migrations_dir).await {
++        Some(blobs) => blobs,
++        None => {
++            // origin exists but origin/main is unknown: refuse rather than
++            // silently treat an unfetched tree as fully published.
++            blocked.extend(unavailable_local(
++                local,
++                UnpublishedReason::OriginMainUnknown,
++            ));
++            return blocked;
++        }
++    };
++
++    for (version, path) in local {
++        let name = file_name_of(&path);
++        let published_sha = published
++            .iter()
++            .find(|(n, _)| n == &name)
++            .map(|(_, sha)| sha.as_str());
++        let local_sha = if published_sha.is_some() {
++            git_async(&root, &["hash-object", &path.to_string_lossy()]).await
++        } else {
++            None
++        };
++        if let Some(refusal) = compare_local(version, name, published_sha, local_sha.as_deref()) {
++            blocked.push(refusal);
+         }
+     }
+     blocked
+@@ -408,26 +512,65 @@
+ 
+ /// `(file name, blob sha)` for every migration on `origin/main`, or `None` when
+ /// that ref is unknown.
+-fn published_blobs(root: &Path, migrations_dir: &Path) -> Option<Vec<(String, String)>> {
+-    git(root, &["rev-parse", "--verify", "--quiet", "origin/main"])?;
+-    let rel = migrations_dir
++fn published_directory(root: &Path, migrations_dir: &Path) -> String {
++    migrations_dir
+         .strip_prefix(root)
+         .ok()
+         .map(|p| p.to_string_lossy().to_string())
+-        .unwrap_or_else(|| "migrations".to_string());
++        .unwrap_or_else(|| "migrations".to_string())
++}
++
++fn parse_published_blobs(listing: &str) -> Vec<(String, String)> {
++    listing
++        .lines()
++        .filter_map(|line| {
++            let (meta, path) = line.split_once('\t')?;
++            let sha = meta.split_whitespace().nth(2)?;
++            let name = Path::new(path).file_name()?.to_string_lossy().to_string();
++            Some((name, sha.to_string()))
++        })
++        .collect()
++}
++
++fn published_blobs(root: &Path, migrations_dir: &Path) -> Option<Vec<(String, String)>> {
++    git(root, &["rev-parse", "--verify", "--quiet", "origin/main"])?;
++    let rel = published_directory(root, migrations_dir);
+     let listing = git(root, &["ls-tree", "origin/main", "--", &format!("{rel}/")])?;
+-    Some(
+-        listing
+-            .lines()
+-            .filter_map(|line| {
+-                // "100644 blob <sha>\t<path>"
+-                let (meta, path) = line.split_once('\t')?;
+-                let sha = meta.split_whitespace().nth(2)?;
+-                let name = Path::new(path).file_name()?.to_string_lossy().to_string();
+-                Some((name, sha.to_string()))
+-            })
+-            .collect(),
+-    )
++    Some(parse_published_blobs(&listing))
++}
++
++async fn git_async(root: &Path, args: &[&str]) -> Option<String> {
++    let out = crate::provenance_git::output(root, args).await.ok()?;
++    if !out.status.success() {
++        return None;
++    }
++    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
++}
++
++async fn repo_root_async(dir: &Path) -> Option<PathBuf> {
++    // `-C` needs an existing directory; migrations_dir is checked by the caller.
++    git_async(dir, &["rev-parse", "--show-toplevel"])
++        .await
++        .map(PathBuf::from)
++}
++
++async fn has_origin_remote_async(root: &Path) -> bool {
++    git_async(root, &["remote"])
++        .await
++        .map(|remotes| remotes.lines().any(|r| r.trim() == "origin"))
++        .unwrap_or(false)
++}
++
++/// `(file name, blob sha)` for every migration on `origin/main`, or `None` when
++/// that ref is unknown.
++async fn published_blobs_async(
++    root: &Path,
++    migrations_dir: &Path,
++) -> Option<Vec<(String, String)>> {
++    git_async(root, &["rev-parse", "--verify", "--quiet", "origin/main"]).await?;
++    let rel = published_directory(root, migrations_dir);
++    let listing = git_async(root, &["ls-tree", "origin/main", "--", &format!("{rel}/")]).await?;
++    Some(parse_published_blobs(&listing))
+ }
+ 
+ fn hash_object(root: &Path, path: &Path) -> Option<String> {
+@@ -783,4 +926,41 @@
+         assert_eq!(version_of("20260806150000__a_b.sql"), Some(20260806150000));
+         assert_eq!(version_of("not-a-migration.sql"), None);
+     }
+-}
++
++    #[tokio::test]
++    async fn async_startup_source_classification_preserves_diagnostic_refusals() {
++        let repo = Repo::new("async-source-parity");
++        repo.write("1__published.sql", "SELECT 1;\n");
++        repo.publish();
++        let versions = BTreeSet::from([1]);
++        let allowed = BTreeSet::new();
++        assert!(classify_in_async(&repo.migrations(), &versions, &allowed)
++            .await
++            .is_empty());
++        repo.write("1__published.sql", "SELECT 2;\n");
++        repo.write("2__unpublished.sql", "SELECT 3;\n");
++        let versions = BTreeSet::from([1, 2, 3]);
++        let summarize = |rows: Vec<UnpublishedMigration>| {
++            rows.into_iter()
++                .map(|row| (row.version, row.reason))
++                .collect::<Vec<_>>()
++        };
++        let asynchronous =
++            summarize(classify_in_async(&repo.migrations(), &versions, &allowed).await);
++        assert_eq!(
++            asynchronous,
++            summarize(classify_in(&repo.migrations(), &versions, &allowed))
++        );
++        assert_eq!(
++            asynchronous,
++            vec![
++                (3, UnpublishedReason::SourceMigrationUnavailable),
++                (1, UnpublishedReason::ModifiedLocally),
++                (2, UnpublishedReason::NotCommitted),
++            ]
++        );
++        assert!(classify_in_async(&repo.migrations(), &versions, &versions)
++            .await
++            .is_empty());
++    }
++}
+--- a/crates/company-os-core/src/lib.rs
++++ b/crates/company-os-core/src/lib.rs
+@@ -37,6 +37,7 @@
+ pub mod migration_profile;
+ mod migration_profile_provenance;
+ pub mod migration_provenance;
++mod provenance_git;
+ pub mod pack;
+ pub mod run_advisor;
+ pub mod run_launch;
+--- a/crates/company-os-core/Cargo.toml
++++ b/crates/company-os-core/Cargo.toml
+@@ -33,6 +33,7 @@
+     "json",
+ ] }
+ uuid = { version = "1.6", features = ["v4", "serde"] }
++tokio = { version = "1.36", features = ["process", "time", "io-util", "macros", "rt"] }
+ 
+ [dev-dependencies]
+ tokio = { version = "1.36", features = ["macros", "rt-multi-thread", "time"] }
+--- /dev/null
++++ b/crates/company-os-core/src/provenance_git.rs
+@@ -0,0 +1,75 @@
++//! Bounded Git reads owned by their awaiting provenance check.
++
++use std::io;
++use std::path::Path;
++use std::process::{Output, Stdio};
++use std::time::Duration;
++use tokio::io::{AsyncRead, AsyncReadExt};
++use tokio::process::Command;
++
++const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
++const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
++const MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
++
++async fn read_output(reader: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
++    let mut bytes = Vec::new();
++    reader
++        .take(MAX_OUTPUT_BYTES + 1)
++        .read_to_end(&mut bytes)
++        .await?;
++    if bytes.len() as u64 > MAX_OUTPUT_BYTES {
++        return Err(io::Error::other("publication Git output exceeds limit"));
++    }
++    Ok(bytes)
++}
++
++pub(crate) async fn output(root: &Path, args: &[&str]) -> anyhow::Result<Output> {
++    let mut child = Command::new("git")
++        .arg("-C")
++        .arg(root)
++        .args(args)
++        .stdin(Stdio::null())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped())
++        // Dropping a canceled public startup future must also kill its direct
++        // Git child. Normal/error/timeout paths additionally await completion.
++        .kill_on_drop(true)
++        .spawn()?;
++    let stdout = child
++        .stdout
++        .take()
++        .ok_or_else(|| io::Error::other("Git stdout missing"))?;
++    let stderr = child
++        .stderr
++        .take()
++        .ok_or_else(|| io::Error::other("Git stderr missing"))?;
++    let result = tokio::time::timeout(COMMAND_TIMEOUT, async {
++        tokio::try_join!(child.wait(), read_output(stdout), read_output(stderr))
++    })
++    .await;
++    match result {
++        Ok(Ok((status, stdout, stderr))) => Ok(Output {
++            status,
++            stdout,
++            stderr,
++        }),
++        failure => {
++            let original = match failure {
++                Ok(Err(error)) => anyhow::Error::from(error),
++                Err(_) => anyhow::Error::from(io::Error::new(
++                    io::ErrorKind::TimedOut,
++                    "publication Git command timed out",
++                )),
++                Ok(Ok(_)) => unreachable!(),
++            };
++            // Preserve the original refusal if child cleanup also fails.
++            match tokio::time::timeout(CLEANUP_TIMEOUT, child.kill()).await {
++                Ok(Ok(())) => Err(original),
++                Ok(Err(error)) => {
++                    Err(original.context(format!("publication Git cleanup failed: {error}")))
++                }
++                Err(_) => Err(original.context("publication Git cleanup timed out")),
++            }
++        }
++    }
++}

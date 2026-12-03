@@ -1011,3 +1011,42 @@ async fn completed_delegation_receipt_carries_the_child_log_reference() {
         out.result
     );
 }
+
+#[test]
+fn company_web_search_renders_provenance_before_the_hits() {
+    let body = json!({
+        "provider": "brave",
+        "evidence_ref": "web_search_evidence:abc",
+        "cache": {"status": "hit"},
+        "hits": [
+            {"rank": 1, "title": "Rust", "url": "https://rust-lang.org", "content": "A language"},
+            {"rank": 2, "title": "Docs", "url": "https://docs.rs", "content": ""}
+        ]
+    });
+    assert_eq!(
+        format_web_search_result(&body).expect("readable result"),
+        "2 results via brave (cache hit). Cite as web_search_evidence:abc.\n\n\
+         1. Rust\n   URL: https://rust-lang.org\n   A language\n\n\
+         2. Docs\n   URL: https://docs.rs\n\n"
+    );
+    assert!(format_web_search_result(&json!({"provider": "brave"})).is_err());
+}
+
+#[tokio::test]
+async fn company_web_search_rejects_bad_input_before_any_request() {
+    let tool = CompanyWebSearchTool::new();
+    let empty = tool.execute(json!({"query": "  "})).await;
+    assert!(!empty.success);
+    assert_eq!(
+        empty.error.as_deref(),
+        Some("company_web_search: query is required")
+    );
+    let freshness = tool
+        .execute(json!({"query": "q", "freshness": "hourly"}))
+        .await;
+    assert!(!freshness.success);
+    assert_eq!(
+        freshness.error.as_deref(),
+        Some("company_web_search: freshness must be news or stable")
+    );
+}

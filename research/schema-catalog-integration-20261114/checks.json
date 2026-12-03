@@ -1,0 +1,26 @@
+{
+  "checks": [
+    {
+      "name": "Schema tracking parses",
+      "kind": "build",
+      "argv": [
+        "/Users/cno/.nvm/versions/node/v24.22.1/bin/node",
+        "--check",
+        "web/market-desk/research/schema-budget.mjs"
+      ]
+    },
+    {
+      "name": "Schema budget and routing controls",
+      "kind": "runtime",
+      "argv": [
+        "/Users/cno/.nvm/versions/node/v24.22.1/bin/node",
+        "--test",
+        "web/market-desk/tests/schema-budget.test.mjs",
+        "web/market-desk/tests/routing-eval.test.mjs",
+        "web/market-desk/tests/tool-map.test.mjs",
+        "web/research/tests/eval-report.test.mjs",
+        "web/research/tests/renderer-catalog.test.mjs"
+      ]
+    }
+  ]
+}

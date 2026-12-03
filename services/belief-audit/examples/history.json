@@ -1,0 +1,30 @@
+{
+  "company_id": "founder",
+  "workflow_id": "reconciliation",
+  "workflow_version": "v1",
+  "customer_id": "acme",
+  "items": [
+    {
+      "source_type": "sales_call",
+      "source_id": "call-42:urgency",
+      "evidence_ref": "crm://calls/42#00:18",
+      "occurred_at": "2026-11-01T14:00:00Z",
+      "dimension": "urgency",
+      "claim": "The customer needs reconciliation this month",
+      "excerpt": "This is urgent. We need it this month.",
+      "signal": "statement",
+      "stance": "supports"
+    },
+    {
+      "source_type": "churn_note",
+      "source_id": "churn-72:urgency",
+      "evidence_ref": "crm://churn/72",
+      "occurred_at": "2026-11-10T14:00:00Z",
+      "dimension": "urgency",
+      "claim": "The customer needs reconciliation this month",
+      "excerpt": "We let the renewal lapse; this is not a priority this quarter.",
+      "signal": "renewal_lapsed",
+      "stance": "opposes"
+    }
+  ]
+}

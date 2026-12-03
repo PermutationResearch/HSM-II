@@ -1,0 +1,36 @@
+2026-10-13 14:55:08.732 EDT [44255] LOG:  starting PostgreSQL 16.14 (Homebrew) on aarch64-apple-darwin25.4.0, compiled by Apple clang version 21.0.0 (clang-2100.0.123.102), 64-bit
+2026-10-13 14:55:08.733 EDT [44255] LOG:  listening on IPv4 address "127.0.0.1", port 59858
+2026-10-13 14:55:08.733 EDT [44255] LOG:  listening on Unix socket "/private/tmp/cos-integration-pg-rt6GyK/socket/.s.PGSQL.59858"
+2026-10-13 14:55:08.737 EDT [44258] LOG:  database system was shut down at 2026-10-13 14:55:08 EDT
+2026-10-13 14:55:08.740 EDT [44255] LOG:  database system is ready to accept connections
+2026-10-13 14:55:09.072 EDT [44297] LOG:  invalid length of startup packet
+2026-10-13 14:55:13.932 EDT [44591] LOG:  invalid length of startup packet
+2026-10-13 14:55:21.915 EDT [44905] ERROR:  permission denied for table company_principal_tokens
+2026-10-13 14:55:21.915 EDT [44905] STATEMENT:  SELECT membership.id, identity.id, membership.role
+	             FROM company_principal_tokens token
+	             JOIN company_human_memberships membership
+	               ON membership.company_id=token.company_id
+	              AND membership.id=token.principal_id
+	             JOIN human_identities identity
+	               ON identity.id=membership.human_identity_id
+	             JOIN company_device_authorizations device_authorization
+	               ON device_authorization.company_id=token.company_id
+	              AND device_authorization.id=token.device_authorization_id
+	              AND device_authorization.membership_id=membership.id
+	             JOIN human_devices device
+	               ON device.id=device_authorization.device_id
+	              AND device.human_identity_id=membership.human_identity_id
+	            WHERE token.company_id=$1 AND token.id=$2
+	              AND token.principal=$3 AND token.principal_kind='human_membership'
+	              AND token.status='active' AND token.revoked_at IS NULL
+	              AND (NOT $4 OR token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+	              AND token.authorization_version=membership.authorization_version
+	              AND membership.status='active' AND identity.status='active'
+	              AND device_authorization.status='active'
+	              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
+	              AND device.status='active'
+	            LIMIT 1
+	            FOR SHARE OF token,membership,identity,device_authorization,device
+2026-10-13 14:55:22.949 EDT [44985] LOG:  invalid length of startup packet
+2026-10-13 14:55:37.489 EDT [44255] LOG:  received immediate shutdown request
+2026-10-13 14:55:37.494 EDT [44255] LOG:  database system is shut down

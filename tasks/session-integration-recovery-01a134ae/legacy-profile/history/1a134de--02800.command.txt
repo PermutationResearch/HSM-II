@@ -1,0 +1,34 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+p=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs')
+s=p.read_text().replace('''            profile
+                .preflight_published_connection(
+                    &mut bootstrap,
+                    crate::migration_history::MigrationIntent::Upgrade,
+                )
+                .await?;''','''            // Existing ledger ownership determines the read-only preflight
+            // identity: NOINHERIT migration logins cannot read owner-role tables.
+            // A pre-cutover login can read its own ledger; otherwise assume the
+            // provisioned capability only for reads, then reset before validation.
+            let login_owns_ledger: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass('public._sqlx_migrations') AND relowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=session_user))",
+            ).fetch_one(&mut bootstrap).await?;
+            if !login_owns_ledger {
+                sqlx::query("SET ROLE hsm_company_migration_owner")
+                    .execute(&mut bootstrap).await?;
+            }
+            profile
+                .preflight_published_connection(
+                    &mut bootstrap,
+                    crate::migration_history::MigrationIntent::Upgrade,
+                )
+                .await?;
+            if !login_owns_ledger {
+                sqlx::query("RESET ROLE").execute(&mut bootstrap).await?;
+            }''')
+assert 'login_owns_ledger' in s
+p.write_text(s)
+PY
+rustfmt --edition 2021 --config skip_children=true /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs

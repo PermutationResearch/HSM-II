@@ -1,0 +1,25 @@
+{
+  "schema": "hsm.legacy493.private_compile_inputs.v1",
+  "status": "owned_fixture_publication_verified_only",
+  "source_tree": "2edca09ce19fb0ce3610ec57bbdf526d5a737b1b",
+  "fixture_commit": "f8d89adb078c6bb34a5e55cf2ccf02b172cf4b65",
+  "network_redirect": "Owned local Git fixture only; no real release publication",
+  "canonical_manifest": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/canonical-fixture-manifest",
+  "legacy_manifest": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/legacy-fixture-manifest",
+  "checks": [
+    {
+      "script": "infrastructure/docker/verify-migration-release.sh",
+      "exit": 0,
+      "output": "",
+      "manifest_sha256": "72e7c64b6ba22efc14174911f9555740b2f48c8194e495d86a8be4fc37b4d5e7"
+    },
+    {
+      "script": "infrastructure/docker/verify-legacy493-release.sh",
+      "exit": 0,
+      "output": "",
+      "manifest_sha256": "2a12fd6f6dcbd747bb798e2279c24aa7d388a17825af19145539b815f5c72605"
+    }
+  ],
+  "cargo_started": false,
+  "postgres_started": false
+}

@@ -1,6 +1,13 @@
 # Plan: Scion-style VCS, Grok-style bot, Marina/Geist/Kumo UI, market readiness
 
-Date: 2026-10-15. Status: **approved 2026-10-15.** Slices UI-1, VCS-P0, MKT-1 and BOT-1 have been started.
+Date: 2026-10-15. Status: **approved 2026-10-15.** Slices UI-1, VCS-P0, MKT-1 and BOT-1 are committed on local branches and not yet pushed.
+
+| Slice | Branch @ commit (worktree) | Verified | Not verified |
+|---|---|---|---|
+| UI-1 | `feat/console-marina-restyle` @ 51c2c44a3 (`/Volumes/HSMAuditBuildCache/wt-ui-marina-restyle`) | Contract and money-format tests pass. WCAG AA contrast passes in both themes. Browser-checked in dark and light at 1280px and 400px. | Typecheck has 7 errors and console tests have 2 failures, all from missing packages in the shared `node_modules` (the affected files are unchanged). The real table pages were not seen with data (no backend). |
+| MKT-1 | `fix/market-honest-claims-auth` @ 12f39bd49 (`…/wt-mkt-honest-claims`) | Operator-auth test passes 5/5 and fails 0/5 without the fix. Shellcheck and gitleaks pass. | `company-os-up.sh` was not run for real. Local console sign-in now needs the key from `~/.hsmii/company-os-operator.secret`, unless `HSM_OPERATOR_AUTH_OPEN=1` is set. |
+| VCS-P0 | `feat/vcs-merge-engine` @ 112d78103 (`…/wt-vcs-merge-engine`) | Crate tests pass (1 unit + 36 integration + 1 doctest). Breaking rule row 1 turns 9 tests red. rustfmt is clean. | Not yet wired into the root crate (that is P1). |
+| BOT-1 | `feat/bot-mention-routing` @ 5da0dfb73 (`…/wt-bot-mentions`); Zeron `feat/bot-mention-readiness` @ 41e1e469 (`…/wt-zeron-bot-mentions`) | Mention-rule tests pass 11/11 via `rustc --test`; disabling routing turns 6 red. | **UNCOMPILED:** neither the root crate nor `zeron-ui` was compiled, and the new sqlx test did not run. The build-cache volume had 2.9 GiB free and the disk guard refused to start the build. No live smoke test was run (Postgres is down). |
 
 Owner decisions on 2026-10-15:
 - The bot covers both meanings: an @mention bot in any thread, and a chat assistant with connectors.

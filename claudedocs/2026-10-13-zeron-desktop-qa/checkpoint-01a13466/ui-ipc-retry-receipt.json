@@ -1,0 +1,75 @@
+{
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "checks": [
+    {
+      "test": "shell::tests::remote_shutdown_times_out_while_ipc_remains_open",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-shell-tests-remote_shutdown_times_out_while_ipc_remains_open.log"
+    },
+    {
+      "test": "shell::tests::remote_shutdown_waits_for_engine_lock_release",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-shell-tests-remote_shutdown_waits_for_engine_lock_release.log"
+    },
+    {
+      "test": "shell::tests::remote_shutdown_waits_for_ipc_release",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-shell-tests-remote_shutdown_waits_for_ipc_release.log"
+    },
+    {
+      "test": "shell::tests::signed_out_synced_runtime_stops_and_reboots_local",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-shell-tests-signed_out_synced_runtime_stops_and_reboots_local.log"
+    },
+    {
+      "test": "state::tests::a_stranger_on_the_ipc_port_does_not_wedge_the_window",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-a_stranger_on_the_ipc_port_does_not_wedge_the_window.log"
+    },
+    {
+      "test": "state::tests::an_embedded_engine_serves_the_ipc_port_for_other_viewports",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-an_embedded_engine_serves_the_ipc_port_for_other_viewports.log"
+    },
+    {
+      "test": "state::tests::bootstrap_connects_when_daemon_is_listening",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-bootstrap_connects_when_daemon_is_listening.log"
+    },
+    {
+      "test": "state::tests::bootstrap_embeds_engine_when_port_is_free",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-bootstrap_embeds_engine_when_port_is_free.log"
+    },
+    {
+      "test": "state::tests::bootstrap_reports_local_assembly_failure_before_returning_a_handle",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-bootstrap_reports_local_assembly_failure_before_returning_a_handle.log"
+    },
+    {
+      "test": "state::tests::concurrent_bootstraps_elect_one_embedded_engine",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-concurrent_bootstraps_elect_one_embedded_engine.log"
+    },
+    {
+      "test": "state::tests::engine_info_is_available_while_cloud_onboarding_is_deferred",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-engine_info_is_available_while_cloud_onboarding_is_deferred.log"
+    },
+    {
+      "test": "state::tests::production_bootstrap_opens_local_data_without_sign_in",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-production_bootstrap_opens_local_data_without_sign_in.log"
+    },
+    {
+      "test": "state::tests::remote_viewport_observes_deferred_engine_failure",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-remote_viewport_observes_deferred_engine_failure.log"
+    },
+    {
+      "test": "state::tests::remote_viewport_treats_legacy_daemon_as_ready",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-ipc-retry-state-tests-remote_viewport_treats_legacy_daemon_as_ready.log"
+    }
+  ]
+}

@@ -1,0 +1,262 @@
+{
+  "schema": "papercut.auth_investigation.v1",
+  "scope": {
+    "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+    "company_name": "Gestion Velora Inc.",
+    "workspace": "/Users/cno/hyper-stigmergic-morphogenesisII",
+    "source_changes": false,
+    "credential_changes": false
+  },
+  "observed_at": "2026-10-13T15:59:28.676Z",
+  "findings": [
+    {
+      "id": "repo-company-mismatch",
+      "status": "confirmed",
+      "evidence": "Private repository .env.br-bv.local mode0600, owned regular file, mtime2026-08-22; selected company0af683d6-f3f5-486d-940b-b5836ca795dc differs from scoped/active Gestion Velora083b7e62-ff0b-47aa-9c89-bf9e09ffd883.",
+      "action": "Preserve existing company binding. Decide intended company/workspace explicitly before any authority or workspace rebinding. No foreign-company API requests made."
+    },
+    {
+      "id": "workspace-unset",
+      "status": "confirmed",
+      "evidence": "Scoped company_os_get_company succeeded; Gestion Velora hsmii_home=null. Local refresh requires an exact absolute workspace match.",
+      "action": "A current authorized operator must explicitly establish intended workspace binding through supported governed path; credential refresh cannot do this."
+    },
+    {
+      "id": "saved-scoped-read-principal",
+      "status": "confirmed-for-read-admission",
+      "evidence": "Protected exact Gestion tenant binding exists mode0600, owned regular file, modified2026-10-13T15:45:16.858Z. Existing local transport bearer health GET200. Existing saved principal GET tools/papercut-auth-readonly-probe/describe404, invalid fixture credential same GET401. Handler authenticates read-only and active member/agent before nonexistent-tool lookup. Mounted MCP same describe GET404 also, so stale bridge inference withdrawn.",
+      "limits": "No principal role/kind/device/session/scope metadata returned; this read admission does not prove mutation or outbox executor authority."
+    },
+    {
+      "id": "central-admission-read-write-divergence",
+      "status": "installed-omission-confirmed",
+      "evidence": "Mounted company_os_discover_tools exact Gestion query principal session limit3 refused401 invalid, expired, revoked, inactive, or ambiguous principal token. This tool uses POST /tools/discover. http_ops.rs2627 candidates first uses company_find_active_principal_token; latest source migration20261002010000 definition only supports company_agent/agent_binding, while company_authenticate_principal_token supports human_membership with active identity/membership/device authorization and authorization-version checks. GET describe uses authenticate read-only and succeeds to404.",
+      "action": "Inspect exact installed definitions and exact admitted principal kind without credential disclosure. If human-membership divergence confirmed, add narrowly scoped forward migration plus real role-separated regression preserving device/version/purpose/tenant checks. Do not classify away or widen authority.",
+      "limits": "Installed omission confirmed in exclusive readonly catalog lane. Current exact scoped principal kind and bounded delegation not disclosed; mutation success still requires downstream scope. Find-only forward candidate does not change authority_bind_actor, which independently omits human memberships."
+    },
+    {
+      "id": "principal-session-get-hidden-write",
+      "status": "confirmed-in-current-source",
+      "evidence": "goal_graph.rs414 principal_session GET calls verify_principal_token_tx. work_package_governance.rs695 passes TRUE to company_authenticate_principal_token, which stamps last_used_at/principal; adjacent verify_principal_token_read_only_tx passesFALSE. New sync check uses that GET.",
+      "action": "Parent owns minimal read-only helper switch and regression if needed; no live principal-session GET called by this investigation."
+    }
+  ],
+  "entries": [
+    {
+      "id": "global-181",
+      "disposition": "needs-investigation",
+      "evidence": "Current scoped transport/API/database health succeeded; historical stale Console API bearer/502 and disk-full supervisor incident not replayed. Current company binding mismatch independently confirmed.",
+      "next_action": "Keep historical incident distinct from current binding/identity admission. No provider dispatch, eval launch or restart performed."
+    },
+    {
+      "id": "global-295",
+      "disposition": "needs-investigation",
+      "evidence": "Current private exact Gestion read credential admitted; old repository binding selects another company and was not queried or recovered. Read success does not establish an owner/admin role or authority to rebind old tenant.",
+      "next_action": "Use supported current operator/device scope for explicit intended-company decision, never adopt/reissue based on old log."
+    },
+    {
+      "id": "global-660",
+      "disposition": "addressed-in-current-source-with-live-scope-blockers",
+      "evidence": "Current sync script exposes check/refresh of existing credential, preserves company/executor and refuses exact-company/session/workspace mismatch. Focused mismatch test1pass. Live repo binding still selects oldcompany and Gestion workspace isnull.",
+      "next_action": "Do not import Gestion credential into old binding. After exact intended company/workspace decision and valid issuer evidence, use protected existing credential refresh; outbox executor admission still unverified."
+    },
+    {
+      "id": "global-676",
+      "disposition": "needs-investigation",
+      "evidence": "Scoped protected credential and mounted MCP read admission now pass; no device/session metadata or signed memberships probe executed. Historical sign-in device reconciliation fix not live rerun.",
+      "next_action": "Verify exact current device membership/status and resource scopes with supported read-only identity seam; grants/adoption require concrete scope evidence and authorization."
+    },
+    {
+      "id": "global-677",
+      "disposition": "addressed-in-current-source-with-live-authority-blockers",
+      "evidence": "Current adopt_owner_device source uses unreserved device_authorization identifier rather than historical reserved SQLalias; validates signeddevice plus owner/admin companyagent before membership/device writes. No adoption execution or permanent grant.",
+      "next_action": "Obtain exact current owner/admin/device proof before any approved governed adoption; preserve two independent repo/company/workspace blockers. No full Rust engine verification."
+    }
+  ],
+  "verification": [
+    {
+      "command": "node --test --test-name-pattern='wrong selected company, session company or workspace' scripts/sync-br-bv-binding.test.mjs",
+      "outcome": "passed",
+      "tests": 1,
+      "duration_ms": 121.814417
+    },
+    {
+      "command": "node /private/tmp/papercut-round3-scoped-principal-probe.mjs",
+      "execution": "Approved escalation for loopback read-only GETs, private credentials consumed only in memory",
+      "outcome": "health200 / saved principal404 / invalid credential401",
+      "artifact": "/private/tmp/papercut-round3-scoped-principal-probe.mjs"
+    },
+    {
+      "tool": "company_os_health",
+      "outcome": "succeeded",
+      "scope": "Transport/API/database only"
+    },
+    {
+      "tool": "company_os_list_companies",
+      "outcome": "succeeded",
+      "returned_companies": 1
+    },
+    {
+      "tool": "company_os_get_company",
+      "outcome": "succeeded",
+      "workspace": null
+    },
+    {
+      "tool": "company_os_describe_tool",
+      "outcome": "expected404 after read principal admission",
+      "tool_key": "papercut-auth-readonly-probe"
+    },
+    {
+      "tool": "company_os_discover_tools",
+      "outcome": "failed401 at central mutation admission"
+    }
+  ],
+  "limitations": [
+    "No Rust compilation/link, database clone/migration, grant, adoption, token issuance, credential rotation, service restart, provider dispatch, foreign-tenant request or shared cache cleanup.",
+    "GET404 admission proof is scoped to active read identity. Executor claim/heartbeat/close admission and exact role/device/session scopes remain unverified.",
+    "Initial sandbox loopback fetch unavailable; approved escalation succeeded. No automatic-review rejection in this round.",
+    "Repository source already contains other sessions changes; no source changes made by this investigation."
+  ],
+  "installed_confirmation": {
+    "lane": "company_readonly_login",
+    "transaction_read_only": "on",
+    "capability_guard": "exclusive readonly; no superuser/BYPASSRLS/runtime/executor/reconciler/migration membership",
+    "catalog_only": true,
+    "find_human_membership": false,
+    "authenticate_human_membership": true,
+    "active_delegation_human_membership": true,
+    "authority_bind_actor_human_membership": false,
+    "artifact": "/private/tmp/papercut-installed-auth-downstream-functions.json",
+    "source_history": "/private/tmp/papercut-auth-functions-source-comparison.json"
+  },
+  "candidate_plan": "/private/tmp/papercut-auth-forward-candidate-plan.json",
+  "source_changes": false,
+  "live_sql_changes": false,
+  "own_principal_metadata_probe": {
+    "status": "permission-denied-stopped",
+    "execution": "approved escalation using existing exclusive company_readonly_login, read-only transaction, authenticationFALSE and exact own-token metadata only",
+    "exit_code": 3,
+    "permission_denied": true,
+    "syntax_error": false,
+    "raw_credentials_or_hashes_or_queries_disclosed": false,
+    "higher_privilege_retry": false,
+    "RLS_override": false,
+    "production_mutation": false,
+    "script": "/private/tmp/papercut-own-principal-metadata.mjs",
+    "limitation": "Current credential principal_kind, refresh-purpose association, and tools delegation remain unconfirmed; installed function omission alone does not conclusively identify actual POST401 cause."
+  },
+  "exact_saved_repo_scope": {
+    "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+    "authorization": "Parent explicitly authorized read-only investigation of current repository saved company using only its own company-matched credential.",
+    "canonical_tenant_credential": "absent",
+    "canonical_path": "/Users/cno/.hsmii/company-os-tenants/0af683d6-f3f5-486d-940b-b5836ca795dc.env",
+    "repo_binding": {
+      "private_mode": "0600",
+      "owned_regular": true,
+      "matching_company": true,
+      "principal_present": true,
+      "executor_present": true,
+      "mtime": "2026-08-22T08:19:40.598Z"
+    },
+    "readonly_get_describe_status": 401,
+    "invalid_control_status": 401,
+    "workspace_probed": false,
+    "accepted_existing_principal_found": false,
+    "different_company_credentials_used": false,
+    "refresh_or_grant_or_rebind": false,
+    "canonical_resolver_source": "crates/company-os-credentials/src/lib.rs:34; active selection chooses Gestion then expected-company validation fails; explicit old binding remains rejected. Resolver wrapper not executed to avoid implicit compilation/command receipts.",
+    "probe_artifact": "/private/tmp/papercut-existing-repo-principal-probe.mjs"
+  },
+  "narrow_discovery_proposal": "/private/tmp/papercut-tool-discovery-read-proposal.json",
+  "approved_repo_recovery": {
+    "user_choice": "Recover existing repo company and preserve binding",
+    "initial_auto_review": "Liveissuer rejected beforeexecution; persistent30-day owner/policy effects needed exactuserapproval",
+    "user_approved_effects": "Parent reports explicit bounded30-day+policy recovery approval",
+    "issuer": "Root executed exactlyonce HTTP200; not executed by this subagent",
+    "verified_token_id": "[opaque credential-row identifier verified privately]",
+    "expires_at": "2026-11-12 16:56:56.173881+00",
+    "identity": "owner/company_agent",
+    "binding_check": {
+      "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+      "mode": "check",
+      "credential_disclosed": false,
+      "binding_refreshed": false,
+      "principal_session_usage_stamp": true,
+      "executor_admission": "not_probed",
+      "checks": [
+        {
+          "method": "GET",
+          "path": "/api/company/health",
+          "http_status": 200
+        },
+        {
+          "method": "GET",
+          "path": "/api/company/companies/0af683d6-f3f5-486d-940b-b5836ca795dc/work-packages/principal-session",
+          "http_status": 200
+        },
+        {
+          "method": "GET",
+          "path": "/api/company/companies/0af683d6-f3f5-486d-940b-b5836ca795dc",
+          "http_status": 200
+        }
+      ],
+      "identity": {
+        "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+        "principal": "owner",
+        "principal_kind": "company_agent",
+        "principal_id": "155eb222-c328-4592-b2eb-2a2a660ab721",
+        "principal_token_id": "[opaque credential-row identifier verified privately]",
+        "role": "owner",
+        "expires_at": "2026-11-12 16:56:56.173881+00"
+      },
+      "result": {
+        "schema": "hsm.company_os.beads_binding_check.v1",
+        "status": "verified",
+        "transport": "verified",
+        "principal": "verified",
+        "workspace": "verified",
+        "refreshed": false,
+        "claim_boundary": "Transport, principal identity and workspace only; executor heartbeat/claim/close admission is unverified."
+      },
+      "binding_unchanged": true,
+      "status": "verified"
+    },
+    "executor_authentication_check": {
+      "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+      "probe": "auth-first invalid empty-instance heartbeat",
+      "principal_usage_stamp": true,
+      "supervisor_heartbeat_called": false,
+      "claim_close_requested": false,
+      "credential_output": false,
+      "checks": [
+        {
+          "check": "saved_executor",
+          "http_status": 400,
+          "body_validation_after_auth": true,
+          "executor_refused": false
+        },
+        {
+          "check": "invalid_executor_control",
+          "http_status": 401,
+          "body_validation_after_auth": false,
+          "executor_refused": true
+        }
+      ],
+      "binding_unchanged": true,
+      "executor_authentication_admitted": true,
+      "status": "verified-authentication-only"
+    },
+    "binding_refreshed_by_this_agent": false,
+    "device_grants": false,
+    "strict_db_readonly": false,
+    "usage_stamps_disclosed": true,
+    "pending": "Root review and atomicrefresh of principal field only; no claim/close execution or settlement proof"
+  },
+  "portable_sql_proof": {
+    "path": "tasks/papercut-remediation-2026-10-13/auth-principal-discovery-portable-proof.json",
+    "passed_checks": 129,
+    "migration": "migrations/20261013020000__human_principal_discovery_parity.sql",
+    "full_migration_or_engine_proof": false,
+    "live_schema_applied": false
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "hsm.company-os-mutation-auth-inventory.v2",
+  "summary": {
+    "mutation_routes": 548,
+    "principal_guarded": 477,
+    "central_admission_guarded": 369,
+    "central_lock_guard_only": 0,
+    "classified_exceptions": 101,
+    "guard_held_across_handler": 1,
+    "undiscovered_locking_helpers": 0,
+    "review_required": 0,
+    "global_object_id_review": 0,
+    "classification_errors": 1,
+    "wildcard_scope_routes": 25,
+    "unmatched_scope_routes": 0
+  },
+  "classification_errors": [
+    "lock lifetime regressed: 1 routes now hold the central guard across their handler, above the recorded baseline of 0. Newly guard-held: POST /api/company/companies/:company_id/extensions/applications"
+  ],
+  "unmatched_scope_routes": [],
+  "review_required_by_file": []
+}

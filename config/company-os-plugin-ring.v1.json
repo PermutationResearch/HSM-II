@@ -14,26 +14,16 @@
       "feature": "desktop-control",
       "ring": "R2a",
       "router_fn": "desktop_control_routes",
-      "modules": [
-        "desktop_control",
-        "web_run_api"
-      ],
+      "modules": ["desktop_control", "web_run_api"],
       "summary": "Governed desktop and browser control; the highest-privilege surface in the binary.",
-      "tools": [
-        "CompanyWebRunTool"
-      ],
-      "boot_hooks": [
-        "desktop adapter registration"
-      ]
+      "tools": ["CompanyWebRunTool"],
+      "boot_hooks": ["desktop adapter registration"]
     },
     {
       "feature": "openapi-connectors",
       "ring": "R2a",
       "router_fn": "openapi_connector_routes",
-      "modules": [
-        "openapi_connector",
-        "connector_oauth"
-      ],
+      "modules": ["openapi_connector", "connector_oauth"],
       "summary": "OpenAPI-described integrations and the OAuth flows that authorise them.",
       "tools": [],
       "boot_hooks": []
@@ -42,9 +32,7 @@
       "feature": "passkeys",
       "ring": "R2a",
       "router_fn": "passkey_routes",
-      "modules": [
-        "webauthn_api"
-      ],
+      "modules": ["webauthn_api"],
       "summary": "WebAuthn passkeys for human approval; sole consumer of webauthn-rs.",
       "tools": [],
       "boot_hooks": []
@@ -53,23 +41,16 @@
       "feature": "fleet-telemetry",
       "ring": "R2a",
       "router_fn": "fleet_telemetry_routes",
-      "modules": [
-        "fleet_telemetry"
-      ],
+      "modules": ["fleet_telemetry"],
       "summary": "Opt-in fleet heartbeat and collector ingest.",
       "tools": [],
-      "boot_hooks": [
-        "fleet heartbeat"
-      ]
+      "boot_hooks": ["fleet heartbeat"]
     },
     {
       "feature": "email-control-plane",
       "ring": "R2a",
       "router_fn": "email_control_plane_routes",
-      "modules": [
-        "email_control_plane",
-        "customer_intake"
-      ],
+      "modules": ["email_control_plane", "customer_intake"],
       "summary": "Mailbox control plane and customer intake.",
       "tools": [],
       "boot_hooks": []
@@ -78,15 +59,10 @@
       "feature": "beads-bridge",
       "ring": "R2a",
       "router_fn": "beads_bridge_routes",
-      "modules": [
-        "bead_outbox",
-        "bead_correlation"
-      ],
+      "modules": ["bead_outbox", "bead_correlation"],
       "summary": "Beads (br/bv) outbox and run correlation.",
       "tools": [],
-      "boot_hooks": [
-        "bead correlation reconciler"
-      ]
+      "boot_hooks": ["bead correlation reconciler"]
     },
     {
       "feature": "external-adapters",
@@ -101,20 +77,13 @@
       ],
       "summary": "External worker adapters, executor bridge, chat gateway and trigger delivery.",
       "tools": [],
-      "boot_hooks": [
-        "external adapter reconciler"
-      ]
+      "boot_hooks": ["external adapter reconciler"]
     },
     {
       "feature": "vcs-broker",
       "ring": "R2a",
       "router_fn": "vcs_broker_routes",
-      "modules": [
-        "vcs_broker",
-        "vcs_backend",
-        "vcs_workspace_ledger",
-        "vcs_rewind"
-      ],
+      "modules": ["vcs_broker", "vcs_backend", "vcs_workspace_ledger", "vcs_rewind"],
       "summary": "Governed VCS broker surfaces; the broker daemon binaries require this feature.",
       "tools": [],
       "boot_hooks": []
@@ -195,9 +164,7 @@
         "outcome_quality"
       ],
       "summary": "Scenario Lab, resilience, navigator, workflow economics and outcome radars; economics_backfill requires this feature.",
-      "tools": [
-        "CompanyScenarioRunTool"
-      ],
+      "tools": ["CompanyScenarioRunTool", "CompanyBeliefAuditTool"],
       "boot_hooks": []
     },
     {
@@ -257,9 +224,7 @@
       "feature": "living-world",
       "ring": "R2b",
       "router_fn": "living_world_routes",
-      "modules": [
-        "world_http"
-      ],
+      "modules": ["world_http"],
       "summary": "The living world: definitions a company adds by prompting, checked by the company-os-world kernel, accepted by people, and called with no model in the loop. Unlike other R2b families it holds state (definition heads and world state), always behind the human-approval lane and receipts.",
       "tools": [
         "CompanyWorldInspectTool",

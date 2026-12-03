@@ -1,0 +1,13 @@
+/bin/zsh
+-lc
+/usr/bin/python3 -c 'from pathlib import Path; import shutil,json,hashlib; src=Path("/private/tmp/company-os-integration-active-01a134ae"); out=Path("/private/tmp/company-os-legacy-profile-proposal-01a134ae"); out.mkdir(mode=0o700); paths=["crates/company-os-core/src/database.rs","crates/company-os-core/src/migration_provenance.rs","crates/company-os-core/src/lib.rs","crates/company-os-core/build.rs","infrastructure/docker/Dockerfile"]
+for name in paths:
+ for d in ("original","proposed"):
+  target=out/d/name; target.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(src/name,target)
+(out/"proof").mkdir(); (out/"proof/source-files.json").write_text(json.dumps({p:hashlib.sha256((src/p).read_bytes()).hexdigest() for p in paths},indent=2)+"\n"); prepared=json.loads(Path("/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/private-candidate-prepared.json").read_text()); rows=prepared["baseline"]; rows.sort(key=lambda x:int(x["version"])); dest=out/"proposed/migration_profiles/legacy493"; dest.mkdir(parents=True)
+for name,chunk in [("baseline-0001-0250.tsv",rows[:250]),("baseline-0251-0493.tsv",rows[250:])]: (dest/name).write_text("".join(str(x["version"])+"\t"+x["name"]+"\t"+x["checksum"]+"\n" for x in chunk))
+versions={int(r["version"]) for r in rows}; extra=[]
+for p in src.joinpath("migrations").glob("*.sql"):
+ v=int(p.name.split("__")[0])
+ if v not in versions: extra.append((v,p.name,hashlib.sha384(p.read_bytes()).hexdigest()))
+extra.sort(); (dest/"canonical-backfills.tsv").write_text("".join(str(v)+"\t"+n+"\t"+s+"\n" for v,n,s in extra)); shutil.copy2("/Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/snapshot/migrations/20261013010000__desktop_agent_assignment_scope.sql",dest/"20261013010000__desktop_agent_assignment_scope.sql"); shutil.copy2(src/"migrations/20261013010000__company_erasure_outbox.sql",dest/"20261013020200__company_erasure_outbox.sql"); print("Proposal only initialized; baseline",len(rows),"backfills",len(extra))'

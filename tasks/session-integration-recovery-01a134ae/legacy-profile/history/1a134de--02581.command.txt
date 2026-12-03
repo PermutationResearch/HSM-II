@@ -1,0 +1,10 @@
+/bin/zsh
+-lc
+/usr/bin/python3 -c 'from pathlib import Path; import hashlib,json; base=Path("/private/tmp/company-os-legacy-profile-proposal-01a134ae"); candidate=Path("/private/tmp/company-os-integration-active-01a134ae"); before=json.loads((base/"proof/source-files.json").read_text()); changed=[p for p,h in before.items() if hashlib.sha256((candidate/p).read_bytes()).hexdigest()!=h]; print("active source change check",changed); specs=base/"proposed/migration_profiles/legacy493"; rows=[]
+for name in ("baseline-0001-0250.tsv","baseline-0251-0493.tsv"):
+ for line in (specs/name).read_text().splitlines():
+  v,n,c=line.split("\t"); rows.append((int(v),n,c))
+back=[]
+for line in (specs/"canonical-backfills.tsv").read_text().splitlines():
+ v,n,c=line.split("\t"); back.append((int(v),n,c))
+canonical={int(p.name.split("__")[0]):(p.name,hashlib.sha384(p.read_bytes()).hexdigest()) for p in (candidate/"migrations").glob("*.sql")}; expected={v:(n,c) for v,n,c in rows+back}; expected[20261013010000]=("20261013010000__company_erasure_outbox.sql",hashlib.sha384((candidate/"migrations/20261013010000__company_erasure_outbox.sql").read_bytes()).hexdigest()); assert expected==canonical; legacy=dict(canonical); legacy[20261013010000]=("20261013010000__desktop_agent_assignment_scope.sql",hashlib.sha384((specs/"20261013010000__desktop_agent_assignment_scope.sql").read_bytes()).hexdigest()); legacy[20261013020200]=("20261013020200__company_erasure_outbox.sql",hashlib.sha384((specs/"20261013020200__company_erasure_outbox.sql").read_bytes()).hexdigest()); assert all(legacy[v]==(n,c) for v,n,c in rows); assert len(rows)==493 and len(back)==48 and len(legacy)==542; result={"check":"read_only_manifest_composition","baseline":493,"canonical":541,"legacy":542,"pending":49,"active_source_changes":changed,"compiled":False,"postgres_executed":False}; (base/"proof/manifest-composition.json").write_text(json.dumps(result,indent=2)+"\n"); print(json.dumps(result))'

@@ -1,0 +1,7 @@
+{
+  "exit_code": 101,
+  "expected_failure": "idle timer must renew before the second in-place turn: Elapsed(())",
+  "mutation": "only proactive renewal deadline disabled",
+  "owned_external_work": "test timeout cancels/drains child stream and joins HTTP task before panic",
+  "restored_source_sha256": "f1f810b4ecf3ca9cfb35ef685b0d41861456851d9709f4ffb4ff61a2eaaa5e64"
+}

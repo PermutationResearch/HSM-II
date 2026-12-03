@@ -1,0 +1,27 @@
+{
+  "schema": "zeron.sole_forward_preparation.v1",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "baselineProof": {
+    "rows": 493,
+    "login": "company_runtime_login",
+    "effectiveRole": "hsm_company_runtime",
+    "readOnly": true,
+    "allVersionsAndChecksumsMatch": true
+  },
+  "forwardVersion": "20261013110000",
+  "migrationFile": "20261013110000__desktop_ui_state_recovery.sql",
+  "migrationSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "sqlFile": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/sole-forward-20261013110000.sql",
+  "sqlSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "sqlxAdvisoryKey": "2568978472073976946",
+  "sqlxDescription": " desktop ui state recovery",
+  "ownerCredentialsRead": false,
+  "operatingDatabaseConnected": false,
+  "operatingDatabaseMutated": false,
+  "applicationRun": false,
+  "requiredFullGate": "integration_verified exact supported C9 eight-gate contract; ledger refusal conformance unverified and World/tools positive inapplicable",
+  "rollback": "Before COMMIT, errors abort and connection close rolls transaction back; after COMMIT retain forward tables/ledger and history, no automatic down migration.",
+  "status": "draft_only_official_C9_prepare_pending",
+  "parentSqlSha256": "b5f7d33e5876e6484f2427a5597ed730bf62ffe6aaf5eadc9632107f963d44d8",
+  "sqlChange": "only expected tree provenance comment; transaction body is byte-identical"
+}

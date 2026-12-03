@@ -1,0 +1,76 @@
+
+> company-os-openui@1.0.0 test
+> node --test test/*.test.mjs test/*.test.cjs
+
+✔ compiler produces bounded data and stable keys (3.915375ms)
+✔ binding values come only from trusted resolver (1.224125ms)
+✔ form values enforce required, range and option admission (0.450958ms)
+✔ form descriptors compile and malformed fields are rejected (1.388292ms)
+✔ generated arithmetic tool evaluates bounded formulas without code execution (36.880834ms)
+✔ editable route renders local map pins and validates coordinates and references (2.8135ms)
+✔ 3D explainer projects points and rejects missing edges (2.472042ms)
+node:fs:483
+    return binding.readFileUtf8(path, stringToFlags(options.flag));
+                   ^
+
+Error: ENOENT: no such file or directory, open '/private/tmp/zeron-private-integration-source-01a13466/external/company-os-desktop/crates/ui/src/openui_visualization.rs'
+    at Object.readFileSync (node:fs:483:20)
+    at Object.<anonymous> (/private/tmp/zeron-private-integration-source-01a13466/integrations/company-os-openui/test/native-bridge.test.cjs:2:17)
+    at Module._compile (node:internal/modules/cjs/loader:1929:14)
+    at Object..js (node:internal/modules/cjs/loader:2060:10)
+    at Module.load (node:internal/modules/cjs/loader:1651:32)
+    at Module._load (node:internal/modules/cjs/loader:1443:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47 {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'open',
+  path: '/private/tmp/zeron-private-integration-source-01a13466/external/company-os-desktop/crates/ui/src/openui_visualization.rs'
+}
+
+Node.js v24.21.0
+✖ test/native-bridge.test.cjs (31.278375ms)
+✔ pricing calculator accepts bounded inputs and renders an accessible initial estimate (33.798083ms)
+✔ pricing calculator rejects invalid ranges, initial values, prices and currencies (3.271875ms)
+✔ packaged compiler requests authenticated company read before compiling (124.8995ms)
+✔ packaged compiler refuses forged transcripts and arbitrary binding IDs (183.674875ms)
+✔ grounded records use tenant backend and expose only allowlisted fields (166.781666ms)
+✔ packaged publish accepts recursively reordered backend JSON object keys (173.482083ms)
+▶ packaged publish still refuses changed JSON fields, types and array order
+  ✔ method (68.496709ms)
+  ✔ path order (62.583042ms)
+  ✔ body string (61.793ms)
+  ✔ missing field (57.4435ms)
+  ✔ null field (57.916666ms)
+  ✔ scalar type (57.683792ms)
+  ✔ extra field (57.908166ms)
+  ✔ nested array order (58.848ms)
+  ✔ opaque snapshot text (62.882708ms)
+✔ packaged publish still refuses changed JSON fields, types and array order (616.051166ms)
+✔ published form snapshot is inert and read merges validated actor draft (290.595084ms)
+✔ submit validates required fields before governed admission and returns durable queue identity (310.067209ms)
+✔ packaged submit keeps serialized form input strings opaque (295.11725ms)
+✔ submission refuses a future revision that was never compiled (170.442ms)
+✔ generic Surface event seam validates stored form schema before admission (350.788333ms)
+✔ real OpenUI parser admits the shared card, chart, metric and table fixture (9.676417ms)
+✔ untrusted text stays inert rather than creating HTML or resource requests (1.389583ms)
+✔ unknown components, malformed tables, non-finite and oversized data are rejected (3.806916ms)
+✔ unresolved or incomplete final replies are not accepted as completed visuals (0.458959ms)
+✔ streamed partial components render incrementally while missing required arguments remain pending (0.804708ms)
+✔ deeply nested visuals are rejected before React rendering (0.4095ms)
+✔ hidden queries, mutations and state are refused even when the displayed root is valid (0.827417ms)
+ℹ tests 36
+ℹ suites 0
+ℹ pass 35
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2729.412125
+
+✖ failing tests:
+
+test at test/native-bridge.test.cjs:1:1
+✖ test/native-bridge.test.cjs (31.278375ms)
+  'test failed'

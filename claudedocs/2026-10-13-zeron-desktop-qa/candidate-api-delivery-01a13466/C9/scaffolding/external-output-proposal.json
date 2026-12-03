@@ -1,0 +1,49 @@
+{
+  "schema": "hsm.private_candidate_C9_external_output_plan.v1",
+  "status": "proposal_only_no_layout_mutation",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "literal_target_root_inode": 443363007,
+  "recommended_warm_option": {
+    "target_root_and_debug": "ordinary internal directories",
+    "top_five_binaries": "ordinary internal files",
+    "intermediate_links": [
+      "debug/deps",
+      "debug/build",
+      "debug/.fingerprint"
+    ],
+    "exact_owned_backing_example": "/Volumes/HSMAuditBuildCache/zeron-C9-intermediates-01a13466/debug/",
+    "TMPDIR": "/Volumes/HSMAuditBuildCache/zeron-C9-intermediates-01a13466/tmp",
+    "source_and_compiler_argument_paths": "unchanged literal target paths; directory links are transparent to bootstrap env_clear",
+    "before_link": "parent release; copy/verify complete selected generated subtree owner/mode/ns-mtime/bytes, retain old output until proof; actual space measured; no credentials/history/DB moved",
+    "guard_adjustment": "own helper must allow only exact approved realpaths for selected intermediate directories, enforce owner700/backing normal directories, preserve normal internal target/debug/top binaries; retain per-file saved C7 backing hash guard",
+    "runtime_status": "not tested; no layout change made"
+  },
+  "Cargo_stable_alternative": {
+    "CARGO_TARGET_DIR": "same literal internal target root",
+    "CARGO_BUILD_BUILD_DIR": "owned external intermediate directory",
+    "stable_since": "1.91 per installed pinned1.97 documentation",
+    "final_bins": "Cargo documents final binaries remain in target-dir; dependencies/build outputs in build-dir",
+    "limitations": [
+      "changes intermediate compiler paths and may invalidate warm cache",
+      "must propagate to credential Cargo test gate and every native typed-bootstrap Cargo child; env_clear does not guarantee inheritance",
+      "requires adapting cache protection inventory to actual build-dir and re-sealing relevant eight argv if changed"
+    ],
+    "documentation_files": [
+      "/Users/cno/.rustup/toolchains/1.97.0-aarch64-apple-darwin/share/doc/rust/html/cargo/reference/config.html",
+      "/Users/cno/.rustup/toolchains/1.97.0-aarch64-apple-darwin/share/doc/rust/html/cargo/reference/build-cache.html"
+    ]
+  },
+  "observed_current_regular_file_storage_bytes": {
+    "deps_physical": 5320704,
+    "build_physical": 1200128,
+    "fingerprint_physical": 10801152,
+    "intermediate_symlink_count": 1143
+  },
+  "approximate_subsequent_build_estimate": {
+    "external_new_outputs_and_link_scratch": "reserve 3\u20134 GiB; earlier core rlib791.8MB + rmeta257.7MB + console363.8MB, plus temporary link outputs",
+    "internal_new_final_console": "about364MB; additional private fixture binary clone can use independent same-volume APFS COW",
+    "internal_tests_runtime": "allow additional0.5\u20131GB for generated PG fixture/OS variability; retain configured floor",
+    "not_a_measured_C9_peak": true
+  },
+  "credentials_history_operating_DB_external_transfer": false
+}

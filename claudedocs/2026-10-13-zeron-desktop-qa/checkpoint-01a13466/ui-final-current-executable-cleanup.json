@@ -1,0 +1,10 @@
+{
+  "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "bytes": 347676784,
+  "sha256": "55872dcb541286cade592218833c2e961dbacf59fd6a5dbc2f5191f9d10f18f1",
+  "source_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "completed_full_suite_receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-full-library-current-green-receipt.json",
+  "free_bytes_before": 2429845504,
+  "free_bytes_after": 2777804800,
+  "immediate_reclaimed_bytes": 347959296
+}

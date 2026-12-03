@@ -1,0 +1,12 @@
+{
+  "schema": "hsm.private_candidate_fixture_correction.v1",
+  "prior_main_sha256": "123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb",
+  "main_sha256": "79cfc0e7b596432caf5ac1c0f9da209e34dc8f08a6037a02197da508eb590297",
+  "helper_sha256": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+  "checks_sha256": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d",
+  "candidate_tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "change": "existing supported transaction tenant binder on generated own-company revocation only",
+  "syntax": "passed",
+  "runtime": "pending parent compiler release",
+  "source_schema_authority_changes": false
+}

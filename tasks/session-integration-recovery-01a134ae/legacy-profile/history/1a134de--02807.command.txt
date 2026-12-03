@@ -1,0 +1,24 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json,difflib
+r=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae')
+p=r/'README.md'
+s=p.read_text().replace('The existing ownership-transfer\nbootstrap also takes this lock and checks exact history/publication before its\nownership DDL, then closes its connection.', 'The existing ownership-transfer\nbootstrap also takes this lock and checks exact history/publication before its\nownership DDL, then closes its connection. Because the migration login is\nNOINHERIT, that read preflight uses the login only when it owns the old ledger;\notherwise it temporarily assumes the provisioned migration capability for reads\nand resets before the existing full role/ownership validation.')
+p.write_text(s)
+parts=[]; files=[]
+for p in sorted((r/'proposed').rglob('*')):
+ if not p.is_file(): continue
+ name=str(p.relative_to(r/'proposed')); old=r/'original'/name
+ before=old.read_text().splitlines(True) if old.exists() else []
+ after=p.read_text().splitlines(True)
+ if before==after: continue
+ parts.extend(difflib.unified_diff(before,after,fromfile='a/'+name if old.exists() else '/dev/null',tofile='b/'+name))
+ files.append({'path':name,'original_sha256':hashlib.sha256(old.read_bytes()).hexdigest() if old.exists() else None,'proposed_sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'lines':len(after)})
+(r/'legacy493-proposal.patch').write_text(''.join(parts))
+(r/'proof/changed-paths.json').write_text(json.dumps(files,indent=2)+'\n')
+p=r/'proof/manifest-composition.json'
+data=json.loads(p.read_text()); data['patch_sha256']=hashlib.sha256((r/'legacy493-proposal.patch').read_bytes()).hexdigest(); p.write_text(json.dumps(data,indent=2)+'\n')
+print('patch_sha256=',data['patch_sha256'])
+PY

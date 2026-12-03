@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+node --test --test-name-pattern 'gate recording exposes structured' scripts/beads-verification-gates.test.mjs

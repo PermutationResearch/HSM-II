@@ -6,10 +6,12 @@ OS harness or modify the original Pi profile.
 
 Included:
 
-- `unified-edit.ts` and `btw.ts`, based on `mitsuhiko/agent-stuff` commit
+- `unified-edit.ts`, based on `mitsuhiko/agent-stuff` commit
   `13bc8f87970bec8830aab0f1c0487d35aa7c0917`. Unified edit carries a small
   OMP 17.3 compatibility shim for unified-patch generation and per-file
-  mutation serialization; its parsing and edit behavior remain upstream.
+  mutation serialization; its parsing and edit behavior remain upstream, and its
+  renderers target OMP 19.2's rows API. The former `btw.ts` side channel is
+  retired: omp's built-in `/btw` covers it.
 - `sandbox/index.ts`, pinned from `earendil-works/pi` commit
   `d3ab2af969d64997338253c9151190aa1bc33580`.
 - `papercut.ts` plus `bin/papercut`, which append operational friction to

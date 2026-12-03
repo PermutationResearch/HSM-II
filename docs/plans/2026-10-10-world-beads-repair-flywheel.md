@@ -9,6 +9,7 @@
 
 **Tech stack:** Rust/Axum/sqlx/PostgreSQL; `company-os-world` Lisp evaluator; Node scripts; Beads `br` and `bv`; Pi Durable/SQLite/Cloudflare local workerd; Company Console and Zeron.
 
+**Status:** Proposed implementation, researched 2026-10-10. No feature implementation, Beads mutation, commit, deployment, or acceptance run is performed by writing this plan.
 **Status:** Backend implementation and PostgreSQL acceptance passed on 2026-10-10 (6 repair tests, 24 existing HTTP tests, fault probes and claim recovery proof). Console browser acceptance passed. Full native build and isolated native UI smoke passed (synthetic API, no production review). Unattended Pi wake authorization and production enrollment/deployment remain pending.
 
 ---
@@ -51,28 +52,28 @@ This is an application-repair loop. It does not automatically edit Company OS pl
 
 Two source trees were inspected. Do not begin implementation by copying patches into the shared dirty checkout.
 
-| Source | Observed revision | Relevant state |
-| --- | --- | --- |
-| Current shared checkout | `eb43fa3d2e5df2720946eb7129d5f474ab37e3cb` | Normal-machine durable runtime, Beads/Flywheel bridge, JSON application kernel; living-world and DO package absent here |
-| Integration checkout at `/private/tmp/hsm-market-integration-20261008` | `3ddab5ec5abba36537eff37d4a554d07cb2d42c8` | Actual Lisp living world, Pi Durable DO adapter, native world controls, world-event memory projection |
+| Source                                                                 | Observed revision                          | Relevant state                                                                                                          |
+| ---------------------------------------------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| Current shared checkout                                                | `eb43fa3d2e5df2720946eb7129d5f474ab37e3cb` | Normal-machine durable runtime, Beads/Flywheel bridge, JSON application kernel; living-world and DO package absent here |
+| Integration checkout at `/private/tmp/hsm-market-integration-20261008` | `3ddab5ec5abba36537eff37d4a554d07cb2d42c8` | Actual Lisp living world, Pi Durable DO adapter, native world controls, world-event memory projection                   |
 
 Revisions and paths are observations, not a durable branch-selection policy. At execution, resolve the current integration branch/ref, preserve shared edits, create/reuse a managed isolated worktree, and record the actual base SHA. Verify that it includes BOTH the living-world integration and the newest canonical Beads finalizers/outbox behavior before extending either.
 
 ### Existing seams to reuse
 
-| Concern | Existing files | What is missing for this loop |
-| --- | --- | --- |
-| Lisp definitions, examples, buffered calls | `crates/company-os-world/src/world.rs`, `src/company_os/world_http.rs` | Pinned failure reproduction, validated repair association, accepted-repair verification |
-| World events | `migrations/20261008010000__living_world.sql` | Transactional delivery/intake, lossless projection API, retained failure context |
-| Beads mutation guard | `scripts/br-governed.mjs` | Recoverable create/ensure operation keyed by external reference |
-| Claim/close and receipts | `src/company_os/bead_outbox.rs`, `src/company_os/bead_correlation.rs`, `src/company_os/task_terminal_settlement.rs` | Explicit world-repair closure predicate and acceptance/verification handoff |
-| Projection and ranking | `scripts/sync-br-bv-company-os.mjs`, `src/company_os/flywheel_selector.rs` | Exact repair task reuse, repair capabilities/policy, world gate evidence |
-| Native/auto/external finalizers | `src/company_os/http_worker.rs`, `src/company_os/http_ops.rs`, `src/company_os/external_adapter.rs` | Builder success must not stamp repair completion before acceptance and verification |
-| Outbox executor | `scripts/company-os-beads-outbox-worker.mjs` | Creation and verification-gate publication through a typed, company-bound boundary |
-| Verification gate script | `scripts/beads-verification-gates.mjs` | Currently invokes raw `br gate report`; move mutation to governed wrapper and exact target transition |
-| Pi steward | `services/companyos-pi-durable/src/agent.ts` | Replace direct repair-turn queue with observation/projection of backend-coordinated work |
-| OptChat | DO `src/optchat/memory.ts`; local `services/companyos-durable/world.mjs` | Repair lifecycle events, durable paginated catch-up, authoritative link retrieval |
-| Product surfaces | Console `app/workspace/world/page.tsx`, `app/lib/living-world.ts`; desktop `crates/ui/src/company/world.rs` and `bots.rs` | Repair status and evidence chain, Beads link, reviewed disposition |
+| Concern                                    | Existing files                                                                                                            | What is missing for this loop                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Lisp definitions, examples, buffered calls | `crates/company-os-world/src/world.rs`, `src/company_os/world_http.rs`                                                    | Pinned failure reproduction, validated repair association, accepted-repair verification               |
+| World events                               | `migrations/20261008010000__living_world.sql`                                                                             | Transactional delivery/intake, lossless projection API, retained failure context                      |
+| Beads mutation guard                       | `scripts/br-governed.mjs`                                                                                                 | Recoverable create/ensure operation keyed by external reference                                       |
+| Claim/close and receipts                   | `src/company_os/bead_outbox.rs`, `src/company_os/bead_correlation.rs`, `src/company_os/task_terminal_settlement.rs`       | Explicit world-repair closure predicate and acceptance/verification handoff                           |
+| Projection and ranking                     | `scripts/sync-br-bv-company-os.mjs`, `src/company_os/flywheel_selector.rs`                                                | Exact repair task reuse, repair capabilities/policy, world gate evidence                              |
+| Native/auto/external finalizers            | `src/company_os/http_worker.rs`, `src/company_os/http_ops.rs`, `src/company_os/external_adapter.rs`                       | Builder success must not stamp repair completion before acceptance and verification                   |
+| Outbox executor                            | `scripts/company-os-beads-outbox-worker.mjs`                                                                              | Creation and verification-gate publication through a typed, company-bound boundary                    |
+| Verification gate script                   | `scripts/beads-verification-gates.mjs`                                                                                    | Currently invokes raw `br gate report`; move mutation to governed wrapper and exact target transition |
+| Pi steward                                 | `services/companyos-pi-durable/src/agent.ts`                                                                              | Replace direct repair-turn queue with observation/projection of backend-coordinated work              |
+| OptChat                                    | DO `src/optchat/memory.ts`; local `services/companyos-durable/world.mjs`                                                  | Repair lifecycle events, durable paginated catch-up, authoritative link retrieval                     |
+| Product surfaces                           | Console `app/workspace/world/page.tsx`, `app/lib/living-world.ts`; desktop `crates/ui/src/company/world.rs` and `bots.rs` | Repair status and evidence chain, Beads link, reviewed disposition                                    |
 
 The latest preserved review reports 104 Pi tests and 24 HTTP/PG tests passing; these are historical reports, not checks run for this plan. Earlier integration docs are stale about what is built. Cloud deployment, live desktop-to-Worker inference, and live provider cache savings remain unverified.
 
@@ -182,29 +183,29 @@ Add additive migrations; reserve unused versions from the execution base immedia
 
 ### Tables/projections
 
-| Proposed table | Purpose and required invariants |
-| --- | --- |
-| `company_world_event_deliveries` | Source event FK, consumer, policy revision, pending/leased/settled disposition; unique company/event/consumer; lease expiry and next attempt; append attempt events |
-| `company_world_failure_contexts` | Failure event → artifact IDs/digests for args, state, definitions and clock; company-bound FKs; explicit completeness/retention status |
-| `company_world_repair_episodes` | Company, definition, failed version, fingerprint, generation, enrollment/policy, current projected state, task/bead binding; unique active episode key |
-| `company_world_repair_occurrences` | Immutable episode/source-event join; unique company/source event |
-| `company_world_repair_events` | Append-only episode transitions with actor, task/run/candidate/receipt/artifact IDs, idempotency key and digest; projections update atomically |
-| `company_world_repair_publications` | Immutable create payload/external-ref, executor attempt and observation, resolution receipt; shared outbox execution primitives where possible |
-| `company_world_repair_verifications` | Immutable pinned accepted snapshot, approved oracle, old/new evaluation artifacts, dependent checks, receipt, generation and verifier run |
-| `company_world_projection_events` | Immutable redacted source references with safe company sequence; incremental world/repair memory delivery |
+| Proposed table                       | Purpose and required invariants                                                                                                                                     |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `company_world_event_deliveries`     | Source event FK, consumer, policy revision, pending/leased/settled disposition; unique company/event/consumer; lease expiry and next attempt; append attempt events |
+| `company_world_failure_contexts`     | Failure event → artifact IDs/digests for args, state, definitions and clock; company-bound FKs; explicit completeness/retention status                              |
+| `company_world_repair_episodes`      | Company, definition, failed version, fingerprint, generation, enrollment/policy, current projected state, task/bead binding; unique active episode key              |
+| `company_world_repair_occurrences`   | Immutable episode/source-event join; unique company/source event                                                                                                    |
+| `company_world_repair_events`        | Append-only episode transitions with actor, task/run/candidate/receipt/artifact IDs, idempotency key and digest; projections update atomically                      |
+| `company_world_repair_publications`  | Immutable create payload/external-ref, executor attempt and observation, resolution receipt; shared outbox execution primitives where possible                      |
+| `company_world_repair_verifications` | Immutable pinned accepted snapshot, approved oracle, old/new evaluation artifacts, dependent checks, receipt, generation and verifier run                           |
+| `company_world_projection_events`    | Immutable redacted source references with safe company sequence; incremental world/repair memory delivery                                                           |
 
 All relationships use company-bound composite FKs, RLS, server-generated system receipts, and the repo's role/grant conventions. Projection rows may change through guarded server transitions; source/context bindings and evidence do not. Company erasure follows the existing cascade/retention policy. Repair state is workflow coordination, not another task ledger.
 
 ### Proposed routes (under the existing company prefix)
 
-| Route | Caller/semantics |
-| --- | --- |
-| `GET /world/repairs` and `/world/repairs/:id` | Authorized reader; bounded pagination, status and evidence references |
-| `POST /world/repairs/:id/triage` | Human DRI classification, approved oracle/disposition; idempotent, current revision required |
-| `POST /world/repairs/:id/retry` | Human-authorized bounded retry; records reason; no immediate inference bypass |
-| `POST /world/repairs/:id/verify` | Task/run-bound deterministic verification; exact accepted candidate and generation; never live state publication |
-| `GET /world/projection?after=<cursor>&limit=<n>` | Authorized memory reader; stable complete pagination and explicit retention gap |
-| Typed enrollment/worker publication routes | Existing executor-auth model extended for repair-create attempts/observations; no raw command, DB path, arbitrary company, or caller-supplied success |
+| Route                                            | Caller/semantics                                                                                                                                      |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /world/repairs` and `/world/repairs/:id`    | Authorized reader; bounded pagination, status and evidence references                                                                                 |
+| `POST /world/repairs/:id/triage`                 | Human DRI classification, approved oracle/disposition; idempotent, current revision required                                                          |
+| `POST /world/repairs/:id/retry`                  | Human-authorized bounded retry; records reason; no immediate inference bypass                                                                         |
+| `POST /world/repairs/:id/verify`                 | Task/run-bound deterministic verification; exact accepted candidate and generation; never live state publication                                      |
+| `GET /world/projection?after=<cursor>&limit=<n>` | Authorized memory reader; stable complete pagination and explicit retention gap                                                                       |
+| Typed enrollment/worker publication routes       | Existing executor-auth model extended for repair-create attempts/observations; no raw command, DB path, arbitrary company, or caller-supplied success |
 
 Prefer reuse of existing world request, proposal, acceptance, task admission, claim, and close routes; do not duplicate them. Add `repair_episode_id` to proposal metadata and validate it server-side against company/task/run/event/version; legacy unbound proposals remain valid but cannot close a repair.
 
@@ -236,7 +237,7 @@ Example immutable Beads create payload (IDs are illustrative):
   "labels": ["world-repair", "world-definition:invoice-total"],
   "acceptanceCriteria": "Eligible human acceptance; original approved regression red/green; dependent examples pass; current version matches verification; canonical receipt and external close readback retained.",
   "sourceEventIds": ["33333333-3333-4333-8333-333333333333"],
-  "context": {"artifactId": "44444444-4444-4444-8444-444444444444"}
+  "context": { "artifactId": "44444444-4444-4444-8444-444444444444" }
 }
 ```
 
@@ -558,24 +559,24 @@ bash scripts/agent-red-squigglies.sh
 
 The chat smoke must require explicit paid-provider configuration and use disposable tenant data. A provider outage, missing authority, absent runtime or disk-guard exit is an incomplete/failed check, not a passing substitute. Native desktop build/test commands must be taken from its current `AGENTS.md` and pinned toolchain before execution, not guessed from this plan.
 
-| Failure injection | Required observation |
-| --- | --- |
-| World SQL transaction rolls back | No delivery/episode falsely claims a committed source event |
-| Later event commits before earlier transaction | Pending-row intake and serialized projection lose neither |
-| Two consumers claim same event/episode | One occurrence binding and one active episode |
-| Create succeeds, command response lost | Exact external-ref readback recovers the original bead |
-| Duplicate external refs already exist | Reconciliation required, no arbitrary winner |
-| Builder says done without accepted candidate | No completion correlation/close |
-| Human wait exceeds builder grant expiry | Fresh verification admission; no inherited authority |
-| Candidate/dependency changes after verification | Stale evidence refuses closure |
-| Verification evaluates a writing function | Buffered writes only; live state byte-identical |
-| Agent supplies forged acceptance/report | Server validation refuses, no gate success |
-| New related failure arrives during close | Generation check prevents false resolution |
+| Failure injection                                  | Required observation                                          |
+| -------------------------------------------------- | ------------------------------------------------------------- |
+| World SQL transaction rolls back                   | No delivery/episode falsely claims a committed source event   |
+| Later event commits before earlier transaction     | Pending-row intake and serialized projection lose neither     |
+| Two consumers claim same event/episode             | One occurrence binding and one active episode                 |
+| Create succeeds, command response lost             | Exact external-ref readback recovers the original bead        |
+| Duplicate external refs already exist              | Reconciliation required, no arbitrary winner                  |
+| Builder says done without accepted candidate       | No completion correlation/close                               |
+| Human wait exceeds builder grant expiry            | Fresh verification admission; no inherited authority          |
+| Candidate/dependency changes after verification    | Stale evidence refuses closure                                |
+| Verification evaluates a writing function          | Buffered writes only; live state byte-identical               |
+| Agent supplies forged acceptance/report            | Server validation refuses, no gate success                    |
+| New related failure arrives during close           | Generation check prevents false resolution                    |
 | External close succeeds, server settlement crashes | Canonical readback/reconciliation; no second effect inference |
-| External close occurred against stale evidence | Nonterminal reconciliation and governed reopen/disposition |
-| Company enrollment/agent authority revoked | New work refused; durable history retained |
-| Artifact expires or context missing | Incomplete reconstruction shown; cannot certify repair |
-| Worker restarts after a large event burst | Complete catch-up without recent-window truncation |
+| External close occurred against stale evidence     | Nonterminal reconciliation and governed reopen/disposition    |
+| Company enrollment/agent authority revoked         | New work refused; durable history retained                    |
+| Artifact expires or context missing                | Incomplete reconstruction shown; cannot certify repair        |
+| Worker restarts after a large event burst          | Complete catch-up without recent-window truncation            |
 
 ## 7. Rollback and recovery
 
@@ -604,7 +605,6 @@ Final delivery must include the implementation SHA, migration versions, operator
 - `node scripts/shared-tree-doctor.mjs --attribute`: exit 0, zero fatal findings, seven warnings for existing untracked migrations outside this plan.
 - `bash scripts/agent-red-squigglies.sh`: exit 0; TypeScript safety passed for 793 source files/11 strict tsconfigs; two shared-tree warnings about an already changed generated architecture file and onboarding/front-door changes outside this plan.
 - No implementation tests, real-provider calls, browser/desktop acceptance, cloud deployment, or Beads mutations ran for this planning task.
-
 
 ### Implementation provenance — 2026-10-10
 

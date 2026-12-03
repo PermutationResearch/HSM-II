@@ -1,0 +1,11 @@
+# C9 private transport repair: committed, runtime pending
+
+Private commit `8882846e1b279f7003ed923119984f1069cb9ba9`, tree `b108ff48856cdc253a8b63774a7cf7fbe08f905b`; private worktree clean. Only three transport files changed. All 494 migration bytes are identical to C8, preserving the 493 applied baseline and the existing sole forward migration.
+
+Reviewed patch SHA `4a09c2b725ad43fd0314a887ea2f852a6c8672777fc70faa98c87456aeee81b7` did not apply directly because the newer caller/context and alias helper are absent in the private baseline. The port retains the existing Result<(),…> verifier and separate bearer/principal mutation admission. Exact signed tool equality matches existing run-capability eligibility, without introducing alias authority. The new method/route task-floor transport contract and consumed exact human approval-to-allowed-MCP-receipt join match the reviewed patch. One preexisting long condition was wrapped by rustfmt in the owned file to meet its hook.
+
+Independent static review found no actionable issues. Normal staged and commit hooks passed for merge/case conflicts, large files, gitleaks and rustfmt. YAML, TOML, JSON, Ruff, Shellcheck and Oxlint were skipped because no matching files were staged. Initial direct applicability and formatting failures are preserved in the port receipt; no hook was bypassed. The private shared-tree doctor reported zero fatal and zero warnings.
+
+No compiler, PostgreSQL cluster, candidate replacement, cache copy, provider, operating credentials or operating mutation occurred. Official C9 prepare and full runtime acceptance remain pending the parent's heavy-work release. The stronger authoritative public negative and one-shot compatibility fixtures have been requested but are not yet pinned. Earlier Simplify execution evidence is a separate source/build lane, not proof of this private port. The current durable candidate remains C7, and C7/C8 evidence is preserved.
+
+Scoped post-edit drift guard exited 0 with one warning: source changed without a nearby test change. Public runtime/one-shot regression coverage remains pending; no completion claim is made. The check used the explicit three-file list and started no compiler.

@@ -259,10 +259,25 @@ export const SOURCE_MANIFESTS = Object.freeze([
     "name": "option_chain_exposure",
     "group": "options",
     "label": "Analyzing option exposure and volatility"
+   },
+   {
+    "name": "get_deribit_options",
+    "group": "options",
+    "label": "Reading Deribit option summaries"
+   },
+   {
+    "name": "get_deribit_option_ticker",
+    "group": "options",
+    "label": "Reading Deribit option Greeks"
+   },
+   {
+    "name": "get_deribit_dvol",
+    "group": "options",
+    "label": "Reading Deribit volatility index"
    }
   ],
   "feeds": [],
-  "limits": "public endpoints are credit-limited per IP (about 20 requests a second); the trade tape pages 1000 trades a request, up to 72 hours",
+  "limits": "public endpoints are credit-limited per IP (about 20 requests a second); the trade tape pages 1000 trades a request, up to 72 hours; the single-call reads take BTC or ETH, bound option summaries and need an exact instrument name for a ticker",
   "terms": "public market data; marks are exchange marks and DVOL is Deribit's index, not a trade"
  },
  {

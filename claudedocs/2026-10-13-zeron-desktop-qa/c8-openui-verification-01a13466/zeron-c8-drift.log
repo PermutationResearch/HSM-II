@@ -1,0 +1,8 @@
+Company OS TypeScript safety: FAIL (2 finding(s))
+- company-os-sdk/typescript/src: required TypeScript source directory is missing
+- company-os-sdk/typescript/tsconfig.json: required tsconfig is missing
+agent red-squiggle: Company OS TypeScript safety gate failed; remove explicit any and unsafe compiler suppressions.
+agent red-squiggle: Console typecheck failed (npm --prefix web/company-console run typecheck):
+  app/components/workspace/GssScenePanel.tsx(26,32): error TS2307: Cannot find module 'gss-lang' or its corresponding type declarations.
+  app/components/workspace/GssScenePanel.tsx(67,12): error TS2307: Cannot find module 'gss-lang' or its corresponding type declarations.
+agent red-squigglies: 2 warning(s)

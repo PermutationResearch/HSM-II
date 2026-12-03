@@ -1,0 +1,30 @@
+{
+  "adapter": "/Users/cno/.npm-global/lib/node_modules/pi-acp/dist/index.js",
+  "package": "pi-acp",
+  "version": "0.0.33",
+  "sourceSha256": "24ff73fda6e3c76ddce2d359a79f5c4b8f292eb290e4d2ab85aac94676b2c2dc",
+  "protocol": "ACP public initialize/session/new/session/load",
+  "defaultMapReopen": "passed",
+  "priorAssistantReplay": "passed",
+  "missingMapBoundary": {
+    "error": {
+      "code": -32602,
+      "message": "Invalid params",
+      "data": "Unknown sessionId: 2a541d5c-3ee2-45a5-aff4-10acc9360d09"
+    },
+    "transcriptPreserved": true,
+    "fakePiSpawned": false
+  },
+  "processesJoined": {
+    "adapters": 3,
+    "fakePi": 2
+  },
+  "realProviderCalls": 0,
+  "productionStateTouched": false,
+  "rpcRequestTypes": [
+    "get_state",
+    "get_available_models",
+    "get_commands",
+    "get_messages"
+  ]
+}

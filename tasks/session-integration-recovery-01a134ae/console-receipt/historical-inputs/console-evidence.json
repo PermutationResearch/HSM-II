@@ -1,0 +1,189 @@
+{
+  "schema": "hsm.console_integration_evidence.v1",
+  "candidate": "/private/tmp/company-os-integration-active-01a134ae",
+  "baseline": "8a0c4463f848b58e1d0f121b44aff34c54bdf73c",
+  "source_head": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+  "frozen_pending_snapshot_digest": "f2020148d25f8d90befa0e388d501479ca4153566009b5897017ff2849f1e523",
+  "source_manifest": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-source-manifest.json",
+  "source_manifest_digest": "7d7a469accf5405b1c22444aa2e38587a14627a3f69e6261971a462ddc30beec",
+  "build_output_manifest": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-build-output-manifest.json",
+  "build_id": "lYiYGjjJ4yskVOfe5fEq7",
+  "build_command": [
+    "node",
+    "node_modules/next/dist/bin/next",
+    "build",
+    "--webpack"
+  ],
+  "build_env_overrides": {
+    "HSM_WEBPACK_CACHE": "0",
+    "NEXT_TELEMETRY_DISABLED": "1"
+  },
+  "node_version": "v24.21.0",
+  "next_version": "16.4.0",
+  "build_metrics": {
+    "pid": 18277,
+    "free_before": 3507216384,
+    "limit_bytes": 1073741824,
+    "minimum_free_bytes": 1610612736,
+    "output": "/private/tmp/company-os-integration-active-01a134ae/web/company-console/.next-candidate-frozen",
+    "exit_code": 0,
+    "duration_seconds": 116.22,
+    "max_output_bytes": 52379516,
+    "min_free_bytes": 3153391616,
+    "abort_reason": null
+  },
+  "build_stage_evidence": "OpenUI runtime build and Effectcraft setup completed before final Next build; copy-standalone-assets completed after. Literal npm run build wrapper was not executed for final successful pass because its npm ci stage would write shared readonly OpenUI modules.",
+  "packaging_command": [
+    "node",
+    "scripts/copy-standalone-assets.mjs"
+  ],
+  "normal_build": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/next",
+  "console_next_symlink": "/private/tmp/company-os-integration-active-01a134ae/web/company-console/.next",
+  "standalone_archive": {
+    "archive": "/Volumes/LaCie/company-os-session-integration-20261013-01a134ae/console-artifacts/console-standalone-verified.tar.gz",
+    "archive_bytes": 231138636,
+    "archive_sha256": "5819514190f60abbe1024d5ea0afb5e058c1b6cd08c0b20806999924a31d745f",
+    "source": "/private/tmp/company-os-integration-active-01a134ae/web/company-console/.next-candidate-frozen/standalone",
+    "entries_verified": 46355,
+    "regular_files_verified": 41796,
+    "duration_seconds": 135.96,
+    "source_hardlink_groups_verified": 0,
+    "archive_hardlinks_verified": 0
+  },
+  "tests": {
+    "command": "npm --prefix web/company-console test",
+    "total": 737,
+    "passed": 721,
+    "skipped": 16,
+    "failed": 0,
+    "cancelled": 0
+  },
+  "typecheck": {
+    "command": "npm --prefix web/company-console run typecheck",
+    "exit_code": 0,
+    "timing": "after successful build; no overlap"
+  },
+  "relocated_http_smoke": {
+    "base": "http://127.0.0.1:17352",
+    "route": "/operator-login",
+    "status": 200,
+    "html_bytes": 9660,
+    "css": [
+      {
+        "path": "/_next/static/css/e2454e44301367b7.css",
+        "status": 200,
+        "bytes": 27113
+      },
+      {
+        "path": "/_next/static/css/d5f2b2e779a8c10a.css",
+        "status": 200,
+        "bytes": 217096
+      }
+    ],
+    "build_directory": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/next",
+    "scope": "normal production Next start after generated output relocation; API deliberately isolated"
+  },
+  "dependencies": {
+    "shared_modules": "/Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules",
+    "readonly_shared": true,
+    "private_exact_missing_packages": 52,
+    "ram_device": "/dev/disk10",
+    "ram_mount": "/Volumes/HSMConsoleDeps01a134ae",
+    "persistent_dmg": "/Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/console-exact-deps.dmg",
+    "persistent_tarball_dir": "/Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/console-exact-archives",
+    "keep_mounted_until_runtime_acceptance": true,
+    "known_optional_parity": "shared Sharp0.35.4 vs lock0.35.5; image optimization disabled, path not exercised. Lock retains newer main pin."
+  },
+  "checks": {
+    "changed_console_oxlint": "passed",
+    "explicit_changed_console_file_hooks": "passed",
+    "final_architecture_hooks": "passed",
+    "architecture_coverage_tests": "3/3 passed",
+    "architecture_sync_check": "passed at freeze",
+    "shared_tree_doctor": {
+      "fatal": 0,
+      "warnings": 3
+    },
+    "final_full_lint": "not rerun; scoped changed authored files passed"
+  },
+  "evidence_logs": [
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-production-build-bounded.log",
+      "sha256": "47233ea56b2d69c47a4a641a0643d6974dd9c81ea08aa598ad0d1284e7424bbd"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-production-build-bounded-metrics.json",
+      "sha256": "24ab521b63fd747c31afc93e6f80c9946e6602c4213e16a55cabb74ad2e44e7a"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-typecheck-after-build.log",
+      "sha256": "e932bcf5bded9de884b86b23420ff9f4c89c5ba2ba186b92407846c538c27e73"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-full-test-lock-exact.log",
+      "sha256": "5667d740f7b3ede7cbb08d28e4fb188aeecd1bc7d64b7e87774fc01214302743"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-focused-fixed.log",
+      "sha256": "36abc138622dcfeaea5ae87d6c13a3f80335d78d317dd377a5c57a5cb38e7755"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-openui-tests.log",
+      "sha256": "56509846c500879aacd2cc8ca28a61696ac1a40b6c56ad2d81d0166d2445f9b9"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-effectcraft-tests.log",
+      "sha256": "303248f06bf36d5f8ce74461df137e9e360c96a3d045b80f24750c54af03e7e7"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-elicitation-tests.log",
+      "sha256": "8a9c0983519f950dca63b025edcba721032dfcaa62798e3c9644be7e3297d92d"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-keychain-red.log",
+      "sha256": "ed086d361d1408285a8836bc217acd44bdf925e73c8afed5f57fc8410d4d7218"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-keychain-green.log",
+      "sha256": "30a24cbe4e47a13dbbc0f99ff1bda08ab5ccffb8ed1052f34794d34708272c2c"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-changed-lint.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-file-hooks.log",
+      "sha256": "626bb364389d6cba66c609141e6792de28e49ce5ff8c90b941e059f0cd76ca9a"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-final-architecture-hooks.log",
+      "sha256": "9a920ad35924cf290007f11c83fe3d9ad54c2ed066ebfa4298b239982f94745e"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-shared-tree-doctor-final.log",
+      "sha256": "d09a694c77c38b386515695f2ce9d2bf8c59e7e4a12e29bea41b99abbd464a1b"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-standalone-package.log",
+      "sha256": "0877522b4c6330f904c90b5238a307646e98fe721a0359d63fbf189777e6fa74"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-standalone-archive-receipt.json",
+      "sha256": "e5db29192cf3bbd0447ffa5f5dee161a1274d54e42d2fef6e2b0b5c1cfac83c2"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-production-relocated-smoke.json",
+      "sha256": "4be48c989a65339d30e57dff95a6bac7136dcf03d8224c7c58f1f9d3225d8142"
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/console-evidence-logs/console-production-relocated-server.log",
+      "sha256": "6b97eabd6392b92bd926ccc350a50c3f93dbed9381554118ae3bc6e1cd80870f"
+    }
+  ],
+  "owned_smoke_process": {
+    "pid": 24883,
+    "stopped": true,
+    "joined_exit_code": 143
+  },
+  "source_modified_after_successful_build": false
+}

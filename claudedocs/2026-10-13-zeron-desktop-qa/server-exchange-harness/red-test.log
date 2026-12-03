@@ -1,0 +1,17 @@
+
+running 1 test
+
+thread 'company_os::human_access::desktop_agent::tests::desktop_agent_exchange_issues_task_worker_without_replacing_cli' (12592145) panicked at /Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/desktop_agent.rs:332:13:
+assertion `left == right` failed: exchange failed: {"raw_body":""}
+  left: 404
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_issues_task_worker_without_replacing_cli ... FAILED
+
+failures:
+
+failures:
+    company_os::human_access::desktop_agent::tests::desktop_agent_exchange_issues_task_worker_without_replacing_cli
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 7.81s
+

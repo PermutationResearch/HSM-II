@@ -1,0 +1,48 @@
+{
+  "focused_previous_source": {
+    "passed": 50,
+    "failed": 0,
+    "log": "receipts/final-green.log",
+    "source_manifest": "VERIFIED-50-SOURCE.sha256"
+  },
+  "focused_final_source": {
+    "passed": 57,
+    "failed": 0,
+    "seconds": 4.01,
+    "log": "receipts/lifetime-tests-restored-green.log",
+    "source_manifest": "CURRENT-SOURCE.sha256",
+    "scope": "exact source auth, grant-file, bounded Keychain external-child, renewal wait and extracted production retry policy tests; real production harness dependency"
+  },
+  "latest_production_harness_compile": "passed (21 warnings); Send failure repaired",
+  "latest_public_idle_renewal_fixture": "passed; final current production source, two turns and owned cancellation/cleanup",
+  "actual_public_timer_red_green": {
+    "red_exit": 101,
+    "red_expected": "idle timer must renew before the second in-place turn: Elapsed(())",
+    "red_change": "only proactive renewal deadline disabled",
+    "restored_green_exit": 0,
+    "red_patch": "receipts/timer-red-change.patch"
+  },
+  "keychain_budget_red_green": {
+    "red_exit": 101,
+    "red_expected": "a hung keychain command must finish within its budget",
+    "red_change": "private exact-source copy ignores supplied 500ms budget, waits for owned child to exit after 30s",
+    "green": "included in final 57 passing tests"
+  },
+  "zero_expiry_red_green": {
+    "red_exit": 101,
+    "red_expected": "left Ok() right Err(Expired)",
+    "red_change": "private exact-source copy omits explicit zero-expiry guard",
+    "green": "included in final 57 passing tests"
+  },
+  "full_cargo_workspace_suite": "not run; standalone fallback avoids test-util rebuild",
+  "full_app_native_live_tests": "pending; root owns integration",
+  "denial_status_grant_race": "remaining; visible 404/Error/Errored Done, exact issuer grant-ID propagation requires peer broker ownership",
+  "host_settings_changed": false,
+  "mac_restarted": false,
+  "scopes_widened": false,
+  "migration_rollback_executed": false,
+  "final_source_format": "rustfmt +1.97.0 --edition 2024 --config skip_children=true --check: passed",
+  "final_diff_whitespace": "git diff --check scoped source: passed",
+  "shared_tree_doctor": "exit0, 0 fatal, 2 existing untracked migration warnings",
+  "red_squigglies": "exit0, TypeScript safety PASS (810 files, 11 strict configs), 3 warnings outside auth scope"
+}

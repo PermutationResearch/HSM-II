@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'company_auth::device_refresh::tests::keychain_process_timeout_kills_and_reaps_the_owned_child' (16237892) panicked at /private/tmp/zeron-acp-production-renewal/src/device_refresh_no_budget.rs:542:14:
+a hung keychain command must finish within its budget
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test company_auth::device_refresh::tests::keychain_process_timeout_kills_and_reaps_the_owned_child ... FAILED
+
+failures:
+
+failures:
+    company_auth::device_refresh::tests::keychain_process_timeout_kills_and_reaps_the_owned_child
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 56 filtered out; finished in 30.12s
+

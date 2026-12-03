@@ -1,0 +1,23 @@
+{
+  "schema": "hsm.legacy493.recovery_static.v1",
+  "status": "static_integrity_passed_only",
+  "original_patch_sha256": "5ebd79cb2b9ea8d12bb1b1ac7b829b3fb0f154323f2776263dc75a7ed73cb648",
+  "original_paths": 16,
+  "baseline_rows": 493,
+  "canonical_rows": 542,
+  "proposed_selected_profile_rows": 543,
+  "pending_profile_rows": 50,
+  "override_versions": [
+    20261007150000,
+    20261008030000
+  ],
+  "canonical_inputs_unchanged": true,
+  "all_493_original_filename_and_checksum_pairs_preserved": true,
+  "overrides_known_unapplied": true,
+  "override_changes_exactly_three_reviewed_hunks": true,
+  "compiler_ran": false,
+  "database_connected": false,
+  "runtime_checked": false,
+  "publication_checked": false,
+  "production_or_candidate_patch_applied": false
+}

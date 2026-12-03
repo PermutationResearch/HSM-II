@@ -1,0 +1,11 @@
+{
+  "exit": -15,
+  "abort": "priority slot deadline",
+  "source_unchanged": true,
+  "recoverable_workspace_outputs_intact": true,
+  "elapsed_seconds": 188,
+  "source_root": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+  "target": "/private/tmp/zeron-repair-01a13466-app",
+  "log": "/private/tmp/zeron-final-desktop-build-01a13466/build.log",
+  "macho_load_commands_valid": false
+}

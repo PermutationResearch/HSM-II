@@ -1,0 +1,508 @@
+/* Original selected .wsz sprites, in standard Winamp 2 coordinates. */
+[data-surface="plugin.spotifast.mini"].sf-main {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0 !important;
+}
+[data-surface="plugin.spotifast.mini"].sf-dock {
+  display: none;
+  padding: 0;
+  min-height: 0;
+  height: 0;
+}
+.wa-player {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  font: 11px/1.4 monospace;
+  color: var(--t1);
+}
+.wa-player .wa-menu {
+  background: transparent;
+}
+.wa-player.wa-expanded {
+  align-items: stretch;
+}
+.wa-player .wa-skin-shell {
+  width: 100%;
+  height: 40%;
+  min-height: 0;
+  position: relative;
+  flex: none;
+}
+.wa-player .wa-skin-shell.wa-with-artwork {
+  height: 57.142857%;
+}
+.wa-player .wa-canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.wa-player .wa-main {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: url(skin/main.bmp) 0 0 / 100% 100% no-repeat;
+  image-rendering: pixelated;
+}
+.wa-player .wa-artwork {
+  width: 100%;
+  height: 50%;
+  background: url(skin/eqmain.bmp) 0 0 / 100% 100% no-repeat;
+  image-rendering: pixelated;
+}
+.wa-player .wa-with-artwork .wa-main {
+  height: 50%;
+}
+.wa-player .wa-titlebar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 275px;
+  height: 14px;
+  background: url(skin/titlebar.bmp) -27px 0 no-repeat;
+}
+.wa-player .wa-button {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  background-color: transparent;
+  min-width: 0;
+  min-height: 0;
+}
+.wa-player .wa-button:focus-visible {
+  outline: 1px solid #333;
+  outline-offset: -1px;
+}
+.wa-player .wa-button:disabled {
+  cursor: default;
+}
+.wa-player .wa-main > .wa-button {
+  position: absolute;
+}
+.wa-player .wa-main > .wa-button:active {
+  filter: brightness(0.8);
+}
+.wa-player .wa-clock {
+  position: absolute;
+  left: 48px;
+  top: 26px;
+  width: 55px;
+  height: 13px;
+}
+.wa-player .wa-digit {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 13px;
+  background-image: url(skin/numbers.bmp);
+}
+.wa-player .wa-digit-place-1 {
+  left: 0;
+}
+.wa-player .wa-digit-place-2 {
+  left: 12px;
+}
+.wa-player .wa-digit-place-3 {
+  left: 30px;
+}
+.wa-player .wa-digit-place-4 {
+  left: 42px;
+}
+.wa-player .wa-play-state {
+  position: absolute;
+  left: 24px;
+  top: 28px;
+  width: 9px;
+  height: 9px;
+  background-image: url(skin/playpaus.bmp);
+}
+.wa-player .wa-playing {
+  background-position: 0 0;
+}
+.wa-player .wa-paused {
+  background-position: -9px 0;
+}
+.wa-player .wa-track {
+  position: absolute;
+  left: 111px;
+  top: 26px;
+  width: 153px;
+  height: 7px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: #080808;
+  background: #fff;
+  font: 700 7px/7px monospace;
+}
+.wa-player .wa-previous,
+.wa-player .wa-play,
+.wa-player .wa-pause,
+.wa-player .wa-stop,
+.wa-player .wa-next {
+  top: 88px;
+  width: 23px;
+  height: 18px;
+  background-image: url(skin/cbuttons.bmp);
+}
+.wa-player .wa-previous {
+  left: 16px;
+  background-position: 0 0;
+}
+.wa-player .wa-play {
+  left: 39px;
+  background-position: -23px 0;
+}
+.wa-player .wa-pause {
+  left: 62px;
+  background-position: -46px 0;
+}
+.wa-player .wa-stop {
+  left: 85px;
+  width: 22px;
+  background-position: -69px 0;
+}
+.wa-player .wa-next {
+  left: 107px;
+  background-position: -91px 0;
+}
+.wa-player .wa-open {
+  left: 136px;
+  top: 89px;
+  width: 22px;
+  height: 16px;
+  background-image: url(skin/cbuttons.bmp);
+  background-position: -114px 0;
+}
+.wa-player .wa-shuffle {
+  left: 164px;
+  top: 89px;
+  width: 47px;
+  height: 15px;
+  background-image: url(skin/shufrep.bmp);
+  background-position: -28px 0;
+}
+.wa-player .wa-shuffle.wa-on {
+  background-position: -28px -30px;
+}
+.wa-player .wa-repeat {
+  left: 210px;
+  top: 89px;
+  width: 28px;
+  height: 15px;
+  background-image: url(skin/shufrep.bmp);
+  background-position: 0 0;
+}
+.wa-player .wa-repeat.wa-on {
+  background-position: 0 -30px;
+}
+.wa-player .wa-eq {
+  left: 219px;
+  top: 58px;
+  width: 23px;
+  height: 12px;
+  background-image: url(skin/shufrep.bmp);
+  background-position: 0 -61px;
+}
+.wa-player .wa-library {
+  left: 242px;
+  top: 58px;
+  width: 23px;
+  height: 12px;
+  background-image: url(skin/shufrep.bmp);
+  background-position: -23px -61px;
+}
+.wa-player .wa-volume-track {
+  position: absolute;
+  left: 107px;
+  top: 57px;
+  width: 68px;
+  height: 13px;
+  background-image: url(skin/volume.bmp);
+}
+.wa-player .wa-volume-thumb {
+  position: absolute;
+  top: 58px;
+  width: 14px;
+  height: 11px;
+  background-image: url(skin/volume.bmp);
+  background-position: -15px -422px;
+}
+.wa-player .wa-volume-hotspots {
+  position: absolute;
+  left: 107px;
+  top: 57px;
+  width: 68px;
+  height: 13px;
+  display: flex;
+}
+.wa-player .wa-volume-segment {
+  flex: 1;
+  height: 13px;
+}
+.wa-player .wa-position-track {
+  position: absolute;
+  left: 16px;
+  top: 72px;
+  width: 248px;
+  height: 10px;
+  background: url(skin/posbar.bmp) 0 0 no-repeat;
+}
+.wa-player .wa-position-thumb {
+  position: absolute;
+  top: 72px;
+  width: 29px;
+  height: 10px;
+  background: url(skin/posbar.bmp) -248px 0 no-repeat;
+}
+.wa-player .wa-position-hotspots {
+  position: absolute;
+  left: 16px;
+  top: 72px;
+  width: 248px;
+  height: 10px;
+  display: flex;
+}
+.wa-player .wa-position-segment {
+  flex: 1;
+  height: 10px;
+}
+.wa-player .wa-info {
+  margin-top: 8px;
+}
+.wa-player .wa-info-title {
+  font-weight: 700;
+}
+.wa-player .wa-info-artist,
+.wa-player .wa-info-details,
+.wa-player .wa-info-album {
+  color: var(--t2);
+  font-size: 10px;
+}
+.wa-player .wa-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+.wa-player .wa-tool {
+  color: var(--t1);
+  background: var(--chip-bg);
+  padding: 2px 7px;
+  font: 11px monospace;
+}
+.wa-player .wa-footer-status {
+  font-size: 8px;
+  color: var(--t3);
+}
+.wa-player .wa-error {
+  color: var(--warn);
+  padding-top: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wa-player .wa-help {
+  color: var(--t2);
+  font-size: 10px;
+  padding-top: 8px;
+  white-space: pre-wrap;
+}
+
+/* One continuous skin: controls, artwork, then playlist. */
+.wa-player .wa-layout {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
+  min-height: 0;
+}
+.wa-player .wa-layout-no-playlist .wa-skin-shell {
+  height: 100%;
+}
+.wa-player .wa-playlist {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  background: #ff6d28;
+  border: 1px solid #18100d;
+  color: #101010;
+  padding: 2px 5px 4px;
+  font: 11px/14px monospace;
+}
+.wa-player .wa-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 20px;
+}
+.wa-player .wa-queue-heading {
+  flex: 1;
+  text-align: center;
+  color: #101010;
+  font: 700 10px monospace;
+  letter-spacing: 2px;
+}
+.wa-player .wa-queue-corner-left {
+  width: 25px;
+  height: 20px;
+  background: url(skin/pledit.bmp) 0 0 no-repeat;
+}
+.wa-player .wa-queue-corner-right {
+  width: 25px;
+  height: 20px;
+  background: url(skin/pledit.bmp) -153px 0 no-repeat;
+}
+.wa-player .wa-queue-list {
+  flex: 1;
+  height: 0;
+  min-height: 0;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid #111;
+  padding: 3px;
+}
+.wa-player .wa-song,
+.wa-player .wa-current-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 18px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  color: #101010;
+  background: #fff;
+  font: 11px/14px monospace;
+}
+.wa-player .wa-song {
+  cursor: pointer;
+}
+.wa-player .wa-song[aria-disabled="false"]:hover,
+.wa-player .wa-song[aria-disabled="false"]:focus-visible {
+  background: #ffded1;
+  outline: none;
+}
+.wa-player .wa-song:disabled,
+.wa-player .wa-song[aria-disabled="true"] {
+  cursor: default;
+  color: #777;
+}
+.wa-player .wa-song-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wa-player .wa-song-duration {
+  flex: none;
+  font: 10px monospace;
+}
+.wa-player .wa-current-row {
+  color: #f57341;
+}
+.wa-player .wa-queue-empty {
+  padding: 7px 3px;
+  color: #555;
+  white-space: pre-wrap;
+  font: 10px/14px monospace;
+}
+.wa-player .wa-queue-footer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 20px;
+}
+.wa-player .wa-queue-stamp {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 8px monospace;
+}
+.wa-player .wa-queue-refresh {
+  border: 1px solid #111;
+  background: #fff;
+  color: #111;
+  border-radius: 0;
+  padding: 0 4px;
+  font: 11px monospace;
+  cursor: pointer;
+}
+
+.wa-player .wa-queue-choose {
+  flex: none;
+  border: 1px solid #111;
+  background: #fff;
+  color: #111;
+  border-radius: 0;
+  padding: 1px 5px;
+  font: 10px monospace;
+  cursor: pointer;
+}
+
+.wa-player .wa-library-search {
+  display: flex;
+  flex: none;
+  gap: 5px;
+  padding: 4px 0;
+  align-items: center;
+}
+.wa-player .wa-library-search .sf-input {
+  flex: 1;
+  min-width: 0;
+  background: #fff;
+  color: #111;
+  border: 1px solid #111;
+  border-radius: 0;
+  font: 12px monospace;
+}
+.wa-player .wa-library-message,
+.wa-player .wa-library-hint {
+  flex: none;
+  padding: 2px 4px 4px;
+  color: #111;
+  font: 10px/14px monospace;
+}
+.wa-player .wa-library-hint {
+  font-size: 9px;
+}
+.wa-player .wa-library-row {
+  min-height: 28px;
+}
+.wa-player .wa-library-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wa-player .wa-library-detail {
+  flex: none;
+  color: #666;
+  font: 9px monospace;
+}

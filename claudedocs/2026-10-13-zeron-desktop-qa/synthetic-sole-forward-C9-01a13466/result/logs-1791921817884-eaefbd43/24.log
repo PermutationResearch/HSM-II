@@ -1,0 +1,16 @@
+✔ explicit existing API state home reaches the console without changing code root (3308.306292ms)
+✔ sandbox retry keeps the same explicit API state home (4845.987041ms)
+✔ unset state home preserves the console's existing argument contract (3213.788416ms)
+✔ reject relative state home before starting the API or reporting startup (27.210833ms)
+✔ reject missing state home before starting the API or reporting startup (29.586042ms)
+✔ reject symlink state home before starting the API or reporting startup (28.401333ms)
+✔ reject unowned state home before starting the API or reporting startup (30.038042ms)
+✔ reject empty state home before starting the API or reporting startup (27.793459ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11578.205167

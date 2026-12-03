@@ -1,0 +1,25 @@
+fn company_tenant_context_requires_login(error: &str) -> bool {
+    const DEFINITIVE_AUTH_FAILURES: &[&str] = &[
+        " is not configured",
+        " must be ",
+        "rejected the principal authorization",
+        "This device is no longer authorized for the selected company",
+        "returned invalid authorization metadata",
+        "mismatched principal authorization",
+        "principal has no active role",
+        "company-context check returned HTTP 401",
+        "company-context check returned HTTP 403",
+        "company context contradicts the active tenant",
+        "active Company OS selection",
+        "tenant principal binding",
+    ];
+
+    DEFINITIVE_AUTH_FAILURES
+        .iter()
+        .any(|marker| error.contains(marker))
+}
+
+#[test]
+fn revoked_device_requires_authorization() { assert!(company_tenant_context_requires_login("This device is no longer authorized for the selected company")); }
+#[test]
+fn unavailable_runtime_keeps_authorization() { for error in ["Company OS access renewal is temporarily unavailable (HTTP 503); try again once Company OS is ready", "Company OS runtime does not support device access renewal (HTTP 404); update or restart Company OS"] { assert!(!company_tenant_context_requires_login(error)); } }

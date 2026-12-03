@@ -1,0 +1,698 @@
+warning: variable does not need to be mutable
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:7069:26
+     |
+7069 |         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
+     |                          ----^^^^^^^^^^^^^^^^
+     |                          |
+     |                          help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:7007:9
+     |
+7007 |         mut request,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `executable`
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/mod.rs:1064:9
+     |
+1064 |         executable,
+     |         ^^^^^^^^^^ help: try ignoring the field: `executable: _`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `voice_context`
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/mod.rs:1240:35
+     |
+1240 |     let (thread_id, mut children, voice_context) = tokio::select! {
+     |                                   ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_voice_context`
+
+warning: fields `devin_selection` and `devin_catalog` are never read
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:4047:5
+     |
+4033 | struct Session {
+     |        ------- fields in this struct
+...
+4047 |     devin_selection: Option<devin_models::Selection>,
+     |     ^^^^^^^^^^^^^^^
+4048 |     /// Devin: the catalog a later model switch selects its group from.
+4049 |     devin_catalog: Option<DevinCatalog>,
+     |     ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `wait_for_model` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/devin_models.rs:30:21
+   |
+30 | pub(super) async fn wait_for_model(
+   |                     ^^^^^^^^^^^^^^
+
+warning: fields `cwd` and `model_provider` are never read
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:21:9
+   |
+20 | pub(super) struct ThreadContext {
+   |                   ------------- fields in this struct
+21 |     pub cwd: String,
+   |         ^^^
+22 |     pub model_provider: Option<String>,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `ThreadContext` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `audio_abort` and `invalidated` are never read
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:56:5
+   |
+55 | pub struct RealtimeControls {
+   |            ---------------- fields in this struct
+56 |     audio_abort: AudioAbort,
+   |     ^^^^^^^^^^^
+57 |     invalidated: Arc<std::sync::atomic::AtomicBool>,
+   |     ^^^^^^^^^^^
+
+warning: struct `BridgeTask` is never constructed
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:150:19
+    |
+150 | pub(crate) struct BridgeTask(tokio::task::JoinHandle<()>);
+    |                   ^^^^^^^^^^
+
+warning: struct `VoiceSubscription` is never constructed
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:159:8
+    |
+159 | struct VoiceSubscription {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `attach` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:169:15
+    |
+169 | pub(super) fn attach(
+    |               ^^^^^^
+
+warning: enum `Started` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:337:6
+    |
+337 | enum Started {
+    |      ^^^^^^^
+
+warning: function `probe` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:342:10
+    |
+342 | async fn probe(
+    |          ^^^^^
+
+warning: function `probe_mode` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:349:10
+    |
+349 | async fn probe_mode(
+    |          ^^^^^^^^^^
+
+warning: function `probe_details` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:362:10
+    |
+362 | async fn probe_details(
+    |          ^^^^^^^^^^^^^
+
+warning: function `start` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:424:10
+    |
+424 | async fn start(
+    |          ^^^^^
+
+warning: function `start_external` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:483:10
+    |
+483 | async fn start_external(
+    |          ^^^^^^^^^^^^^^
+
+warning: function `stop` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:518:10
+    |
+518 | async fn stop(client: &RpcClient, thread: &str) -> Result<(), VoiceRejection> {
+    |          ^^^^
+
+warning: function `normalize` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:531:15
+    |
+531 | pub(crate) fn normalize(
+    |               ^^^^^^^^^
+
+warning: field `voice_router` is never read
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/jsonrpc.rs:70:5
+   |
+65 | pub(crate) struct RpcClient {
+   |                   --------- field in this struct
+...
+70 |     voice_router: Arc<Mutex<Option<VoiceRouter>>>,
+   |     ^^^^^^^^^^^^
+   |
+   = note: `RpcClient` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `subscribe_voice` and `unsubscribe_voice` are never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/jsonrpc.rs:114:12
+    |
+ 73 | impl RpcClient {
+    | -------------- methods in this implementation
+...
+114 |     pub fn subscribe_voice(
+    |            ^^^^^^^^^^^^^^^
+...
+130 |     pub fn unsubscribe_voice(&self, overflow: &Arc<AtomicBool>) {
+    |            ^^^^^^^^^^^^^^^^^
+
+warning: `zeron-harness` (lib) generated 21 warnings (run `cargo fix --lib -p zeron-harness` to apply 4 suggestions)
+   Compiling zeron-acp-production-renewal v0.0.0 (/private/tmp/zeron-acp-production-renewal)
+warning: struct `ReadinessPolicy` is never constructed
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/admission_retry.rs:20:12
+   |
+20 | pub struct ReadinessPolicy {
+   |            ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `for_api_base` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/admission_retry.rs:31:12
+   |
+29 | impl ReadinessPolicy {
+   | -------------------- associated function in this implementation
+30 |     /// Defaults for a Company OS API base such as `http://127.0.0.1:3847`.
+31 |     pub fn for_api_base(api_base: &str) -> Self {
+   |            ^^^^^^^^^^^^
+
+warning: struct `AdmissionTransportError` is never constructed
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/admission_retry.rs:42:12
+   |
+42 | pub struct AdmissionTransportError {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `error_chain` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/admission_retry.rs:73:8
+   |
+73 | pub fn error_chain(err: &(dyn StdError + 'static)) -> String {
+   |        ^^^^^^^^^^^
+
+warning: function `send_admission` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/admission_retry.rs:95:14
+   |
+95 | pub async fn send_admission<F, Fut>(
+   |              ^^^^^^^^^^^^^^
+
+warning: function `wait_until_ready` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/admission_retry.rs:127:10
+    |
+127 | async fn wait_until_ready(
+    |          ^^^^^^^^^^^^^^^^
+
+warning: constant `DEFAULT_API_BASE` is never used
+  --> src/company_auth_source.rs:27:7
+   |
+27 | const DEFAULT_API_BASE: &str = "http://127.0.0.1:3847";
+   |       ^^^^^^^^^^^^^^^^
+
+warning: constant `TASK_SCOPE` is never used
+  --> src/company_auth_source.rs:28:7
+   |
+28 | const TASK_SCOPE: &str = "company_os:tasks";
+   |       ^^^^^^^^^^
+
+warning: constant `ACTIVE_COMPANY_SCHEMA_V1` is never used
+  --> src/company_auth_source.rs:29:7
+   |
+29 | const ACTIVE_COMPANY_SCHEMA_V1: &str = "hsm.company_os.active_company.v1";
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `HOST_MODEL_BINDING_SCHEMA_V1` is never used
+  --> src/company_auth_source.rs:30:7
+   |
+30 | const HOST_MODEL_BINDING_SCHEMA_V1: &str = "hsm.company_os.host_model_binding.v1";
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `HOST_MODEL_BINDING_SOURCE` is never used
+  --> src/company_auth_source.rs:31:7
+   |
+31 | const HOST_MODEL_BINDING_SOURCE: &str = "zeron_selected";
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `LOCAL_API_STARTUP_ATTEMPTS` is never used
+  --> src/company_auth_source.rs:36:7
+   |
+36 | const LOCAL_API_STARTUP_ATTEMPTS: usize = 241;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `LOCAL_API_STARTUP_RETRY_DELAY` is never used
+  --> src/company_auth_source.rs:37:7
+   |
+37 | const LOCAL_API_STARTUP_RETRY_DELAY: Duration = Duration::from_millis(250);
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `TURN_RECEIPT_SUMMARY_MAX_BYTES` is never used
+  --> src/company_auth_source.rs:38:7
+   |
+38 | const TURN_RECEIPT_SUMMARY_MAX_BYTES: usize = 16 * 1024;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `admitted_zeron_provider` is never used
+  --> src/company_auth_source.rs:40:4
+   |
+40 | fn admitted_zeron_provider(provider: &str) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `HostModelBinding` is never constructed
+  --> src/company_auth_source.rs:64:12
+   |
+64 | pub struct HostModelBinding {
+   |            ^^^^^^^^^^^^^^^^
+
+warning: struct `HostModelAttestation` is never constructed
+  --> src/company_auth_source.rs:79:12
+   |
+79 | pub struct HostModelAttestation {
+   |            ^^^^^^^^^^^^^^^^^^^^
+
+warning: associated items `company_adopted_fallback`, `zeron_selected`, and `validate` are never used
+   --> src/company_auth_source.rs:90:19
+    |
+ 84 | impl HostModelBinding {
+    | --------------------- associated items in this implementation
+...
+ 90 |     pub(crate) fn company_adopted_fallback(model: &str) -> Result<Self, String> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+...
+137 |     pub(crate) fn zeron_selected(
+    |                   ^^^^^^^^^^^^^^
+...
+166 |     pub(crate) fn validate(&self, expected_provider: &str) -> Result<(), String> {
+    |                   ^^^^^^^^
+
+warning: function `bounded_token` is never used
+   --> src/company_auth_source.rs:196:4
+    |
+196 | fn bounded_token(field: &str, value: &str) -> Result<String, String> {
+    |    ^^^^^^^^^^^^^
+
+warning: struct `VerifiedCompanyAuthorization` is never constructed
+   --> src/company_auth_source.rs:209:12
+    |
+209 | pub struct VerifiedCompanyAuthorization {
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `CompanyOsRuntimeGrant` is never constructed
+   --> src/company_auth_source.rs:220:12
+    |
+220 | pub struct CompanyOsRuntimeGrant {
+    |            ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `runtime_grant` is never used
+   --> src/company_auth_source.rs:239:4
+    |
+239 | fn runtime_grant(
+    |    ^^^^^^^^^^^^^
+
+warning: struct `NativeActionIntent` is never constructed
+   --> src/company_auth_source.rs:265:19
+    |
+265 | pub(crate) struct NativeActionIntent {
+    |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `NativeActionApproval` is never constructed
+   --> src/company_auth_source.rs:284:19
+    |
+284 | pub(crate) struct NativeActionApproval {
+    |                   ^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `NativeActionDecision` is never constructed
+   --> src/company_auth_source.rs:292:19
+    |
+292 | pub(crate) struct NativeActionDecision {
+    |                   ^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `NativeActionStatus` is never constructed
+   --> src/company_auth_source.rs:300:19
+    |
+300 | pub(crate) struct NativeActionStatus {
+    |                   ^^^^^^^^^^^^^^^^^^
+
+warning: function `verify_signed_run_capability_grant` is never used
+   --> src/company_auth_source.rs:313:4
+    |
+313 | fn verify_signed_run_capability_grant(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `CompanyOsBinding` is never constructed
+   --> src/company_auth_source.rs:348:12
+    |
+348 | pub struct CompanyOsBinding {
+    |            ^^^^^^^^^^^^^^^^
+
+warning: struct `PrincipalSession` is never constructed
+   --> src/company_auth_source.rs:358:8
+    |
+358 | struct PrincipalSession {
+    |        ^^^^^^^^^^^^^^^^
+
+warning: function `evaluate_provider_runtime_policy` is never used
+   --> src/company_auth_source.rs:367:4
+    |
+367 | fn evaluate_provider_runtime_policy(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `provider_run_admission_body` is never used
+   --> src/company_auth_source.rs:433:4
+    |
+433 | fn provider_run_admission_body(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `run_admission_error_detail` is never used
+   --> src/company_auth_source.rs:466:4
+    |
+466 | fn run_admission_error_detail(body: &str) -> Option<String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `TurnReceiptUsage` is never constructed
+   --> src/company_auth_source.rs:499:12
+    |
+499 | pub struct TurnReceiptUsage {
+    |            ^^^^^^^^^^^^^^^^
+
+warning: methods `prompt_tokens`, `completion_tokens`, and `total_tokens` are never used
+   --> src/company_auth_source.rs:507:8
+    |
+506 | impl TurnReceiptUsage {
+    | --------------------- methods in this implementation
+507 |     fn prompt_tokens(&self) -> Option<u64> {
+    |        ^^^^^^^^^^^^^
+...
+510 |     fn completion_tokens(&self) -> Option<u64> {
+    |        ^^^^^^^^^^^^^^^^^
+...
+513 |     fn total_tokens(&self) -> Option<u64> {
+    |        ^^^^^^^^^^^^
+
+warning: multiple associated items are never used
+    --> src/company_auth_source.rs:522:18
+     |
+ 519 | impl CompanyOsBinding {
+     | --------------------- associated items in this implementation
+...
+ 522 |     pub async fn ensure_current(self) -> Result<Self, String> {
+     |                  ^^^^^^^^^^^^^^
+...
+ 561 |     pub fn from_environment() -> Result<Self, String> {
+     |            ^^^^^^^^^^^^^^^^
+...
+ 617 |     pub async fn verify(&self) -> Result<VerifiedCompanyAuthorization, String> {
+     |                  ^^^^^^
+...
+ 627 |     async fn verified_principal_session(&self) -> Result<PrincipalSession, String> {
+     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 701 |     pub(crate) async fn for_task_runtime(self) -> Result<(Self, bool), String> {
+     |                         ^^^^^^^^^^^^^^^^
+...
+ 722 |     pub async fn verified_company_context(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 773 |     async fn active_runtime_policy(&self) -> Result<Option<(Option<String>, Value)>, String> {
+     |              ^^^^^^^^^^^^^^^^^^^^^
+...
+ 823 |     pub(crate) async fn check_provider_runtime_policy(
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 839 |     pub async fn active_governed_model(&self) -> Result<Option<String>, String> {
+     |                  ^^^^^^^^^^^^^^^^^^^^^
+...
+ 886 |     pub async fn admit_provider_runtime(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^
+...
+ 903 |     pub async fn admit_provider_runtime_with_model(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 913 |     pub async fn admit_provider_runtime_with_options(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1055 |     pub(crate) async fn renew_provider_runtime(
+     |                         ^^^^^^^^^^^^^^^^^^^^^^
+...
+1171 |     pub(crate) async fn authorize_runtime_action(
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1241 |     pub(crate) async fn settle_runtime_action(
+     |                         ^^^^^^^^^^^^^^^^^^^^^
+...
+1295 |     pub(crate) async fn runtime_action_status(
+     |                         ^^^^^^^^^^^^^^^^^^^^^
+...
+1354 |     pub async fn record_runtime_turn(
+     |                  ^^^^^^^^^^^^^^^^^^^
+...
+1366 |     pub async fn record_runtime_turn_outcome(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1392 |     pub async fn record_runtime_turn_outcome_with_evidence(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1518 |     pub async fn settle_runtime_run(
+     |                  ^^^^^^^^^^^^^^^^^^
+
+warning: function `env_value` is never used
+    --> src/company_auth_source.rs:1575:4
+     |
+1575 | fn env_value(name: &str) -> Option<String> {
+     |    ^^^^^^^^^
+
+warning: function `resolved_binding_file` is never used
+    --> src/company_auth_source.rs:1582:4
+     |
+1582 | fn resolved_binding_file() -> Result<(Option<PathBuf>, bool), String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `active_company_binding_file` is never used
+    --> src/company_auth_source.rs:1611:4
+     |
+1611 | fn active_company_binding_file() -> Result<Option<PathBuf>, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `active_company_binding_file_in` is never used
+    --> src/company_auth_source.rs:1626:4
+     |
+1626 | fn active_company_binding_file_in(auth_home: &Path) -> Result<Option<PathBuf>, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `bearer_file_path` is never used
+    --> src/company_auth_source.rs:1680:4
+     |
+1680 | fn bearer_file_path(
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `read_bearer_file` is never used
+    --> src/company_auth_source.rs:1696:4
+     |
+1696 | fn read_bearer_file() -> Option<String> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `read_run_capability_verifying_key` is never used
+    --> src/company_auth_source.rs:1710:4
+     |
+1710 | fn read_run_capability_verifying_key() -> Result<Vec<u8>, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `read_protected_binding` is never used
+    --> src/company_auth_source.rs:1740:4
+     |
+1740 | fn read_protected_binding(path: &Path) -> Result<HashMap<String, String>, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `read_private_value` is never used
+    --> src/company_auth_source.rs:1776:4
+     |
+1776 | fn read_private_value(path: &Path) -> Option<String> {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: struct `DeviceIdentity` is never constructed
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:24:8
+   |
+24 | struct DeviceIdentity {
+   |        ^^^^^^^^^^^^^^
+
+warning: struct `Exchange` is never constructed
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:31:8
+   |
+31 | struct Exchange {
+   |        ^^^^^^^^
+
+warning: constant `DESKTOP_WORKER_SCOPES` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:45:7
+   |
+45 | const DESKTOP_WORKER_SCOPES: [&str; 2] = [super::TASK_SCOPE, "company_os:assignments"];
+   |       ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `is_desktop_worker_scope_list` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:47:4
+   |
+47 | fn is_desktop_worker_scope_list(scopes: Option<&[String]>) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `device_identity` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:56:10
+   |
+56 | async fn device_identity() -> Result<DeviceIdentity, String> {
+   |          ^^^^^^^^^^^^^^^
+
+warning: function `keychain_output` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:79:10
+   |
+79 | async fn keychain_output(mut command: Command, budget: Duration) -> Result<Vec<u8>, String> {
+   |          ^^^^^^^^^^^^^^^
+
+warning: function `binding_path` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:134:4
+    |
+134 | fn binding_path(binding: &CompanyOsBinding) -> Result<std::path::PathBuf, String> {
+    |    ^^^^^^^^^^^^
+
+warning: function `validate_principal_credential` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:146:4
+    |
+146 | fn validate_principal_credential(credential: &str) -> Result<(), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `replace_private_binding` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:158:4
+    |
+158 | fn replace_private_binding(path: &Path, company_id: &str, credential: &str) -> Result<(), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `signed_exchange` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:185:10
+    |
+185 | async fn signed_exchange(
+    |          ^^^^^^^^^^^^^^^
+
+warning: function `renew` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:258:21
+    |
+258 | pub(super) async fn renew(binding: &CompanyOsBinding) -> Result<CompanyOsBinding, String> {
+    |                     ^^^^^
+
+warning: function `desktop_agent` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:271:21
+    |
+271 | pub(super) async fn desktop_agent(binding: &CompanyOsBinding) -> Result<CompanyOsBinding, String> {
+    |                     ^^^^^^^^^^^^^
+
+warning: function `desktop_agent_with_identity_at` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:280:10
+    |
+280 | async fn desktop_agent_with_identity_at(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `desktop_agent_with_identity` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:290:10
+    |
+290 | async fn desktop_agent_with_identity(
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `cache_desktop_agent_binding` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs:332:4
+    |
+332 | fn cache_desktop_agent_binding(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `TEMP_VARS` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/scratch.rs:22:7
+   |
+22 | const TEMP_VARS: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
+   |       ^^^^^^^^^
+
+warning: constant `REMOVAL_ATTEMPTS` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/scratch.rs:25:7
+   |
+25 | const REMOVAL_ATTEMPTS: u32 = 10;
+   |       ^^^^^^^^^^^^^^^^
+
+warning: constant `REMOVAL_BACKOFF` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/scratch.rs:26:7
+   |
+26 | const REMOVAL_BACKOFF: Duration = Duration::from_millis(50);
+   |       ^^^^^^^^^^^^^^^
+
+warning: static `NEXT_SCRATCH` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/scratch.rs:28:8
+   |
+28 | static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+   |        ^^^^^^^^^^^^
+
+warning: struct `ScratchDir` is never constructed
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/scratch.rs:32:19
+   |
+32 | pub(crate) struct ScratchDir {
+   |                   ^^^^^^^^^^
+
+warning: associated items `new`, `path`, and `apply` are never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/scratch.rs:40:19
+   |
+36 | impl ScratchDir {
+   | --------------- associated items in this implementation
+...
+40 |     pub(crate) fn new(label: &str) -> std::io::Result<Self> {
+   |                   ^^^
+...
+65 |     pub(crate) fn path(&self) -> &Path {
+   |                   ^^^^
+...
+70 |     pub(crate) fn apply(&self, command: &mut crate::process::Command) {
+   |                   ^^^^^
+
+warning: struct `RunGrantFile` is never constructed
+ --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/run_grant_file.rs:9:19
+  |
+9 | pub(crate) struct RunGrantFile {
+  |                   ^^^^^^^^^^^^
+
+warning: associated items `new`, `path`, and `write` are never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/run_grant_file.rs:17:19
+   |
+16 | impl RunGrantFile {
+   | ----------------- associated items in this implementation
+17 |     pub(crate) fn new(grant: &CompanyOsRuntimeGrant) -> Result<Self, String> {
+   |                   ^^^
+...
+30 |     pub(crate) fn path(&self) -> &Path {
+   |                   ^^^^
+...
+34 |     pub(crate) fn write(&self, grant: &CompanyOsRuntimeGrant) -> Result<(), String> {
+   |                   ^^^^^
+
+warning: enum `RenewalStopped` is never used
+ --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/run_renewal.rs:8:17
+  |
+8 | pub(crate) enum RenewalStopped {
+  |                 ^^^^^^^^^^^^^^
+
+warning: function `wait_for_renewal` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/run_renewal.rs:14:21
+   |
+14 | pub(crate) async fn wait_for_renewal(
+   |                     ^^^^^^^^^^^^^^^^
+
+warning: type alias `Command` is never used
+ --> src/lib.rs:6:24
+  |
+6 | mod process { pub type Command = tokio::process::Command; }
+  |                        ^^^^^^^
+
+warning: function `runtime_renewal_retry_after` is never used
+ --> src/retry_policy.rs:2:4
+  |
+2 | fn runtime_renewal_retry_after(error: &str, expires_at: i64, now: i64) -> Option<Duration> {
+  |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `temporary_runtime_renewal_failure` is never used
+ --> src/retry_policy.rs:8:4
+  |
+8 | fn temporary_runtime_renewal_failure(error: &str) -> bool {
+  |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `zeron-acp-production-renewal` (lib) generated 72 warnings
+    Finished `dev` profile [unoptimized] target(s) in 1m 22s

@@ -1,0 +1,16 @@
+/bin/zsh
+-lc
+rustfmt --edition 2021 --config skip_children=true /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+r=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae')
+c=Path('/private/tmp/company-os-integration-active-01a134ae')
+original=json.loads((r/'proof/source-files.json').read_text())
+changes=[path for path,pin in original.items() if hashlib.sha256((c/path).read_bytes()).hexdigest()!=pin]
+print('active_original_inputs_changed=',changes)
+assert not changes
+print('canonical_sql_count=',len(list((c/'migrations').glob('*.sql'))))
+profile=r/'proposed/migration_profiles/legacy493'
+print('baseline_backfill_pin=',hashlib.sha384((profile/'canonical-backfills.tsv').read_bytes()).hexdigest())
+PY

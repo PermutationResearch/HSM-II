@@ -1,0 +1,269 @@
+use serde::{Serialize,Deserialize};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningLevel {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+    Ultra,
+    /// xhigh + harness-specific setting.
+    Ultracode,
+    /// Prompt-prefix driven (Claude).
+    Ultrathink,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Model {
+    pub id: String,
+    pub label: String,
+    /// Short tagline rendered under the name in the model picker (11px muted),
+    /// mirroring the Electron app's `ModelInfo.description`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub reasoning_levels: Vec<ReasoningLevel>,
+    #[serde(default)]
+    pub options: Vec<ModelOption>,
+    /// Host-local readiness for this exact model + harness composition.
+    /// Additive/defaulted so older engines remain selectable rather than
+    /// being mistaken for unavailable providers.
+    #[serde(default)]
+    pub readiness: ModelReadiness,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ModelReadiness {
+    #[default]
+    Ready,
+    LoginRequired {
+        message: String,
+    },
+    QuotaExhausted {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_at: Option<String>,
+    },
+    Unknown {
+        message: String,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    pub choices: Vec<ModelOptionChoice>,
+    pub default_choice: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOptionChoice {
+    pub id: String,
+    pub label: String,
+}
+impl ModelReadiness {
+    /// Unknown remains selectable: inability to probe must not fabricate an
+    /// outage. Login/quota states are authoritative pre-admission refusals.
+    pub const fn selectable(&self) -> bool {
+        matches!(self, Self::Ready | Self::Unknown { .. })
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            Self::Ready => None,
+            Self::LoginRequired { message }
+            | Self::QuotaExhausted { message, .. }
+            | Self::Unknown { message } => Some(message),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedCompanyAuthorization {
+    pub company_id: String,
+    pub principal: String,
+    pub scopes: String,
+    pub role: String,
+}
+fn company_tenant_context_requires_login(error: &str) -> bool {
+    const DEFINITIVE_AUTH_FAILURES: &[&str] = &[
+        " is not configured",
+        " must be ",
+        "rejected the principal authorization",
+        "This device is no longer authorized for the selected company",
+        "returned invalid authorization metadata",
+        "mismatched principal authorization",
+        "principal has no active role",
+        "company-context check returned HTTP 401",
+        "company-context check returned HTTP 403",
+        "company context contradicts the active tenant",
+        "active Company OS selection",
+        "tenant principal binding",
+    ];
+
+    DEFINITIVE_AUTH_FAILURES
+        .iter()
+        .any(|marker| error.contains(marker))
+}
+fn decorate_company_tenant_context(
+    mut models: Vec<Model>,
+    context: Result<(VerifiedCompanyAuthorization, String), String>,
+) -> Vec<Model> {
+    match context {
+        Ok((authorization, display_name)) => {
+            let short_company_id = authorization
+                .company_id
+                .split('-')
+                .next()
+                .unwrap_or(&authorization.company_id);
+            let tenant = format!(
+                "Working in: {display_name} · tenant {short_company_id} · {} ({})",
+                authorization.principal, authorization.role
+            );
+            for model in &mut models {
+                model.description = Some(match model.description.take() {
+                    Some(description) if !description.trim().is_empty() => {
+                        format!("{description} · {tenant}")
+                    }
+                    _ => tenant.clone(),
+                });
+            }
+        }
+        Err(error) => {
+            let requires_login = company_tenant_context_requires_login(&error);
+            let message = if requires_login {
+                format!("Company OS tenant authorization unavailable: {error}")
+            } else {
+                format!("Company OS tenant check temporarily unavailable: {error}")
+            };
+            for model in &mut models {
+                model.readiness = if requires_login {
+                    ModelReadiness::LoginRequired {
+                        message: message.clone(),
+                    }
+                } else {
+                    ModelReadiness::Unknown {
+                        message: message.clone(),
+                    }
+                };
+                model.description = Some(match model.description.take() {
+                    Some(description) if !description.trim().is_empty() => {
+                        format!(
+                            "{description} · Company OS {}",
+                            if requires_login {
+                                "tenant authorization required"
+                            } else {
+                                "temporarily unavailable"
+                            }
+                        )
+                    }
+                    _ => format!(
+                        "Company OS {}",
+                        if requires_login {
+                            "tenant authorization required"
+                        } else {
+                            "temporarily unavailable"
+                        }
+                    ),
+                });
+            }
+        }
+    }
+    models
+}
+#[test]
+fn governed_picker_shows_verified_tenant_and_blocks_missing_authority() {
+        let model = Model {
+            id: "openrouter/stealth/ox-alpha".into(),
+            label: "Ox Alpha".into(),
+            description: Some("OpenRouter".into()),
+            reasoning_levels: Vec::new(),
+            options: Vec::new(),
+            readiness: ModelReadiness::Ready,
+        };
+        let authorization = VerifiedCompanyAuthorization {
+            company_id: "083b7e62-ff0b-47aa-9c89-bf9e09ffd883".into(),
+            principal: "codex-host".into(),
+            scopes: "company_os:tasks".into(),
+            role: "worker".into(),
+        };
+        let verified = decorate_company_tenant_context(
+            vec![model.clone()],
+            Ok((authorization, "Gestion Velora Inc.".into())),
+        );
+        assert!(
+            verified[0]
+                .description
+                .as_deref()
+                .is_some_and(|value| value.contains("Working in: Gestion Velora Inc."))
+        );
+        assert!(verified[0].readiness.selectable());
+
+        let refused = decorate_company_tenant_context(
+            vec![model],
+            Err("Company OS rejected the principal authorization".into()),
+        );
+        assert!(!refused[0].readiness.selectable());
+        assert!(
+            refused[0]
+                .readiness
+                .message()
+                .is_some_and(|value| value.contains("tenant authorization unavailable"))
+        );
+    }
+#[test]
+fn governed_picker_treats_temporary_company_os_transport_failure_as_retryable() {
+        let model = Model {
+            id: "openai-codex/gpt-5.6-sol".into(),
+            label: "GPT-5.6-Sol".into(),
+            description: Some("Codex".into()),
+            reasoning_levels: Vec::new(),
+            options: Vec::new(),
+            readiness: ModelReadiness::Ready,
+        };
+
+        let unavailable = decorate_company_tenant_context(
+            vec![model],
+            Err("Company OS authorization check failed: error sending request for url (http://127.0.0.1:3847/api/company/companies/example/work-packages/principal-session)".into()),
+        );
+
+        assert!(unavailable[0].readiness.selectable());
+        assert!(matches!(
+            unavailable[0].readiness,
+            ModelReadiness::Unknown { .. }
+        ));
+        assert!(
+            unavailable[0]
+                .readiness
+                .message()
+                .is_some_and(|value| value.contains("temporarily unavailable"))
+        );
+        assert!(
+            unavailable[0]
+                .description
+                .as_deref()
+                .is_some_and(|value| value.contains("temporarily unavailable"))
+        );
+    }
+#[test]
+fn governed_picker_requires_authorization_for_a_revoked_device() {
+        let model = Model {
+            id: "openai-codex/gpt-5.6-sol".into(),
+            label: "GPT-5.6-Sol".into(),
+            description: None,
+            reasoning_levels: Vec::new(),
+            options: Vec::new(),
+            readiness: ModelReadiness::Ready,
+        };
+        let models = decorate_company_tenant_context(
+            vec![model],
+            Err("This device is no longer authorized for the selected company".into()),
+        );
+        assert!(
+            matches!(models[0].readiness, ModelReadiness::LoginRequired { .. }),
+            "a revoked device needs authorization rather than a temporary retry"
+        );
+        assert!(!models[0].readiness.selectable());
+    }

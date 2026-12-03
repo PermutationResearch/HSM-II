@@ -1,0 +1,139 @@
+{
+  "schema": "papercut.runtime-inventory-reconciliation.v1",
+  "failures": [
+    {
+      "failure": "persistence_stores:legacy-mysql-roodb path does not exist: src/database.rs",
+      "cause": "stale retired-source inventory state",
+      "evidence": [
+        "git deletion565e6687 removes src/database.rs",
+        "current Cargo.toml has no legacy-roodb feature",
+        "current source path absent"
+      ],
+      "fix": "Preserve legacy-mysql-roodb historical row with status removed; omit completed live retirement deadline. Gate still rejects source reintroduction.",
+      "paths": [
+        "docs/company-os/RUNTIME_INVENTORY.json",
+        "docs/company-os/RUNTIME_REMOVAL_LEDGER.md:31"
+      ]
+    },
+    {
+      "failure": "Cargo binary source basenames collide: main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, main.rs",
+      "cause": "incorrect basename identity across Cargo packages",
+      "evidence": [
+        "Locked Cargo metadata declares distinct package/target binaries sharing main.rs; these are valid independent identities."
+      ],
+      "fix": "Compare exact package::cargo_target identities and validate each normalized source path; duplicate identities still fail.",
+      "paths": [
+        "scripts/lib/runtime-inventory-checks.mjs",
+        "scripts/runtime-inventory-checks.test.mjs"
+      ]
+    },
+    {
+      "failure": "Cargo binaries missing from catalog: company_os_command_registry.rs, daemon_main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, main.rs, workload.rs",
+      "cause": "catalog stale after typed CLI extraction",
+      "evidence": [
+        "Actual locked metadata declares63binaries while old catalog declared51. Twelve missing entries are explicit package/target identities from manifests, including command registry/workflow bench and typed device/db/credential/pack/broker CLIs."
+      ],
+      "fix": "Annotate existing51rows with package,cargo_target,source_path; add12declared targets with existing consolidation families. No invented targets or new family/budget.",
+      "paths": [
+        "docs/company-os/BINARY_CONSOLIDATION_CATALOG.json"
+      ]
+    },
+    {
+      "failure": "hsm-agent-runtime source coupling /\\b(?:Postgres|PgPool|CredentialStore|CompanyId)\\b/ in crates/hsm-agent-runtime/src/session_kernel/mod.rs",
+      "cause": "Rust documentation token counted as implementation coupling",
+      "evidence": [
+        "session_kernel/mod.rs:5 says Company OS Postgres ledger remains authority; code imports no product Postgres type."
+      ],
+      "fix": "Use lexical code-only Rust scan for runtime/CLI coupling; focused test still rejects actual PgPool field.",
+      "paths": [
+        "crates/hsm-agent-runtime/src/session_kernel/mod.rs:5",
+        "scripts/lib/legacy-personal-agent-edges.mjs",
+        "scripts/runtime-inventory-checks.test.mjs"
+      ]
+    },
+    {
+      "failure": "company-os-core direct dependencies changed: expected anyhow, chrono, serde, serde_json, sha2, sqlx, uuid; got anyhow, chrono, company-os-decision-engine, hsm-api-contract, serde, serde_json, sha2, sqlx, uuid",
+      "cause": "closed dependency snapshot predates declared downward pure contracts",
+      "evidence": [
+        "core inventory_pilot_episode.rs:18 imports pure decision engine pilot records; docs/company-os/decision-engine.md:168 records adapter/tests",
+        "decision-engine manifest has only serde,serde_json,sha2",
+        "core pack.rs:12 imports shared hsm-api-contract envelopes below core/HTTP"
+      ],
+      "fix": "Reconcile exact core expectation with these2documented edges; additionally enforce exact pure engine3dependency set. Negative tests reject core->API,root,provider and engine->db,network,product. Parent explicitly authorized grounded reconciliation.",
+      "paths": [
+        "crates/company-os-core/src/inventory_pilot_episode.rs:18",
+        "crates/company-os-core/src/pack.rs:12",
+        "crates/company-os-decision-engine/Cargo.toml",
+        "docs/company-os/decision-engine.md:168",
+        "scripts/lib/runtime-inventory-checks.mjs"
+      ]
+    },
+    {
+      "failure": "company-os-api direct dependencies changed: expected company-os-core, hsm-api-contract, serde, serde_json; got chrono, company-os-core, hsm-api-contract, serde, serde_json, uuid",
+      "cause": "API dependency snapshot predates typed clocks/UUID contracts",
+      "evidence": [
+        "company-os-api/src/decision_episodes.rs:23 accepts adapter-owned chrono DateTime",
+        "request/story contracts use typed uuid::Uuid IDs"
+      ],
+      "fix": "Reconcile exact API expectation for chrono+uuid; retain closed dependency set and core->API inversion prohibition.",
+      "paths": [
+        "crates/company-os-api/src/decision_episodes.rs:23",
+        "scripts/lib/runtime-inventory-checks.mjs"
+      ]
+    },
+    {
+      "failure": "Company Console company route is not an HTTP API client",
+      "cause": "literal source spelling mistaken for HTTP client contract",
+      "evidence": [
+        "Current route fetchUpstream wrapper makes actual fetch(dest,{...makeAttemptInit(),signal}); no exact old await fetch(dest,init) literal."
+      ],
+      "fix": "Parse actual TypeScript call syntax through existing Console TypeScript dependency. Tests accept wrapped/direct fetch and reject comments/string examples. No route implementation edits.",
+      "paths": [
+        "web/company-console/app/api/company/[[...path]]/route.ts",
+        "scripts/lib/runtime-inventory-checks.mjs",
+        "scripts/runtime-inventory-checks.test.mjs"
+      ]
+    }
+  ],
+  "full_gate": {
+    "command": "env RUSTUP_TOOLCHAIN=1.97.0 RUSTC_WRAPPER='' CARGO_BUILD_RUSTC_WRAPPER='' CARGO_NET_OFFLINE=true node scripts/runtime-inventory-contract.mjs",
+    "before": "exit1,7failures",
+    "after": "exit0,failures[]",
+    "artifact": "/private/tmp/papercut-inventory-full-green.json",
+    "binary_count": 63,
+    "metadata_tree": "locked and offline; no compilation"
+  },
+  "tests": {
+    "legacy_edges": "4failed under old raw matcher,4pass after lexical fix",
+    "detectors": "6failed/2passed before corrected detectors; all8pass after",
+    "closed_domain_snapshot": "2failed/10passed with old core/API expectations; all12pass after grounded reconciliation including negative boundary cases",
+    "all": "existing17+new16=33pass,0fail"
+  },
+  "checks": {
+    "scoped_diff": "passed",
+    "scoped_red_squigglies": "PASS",
+    "shared_tree_doctor": "exit0,0fatal,2unrelated untracked-migration warnings"
+  },
+  "preserved": [
+    "all legacy-edge ratchet budgets",
+    "9consolidation families",
+    "core/HTTP/composition one-way boundary",
+    "runtime/CLI product-coupling rejection",
+    "all Cargo manifests and Cargo.lock",
+    "other sessions staged/unstaged edits"
+  ],
+  "not_run": [
+    "Rust compilation or Rust behavioral tests",
+    "live runtime/tenant authorization probes",
+    "commit hooks: no staging/commit by this agent"
+  ],
+  "owned_files": [
+    "scripts/runtime-inventory-contract.mjs",
+    "scripts/lib/legacy-personal-agent-edges.mjs",
+    "scripts/lib/runtime-inventory-checks.mjs",
+    "scripts/legacy-personal-agent-edges.test.mjs",
+    "scripts/runtime-inventory-checks.test.mjs",
+    "docs/company-os/RUNTIME_INVENTORY.json",
+    "docs/company-os/BINARY_CONSOLIDATION_CATALOG.json"
+  ]
+}

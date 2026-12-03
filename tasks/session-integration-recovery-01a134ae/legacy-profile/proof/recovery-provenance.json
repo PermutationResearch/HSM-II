@@ -1,0 +1,52 @@
+{
+  "schema": "hsm.legacy493.proposal_recovery.v1",
+  "recovered_at": "2026-10-13T19:21:39.021261+00:00",
+  "status": "exact_historical_packet_recovered_and_bounded_amendment_prepared_unapplied",
+  "method": "Inert literal extraction and a reviewed restricted AST string/path interpreter; recorded shell/Python commands were never executed. Rustfmt used only on owned recovered copies.",
+  "historical_source_records": [
+    "/Users/cno/.codex/sessions/2026/10/13/rollout-2026-10-13T06-46-26-01a134de-e901-7383-9000-93a3a63b0e4f.jsonl",
+    "/Users/cno/.codex/sessions/2026/10/13/rollout-2026-10-13T06-14-42-01a134c1-dc32-7042-b24c-c1bdcd2f371d.jsonl"
+  ],
+  "baseline_manifest": {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/private-candidate-prepared.json",
+    "sha256": "9e2d1a74cec4b6f0ca38d48a5a31bf59e057215bc8fcd15ddf2419a6a7dc6069",
+    "rows": 493
+  },
+  "original_patch": {
+    "sha256": "5ebd79cb2b9ea8d12bb1b1ac7b829b3fb0f154323f2776263dc75a7ed73cb648",
+    "bytes": 160135,
+    "paths": 16,
+    "matches_historical_sha256": true
+  },
+  "canonical_frozen_tree_reported_by_parent": "f85e704b2f95165bf747b39d954ee58efb8185b5",
+  "checks": {
+    "artifact_integrity_and_static_composition": "passed",
+    "shell_syntax": "passed",
+    "node_syntax": "passed",
+    "scoped_drift": "passed",
+    "shared_tree_doctor": {
+      "exit": 0,
+      "fatal": 0,
+      "warnings": 3,
+      "warning_paths": [
+        "migrations/20261012020000__outside_agent_consent.sql",
+        "migrations/20261013010000__desktop_agent_assignment_scope.sql",
+        "migrations/20261013020000__human_principal_discovery_parity.sql"
+      ]
+    },
+    "commit_hooks": "not_run_no_commit_or_staging",
+    "cargo": "not_run",
+    "postgres": "not_run",
+    "public_runtime_fixtures": "not_implemented_or_run",
+    "publication": "not_run",
+    "operating_actions": "none"
+  },
+  "production_canonical_and_index_changes": false,
+  "amendment_registry_and_attestation_wired": false,
+  "selected_profile_counts": {
+    "baseline": 493,
+    "canonical": 542,
+    "selected": 543,
+    "pending": 50
+  }
+}

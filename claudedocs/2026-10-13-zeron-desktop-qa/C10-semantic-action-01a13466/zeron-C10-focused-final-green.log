@@ -1,0 +1,57 @@
+✔ public Refresh returns semantic JSON and observed readiness without claiming a chat reply (1013.952958ms)
+✔ public Refresh waits for the actual HTTP observation before completing (443.187708ms)
+✔ public Refresh settles a rejected local observation as a semantic failure (365.429833ms)
+✖ public Refresh refuses unsupported flags before any readiness request (261.121375ms)
+✔ live identity, selected model and current quota are separate from reply proof (7.380875ms)
+✔ wrong provider account refuses model verification even with a usable catalog (5.639208ms)
+✔ exhausted quota fails model access while keeping account identity verified (4.138084ms)
+✔ unsupported model fails despite a valid account and available quota (4.832458ms)
+✔ provider refusal overrides non-exhausted displayed usage windows (5.184917ms)
+✔ missing quota evidence remains unknown, never inferred from catalog success (5.081209ms)
+✔ selection for a different company refuses to launch a provider probe (2.608708ms)
+✔ provider errors do not expose diagnostics or credentials (2.869ms)
+✔ live app-server protocol refreshes identity, paginates models and joins its child (227.418333ms)
+✔ desktop refresh authenticates the saved company with transport and owner credentials (21.505666ms)
+✔ rejected saved owner credentials report a failed login without leaking server content (8.237791ms)
+✔ unsafe saved credentials fail visibly without sending them or falling back to another identity (4.254417ms)
+✔ refresh projects current provider/model checks and current worker credential acceptance (5.9895ms)
+✔ refresh completion records observation without claiming runtime or chat readiness (2.918291ms)
+✔ an action handle completes only after its external operation settles (0.406084ms)
+✔ remote adapters cannot start a local workspace (0.487958ms)
+✔ a launcher exit cannot replace a runtime readiness check (0.546417ms)
+✔ CLI startup completes a one-shot launch and verifies the labelled status URL (6.571125ms)
+✔ CLI startup fails when the status probe refuses readiness (0.832625ms)
+✔ an accepted command without a terminal receipt is not successful (0.201958ms)
+✔ a successful host receipt retains its durable execution identity (0.137ms)
+✔ a command response cannot borrow another execution's receipt (0.114708ms)
+✔ transport failures settle the owned action handle (0.232334ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 26
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2191.912292
+
+✖ failing tests:
+
+test at scripts/company-os-action-cli.test.mjs:82:1
+✖ public Refresh refuses unsupported flags before any readiness request (261.121375ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  1 !== 0
+  
+      at file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:87:85
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async fixture (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:39:9)
+      at async TestContext.<anonymous> (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:84:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

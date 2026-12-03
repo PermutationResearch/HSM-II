@@ -1,0 +1,12 @@
+diff --git a/scripts/macos-workspace-pilot/lifecycle_client.py b/scripts/macos-workspace-pilot/lifecycle_client.py
+--- a/scripts/macos-workspace-pilot/lifecycle_client.py
++++ b/scripts/macos-workspace-pilot/lifecycle_client.py
+@@ -39,7 +39,7 @@
+     response = http.client.HTTPResponse(tunnel)
+     response.begin()
+     body = response.read(65536)
+-    complete = response.isclosed()  # Chunked bodies have length=None even when fully read.
++    complete = response.length == 0
+     result = response.status == 200 and bool(body) and complete and not response.will_close
+     response.close()
+     return result

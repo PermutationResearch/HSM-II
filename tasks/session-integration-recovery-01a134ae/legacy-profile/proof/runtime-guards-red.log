@@ -1,0 +1,60 @@
+✔ refuses a shared database name even on the local host and migration principal (70.125375ms)
+✔ refuses a lane pointed at another cluster (61.68825ms)
+✔ refuses an executor credential substituted into the migration lane (62.141375ms)
+✔ refuses dotenv loading and automatic migrations before launching anything (146.79325ms)
+✔ private database routing alone cannot substitute for a built app (66.561542ms)
+✖ legacy profile refuses an absent or false generated-cluster proof (62.250875ms)
+✖ legacy profile refuses the canonical fixture socket namespace (56.115458ms)
+✔ owned legacy fixture routing still requires actual built app inputs (67.267625ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 6
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 662.8555
+
+✖ failing tests:
+
+test at tasks/session-integration-recovery-01a134ae/legacy-profile/proof/runtime-guard-regression-fixture/company-os-integration-runtime.test.mjs:56:1
+✖ legacy profile refuses an absent or false generated-cluster proof (62.250875ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /legacy profile requires the owned generated fixture/. Input:
+  
+  'built binary and production Console are required\n'
+  
+      at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/runtime-guard-regression-fixture/company-os-integration-runtime.test.mjs:60:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'built binary and production Console are required\n',
+    expected: /legacy profile requires the owned generated fixture/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tasks/session-integration-recovery-01a134ae/legacy-profile/proof/runtime-guard-regression-fixture/company-os-integration-runtime.test.mjs:63:1
+✖ legacy profile refuses the canonical fixture socket namespace (56.115458ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /legacy profile requires its generated fixture socket/. Input:
+  
+  'built binary and production Console are required\n'
+  
+      at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/runtime-guard-regression-fixture/company-os-integration-runtime.test.mjs:66:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'built binary and production Console are required\n',
+    expected: /legacy profile requires its generated fixture socket/,
+    operator: 'match',
+    diff: 'simple'
+  }

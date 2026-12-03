@@ -1,0 +1,38 @@
+{
+  "schema": "hsm.console_production_source_compatibility.v1",
+  "status": "compatible",
+  "historical_build_exit_code": 0,
+  "historical_build_log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/console-receipt/historical-inputs/console-evidence-logs/console-production-build-bounded.log",
+  "historical_source_fingerprint_sha256": "0028c4dcce8d408a1665e12c21b71f5d3f2c1609f9dcbcca9d3ae3787076667d",
+  "historical_source_fingerprint_digest": "7d7a469accf5405b1c22444aa2e38587a14627a3f69e6261971a462ddc30beec",
+  "historical_source_fingerprint_timing": "Fingerprint captured after successful build and final smoke; no build-start hash capture was performed. Console authored source was frozen before the successful build; subsequent changes were generated-output relocation and metadata symlinks only.",
+  "source_projection_tree": "12d8121078becb24ecff92632f782b558e871ed6",
+  "canonical_commit": "87fe357078e4dde637c627cb5c3c8f1c936a1227",
+  "phase2_tree": "08add2336ec3ce235467d72e91d5f596dfca4605",
+  "console_subtree": "bbe1c687a313e70b8e821d6c63c4e9ff775aded1",
+  "tracked_console_files": 1088,
+  "tracked_console_files_byte_equal": true,
+  "historical_fingerprint_entries": 1121,
+  "matching_entries": 1118,
+  "external_changes": [
+    "integrations/company-os-openui/dist/server-compiler.js",
+    "integrations/company-os-openui/server-entry.mjs",
+    "integrations/company-os-openui/test/server-entry.test.mjs"
+  ],
+  "external_change_boundary": {
+    "backend": "Rust src/company_os/surfaces/openui.rs embeds integrations/company-os-openui/dist/server-compiler.js, generated from server-entry.mjs; its actual new backend build is independently required",
+    "frontend": "Console imports unchanged compiler.mjs/form-values.mjs directly. No server-entry/server-compiler import/reference occurs in Console app source or preserved Next server output. All 30 other external integration fingerprint inputs match."
+  },
+  "required_production_files": {
+    ".next/BUILD_ID": "9d5c5be094fac03e1a90c46f9afcc7063675c318aa2bd5d5eb29865d8a45bd05",
+    ".next/build-manifest.json": "5ba21892385a7e8a2c8b5f2e1484f340756efe1164ed2d826ff39c3a562ebf64",
+    ".next/prerender-manifest.json": "4ff253733cb2bfcabe9c6034389fe26f50b77588f5f464f9dc377e778a6f566d"
+  },
+  "archive_sha256": "5819514190f60abbe1024d5ea0afb5e058c1b6cd08c0b20806999924a31d745f",
+  "archive_verification": "Uses persisted original archive receipt plus Root verified 46,355-entry recovery receipt; no fresh full archive rehash in this task",
+  "root_recovery_receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/artifacts/recovery-receipt.json",
+  "new_next_build_run": false,
+  "new_backend_build_claimed": false,
+  "database_or_services_started": false,
+  "all_owned_processes_joined": true
+}

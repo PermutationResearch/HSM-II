@@ -1,7 +1,9 @@
 // The 2026-11-08 review fixes: deferred calls, one lookup per turn, card envelopes, scenario rationale.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../core/local-research-agent.mjs';
+import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
+import { withEvidence } from './evidence-fixture.mjs';
+const runAgentTurn = withEvidence(runWithOptions);
 import {validateScenario} from '../core/scenario-builder.mjs';
 
 const tool=(name,handler,properties={key:{type:'string'}})=>({name,description:'Fixture',inputSchema:{type:'object',properties},handler});

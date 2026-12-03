@@ -49,7 +49,9 @@ const ACTOR = process.env.BR_ACTOR || "verification-harness";
 const MAX_NOTE = 900;
 
 // HSM_BEAD_LEDGER_DIR selects another ledger (shared with bead-cite.mjs).
-const LEDGER_DIR = process.env.HSM_BEAD_LEDGER_DIR?.trim() ? resolve(process.env.HSM_BEAD_LEDGER_DIR.trim()) : REPO_ROOT;
+const LEDGER_DIR = process.env.HSM_BEAD_LEDGER_DIR?.trim()
+  ? resolve(process.env.HSM_BEAD_LEDGER_DIR.trim())
+  : REPO_ROOT;
 
 function run(command, args) {
   // Run in the ledger directory so `br` opens this checkout's ledger whatever
@@ -97,7 +99,9 @@ function citeBead(bead) {
     issue = issueFromShow(JSON.parse(shown.stdout));
   } catch {}
   if (shown.status !== 0 || issue?.id !== bead) {
-    throw new Error(`cannot cite ${bead} for its gate record: ${shown.stderr || shown.stdout || shown.error}`);
+    throw new Error(
+      `cannot cite ${bead} for its gate record: ${shown.stderr || shown.stdout || shown.error}`,
+    );
   }
   return citationToken(issue);
 }
@@ -105,18 +109,34 @@ function citeBead(bead) {
 function reportGate({ bead, gate, provider, passed, note }) {
   const cited = `${citeBead(bead)} | ${note}`;
   const bounded = cited.length > MAX_NOTE ? `${cited.slice(0, MAX_NOTE)}…` : cited;
-  const result = run(process.execPath, [resolve(REPO_ROOT, "scripts/br-governed.mjs"),
-    "gate", "report", bead,
+  const result = run(process.execPath, [
+    resolve(REPO_ROOT, "scripts/br-governed.mjs"),
+    "gate",
+    "report",
+    bead,
     ...(flag(process.argv.slice(2), "--to") ? ["--to", flag(process.argv.slice(2), "--to")] : []),
-    "--gate", gate,
-    "--provider", provider,
-    "--status", passed ? "pass" : "fail",
-    "--note", bounded,
-    "--actor", ACTOR,
+    "--gate",
+    gate,
+    "--provider",
+    provider,
+    "--status",
+    passed ? "pass" : "fail",
+    "--note",
+    bounded,
+    "--actor",
+    ACTOR,
     "--json",
   ]);
   if (result.status !== 0) {
-    throw new Error(`br gate report failed: ${result.stderr || result.stdout || result.error}`);
+    let reason;
+    try {
+      const failure = JSON.parse(result.stdout).error;
+      if (failure?.message) reason = `${failure.code ?? "br"}: ${failure.message}`;
+    } catch {}
+    reason ??=
+      [result.stdout, result.stderr, result.error].filter(Boolean).join("\n") ||
+      `exit ${result.status}`;
+    throw new Error(`br gate report failed: ${reason}`);
   }
   return parseJson(result.stdout, "br gate report");
 }
@@ -136,7 +156,10 @@ function cmdRecord(bead, args) {
   }
   const passed = status === "pass";
   const recorded = reportGate({
-    bead, gate, provider, passed,
+    bead,
+    gate,
+    provider,
+    passed,
     note: `evidence: ${evidence}${note ? ` | ${note}` : ""}`,
   });
   emit({ subcommand: "record", bead, gate, passed, recorded });
@@ -171,7 +194,9 @@ function cmdCapacity(bead, args) {
   const result = run("bv", ["-robot-capacity", "-agents", agents]);
   const passed = result.status === 0 && result.stdout.length > 0;
   if (!passed) {
-    throw new Error(`bv -robot-capacity did not produce a projection: ${result.stderr || result.error}`);
+    throw new Error(
+      `bv -robot-capacity did not produce a projection: ${result.stderr || result.error}`,
+    );
   }
   const capacity = parseJson(result.stdout, "bv -robot-capacity");
   const recorded = reportGate({
@@ -186,7 +211,9 @@ function cmdCapacity(bead, args) {
       `critical path: ${(capacity.critical_path ?? []).join(" -> ")}`,
   });
   emit({
-    subcommand: "capacity", bead, agents: Number(agents),
+    subcommand: "capacity",
+    bead,
+    agents: Number(agents),
     estimated_days: capacity.estimated_days,
     parallelizable_pct: capacity.parallelizable_pct,
     critical_path: capacity.critical_path,
@@ -200,7 +227,9 @@ function beadEvents(beadId, asOf) {
   if (asOf) args.unshift("-as-of", asOf);
   const result = run("bv", args);
   if (result.status !== 0) {
-    throw new Error(`bv -bead-history failed${asOf ? ` at ${asOf}` : ""}: ${result.stderr || result.error}`);
+    throw new Error(
+      `bv -bead-history failed${asOf ? ` at ${asOf}` : ""}: ${result.stderr || result.error}`,
+    );
   }
   const history = parseJson(result.stdout, "bv -bead-history");
   const events = history.histories?.[beadId]?.events ?? [];
@@ -223,7 +252,15 @@ function cmdClaimCheck(bead, args) {
       ? `evidence: ${past.length} events at ${asOf} are an exact prefix of ${current.length} current events`
       : `evidence: ${rewritten.length}/${past.length} recorded events at ${asOf} differ from current history — past claims were rewritten`,
   });
-  emit({ subcommand: "claim-check", bead, as_of: asOf, past_events: past.length, current_events: current.length, passed, recorded });
+  emit({
+    subcommand: "claim-check",
+    bead,
+    as_of: asOf,
+    past_events: past.length,
+    current_events: current.length,
+    passed,
+    recorded,
+  });
   return passed ? 0 : 1;
 }
 
@@ -245,8 +282,13 @@ function cmdTransfer(epic, args) {
   } catch (error) {
     throw new Error(`cannot read plan ${planPath}: ${error.message}`);
   }
-  const items = extractPlanItems(markdown, { levels, itemPattern, exclude: flag(args, "--exclude") });
-  if (items.length === 0) throw new Error(`no plan items extracted from ${planPath}; check --levels or --item-pattern`);
+  const items = extractPlanItems(markdown, {
+    levels,
+    itemPattern,
+    exclude: flag(args, "--exclude"),
+  });
+  if (items.length === 0)
+    throw new Error(`no plan items extracted from ${planPath}; check --levels or --item-pattern`);
 
   const cache = new Map();
   const lookup = (id) => {
@@ -261,7 +303,7 @@ function cmdTransfer(epic, args) {
         throw new Error(`br show ${id} failed: ${reason ?? `exit ${shown.status}`}`);
       }
       const parsed = parseJson(shown.stdout, `br show ${id}`);
-      cache.set(id, Array.isArray(parsed) ? parsed[0] : parsed.issue ?? parsed);
+      cache.set(id, Array.isArray(parsed) ? parsed[0] : (parsed.issue ?? parsed));
     }
     return cache.get(id);
   };
@@ -284,22 +326,38 @@ function cmdTransfer(epic, args) {
         `dangling ${c.dangling_anchors}, additions ${c.additions}`,
     });
   }
-  emit({ subcommand: "transfer", epic, plan: planPath, item_pattern: itemPattern, ...report, recorded });
+  emit({
+    subcommand: "transfer",
+    epic,
+    plan: planPath,
+    item_pattern: itemPattern,
+    ...report,
+    recorded,
+  });
   return report.passed || args.includes("--report-only") ? 0 : 1;
 }
 
 const [subcommand, bead, ...rest] = process.argv.slice(2);
 try {
   if (!subcommand || !bead) {
-    throw new Error("usage: beads-verification-gates.mjs <record|drift|capacity|claim-check|transfer> <bead-id> [options]");
+    throw new Error(
+      "usage: beads-verification-gates.mjs <record|drift|capacity|claim-check|transfer> <bead-id> [options]",
+    );
   }
   const exit =
-    subcommand === "record" ? cmdRecord(bead, rest)
-    : subcommand === "drift" ? cmdDrift(bead)
-    : subcommand === "capacity" ? cmdCapacity(bead, rest)
-    : subcommand === "claim-check" ? cmdClaimCheck(bead, rest)
-    : subcommand === "transfer" ? cmdTransfer(bead, rest)
-    : (() => { throw new Error(`unknown subcommand: ${subcommand}`); })();
+    subcommand === "record"
+      ? cmdRecord(bead, rest)
+      : subcommand === "drift"
+        ? cmdDrift(bead)
+        : subcommand === "capacity"
+          ? cmdCapacity(bead, rest)
+          : subcommand === "claim-check"
+            ? cmdClaimCheck(bead, rest)
+            : subcommand === "transfer"
+              ? cmdTransfer(bead, rest)
+              : (() => {
+                  throw new Error(`unknown subcommand: ${subcommand}`);
+                })();
   process.exit(exit);
 } catch (error) {
   emit({ error: error instanceof Error ? error.message : String(error) });

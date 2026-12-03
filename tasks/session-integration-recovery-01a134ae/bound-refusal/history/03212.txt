@@ -1,0 +1,2 @@
+text((await tools.exec_command({cmd:"tail -12 .git/integration-artifacts/bound-refusal-test/red-probe.log; cat .git/integration-artifacts/bound-refusal-test/red-fixture-proof.json | tail -26; git apply --stat .git/integration-artifacts/bound-refusal-test/bound-refusal-proposal.patch","workdir":"/private/tmp/company-os-integration-active-01a134ae","max_output_tokens":1100})).output);
+text(await tools.write_stdin({session_id:69293,chars:"",max_output_tokens:800,yield_time_ms:1000}));

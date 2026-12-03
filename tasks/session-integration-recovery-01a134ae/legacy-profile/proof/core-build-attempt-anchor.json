@@ -1,0 +1,6 @@
+{
+  "started_at": "2026-10-13T20:26:01.322559+00:00",
+  "total_budget_seconds": 600,
+  "first_exit_code": 101,
+  "preserved": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-first-manifest-missing"
+}

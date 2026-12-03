@@ -1,0 +1,10 @@
+{
+  "schema": "hsm.compression_pilot_resource_recovery.v1",
+  "archived_public_download_cache_logical_bytes": 270150795,
+  "prior_verified_digest": "5ba3dcd12d0463aa973a44574df816d3514eadd121fd9cb3d5ea811ca8f8b22b",
+  "external_base": "/Volumes/HSMAuditBuildCache/compression-pilot-01a13649-ef0630ca3fa9",
+  "source_cache": "interrupted archive; internal original preserved; external copy retained unverified",
+  "remount": "existing image attached; directory probe completed; full repeat digest stopped exit143 because reads stalled",
+  "shared_target_preserved": true,
+  "external_volume_required_for_download_cache": true
+}

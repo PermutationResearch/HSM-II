@@ -1,0 +1,276 @@
+{
+  "schema": "hsm.integration_verification.v1",
+  "base": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "picks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+    "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+    "62541642a023b0ab099b4f03329f654b9353be52",
+    "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+    "8882846e1b279f7003ed923119984f1069cb9ba9"
+  ],
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "started_at": "2026-10-13T19:53:48.187Z",
+  "status": "integration_verified",
+  "checks": [
+    {
+      "name": "actual frozen candidate API and typed wrappers build; verified private fixture binary",
+      "kind": "build",
+      "argv": [
+        "python3",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/cached-build-check.py"
+      ]
+    },
+    {
+      "name": "signed worker exchange/renewal, durable OpenUI, truthful health, Papercut capture/readback and exact transport refusals",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "HSM_INTEGRATION_CONSOLE_BINARY=/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/bin/hsm_console",
+        "node",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/private-candidate-api-with-papercuts.mjs"
+      ]
+    },
+    {
+      "name": "actual protected credentials CLI public behavior",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "CARGO_TARGET_DIR=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+        "CARGO_PROFILE_DEV_DEBUG=0",
+        "CARGO_PROFILE_TEST_DEBUG=0",
+        "CARGO_INCREMENTAL=0",
+        "CARGO_BUILD_JOBS=1",
+        "RUSTC_WRAPPER=",
+        "RUSTC_WORKSPACE_WRAPPER=",
+        "RUSTUP_AUTO_INSTALL=0",
+        "cargo",
+        "+1.97.0",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-credentials",
+        "--test",
+        "desktop_agent_binding",
+        "--",
+        "--test-threads=2"
+      ]
+    },
+    {
+      "name": "broker sidecar actual credentials CLI binding and fail-closed refusal",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "COMPANY_OS_TEST_CREDENTIALS_BINARY=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+        "node",
+        "--test",
+        "scripts/company-os-desktop-task-binding.test.mjs"
+      ]
+    },
+    {
+      "name": "launcher preserves explicit existing state-home and compatibility",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-state-home.test.mjs"
+      ]
+    },
+    {
+      "name": "signed synthetic five-provider durable history seam",
+      "kind": "runtime",
+      "argv": [
+        "bash",
+        "scripts/company-os-provider-history.test.sh"
+      ]
+    },
+    {
+      "name": "protected provider-config reference reaches signed ACP and excludes MCP authority",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-provider-config-reference.test.mjs"
+      ]
+    },
+    {
+      "name": "packaged OpenUI reordered transcript acceptance and forged transcript refusal",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "integrations/company-os-openui/test/server-entry.test.mjs"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh build: actual frozen candidate API and typed wrappers build; verified private fixture binary",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/07.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: signed worker exchange/renewal, durable OpenUI, truthful health, Papercut capture/readback and exact transport refusals",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/08.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: actual protected credentials CLI public behavior",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/09.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: broker sidecar actual credentials CLI binding and fail-closed refusal",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/10.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: launcher preserves explicit existing state-home and compatibility",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/11.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: signed synthetic five-provider durable history seam",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/12.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: protected provider-config reference reaches signed ACP and excludes MCP authority",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/13.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: packaged OpenUI reordered transcript acceptance and forged transcript refusal",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/14.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_upgrade",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/15.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/16.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade ownership",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/17.log",
+      "exit_code": 0
+    },
+    {
+      "name": "baseline migrations",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/18.log",
+      "exit_code": 0
+    },
+    {
+      "name": "upgrade migrations",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/19.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: signed worker exchange/renewal, durable OpenUI, truthful health, Papercut capture/readback and exact transport refusals",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/20.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: actual protected credentials CLI public behavior",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/21.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: broker sidecar actual credentials CLI binding and fail-closed refusal",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/22.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: launcher preserves explicit existing state-home and compatibility",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/23.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: signed synthetic five-provider durable history seam",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/24.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: protected provider-config reference reaches signed ACP and excludes MCP authority",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/25.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: packaged OpenUI reordered transcript acceptance and forged transcript refusal",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/26.log",
+      "exit_code": 0
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791921228196-934714eb/27.log",
+      "exit_code": 0
+    }
+  ],
+  "production_promoted": false,
+  "upgrade_scope": "baseline schema replay; no operating data copied",
+  "finished_at": "2026-10-13T19:57:46.506Z"
+}

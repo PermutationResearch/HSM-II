@@ -52,6 +52,7 @@ pub mod learning_extraction;
 pub mod ledger;
 mod lh_contract;
 mod lh_trace;
+pub(crate) mod macos_workspace_baseline;
 pub mod memory_scoping;
 mod migrations;
 pub mod notebook_report;

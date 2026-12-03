@@ -32,13 +32,16 @@
 
 pub mod attempt;
 pub mod cache_identity;
+pub mod compression_eval;
 pub mod detach;
 pub mod executor;
 pub mod model;
+pub mod recall;
 pub mod replay;
 pub mod retry;
 pub mod route;
 pub mod spill;
+pub mod task_aware;
 pub mod tool_loop;
 
 /// Re-exported so base-service implementors compile against the exact tower
@@ -52,6 +55,10 @@ pub use attempt::{
     ProviderUsage, ReasoningItem, TokenUsage, ToolChoice, TraceContext, TransportError,
 };
 pub use cache_identity::CacheRequestIdentity;
+pub use compression_eval::{
+    builtin_task_aware_compression_fixtures, evaluate_task_aware_compression,
+    CompressionEvalBudget, CompressionEvalFixture,
+};
 pub use detach::{
     detached_stub, DetachRequestError, DetachedWork, DetachedWorkHost, LandedResult,
     MemoryDetachHost, RunningDetachedCall,
@@ -61,6 +68,7 @@ pub use executor::{
     ProviderResumeState, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal,
 };
 pub use model::Model;
+pub use recall::{ToolOutputRecall, TOOL_OUTPUT_RECALL_NAME};
 pub use replay::{
     ReplayChatResponse, ReplayError, ReplayFault, ReplayFrame, ReplayOverride, ReplayOverrides,
     ReplayProvider, ReplayRecording, ReplayResponse,
@@ -69,8 +77,10 @@ pub use retry::{ProviderRetryPolicy, RecoveryCapability};
 pub use route::{ProviderRouteError, ProviderRoutePolicy, ProviderRouter, ReversionPolicy};
 pub use spill::{
     compare_observation_projection_policies, recall_tool_result, spill_tool_result,
-    DeterministicEvidenceReducer, EvidenceReducer, EvidenceReduction, MemorySpillStore,
-    ObservationProjectionComparison, ObservationProjectionMeasurement, ObservationProjectionPolicy,
-    RecallError, RecallStore, SpillError, SpillScope, SpillStore, SpilledToolResult,
+    DeterministicEvidenceReducer, EvidenceReducer, EvidenceReduction, EvidenceReductionContext,
+    MemorySpillStore, ObservationProjectionComparison, ObservationProjectionMeasurement,
+    ObservationProjectionPolicy, RecallError, RecallStore, SpillError, SpillScope, SpillStore,
+    SpilledToolResult,
 };
+pub use task_aware::{task_aware_compression_enabled, TaskAwareEvidenceReducer};
 pub use tool_loop::{ToolLoopError, ToolLoopGuard, ToolLoopPolicy, ToolLoopToken};

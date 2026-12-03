@@ -1,0 +1,162 @@
+diff --git a/crates/ui/src/company/agent_groups.rs b/crates/ui/src/company/agent_groups.rs
+--- a/crates/ui/src/company/agent_groups.rs
++++ b/crates/ui/src/company/agent_groups.rs
+@@ -21,7 +21,7 @@
+ pub enum CompanyAgentGroupsEvent {
+     /// Leave Bots for the Home page.
+     Close,
+-    /// Talk to one bot in a durable local Zeron chat.
++    /// Open one roster bot through its governed Company OS room.
+     ChatWithBot(BotChatSeed),
+     OpenConversation(String),
+ }
+@@ -42,12 +42,12 @@
+ 
+ impl gpui::EventEmitter<CompanyAgentGroupsEvent> for CompanyAgentGroupsPage {}
+ 
+-/// One bot's identity for a 1:1 chat. The conversation is Zeron's own durable
+-/// local chat, like a Pi Durable session: Company OS never holds it, and only
+-/// the governed runs it starts are admitted on the person's token. A server
+-/// agent channel would need company-agent authority a person does not carry.
++/// Immutable roster identity and display metadata for a bot entry point.
++/// Company OS revalidates the roster ID before admitting assigned work; the
++/// person's device credential initiates the task, never impersonates the bot.
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct BotChatSeed {
++    pub agent_id: String,
+     pub name: String,
+     pub handle: String,
+     pub title: Option<String>,
+@@ -64,6 +64,7 @@
+                 .map(str::to_owned)
+         };
+         Self {
++            agent_id: agent.agent_id.clone(),
+             name: agent.name.trim().to_owned(),
+             handle: agent_handle(&agent.name),
+             title: text(&agent.title),
+@@ -87,11 +88,9 @@
+     }
+ }
+ 
+-/// Group rooms are Company OS agent channels; creating one or posting to it
+-/// needs a company-agent token. A person signed in on this device gets that
+-/// sentence instead of the server's 401.
++/// Bot and team rooms require the person's current Company OS sign-in.
+ const GROUP_ROOM_NEEDS_AGENT_TOKEN: &str =
+-    "Group rooms need a company-agent token. Tap a bot to chat 1:1 instead.";
++    "Sign in to Company OS again to open or message bots and teams.";
+ 
+ fn group_room_error(error: String) -> String {
+     if error.contains("HTTP 401") {
+@@ -99,6 +98,19 @@
+     } else {
+         error
+     }
++}
++
++/// Reopen the existing single-agent room by roster ID, so renaming a bot
++/// never changes which conversation or authority the person reaches.
++fn single_bot_room(groups: &[Value], agent_id: &str) -> Option<String> {
++    groups.iter().find_map(|group| {
++        let members = group.get("agents")?.as_array()?;
++        if members.len() == 1 && members[0].get("agentId")?.as_str()? == agent_id {
++            group.get("groupId")?.as_str().map(str::to_owned)
++        } else {
++            None
++        }
++    })
+ }
+ 
+ /// The roster's derived rows. Pure so search, presence and ordering are
+@@ -589,21 +601,31 @@
+         cx.notify();
+     }
+ 
+-    /// A roster bot was chosen: hand the shell a durable local 1:1 chat with
+-    /// it. No server channel is created to open a conversation.
+-    fn open_agent(&mut self, agent_id: String, name: String, cx: &mut Context<Self>) {
+-        let seed = self
++    /// A bot chat is a one-agent Company OS room. Its tasks are assigned to
++    /// the immutable roster ID and use the same governed executor as teams.
++    pub(super) fn open_agent(&mut self, agent_id: String, _name: String, cx: &mut Context<Self>) {
++        if self.busy {
++            return;
++        }
++        let Some(agent) = self
+             .agents
+             .iter()
+-            .find(|agent| agent.agent_id == agent_id)
+-            .map(BotChatSeed::from_agent)
+-            .unwrap_or_else(|| BotChatSeed {
+-                handle: agent_handle(&name),
+-                name,
+-                title: None,
+-                briefing: None,
+-            });
+-        cx.emit(CompanyAgentGroupsEvent::ChatWithBot(seed));
++            .find(|agent| agent.agent_id == agent_id && agent.status == "active")
++        else {
++            self.status = Some("This bot is no longer active in this company.".into());
++            cx.notify();
++            return;
++        };
++        let name = agent.name.clone();
++        if let Some(group_id) = single_bot_room(&self.groups, &agent_id) {
++            self.open(group_id, cx);
++            return;
++        }
++        self.selected_agents.clear();
++        self.selected_agents.insert(agent_id);
++        self.title_input
++            .update(cx, |input, cx| input.set_text(name, cx));
++        self.create(cx);
+     }
+ 
+     fn start_poll(&mut self, cx: &mut Context<Self>) {
+diff --git a/crates/ui/src/company.rs b/crates/ui/src/company.rs
+--- a/crates/ui/src/company.rs
++++ b/crates/ui/src/company.rs
+@@ -442,6 +442,17 @@
+ }
+ 
+ impl CompanyHomePage {
++    /// Route every roster-bot entry point through its Company OS room/task
++    /// executor. The person initiates work; the bot retains its own authority.
++    pub(crate) fn open_bot_chat(&mut self, seed: BotChatSeed, cx: &mut Context<Self>) {
++        self.select_bots_section(agent_groups::BotsSection::Bots, cx);
++        if let Some(panel) = &self.bots_panel {
++            panel.update(cx, |panel, cx| {
++                panel.open_agent(seed.agent_id, seed.name, cx)
++            });
++        }
++    }
++
+     pub(crate) fn company_name(&self) -> Option<SharedString> {
+         self.company_name.clone()
+     }
+@@ -4210,6 +4221,7 @@
+         panel.update(cx, |_, cx| {
+             cx.emit(super::agent_groups::CompanyAgentGroupsEvent::ChatWithBot(
+                 super::BotChatSeed {
++                    agent_id: "a-2".into(),
+                     name: "Hermes".into(),
+                     handle: "@hermes".into(),
+                     title: None,
+diff --git a/crates/ui/src/shell.rs b/crates/ui/src/shell.rs
+--- a/crates/ui/src/shell.rs
++++ b/crates/ui/src/shell.rs
+@@ -11134,10 +11134,9 @@
+                                 .update(cx, |composer, cx| composer.prepare_model_chat(cx));
+                         }
+                         CompanyHomeEvent::ChatWithBot(seed) => {
+-                            this.open_new_session(cx);
+-                            let seed = seed.clone();
+-                            this.composer
+-                                .update(cx, |composer, cx| composer.prepare_bot_chat(seed, cx));
++                            if let Some(home) = &this.company_home {
++                                home.update(cx, |home, cx| home.open_bot_chat(seed.clone(), cx));
++                            }
+                         }
+                     },
+                 ));

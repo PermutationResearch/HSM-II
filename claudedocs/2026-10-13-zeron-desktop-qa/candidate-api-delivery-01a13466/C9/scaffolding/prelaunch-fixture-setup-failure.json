@@ -1,0 +1,9 @@
+{
+  "status": "fixture_setup_failed",
+  "attempt": 1,
+  "tool_session": 23546,
+  "exit": 1,
+  "observed": "FileNotFoundError reading disposable prior/cached-receipt.json",
+  "limitation": "Initial child stdout/stderr was not preserved before the disposable lane was removed. Missing fixture binary files were seeded for the next attempt; no production regression attribution.",
+  "real_Cargo_PG_started": false
+}

@@ -1,0 +1,6 @@
+
+running 1 test
+test composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.02s
+

@@ -1,0 +1,54 @@
+[package]
+name = "zeron-acp-production-renewal"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+zeron-harness = { path = "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness" }
+zeron-proto = { path = "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/proto" }
+company-os-run-capability = { path = "/Users/cno/hyper-stigmergic-morphogenesisII/crates/company-os-run-capability" }
+base64 = "0.22"
+futures = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
+ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8"] }
+sha2 = "0.10"
+libc = "0.2"
+tracing = "0.1"
+tokio-util = { version = "0.7", features = ["io-util", "codec", "rt"] }
+
+[profile.dev]
+opt-level = 0
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package."zeron-harness"]
+opt-level = 0
+
+[profile.dev.package."zeron-proto"]
+opt-level = 0
+
+[profile.dev.package."company-os-viewport"]
+opt-level = 0
+
+[profile.dev.package."zeron-voice-media"]
+opt-level = 0
+
+[profile.dev.package."zeron-voice-session"]
+opt-level = 0
+
+[profile.dev.package."zeron-orb"]
+opt-level = 0
+
+[profile.dev.package."zeron-rpc"]
+opt-level = 0
+
+[profile.dev.package."zeron-sync"]
+opt-level = 0
+
+[profile.dev.package."zeron-doc"]
+opt-level = 0

@@ -1,0 +1,41 @@
+✔ packaged compiler requests authenticated company read before compiling (288.795583ms)
+✔ packaged compiler refuses forged transcripts and arbitrary binding IDs (381.370292ms)
+✔ grounded records use tenant backend and expose only allowlisted fields (546.901542ms)
+✖ packaged publish accepts recursively reordered backend JSON object keys (830.294417ms)
+✔ published form snapshot is inert and read merges validated actor draft (1084.308375ms)
+✔ submit validates required fields before governed admission and returns durable queue identity (878.777791ms)
+✔ submission refuses a future revision that was never compiled (380.901292ms)
+✔ generic Surface event seam validates stored form schema before admission (962.267ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 7
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5477.22525
+
+✖ failing tests:
+
+test at ../../../private/tmp/zeron-private-integration-source-01a13466/integrations/company-os-openui/test/server-entry.test.mjs:52:1
+✖ packaged publish accepts recursively reordered backend JSON object keys (830.294417ms)
+  AssertionError [ERR_ASSERTION]: {"error":"Compiler backend transcript mismatch","status":400}
+  + actual - expected
+  
+  + 'Compiler backend transcript mismatch'
+  - undefined
+  
+      at TestContext.<anonymous> (file:///private/tmp/zeron-private-integration-source-01a13466/integrations/company-os-openui/test/server-entry.test.mjs:56:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'Compiler backend transcript mismatch',
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

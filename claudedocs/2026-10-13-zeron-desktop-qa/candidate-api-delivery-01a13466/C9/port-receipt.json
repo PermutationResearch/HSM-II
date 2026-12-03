@@ -1,0 +1,71 @@
+{
+  "schema": "hsm.private_candidate_C9_port.v1",
+  "status": "committed_reviewed_runtime_pending",
+  "base_commit": "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+  "base_tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "reviewed_patch_sha256": "4a09c2b725ad43fd0314a887ea2f852a6c8672777fc70faa98c87456aeee81b7",
+  "port_diff_sha256": "fea99657368d7bd1c2a4af357040d484473c248440d012e3fe881b06a9408eac",
+  "files": {
+    "src/company_os/http_ops.rs": "ab82f6576caaf8c58643ea4761fc61e3b383e51e97de11faaca8e74249c2de89",
+    "src/company_os/run_capability_actions.rs": "a52ddc6a5beab6813bcd28ebb8bd25dec4839ad0435c50c85c586d013dc5683d",
+    "src/company_os/run_capability_actions/mcp_transport.rs": "b6453dc797ae3ae1918d885f17b2635432bba445e4ed735520c31da22deefe6b"
+  },
+  "mechanical_adaptations": [
+    "retain private Result<(),...> verifier and existing caller .await?; flow",
+    "exact signed tool equality matches current crate policy; imported alias helper absent in baseline",
+    "format one preexisting long authorize_action condition within owned file"
+  ],
+  "migration_count": 494,
+  "all_migration_bytes_unchanged_vs_C8": true,
+  "shared_index_or_frozen_C7_output_modified": false,
+  "compiler_PG_cache_or_operating_mutations": false,
+  "runtime_test_status": "not run: root native compiler slot hold; authoritative stronger public negative and one-shot fixture inputs pending",
+  "failed_checks": [
+    {
+      "check": "direct git apply --check",
+      "reason": "newer context/identity return contract absent in private baseline"
+    },
+    {
+      "check": "early explicit file hooks before port applied",
+      "hook": "rustfmt",
+      "output": "rustfmt: src/company_os/run_capability_actions.rs is unformatted or does not parse."
+    },
+    {
+      "check": "initial sandboxed private git add",
+      "reason": "private worktree index in shared .git is read-only under sandbox; scoped escalated staging succeeded"
+    }
+  ],
+  "staged_hooks": {
+    "passed": [
+      "merge conflicts",
+      "case conflicts",
+      "large files",
+      "gitleaks staged diff",
+      "rustfmt staged files"
+    ],
+    "skipped": [
+      "yaml",
+      "toml",
+      "json",
+      "ruff",
+      "shellcheck",
+      "oxlint"
+    ]
+  },
+  "shared_tree_doctor": {
+    "fatal": 0,
+    "warnings": 0,
+    "exit_code": 0
+  },
+  "commit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "independent_static_review": "blank_error: no actionable issues",
+  "normal_commit_hooks": "applicable passed; other language hooks skipped",
+  "private_git_status_clean": true,
+  "scoped_post_edit_drift_guard": {
+    "exit_code": 0,
+    "warnings": 1,
+    "output": "Source changed without a nearby test change. Check the repo test mirror convention before declaring done.",
+    "compiler_started": false
+  }
+}

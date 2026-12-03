@@ -42,5 +42,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      # The suite runs Cargo offline. Without a saved main cache the registry index is
+      # empty, so fetch the locked dependencies first.
+      - name: Fetch locked Cargo dependencies
+        run: cargo fetch --locked
       - name: Provider broker contract suite
         run: bash scripts/company-os-provider-broker.test.sh

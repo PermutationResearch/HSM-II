@@ -1,0 +1,22 @@
+{
+  "schema": "zeron.operating_migration_acl_probe.v1",
+  "mode": "runtime-capability",
+  "expectedLogin": "company_runtime_login",
+  "observedAt": "2026-10-13T14:22:06.510Z",
+  "exit": 0,
+  "status": "passed",
+  "rows": [
+    {
+      "schema": "zeron.operating_runtime_ledger_probe.v1",
+      "login": "company_runtime_login",
+      "effectiveRole": "hsm_company_runtime",
+      "transactionReadOnly": "on"
+    },
+    {
+      "metadataRows": 493
+    }
+  ],
+  "readOnly": true,
+  "ownerFallback": false,
+  "operatingDatabaseMutated": false
+}

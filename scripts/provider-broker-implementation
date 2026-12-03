@@ -2657,6 +2657,9 @@ case "$provider" in
     fi
     ;;
   openrouter)
+    # Zeron clears ambient child configuration. Resolve this non-secret local
+    # observation policy from the broker config, without adding grant authority.
+    load_env_value HSM_TASK_AWARE_TOOL_COMPRESSION
     if [[ -n "${COMPANY_OS_BROKER_HSM_ACP_EXECUTABLE:-}" ]]; then
       adapter="$(find_configured_executable "$COMPANY_OS_BROKER_HSM_ACP_EXECUTABLE" hsm_acp)"
     else

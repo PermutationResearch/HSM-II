@@ -1,0 +1,1 @@
+{"check": "read_only_manifest_composition", "baseline": 493, "canonical": 541, "legacy": 542, "pending": 49, "publication_inputs": 545, "active_source_changes": [], "canonical_sql_modified": false, "compiled": false, "postgres_executed": false, "patch_sha256": "2732ea34b412d6f9b657baf862d8db0e529b87b58f52d43002528a9a77f99453", "changed_paths": 16}

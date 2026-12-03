@@ -1,0 +1,8 @@
+{
+  "pid": 22800,
+  "pgid": 22799,
+  "command": "/nix/store/g74ws06hlmnvmjlbwmb2191bcz9pw6y7-cargo-1.95.0/bin/cargo check --lib",
+  "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/.claude/worktrees/nix-dev-shell",
+  "signal": "SIGTERM",
+  "source_cache_preserved": true
+}

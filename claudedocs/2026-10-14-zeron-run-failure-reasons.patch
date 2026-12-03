@@ -1,0 +1,705 @@
+--- a/crates/harness/src/acp/mod.rs
++++ b/crates/harness/src/acp/mod.rs
+@@ -37,6 +37,7 @@
+ mod desktop_control;
+ mod devin_models;
+ mod normalize;
++mod settlement;
+ mod subagent;
+ mod subagent_devin;
+ mod system_message;
+@@ -2871,7 +2872,15 @@
+             Ok(file) => file,
+             Err(error) => {
+                 if let Err(settlement) = binding
+-                    .settle_runtime_run(&grant, "error", Some(&error))
++                    .settle_runtime_run(
++                        &grant,
++                        "error",
++                        Some(&error),
++                        Some(&crate::company_auth::RunFailureReport::new(
++                            "desktop.run_grant_file_unavailable",
++                            Some(&error),
++                        )),
++                    )
+                     .await
+                 {
+                     tracing::warn!(%settlement,"could not settle a run whose private authority file failed");
+@@ -2978,7 +2987,12 @@
+                 if let Some(runtime) = runtime.as_ref()
+                     && let Err(settlement_error) = runtime
+                         .binding
+-                        .settle_runtime_run(&runtime.grant, "error", Some(&error.to_string()))
++                        .settle_runtime_run(
++                            &runtime.grant,
++                            "error",
++                            Some(&error.to_string()),
++                            Some(&settlement::launch_failure(&error)),
++                        )
+                         .await
+                 {
+                     return Err(HarnessError::Protocol(format!(
+@@ -6972,12 +6986,20 @@
+ async fn run_session(mut session: Session) {
+     let terminal_tx = session.event_tx.clone();
+     let mut governed_runtime = session.governed_runtime.take();
++    // A governed run must tell Company OS why it ended, and that reason is in
++    // the last Done the session sends. Ungoverned sessions keep the direct
++    // channel.
++    let tap = governed_runtime.is_some().then(|| {
++        let (tap_tx, task) = settlement::tap_terminal_done(session.event_tx.clone());
++        session.event_tx = tap_tx;
++        task
++    });
+     let termination = run_session_inner(session, governed_runtime.as_mut()).await;
+-    let settlement_status = if termination == "authorization_error" {
+-        "error"
+-    } else {
+-        termination
++    let last_done = match tap {
++        Some(task) => settlement::last_terminal_done(task).await,
++        None => None,
+     };
++    let (settlement_status, failure) = settlement::settlement(termination, last_done.as_ref());
+     if let Some(runtime) = governed_runtime.as_ref()
+         && let Err(error) = runtime
+             .binding
+@@ -6985,6 +7007,7 @@
+                 &runtime.grant,
+                 settlement_status,
+                 Some("desktop ACP session ended"),
++                failure.as_ref(),
+             )
+             .await
+     {
+@@ -6998,7 +7021,7 @@
+         // revoked token cannot settle a run; retain the diagnostic in logs
+         // without replacing that explanation with another generic auth error.
+         if termination != "authorization_error" {
+-            for event in terminal_settlement_failure_events(termination, &error) {
++            for event in terminal_settlement_failure_events(settlement_status, &error) {
+                 let _ = terminal_tx.send(Ok(event)).await;
+             }
+         }
+@@ -8700,7 +8723,7 @@
+     if let Some(termination) = authorization_termination {
+         termination
+     } else if governed_receipt_failed {
+-        "error"
++        "receipt_error"
+     } else if interrupted {
+         "cancelled"
+     } else if done_current {
+--- a/crates/harness/src/company_auth.rs
++++ b/crates/harness/src/company_auth.rs
+@@ -1515,11 +1515,14 @@
+ 
+     /// Terminally settle a broker-owned run. A successful provider turn is
+     /// never reported as governed success if this receipt write fails.
++    /// `failure` says why an `error` or `cancelled` run ended; Company OS
++    /// records an `error` without one as `host_reason_unreported`.
+     pub async fn settle_runtime_run(
+         &self,
+         grant: &CompanyOsRuntimeGrant,
+         status: &str,
+         summary: Option<&str>,
++        failure: Option<&RunFailureReport>,
+     ) -> Result<(), String> {
+         if grant.company_id != self.company_id
+             || !matches!(status, "success" | "error" | "cancelled")
+@@ -1535,25 +1538,29 @@
+             .timeout(Duration::from_secs(8))
+             .build()
+             .map_err(|error| format!("Company OS settlement client unavailable: {error}"))?;
++        let mut body = serde_json::json!({
++            "status": status,
++            "expected_status": "running",
++            "finished_at": true,
++            "summary": summary,
++            "meta": {
++                "runtime_surface": "zeron_desktop",
++                "provider": grant.provider,
++                "model": grant.host_model_binding.effective_model,
++                "host_model_binding": grant.host_model_binding,
++                "run_id": grant.run_id,
++                "settlement": "host_verified",
++            }
++        });
++        if let Some(failure) = failure.filter(|_| status != "success") {
++            body["failure"] = failure.to_json();
++        }
+         let response = client
+             .patch(url)
+             .bearer_auth(&self.api_bearer_token)
+             .header("x-hsm-principal-token", &self.principal_token)
+             .header("x-hsm-principal-company-id", &self.company_id)
+-            .json(&serde_json::json!({
+-                "status": status,
+-                "expected_status": "running",
+-                "finished_at": true,
+-                "summary": summary,
+-                "meta": {
+-                    "runtime_surface": "zeron_desktop",
+-                    "provider": grant.provider,
+-                    "model": grant.host_model_binding.effective_model,
+-                    "host_model_binding": grant.host_model_binding,
+-                    "run_id": grant.run_id,
+-                    "settlement": "host_verified",
+-                }
+-            }))
++            .json(&body)
+             .send()
+             .await
+             .map_err(|error| {
+@@ -1569,7 +1576,37 @@
+             ));
+         }
+         Ok(())
++    }
++}
++
++/// Why a governed run ended badly, sent as the settlement's `failure` field
++/// (`hsm.agent_run_failure.v1` on the Company OS side). `code` is a stable
++/// `[a-z][a-z0-9_.-]{0,63}` name; `detail` is this occurrence's text, which
++/// Company OS redacts and cuts to 500 characters.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct RunFailureReport {
++    pub code: &'static str,
++    pub detail: Option<String>,
++}
++
++impl RunFailureReport {
++    /// Longest detail sent; the server cuts again at 500 characters.
++    const DETAIL_MAX_CHARS: usize = 500;
++
++    pub fn new(code: &'static str, detail: Option<&str>) -> Self {
++        let detail = detail
++            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
++            .filter(|text| !text.is_empty())
++            .map(|text| text.chars().take(Self::DETAIL_MAX_CHARS).collect());
++        Self { code, detail }
+     }
++
++    fn to_json(&self) -> serde_json::Value {
++        match &self.detail {
++            Some(detail) => serde_json::json!({ "code": self.code, "detail": detail }),
++            None => serde_json::json!({ "code": self.code }),
++        }
++    }
+ }
+ 
+ fn env_value(name: &str) -> Option<String> {
+@@ -2735,7 +2772,7 @@
+             .await
+             .expect("turn receipt succeeds");
+         company_os
+-            .settle_runtime_run(&grant, "success", Some("desktop ACP session ended"))
++            .settle_runtime_run(&grant, "success", Some("desktop ACP session ended"), None)
+             .await
+             .expect("terminal settlement succeeds");
+ 
+@@ -2799,8 +2836,99 @@
+         assert_eq!(terminal.body["status"], "success");
+         assert_eq!(terminal.body["finished_at"], true);
+         assert_eq!(terminal.body["meta"]["settlement"], "host_verified");
++        assert!(
++            terminal.body.get("failure").is_none(),
++            "a successful settlement carries no failure"
++        );
++    }
++
++    #[tokio::test]
++    async fn an_errored_settlement_says_why_and_a_success_never_does() {
++        let run_id = "00000000-0000-4000-8000-000000000002";
++        let (api_base, mut requests, server) = mock_company_os(vec![
++            (200, serde_json::json!({ "run": { "id": run_id } })),
++            (200, serde_json::json!({ "run": { "id": run_id } })),
++        ])
++        .await;
++        let company_os = binding(api_base);
++        let grant = CompanyOsRuntimeGrant {
++            company_id: company_os.company_id.clone(),
++            principal: "owner".into(),
++            scopes: TASK_SCOPE.into(),
++            provider: "omp".into(),
++            host_model_binding: HostModelBinding::zeron_selected(
++                "omp",
++                "openai-codex/gpt-5.5",
++                "zeron-desktop:test",
++            )
++            .unwrap(),
++            run_id: run_id.into(),
++            policy_version: Some("allow-v1".into()),
++            signed_payload: "signed-payload".into(),
++            signature: "signed-signature".into(),
++            mcp_tools: vec!["company_os_health".into()],
++            workspace_roots: vec!["/workspace".into()],
++            command_prefixes: vec!["git status".into()],
++            egress_domains: vec!["localhost".into()],
++            allow_subagents: false,
++            risk_ceiling: 0.65,
++            expires_at_unix: i64::MAX,
++        };
++        let refusal = RunFailureReport::new(
++            "acp.stop_refusal",
++            Some("The agent   refused\nto continue."),
++        );
++
++        company_os
++            .settle_runtime_run(
++                &grant,
++                "error",
++                Some("desktop ACP session ended"),
++                Some(&refusal),
++            )
++            .await
++            .expect("errored settlement succeeds");
++        company_os
++            .settle_runtime_run(
++                &grant,
++                "success",
++                Some("desktop ACP session ended"),
++                Some(&refusal),
++            )
++            .await
++            .expect("successful settlement succeeds");
++
++        let errored = requests.recv().await.expect("errored settlement request");
++        let succeeded = requests
++            .recv()
++            .await
++            .expect("successful settlement request");
++        server.await.unwrap();
++        assert_eq!(errored.method, "PATCH");
++        assert_eq!(errored.body["status"], "error");
++        assert_eq!(errored.body["failure"]["code"], "acp.stop_refusal");
++        assert_eq!(
++            errored.body["failure"]["detail"], "The agent refused to continue.",
++            "the detail is one line"
++        );
++        assert_eq!(succeeded.body["status"], "success");
++        assert!(
++            succeeded.body.get("failure").is_none(),
++            "a success never reports a failure, even when one is passed"
++        );
+     }
+ 
++    #[test]
++    fn failure_details_are_bounded_and_blank_details_are_dropped() {
++        let long = RunFailureReport::new("acp.turn_error", Some(&"é".repeat(2_000)));
++        assert_eq!(long.detail.as_deref().map(|d| d.chars().count()), Some(500));
++        assert_eq!(
++            RunFailureReport::new("acp.turn_error", Some("  \n ")).detail,
++            None
++        );
++        assert_eq!(RunFailureReport::new("acp.turn_error", None).detail, None);
++    }
++
+     #[tokio::test]
+     async fn failed_and_cancelled_turns_append_events_without_projection_patches() {
+         let run_id = "00000000-0000-4000-8000-000000000002";
+@@ -2909,7 +3037,7 @@
+         };
+ 
+         let error = company_os
+-            .settle_runtime_run(&grant, "success", Some("desktop ACP session ended"))
++            .settle_runtime_run(&grant, "success", Some("desktop ACP session ended"), None)
+             .await
+             .expect_err("a rejected settlement must not look successful");
+ 
+--- /dev/null
++++ b/crates/harness/src/acp/settlement.rs
+@@ -0,0 +1,393 @@
++//! What a governed ACP run settles as in Company OS, and why it ended badly.
++//!
++//! The session loop reports only how it stopped (`success`, `error`,
++//! `cancelled`, `authorization_error`, `receipt_error`). The reason lives in
++//! the last `Done` event it sent the consumer, so the session's events pass
++//! through [`tap_terminal_done`] on their way out and [`settlement`] combines
++//! the two. A loop that stopped "successfully" after its last turn errored
++//! (a stalled agent, a refusal, a sign-in prompt) settles as `error`: Company
++//! OS must not count that run as a success.
++
++use std::time::Duration;
++
++use tokio::sync::mpsc;
++use zeron_proto::{AgentEvent, DoneStatus, ProviderErrorClass};
++
++use crate::HarnessError;
++use crate::company_auth::RunFailureReport;
++
++/// The terminal `Done` a session last sent its consumer.
++#[derive(Debug, Clone, PartialEq)]
++pub(crate) struct TerminalDone {
++    pub status: DoneStatus,
++    pub error: Option<String>,
++    pub error_class: Option<ProviderErrorClass>,
++}
++
++impl TerminalDone {
++    fn from_event(event: &AgentEvent) -> Option<Self> {
++        match event {
++            AgentEvent::Done {
++                status,
++                error,
++                error_class,
++                ..
++            } => Some(Self {
++                status: *status,
++                error: error.clone(),
++                error_class: *error_class,
++            }),
++            _ => None,
++        }
++    }
++}
++
++/// The Company OS settlement for a session that stopped as `termination`
++/// after last sending `last`: its status and, for `error`, why.
++pub(crate) fn settlement(
++    termination: &str,
++    last: Option<&TerminalDone>,
++) -> (&'static str, Option<RunFailureReport>) {
++    let errored = last.filter(|done| done.status == DoneStatus::Errored);
++    match termination {
++        "cancelled" => ("cancelled", None),
++        "authorization_error" => (
++            "error",
++            Some(RunFailureReport::new(
++                "company_os.runtime_authorization",
++                last.and_then(|done| done.error.as_deref()),
++            )),
++        ),
++        "receipt_error" => (
++            "error",
++            Some(RunFailureReport::new(
++                "company_os.turn_receipt_failed",
++                None,
++            )),
++        ),
++        "success" => match errored {
++            Some(done) => ("error", Some(turn_failure(done))),
++            None => ("success", None),
++        },
++        _ => (
++            "error",
++            Some(
++                errored
++                    .map(turn_failure)
++                    .unwrap_or_else(|| RunFailureReport::new("acp.session_closed", None)),
++            ),
++        ),
++    }
++}
++
++/// The failure code for a turn that ended `Errored`: the provider's class
++/// when the harness classified it, else the session's own wording.
++fn turn_failure(done: &TerminalDone) -> RunFailureReport {
++    let message = done.error.as_deref().unwrap_or_default();
++    let code = match done.error_class {
++        Some(ProviderErrorClass::RateLimit) => "provider.rate_limit",
++        Some(ProviderErrorClass::Billing) => "provider.billing",
++        Some(ProviderErrorClass::AuthExpired) => "provider.auth_expired",
++        _ if message.contains("refused to continue") => "acp.stop_refusal",
++        _ if message.contains("failed to complete the turn") => "acp.stop_error",
++        _ if message.contains("without producing any output") => "provider.empty_turn",
++        _ if message.contains("is unresponsive") => "acp.unresponsive",
++        _ if message.contains("exited unexpectedly") => "acp.process_exit",
++        _ if message.contains("session ended unexpectedly") => "acp.session_lost",
++        _ => "acp.turn_error",
++    };
++    RunFailureReport::new(code, done.error.as_deref())
++}
++
++/// The failure code for a provider that could not be launched at all.
++pub(crate) fn launch_failure(error: &HarnessError) -> RunFailureReport {
++    let code = match error.provider_error_class() {
++        ProviderErrorClass::RateLimit => "provider.rate_limit",
++        ProviderErrorClass::Billing => "provider.billing",
++        ProviderErrorClass::AuthExpired => "provider.auth_expired",
++        ProviderErrorClass::Other => "acp.spawn_failed",
++    };
++    RunFailureReport::new(code, Some(&error.to_string()))
++}
++
++type EventSender = mpsc::Sender<Result<AgentEvent, HarnessError>>;
++
++/// Put a forwarder between a session and its `consumer`: every event passes
++/// through unchanged and in order, and the task resolves to the last `Done`.
++/// Hangup still propagates: once the consumer is gone the forwarder drops its
++/// receiver, so the session sees its sender closed exactly as before.
++pub(crate) fn tap_terminal_done(
++    consumer: EventSender,
++) -> (EventSender, tokio::task::JoinHandle<Option<TerminalDone>>) {
++    let (tx, mut rx) = mpsc::channel(1);
++    let task = tokio::spawn(async move {
++        let mut last = None;
++        loop {
++            tokio::select! {
++                biased;
++                item = rx.recv() => {
++                    let Some(item) = item else { break };
++                    if let Ok(event) = &item
++                        && let Some(done) = TerminalDone::from_event(event)
++                    {
++                        last = Some(done);
++                    }
++                    if consumer.send(item).await.is_err() {
++                        break;
++                    }
++                }
++                () = consumer.closed() => break,
++            }
++        }
++        last
++    });
++    (tx, task)
++}
++
++/// Wait for the tap to drain once the session has returned. A sender that
++/// outlives the session must not hold settlement hostage.
++pub(crate) async fn last_terminal_done(
++    mut task: tokio::task::JoinHandle<Option<TerminalDone>>,
++) -> Option<TerminalDone> {
++    match tokio::time::timeout(Duration::from_secs(2), &mut task).await {
++        Ok(Ok(last)) => last,
++        _ => {
++            task.abort();
++            None
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn done(
++        status: DoneStatus,
++        error: Option<&str>,
++        class: Option<ProviderErrorClass>,
++    ) -> TerminalDone {
++        TerminalDone {
++            status,
++            error: error.map(str::to_owned),
++            error_class: class,
++        }
++    }
++
++    fn done_event(status: DoneStatus, error: Option<&str>) -> AgentEvent {
++        AgentEvent::Done {
++            status,
++            result: None,
++            error: error.map(str::to_owned),
++            session_id: None,
++            error_class: None,
++        }
++    }
++
++    #[test]
++    fn a_session_that_stopped_after_an_errored_turn_settles_as_error() {
++        let stalled = done(
++            DoneStatus::Errored,
++            Some("Claude Code is unresponsive — the run was closed."),
++            None,
++        );
++        let (status, failure) = settlement("success", Some(&stalled));
++        assert_eq!(status, "error", "an errored last turn is not a success");
++        let failure = failure.expect("an error says why");
++        assert_eq!(failure.code, "acp.unresponsive");
++        assert_eq!(
++            failure.detail.as_deref(),
++            Some("Claude Code is unresponsive — the run was closed.")
++        );
++    }
++
++    #[test]
++    fn a_completed_session_settles_as_success_without_a_failure() {
++        for last in [None, Some(done(DoneStatus::Completed, None, None))] {
++            assert_eq!(settlement("success", last.as_ref()), ("success", None));
++        }
++    }
++
++    #[test]
++    fn an_operator_interrupt_is_a_plain_cancel() {
++        let interrupted = done(DoneStatus::Interrupted, None, None);
++        assert_eq!(
++            settlement("cancelled", Some(&interrupted)),
++            ("cancelled", None)
++        );
++        assert_eq!(settlement("cancelled", None), ("cancelled", None));
++    }
++
++    #[test]
++    fn provider_classes_and_session_wording_map_to_stable_codes() {
++        let cases = [
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("429"),
++                    Some(ProviderErrorClass::RateLimit),
++                ),
++                "provider.rate_limit",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("quota"),
++                    Some(ProviderErrorClass::Billing),
++                ),
++                "provider.billing",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("401"),
++                    Some(ProviderErrorClass::AuthExpired),
++                ),
++                "provider.auth_expired",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("The agent refused to continue."),
++                    None,
++                ),
++                "acp.stop_refusal",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("The agent failed to complete the turn."),
++                    None,
++                ),
++                "acp.stop_error",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("The provider ended the turn without producing any output. Retry."),
++                    Some(ProviderErrorClass::Other),
++                ),
++                "provider.empty_turn",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("omp exited unexpectedly (exit status: 1)"),
++                    None,
++                ),
++                "acp.process_exit",
++            ),
++            (
++                done(
++                    DoneStatus::Errored,
++                    Some("omp session ended unexpectedly while its process was still running"),
++                    None,
++                ),
++                "acp.session_lost",
++            ),
++            (
++                done(DoneStatus::Errored, Some("something new"), None),
++                "acp.turn_error",
++            ),
++        ];
++        for (last, code) in cases {
++            let (status, failure) = settlement("error", Some(&last));
++            assert_eq!(status, "error");
++            assert_eq!(failure.map(|f| f.code), Some(code), "{:?}", last.error);
++        }
++    }
++
++    #[test]
++    fn errors_without_a_terminal_turn_still_name_their_cause() {
++        assert_eq!(
++            settlement("error", None).1.map(|f| f.code),
++            Some("acp.session_closed")
++        );
++        assert_eq!(
++            settlement(
++                "receipt_error",
++                Some(&done(DoneStatus::Completed, None, None))
++            ),
++            (
++                "error",
++                Some(RunFailureReport::new(
++                    "company_os.turn_receipt_failed",
++                    None
++                ))
++            )
++        );
++        let refused = settlement(
++            "authorization_error",
++            Some(&done(
++                DoneStatus::Errored,
++                Some("run authority expired"),
++                None,
++            )),
++        );
++        assert_eq!(refused.0, "error");
++        assert_eq!(
++            refused.1,
++            Some(RunFailureReport::new(
++                "company_os.runtime_authorization",
++                Some("run authority expired")
++            ))
++        );
++    }
++
++    #[test]
++    fn launch_failures_use_the_provider_class() {
++        let limited = HarnessError::Provider {
++            code: Some(429),
++            message: "rate limit".into(),
++        };
++        assert_eq!(launch_failure(&limited).code, "provider.rate_limit");
++        let missing = HarnessError::NotInstalled("omp".into());
++        assert_eq!(launch_failure(&missing).code, "acp.spawn_failed");
++    }
++
++    #[tokio::test]
++    async fn the_tap_forwards_every_event_in_order_and_keeps_the_last_done() {
++        let (consumer, mut received) = mpsc::channel(256);
++        let (tap, task) = tap_terminal_done(consumer);
++        tap.send(Ok(done_event(DoneStatus::Errored, Some("first turn"))))
++            .await
++            .unwrap();
++        tap.send(Ok(AgentEvent::Error {
++            message: "between turns".into(),
++        }))
++        .await
++        .unwrap();
++        tap.send(Ok(done_event(DoneStatus::Completed, None)))
++            .await
++            .unwrap();
++        drop(tap);
++
++        let last = last_terminal_done(task).await;
++        assert_eq!(last, Some(done(DoneStatus::Completed, None, None)));
++        let mut forwarded = Vec::new();
++        while let Ok(item) = received.try_recv() {
++            forwarded.push(item.unwrap());
++        }
++        assert_eq!(
++            forwarded,
++            vec![
++                done_event(DoneStatus::Errored, Some("first turn")),
++                AgentEvent::Error {
++                    message: "between turns".into()
++                },
++                done_event(DoneStatus::Completed, None),
++            ]
++        );
++    }
++
++    #[tokio::test]
++    async fn a_consumer_hangup_closes_the_sessions_sender() {
++        let (consumer, received) = mpsc::channel(256);
++        let (tap, task) = tap_terminal_done(consumer);
++        drop(received);
++        tokio::time::timeout(Duration::from_secs(1), tap.closed())
++            .await
++            .expect("the session must see its consumer hang up");
++        assert_eq!(last_terminal_done(task).await, None);
++    }
++}

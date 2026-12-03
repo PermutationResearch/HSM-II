@@ -1,0 +1,20 @@
+{
+  "schema": "zeron.operating_migration_acl_probe.v1",
+  "mode": "runtime-login",
+  "expectedLogin": "company_runtime_login",
+  "observedAt": "2026-10-13T14:21:38.505Z",
+  "exit": 3,
+  "status": "refused",
+  "rows": [
+    {
+      "schema": "zeron.operating_runtime_ledger_probe.v1",
+      "login": "company_runtime_login",
+      "effectiveRole": "company_runtime_login",
+      "transactionReadOnly": "on"
+    }
+  ],
+  "error": "ERROR:  permission denied for table _sqlx_migrations\n",
+  "readOnly": true,
+  "ownerFallback": false,
+  "operatingDatabaseMutated": false
+}

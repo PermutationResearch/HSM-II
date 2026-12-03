@@ -1,0 +1,3 @@
+agent red-squiggle: Company OS TypeScript safety gate was skipped because web/company-console dependencies are not installed.
+agent red-squiggle: Console TypeScript changed but the typecheck could not run: web/company-console/node_modules is missing. Install it, then run npm --prefix web/company-console run typecheck.
+agent red-squigglies: 2 warning(s)

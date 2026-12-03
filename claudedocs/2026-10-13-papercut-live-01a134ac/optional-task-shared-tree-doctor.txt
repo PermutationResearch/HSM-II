@@ -1,0 +1,5 @@
+[WARN] untracked-migration: migrations/20261012020000__outside_agent_consent.sql is untracked. If it has been applied to a shared database, other sessions see its schema effects with no way to attribute them, and a fresh checkout does not get them at all
+[WARN] untracked-migration: migrations/20261013010000__desktop_agent_assignment_scope.sql is untracked. If it has been applied to a shared database, other sessions see its schema effects with no way to attribute them, and a fresh checkout does not get them at all
+[WARN] untracked-migration: migrations/20261013020000__human_principal_discovery_parity.sql is untracked. If it has been applied to a shared database, other sessions see its schema effects with no way to attribute them, and a fresh checkout does not get them at all
+
+shared-tree-doctor: 0 fatal, 3 warning

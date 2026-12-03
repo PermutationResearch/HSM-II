@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.hsm.local/company_workspace_execution_grant.v1.json",
+  "title": "Company workspace grant v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "identity",
+    "policy_digest",
+    "image_digest",
+    "tool_call_digest",
+    "source_snapshot_digest",
+    "approval_receipt_id",
+    "binding",
+    "issued_at_ms",
+    "expires_at_ms"
+  ],
+  "properties": {
+    "schema": {
+      "const": "company_os.workspace_execution_grant.v1"
+    },
+    "identity": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Identity"
+    },
+    "policy_digest": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+    },
+    "image_digest": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+    },
+    "tool_call_digest": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+    },
+    "source_snapshot_digest": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"
+    },
+    "approval_receipt_id": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
+    },
+    "binding": {
+      "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Binding"
+    },
+    "issued_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "expires_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  }
+}

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import path from 'node:path';
+import {contract,declaredChecks} from './verification-contract.mjs';
+const directory=path.dirname(new URL(import.meta.url).pathname);
+assert.deepEqual(process.argv.slice(2),['--plan']);
+const candidate='/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5';
+const manifest=JSON.parse(readFileSync(path.join(candidate,'candidate.json')));
+for(const key of ['base','baseline','migrations','added_migrations'])assert.deepEqual(manifest[key],contract[key]);
+const source='/private/tmp/zeron-private-integration-source-01a13466';
+assert.equal(execFileSync('git',['rev-parse','HEAD^{tree}'],{cwd:source,encoding:'utf8'}).trim(),contract.tree);
+execFileSync('git',['diff','--quiet'],{cwd:source});execFileSync('git',['diff','--cached','--quiet'],{cwd:source});
+const draft=readFileSync(path.join(directory,'drafts/sole-forward-20261013110000.sql'));
+const original=readFileSync(path.join(directory,'../private-rollout-01a13466/sole-forward-20261013110000.sql'));
+assert.equal(draft.toString().replaceAll(contract.tree,'586a7c7c5b53ca9ec3781624b30b68c831702a0e'),original.toString());
+const command=(name,...args)=>['node',path.join(directory,name),...args];
+console.log(JSON.stringify({schema:'zeron.C9_rollout_scaffolding_plan.v1',status:'reviewed_supported_gate_plan_execution_held',reviewStatus:contract.reviewStatus,oneShotApplicability:contract.oneShotPublicPositiveApplicable,oneShotManifestAcceptance:contract.oneShotManifestAcceptance,limitations:contract.limitations,expectedTree:contract.tree,orderedPicks:contract.picks,actualCandidateTree:manifest.tree,C9OfficialPrepared:manifest.tree===contract.tree,C9Verified:false,checks:declaredChecks(),sqlTransactionBodyIdentical:true,forwardVersion:'20261013110000',forwardSha384:contract.migrations.at(-1).checksum,existingStateAndAuthHome:'/Users/cno/.hsmii',noInlineSecretsCopied:true,migrationOwnerRead:false,operatingStateModified:false,commands:{prepareSqlAfterOfficialPrepare:command('prepare-single-forward.mjs','--prepare'),syntheticPlan:['node','/private/tmp/zeron-synthetic-sole-forward-C9-01a13466/run.mjs','--plan'],syntheticRunAfterFullGatesAndRelease:['env','HSM_SYNTHETIC_SOLE_FORWARD_RELEASE=after-standard-C9-gates','node','/private/tmp/zeron-synthetic-sole-forward-C9-01a13466/run.mjs','--run'],rootOperatingForwardOnlyAfterSyntheticPassed:command('apply-single-forward.mjs','--apply-forward','/opt/homebrew/opt/postgresql@16/bin/psql'),rootAfterLedgerRead:command('read-operating-ledger.mjs','--read-ledger','/opt/homebrew/opt/postgresql@16/bin/psql',path.join(directory,'operating-ledger-after.json')),configPlanAfterOfficialPrepare:command('prepare-runtime-config.mjs','--plan'),rootConfigApplyAfterActualMatching494Ledger:command('prepare-runtime-config.mjs','--apply')}},null,2));

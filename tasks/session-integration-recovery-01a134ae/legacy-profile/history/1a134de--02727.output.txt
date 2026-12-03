@@ -1,0 +1,199 @@
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(fallback)
+}
+
+async fn connect_role_url(
+    name: &str,
+    url: &str,
+    max_connections: u32,
+    capability_role: &'static str,
+    prepare_migration_owner: bool,
+) -> anyhow::Result<PgPool> {
+    validate_url(name, url)?;
+    if prepare_migration_owner {
+        // Ownership transfer is a one-time cutover step. Running it in every
+        // pool after_connect hook can occupy both connections SQLx needs for
+        // its migration lock + execution protocol and starve the pool.
+        let mut bootstrap = PgConnection::connect(url).await?;
+        validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
+        bootstrap.close().await?;
+    }
+    let pool = PgPoolOptions::new()
+        .max_connections(max_connections)
+        .after_connect(move |connection, _| {
+            Box::pin(async move {
+                validate_and_assume_capability(connection, capability_role, false).await?;
+                apply_session_timeouts(connection, capability_role).await
+            })
+        })
+        .connect(url)
+        .await?;
+    Ok(pool)
+}
+
+/// Session-level transaction-hygiene backstops
+/// (bead hsm-company-os-db-transaction-timeouts-zl9).
+///
+/// Why here and not a migration: role-level settings apply at CONNECTION time
+/// to the authenticated LOGIN principal, and these pools authenticate as a
+/// `*_login` principal before assuming their capability role, so
+/// `ALTER ROLE hsm_company_<capability> SET ...` is silently inert at runtime.
+/// The migration owner also deliberately lacks the privilege to ALTER the
+/// login principals. A plain session `SET` at this existing after_connect seam
+/// needs no privileges, is version-controlled, and applies on every
+/// environment regardless of how the operator provisioned the principals.
+///
+/// `idle_in_transaction_session_timeout` is the setting that matters: an idle
+/// transaction pins dead tuples DATABASE-WIDE against VACUUM. The values are
+/// deliberately generous — this is a backstop against a hung session or a
+/// future regression holding a transaction across slow work, and a timeout
+/// firing in normal operation would be worse than the problem it prevents. A
+/// running query is never "idle in transaction", so long analytical reads only
+/// need `statement_timeout` headroom: readonly keeps it disabled, and the
+/// migration owner disables both because a migration is one long
+/// actively-working transaction that may also wait on the sqlx migration lock.
+fn session_timeouts(capability_role: &str) -> (&'static str, &'static str) {
+    match capability_role {
+        "hsm_company_runtime" => ("60s", "60s"),
+        "hsm_company_executor" => ("120s", "60s"),
+        "hsm_company_reconciler" => ("300s", "120s"),
+        "hsm_company_readonly" => ("0", "120s"),
+        _ => ("0", "0"),
+    }
+}
+
+async fn apply_session_timeouts(
+    connection: &mut PgConnection,
+    capability_role: &str,
+) -> Result<(), sqlx::Error> {
+    let (statement_timeout, idle_in_transaction) = session_timeouts(capability_role);
+    // `SET` takes no bind parameters; both values come from the static table
+    // above, never from input.
+    sqlx::query(&format!("SET statement_timeout = '{statement_timeout}'"))
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(&format!(
+        "SET idle_in_transaction_session_timeout = '{idle_in_transaction}'"
+    ))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+fn validate_url(name: &str, url: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        url.starts_with("postgres://") || url.starts_with("postgresql://"),
+        "{name} must be a PostgreSQL URL (got: {}…). For local dev use: postgres://postgres:postgres@localhost:5432/hsm",
+        &url[..url.len().min(30)]
+    );
+    if is_production_app_env() && url.contains("sslmode=disable") {
+        anyhow::bail!(
+            "refusing to start: APP_ENV/RUST_ENV/HSM_ENV is production but {name} contains sslmode=disable"
+        );
+    }
+    Ok(())
+}
+
+async fn validate_and_assume_capability(
+    connection: &mut PgConnection,
+    capability_role: &'static str,
+    prepare_migration_owner: bool,
+) -> Result<(), sqlx::Error> {
+    let (
+                  AND grant_row.grantee=0
+                  AND grant_row.privilege_type='CREATE'
+           )"#,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !public_schema_create_revoked {
+        return Err(sqlx::Error::Protocol(
+            "unsafe database schema grants: PUBLIC must not have CREATE on schema public; run the Company OS role bootstrap"
+                .into(),
+        ));
+    }
+    if prepare_migration_owner {
+        prepare_existing_company_objects(connection).await?;
+    }
+    let login_still_owns_objects: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM pg_class object
+                JOIN pg_namespace namespace ON namespace.oid=object.relnamespace
+               WHERE namespace.nspname='public'
+                 AND object.relowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+           ) OR EXISTS(
+               SELECT 1 FROM pg_proc routine
+                JOIN pg_namespace namespace ON namespace.oid=routine.pronamespace
+               WHERE namespace.nspname='public'
+                 AND routine.proowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+           )"#,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if login_still_owns_objects {
+        return Err(sqlx::Error::Protocol(format!(
+            "database LOGIN {session_user} must not retain public object ownership"
+        )));
+    }
+    let set_role = match capability_role {
+        "hsm_company_migration_owner" => "SET ROLE hsm_company_migration_owner",
+        "hsm_company_runtime" => "SET ROLE hsm_company_runtime",
+        "hsm_company_executor" => "SET ROLE hsm_company_executor",
+        "hsm_company_reconciler" => "SET ROLE hsm_company_reconciler",
+        "hsm_company_readonly" => "SET ROLE hsm_company_readonly",
+        _ => {
+            return Err(sqlx::Error::Protocol(
+                "unknown Company OS capability role".into(),
+            ));
+        }
+    };
+    sqlx::query(set_role).execute(&mut *connection).await?;
+    let (effective_session, effective_user): (String, String) =
+        sqlx::query_as("SELECT session_user::text,current_user::text")
+            .fetch_one(&mut *connection)
+            .await?;
+    if effective_session != session_user || effective_user != capability_role {
+        return Err(sqlx::Error::Protocol(format!(
+            "database effective identity mismatch: session_user={effective_session}, current_user={effective_user}, expected={capability_role}"
+        )));
+    }
+    Ok(())
+}
+
+async fn prepare_existing_company_objects(
+    connection: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    // One-time cutover for objects created before the owner role existed.  It
+    // transfers only public Company OS objects owned by this already-validated
+    // migration LOGIN. Dedicated VCS objects move to their own NOLOGIN owner;
+    // the remaining Company OS schema moves to the migration owner.
+    let owner_can_create: bool = sqlx::query_scalar(
+        "SELECT has_schema_privilege('hsm_company_migration_owner','public','USAGE,CREATE')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !owner_can_create {
+        return Err(sqlx::Error::Protocol(
+            "hsm_company_migration_owner requires operator-provisioned USAGE, CREATE on schema public"
+                .into(),
+        ));
+    }
+    sqlx::query(
+        r#"DO $ownership$
+           DECLARE object RECORD;
+           BEGIN
+             FOR object IN
+               SELECT c.relkind,n.nspname,c.relname
+                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m')
+                  AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+                  AND c.relname LIKE 'company_vcs_%'
+                  AND (c.relkind<>'S' OR NOT EXISTS (
+                      SELECT 1 FROM pg_depend owned
+                       WHERE owned.classid='pg_class'::regclass
+                         AND owned.objid=c.oid
+                         AND owned.refclassid='pg_class'::regclass
+                         AND owned.deptype IN ('a','i')
+                  ))
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d

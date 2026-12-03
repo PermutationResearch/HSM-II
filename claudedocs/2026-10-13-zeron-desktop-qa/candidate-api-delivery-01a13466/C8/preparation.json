@@ -1,0 +1,26 @@
+{
+  "schema": "hsm.private_candidate_C8_scaffolding.v1",
+  "status": "prepared_scaffolding_only_execution_held",
+  "source_commit": "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+  "source_tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "source_clean_checked": true,
+  "candidate_output_replaced": false,
+  "operating_changes": false,
+  "source_inputs": {
+    "private-candidate-api-with-papercuts.mjs": "acb1a12783d5451cc3b9caa23143e5d82bae58e28ed0c571ef360120b570760e",
+    "candidate-papercut-check.mjs": "bec04c847788598b2cde09fd3aab18521da96195f97b9b43cbb447961e0a91fe"
+  },
+  "copies_identical": true,
+  "check_count": 8,
+  "existing_seven_gates_retained": true,
+  "actual_Papercut_sequence": "after empty health and one-admission/two-grant counts, before revoked-device test",
+  "real_Papercut_scope": "signed authorize/capture/dedup/settle + independent inbox/two-occurrence readback on synthetic owned cluster only; no resolve/promote",
+  "full_API_verification_passed": false,
+  "C7_output_preserved": true,
+  "C7_cache_and_external_preserved_libraries_modified": false,
+  "runtime_executed": false,
+  "cache_rebuild_protection": "Selected monolith/typed package output links journaled and detached before Cargo; saved C7 backing SHA/UID/mode/ns-mtime verified after owned compiler joins; unchanged dependency links retained.",
+  "cache_protection_executed_on_candidate": false,
+  "cache_guard_temporary_filesystem_test": "passed",
+  "parent_release_before_any_PG": true
+}

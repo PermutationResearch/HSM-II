@@ -1,0 +1,32 @@
+{
+  "lock_pid": 35746,
+  "matches_protected_projection_pid": true,
+  "processes": [
+    {
+      "pid": 35746,
+      "metadata": "35746 34997 SN   09:55:45 node",
+      "exact_projection_script": true,
+      "watch_mode": true,
+      "interval_120000": true,
+      "up_launcher": false,
+      "argv_disclosed": false
+    },
+    {
+      "pid": 34997,
+      "metadata": "34997 34700 SN   09:55:52 bash",
+      "exact_projection_script": false,
+      "watch_mode": false,
+      "interval_120000": false,
+      "up_launcher": true,
+      "argv_disclosed": false
+    }
+  ],
+  "last_projection_failure_stage": "health-before-any-projection-write",
+  "lock_lifetime": "entire watch",
+  "binding_reload": "startup-only",
+  "supported_pause_reload_path_found": false,
+  "process_signals_sent": false,
+  "lock_deleted": false,
+  "binding_refreshed": false,
+  "recovery_blocker": "Live watcher owns lock and captured old principal; bootstrap environment overrides also retain stale principal in outbox restarts."
+}

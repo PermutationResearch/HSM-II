@@ -1,0 +1,54 @@
+[
+  {
+    "id": "runtime-inventory-reconciliation",
+    "observations": [
+      "global-258"
+    ],
+    "verification": "Full gate passes, 63 package-qualified binaries; 33 focused tests pass. Forbidden boundaries/budgets retained."
+  },
+  {
+    "id": "mutation-auth-reconciliation",
+    "observations": [
+      "tasks-004"
+    ],
+    "verification": "520 routes, zero errors/scope gaps/guard-held; zero baseline preserved.42 original fixtures passed and corrected focused adversary passed; full suite not repeated. Rust semantic proof pending."
+  },
+  {
+    "id": "run-capability-key-coherence",
+    "observations": [
+      "global-249"
+    ],
+    "verification": "8 keygen and14local-auth tests pass; current saved pair passes readonly check. Active runtime/desktop alignment pending."
+  },
+  {
+    "id": "task-terminal-projection",
+    "observations": [
+      "global-376"
+    ],
+    "verification": "Exact company/task/run canonical terminal status overrides stale running snapshot only.27 SQL-model cases pass; Rust/SQLx/Postgres/HTTP pending."
+  },
+  {
+    "id": "governed-model-rejection",
+    "observations": [
+      "global-128"
+    ],
+    "verification": "Governed ACP requested-model rejection no longer swallowed. Syntax parsed; observed identity/billing-error proof pending."
+  },
+  {
+    "id": "catalog-readiness-isolation",
+    "observations": [
+      "global-343",
+      "global-409",
+      "global-417"
+    ],
+    "verification": "10 mock tests pass. Current live IPC ready; Company OS50/Codex9 models, optional Hermes absent. Startupcause/providerreply unverified."
+  },
+  {
+    "id": "beads-binding-maintenance",
+    "observations": [
+      "global-181",
+      "global-660"
+    ],
+    "verification": "Readonlycheck/local-onlyrefresh preserve fields/lock/CAS.33 original tests pass; header-isolation regression red then8targetedgreen. Live transportverified/principal401/refreshedfalse."
+  }
+]

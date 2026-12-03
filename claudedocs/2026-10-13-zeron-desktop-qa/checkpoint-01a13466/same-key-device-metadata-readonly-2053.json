@@ -1,0 +1,9 @@
+{
+  "role": "hsm_company_runtime",
+  "login": "company_runtime_login",
+  "readOnly": "on",
+  "observedAt": "2026-10-13T16:48:39.42534-04:00",
+  "matchingDevices": [],
+  "samePublicKeyCount": 0,
+  "currentlyAcceptedPrincipalCount": 0
+}

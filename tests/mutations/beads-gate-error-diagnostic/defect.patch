@@ -1,0 +1,18 @@
+diff --git a/scripts/beads-verification-gates.mjs b/scripts/beads-verification-gates.mjs
+--- a/scripts/beads-verification-gates.mjs
++++ b/scripts/beads-verification-gates.mjs
+@@ -116,13 +116,7 @@
+     "--json",
+   ]);
+   if (result.status !== 0) {
+-    let reason;
+-    try {
+-      const failure = JSON.parse(result.stdout).error;
+-      if (failure?.message) reason = `${failure.code ?? "br"}: ${failure.message}`;
+-    } catch {}
+-    reason ??= [result.stdout, result.stderr, result.error].filter(Boolean).join("\n") || `exit ${result.status}`;
+-    throw new Error(`br gate report failed: ${reason}`);
++    throw new Error(`br gate report failed: ${result.stderr || result.stdout || result.error}`);
+   }
+   return parseJson(result.stdout, "br gate report");
+ }

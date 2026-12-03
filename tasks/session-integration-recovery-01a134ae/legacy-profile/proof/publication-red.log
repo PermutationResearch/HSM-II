@@ -1,0 +1,30 @@
+✖ published exact profile emits every SQL and descriptor source checksum (5678.661083ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5727.682958
+
+✖ failing tests:
+
+test at infrastructure/docker/verify-legacy493-release.test.mjs:39:1
+✖ published exact profile emits every SQL and descriptor source checksum (5678.661083ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  546 !== 549
+  
+      at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/infrastructure/docker/verify-legacy493-release.test.mjs:45:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 546,
+    expected: 549,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

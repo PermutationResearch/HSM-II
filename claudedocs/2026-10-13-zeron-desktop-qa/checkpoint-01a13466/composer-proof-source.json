@@ -1,0 +1,5 @@
+{
+  "before_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "fixed": "            // Attachment and voice both precede the model in the expanded row.\n            - 2.0 * (28.0 + ACTION_UTILITY_GAP)",
+  "original": "            - 28.0\n            - ACTION_UTILITY_GAP"
+}

@@ -1,0 +1,25 @@
+{
+  "phase": "current-fixed-green",
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "64ee03c8bfe429772cce73da510165612367021e11ba96b1a2e691625822e4f1",
+  "tests": [
+    {
+      "test": "conversation_resize_reflows_the_live_draft_and_preserves_the_flip",
+      "exit": 0,
+      "seconds": 2.7050942910136655,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-fixed-green-conversation_resize_reflows_the_live_draft_and_preserves_the_flip.log"
+    },
+    {
+      "test": "dock_morph_restores_skinny_height_with_a_continuous_editor_origin",
+      "exit": 101,
+      "seconds": 0.671398084028624,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-fixed-green-dock_morph_restores_skinny_height_with_a_continuous_editor_origin.log"
+    },
+    {
+      "test": "dock_reflow_keeps_text_growth_and_model_controls_continuous",
+      "exit": 0,
+      "seconds": 0.025790167041122913,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-fixed-green-dock_reflow_keeps_text_growth_and_model_controls_continuous.log"
+    }
+  ]
+}

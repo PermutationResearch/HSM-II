@@ -1,0 +1,221 @@
+▲ Next.js 16.4.0 (webpack)
+⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+✓ Running next.config.mjs took 46ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 47s
+  Running TypeScript ...
+  Finished TypeScript in 42s ...
+  Collecting page data using 9 workers ...
+  Generating static pages using 9 workers (0/103) ...
+  Generating static pages using 9 workers (25/103) 
+  Generating static pages using 9 workers (51/103) 
+  Generating static pages using 9 workers (77/103) 
+✓ Generating static pages using 9 workers (103/103) in 5.8s
+  Finalizing page optimization ...
+  Collecting build traces ...
+⚠ 27 traced files were not included in the standalone output
+because their paths are outside of `outputFileTracingRoot`.
+First 100 skipped files:
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/compiled/jest-worker/processChild.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/compiled/jest-worker/threadChild.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/lib/start-server.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/next-server.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/next.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/require-hook.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/module.compiled.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/app-router-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/entrypoints.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/head-manager-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/hooks-client-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/image-config-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/router-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/app-page/vendored/contexts/server-inserted-html.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/module.compiled.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/app-router-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/entrypoints.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/head-manager-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/hooks-client-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/html-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/image-config-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/loadable-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/loadable.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/router-context.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/next/dist/server/route-modules/pages/vendored/contexts/server-inserted-html.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/styled-jsx/index.js
+  - ../../../../../Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/node_modules/styled-jsx/style.js
+Set `outputFileTracingRoot` to a common parent directory
+to include these files.
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /.well-known/oauth-authorization-server
+├ ƒ /.well-known/oauth-authorization-server/oauth/[companyId]
+├ ƒ /.well-known/oauth-protected-resource/api/customer-agent/[companyId]
+├ ○ /agent-oauth/authorize
+├ ƒ /api/agent-chat-history
+├ ƒ /api/agent-chat-refine
+├ ƒ /api/agent-chat-reply
+├ ƒ /api/agent-chat-reply/stream
+├ ƒ /api/agent-chat-runtime
+├ ƒ /api/agent-oauth/approve
+├ ƒ /api/agent-oauth/preview
+├ ƒ /api/agent-oauth/revoke
+├ ƒ /api/agent-oauth/token
+├ ƒ /api/agent-runs/interaction
+├ ƒ /api/agent-runs/resume
+├ ƒ /api/apple-container-sandboxes
+├ ƒ /api/applications
+├ ƒ /api/architecture
+├ ƒ /api/beads-viewer
+├ ƒ /api/cli-auth/authorize
+├ ƒ /api/cli-auth/device
+├ ƒ /api/cli-auth/revoke
+├ ƒ /api/cli-auth/session
+├ ƒ /api/cli-auth/token
+├ ƒ /api/cli-proxy/[[...path]]
+├ ƒ /api/code-map
+├ ƒ /api/companies-sh
+├ ƒ /api/companies-sh/install
+├ ƒ /api/companies-sh/submit-idea
+├ ƒ /api/companies-sh/yc-bench
+├ ƒ /api/companies-sh/yc-bench/run
+├ ƒ /api/company-search
+├ ƒ /api/company-session
+├ ƒ /api/company/[[...path]]
+├ ƒ /api/company/companies/[companyId]/memory/[memoryId]/delete
+├ ƒ /api/company/companies/[companyId]/workspace/file/delete
+├ ƒ /api/company/delete-workspace-file
+├ ƒ /api/console/[[...path]]
+├ ƒ /api/council/deliberate
+├ ƒ /api/customer-agent/[companyId]/v1/requests
+├ ƒ /api/eval-run
+├ ƒ /api/financial-connectors
+├ ƒ /api/fleet
+├ ƒ /api/governance-session
+├ ƒ /api/human-access/access-requests
+├ ƒ /api/human-access/invitations/accept
+├ ƒ /api/human-access/memberships
+├ ƒ /api/human-session
+├ ƒ /api/integrations-discovery
+├ ƒ /api/integrations-discovery/import
+├ ƒ /api/investor-demo/action
+├ ƒ /api/investor-demo/admin/trials
+├ ƒ /api/investor-demo/admin/trials/[trialId]
+├ ƒ /api/investor-demo/redeem
+├ ƒ /api/investor-demo/session
+├ ƒ /api/oauth/[companyId]/authorize
+├ ƒ /api/oauth/[companyId]/invite
+├ ƒ /api/oauth/[companyId]/preview
+├ ƒ /api/oauth/[companyId]/revoke
+├ ƒ /api/oauth/[companyId]/token
+├ ƒ /api/openui
+├ ƒ /api/operator-dictation
+├ ƒ /api/operator-dictation/vocabulary
+├ ƒ /api/operator-session
+├ ƒ /api/outbox-worker/enrollments
+├ ƒ /api/outside-agents
+├ ƒ /api/sentinel/reputation/[[...path]]
+├ ƒ /api/skill-run
+├ ƒ /api/video-studio/effectcraft
+├ ƒ /api/workspace-control
+├ ○ /classic
+├ ○ /cli/authorize
+├ ○ /cli/device
+├ ○ /eval-setup
+├ ○ /financial-agents
+├ ○ /financial-agents/docs
+├ ƒ /investor-demo/accept
+├ ƒ /investor-demo/workspace
+├ ƒ /oauth/[companyId]/authorize
+├ ƒ /oauth/[companyId]/invite
+├ ƒ /operator-login
+├ ƒ /outside-agents
+├ ƒ /outside-agents/authorize
+├ ○ /workspace
+├ ○ /workspace/~architecture
+├ ○ /workspace/agents
+├ ƒ /workspace/agents/[agentId]
+├ ○ /workspace/applications
+├ ○ /workspace/approvals
+├ ○ /workspace/architecture
+├ ○ /workspace/automations
+├ ○ /workspace/beads
+├ ○ /workspace/browser-lab
+├ ○ /workspace/business-data
+├ ƒ /workspace/companies/[companySlug]/agents/[agentId]
+├ ƒ /workspace/companies/[companySlug]/runs/[runId]
+├ ƒ /workspace/companies/[companySlug]/workflows/[workflowId]
+├ ○ /workspace/companies/new
+├ ○ /workspace/context-canvas
+├ ○ /workspace/coordination
+├ ○ /workspace/costs
+├ ○ /workspace/council
+├ ○ /workspace/credentials
+├ ○ /workspace/crm
+├ ○ /workspace/daemons
+├ ○ /workspace/dashboard
+├ ○ /workspace/dead-star
+├ ○ /workspace/diagnostics
+├ ○ /workspace/dialogue
+├ ○ /workspace/dynamic-plans
+├ ○ /workspace/extensions
+├ ○ /workspace/files
+├ ○ /workspace/fleet
+├ ○ /workspace/gepa
+├ ○ /workspace/governance
+├ ○ /workspace/graph
+├ ○ /workspace/hire
+├ ○ /workspace/intelligence
+├ ○ /workspace/issues
+├ ○ /workspace/learn
+├ ○ /workspace/map
+├ ○ /workspace/marketplace
+├ ○ /workspace/mission-control
+├ ○ /workspace/models
+├ ○ /workspace/my-work
+├ ○ /workspace/news
+├ ○ /workspace/notifications
+├ ○ /workspace/openvid
+├ ○ /workspace/operate
+├ ○ /workspace/papercuts
+├ ○ /workspace/permissions
+├ ○ /workspace/pixels
+├ ○ /workspace/playbooks
+├ ○ /workspace/promotion
+├ ○ /workspace/prompts
+├ ○ /workspace/quality
+├ ○ /workspace/quality/decision-calibration
+├ ○ /workspace/quality/eval-pack
+├ ○ /workspace/quality/eval-runs
+├ ○ /workspace/quality/reflex
+├ ○ /workspace/quality/review
+├ ○ /workspace/radar
+├ ○ /workspace/recovery
+├ ○ /workspace/review
+├ ○ /workspace/routines
+├ ○ /workspace/runs
+├ ƒ /workspace/runs/[runId]
+├ ○ /workspace/runtime
+├ ○ /workspace/rust-space
+├ ○ /workspace/scenarios
+├ ○ /workspace/search
+├ ○ /workspace/settings
+├ ○ /workspace/snapshots
+├ ○ /workspace/squads
+├ ○ /workspace/start
+├ ○ /workspace/sync
+├ ○ /workspace/task-workspaces
+├ ○ /workspace/together
+├ ○ /workspace/trace
+├ ○ /workspace/voice
+├ ○ /workspace/web-clone
+├ ○ /workspace/workflows
+├ ƒ /workspace/workflows/[workflowId]
+└ ○ /workspace/world
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

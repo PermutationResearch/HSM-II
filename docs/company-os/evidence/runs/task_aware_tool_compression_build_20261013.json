@@ -1,0 +1,90 @@
+{
+  "scope": "actual root library and public integration test; no default features; s3-object-storage",
+  "argv": [
+    "bash",
+    "scripts/cargo-reliable.sh",
+    "test",
+    "--manifest-path",
+    "/private/tmp/company-compression-public-harness/Cargo.toml",
+    "--offline",
+    "--features",
+    "s3-object-storage",
+    "--test",
+    "company_tool_output_recall",
+    "--no-run",
+    "--message-format=json-render-diagnostics"
+  ],
+  "jobs": 1,
+  "disk_floor_kib": 2621440,
+  "source_inputs": "/Users/cno/hyper-stigmergic-morphogenesisII/runs/tool-compression-pilot-01a13649/build-source-inputs.json",
+  "status": "failed",
+  "tmpdir": "/Volumes/HSMAuditBuildCache/compression-pilot-01a13649-ef0630ca3fa9/compiler-tmp-ppbri5l6",
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/runs/tool-compression-pilot-01a13649/build-ewpdvuf5/cargo.jsonl",
+  "started_at_utc": "2026-10-13T20:09:01.306775+00:00",
+  "deadline_utc": "2026-10-13T20:17:01.308123+00:00",
+  "wrapper_pid": 176,
+  "cargo_pid": 187,
+  "deadline_reached": true,
+  "exit_code": 143,
+  "duration_seconds": 480.01,
+  "wrapper_joined": true,
+  "test_artifacts": [],
+  "owned_processes_remaining": [],
+  "failure_kind": "released compiler reservation deadline; no test executable produced",
+  "completed_compiler_artifacts": 266,
+  "compiler_errors_reported": 0,
+  "durable_harness": "/Users/cno/hyper-stigmergic-morphogenesisII/runs/tool-compression-pilot-01a13649/build-ewpdvuf5/harness",
+  "source_inputs_after": {
+    "/private/tmp/company-compression-public-harness/Cargo.toml": {
+      "bytes": 1330,
+      "sha256": "e70adccb740d2d91e84e8ec98b9ac290d15c8a281aa6062666ac856fc125adcb"
+    },
+    "/private/tmp/company-compression-public-harness/Cargo.lock": {
+      "bytes": 136638,
+      "sha256": "4af2cebdb3e1037643b83dba7bbf4bf08680b3348e27516ff006c2fcf7a739d8"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/Cargo.toml": {
+      "bytes": 16893,
+      "sha256": "9fa6ed96f561935b0376e82801fc6868b9cee27bc4b4ea87e2636cb169d41669"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/Cargo.lock": {
+      "bytes": 205207,
+      "sha256": "1911f870c8b1a83c25bfd39b58a60caf6b04e0ae4613ce33b0b69c59240d0d71"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/tests/company_tool_output_recall.rs": {
+      "bytes": 30611,
+      "sha256": "336368f2c2627e104c3b97a171a78759669e9791751a7b36d4c489422e01ef87"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/scripts/company-os-compression-live-check.py": {
+      "bytes": 29542,
+      "sha256": "548bcf5852d91557e48a57950582c6cd14a06c2ed58639254ef3454871379a53"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/agent_transport_adapter.rs": {
+      "bytes": 91504,
+      "sha256": "e2747c785e32ff4ce1f91575d3aa43ab8eeb16ccc9c89e60f0f24ffe375380cd"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/http_companies.rs": {
+      "bytes": 262211,
+      "sha256": "63374070901d91c2bcc74d0d2b6db7e45f61d0aded3d514b92571c1f780bc00f"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/crates/hsm-agent-transport/src/task_aware.rs": {
+      "bytes": 5659,
+      "sha256": "955b8817a8c6dbe5d875974f2d3d086969d40b51e28313eb0bb505adcf44d2cd"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/crates/hsm-agent-transport/src/recall.rs": {
+      "bytes": 6975,
+      "sha256": "2fcc637b735aa16c97fc331b670b78ec271b640f987c3aaa35c4e8e14d102e1c"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/crates/hsm-agent-transport/src/spill.rs": {
+      "bytes": 28490,
+      "sha256": "c305eea5f28994d6d72af6494fabca851eef1981fad72bc33329cfd17226e7d0"
+    },
+    "/Users/cno/hyper-stigmergic-morphogenesisII/crates/hsm-agent-transport/src/executor.rs": {
+      "bytes": 71630,
+      "sha256": "29cbcc143c19b5aab94067d63bad537e1b6300f77e5c37951ba4c7123886d11c"
+    }
+  },
+  "changed_inputs_during_build": [
+    "/private/tmp/company-compression-public-harness/Cargo.lock"
+  ]
+}

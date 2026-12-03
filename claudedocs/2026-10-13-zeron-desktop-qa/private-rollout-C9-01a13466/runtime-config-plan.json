@@ -1,0 +1,164 @@
+{
+  "schema": "zeron.private_rollout_config_plan.v1",
+  "action": "--plan",
+  "expectedTree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "codeRoot": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "destination": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/.env",
+  "destinationAbsent": true,
+  "providerConfigReference": {
+    "path": "/Users/cno/hyper-stigmergic-morphogenesisII/.env",
+    "inlineProviderSecretsCopied": false,
+    "authorityImported": false
+  },
+  "sourceFiles": [
+    {
+      "path": "/Users/cno/hyper-stigmergic-morphogenesisII/.env",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    },
+    {
+      "path": "/Users/cno/hyper-stigmergic-morphogenesisII/web/company-console/.env.local",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    },
+    {
+      "path": "/Users/cno/hyper-stigmergic-morphogenesisII/.env.br-bv.local",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    }
+  ],
+  "stateHome": {
+    "path": "/Users/cno/.hsmii",
+    "ownerMatches": true,
+    "mode": "700",
+    "type": "directory"
+  },
+  "files": {
+    "HSM_COMPANY_API_BEARER_FILE": {
+      "path": "/Users/cno/.hsmii/company-os-api.bearer",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    },
+    "HSM_RUN_CAPABILITY_SIGNING_KEY_FILE": {
+      "path": "/Users/cno/.hsmii/company-os-run-capability-signing.key",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    },
+    "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE": {
+      "path": "/Users/cno/.hsmii/company-os-run-capability-signing.pub",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    },
+    "HSM_COMPANY_CREDENTIALS_KEY_FILE": {
+      "path": "/Users/cno/.hsmii/company-credentials.key",
+      "ownerMatches": true,
+      "mode": "600",
+      "type": "file"
+    }
+  },
+  "signingPairMatches": true,
+  "inlineCorrespondence": {
+    "HSM_COMPANY_API_BEARER_TOKEN": "stale inline value; launcher replaces it from retained bearer file; omitted",
+    "HSM_COMPANY_API_TOKEN": "absent",
+    "HSM_RUN_CAPABILITY_SIGNING_KEY": "absent",
+    "HSM_RUN_CAPABILITY_VERIFYING_KEY": "absent",
+    "HSM_COMPANY_CREDENTIALS_KEY": "absent"
+  },
+  "databaseLanes": {
+    "HSM_COMPANY_OS_DATABASE_URL": {
+      "configured": true,
+      "local": true,
+      "login": "company_runtime_login",
+      "identity": "127.0.0.1:5432/hsm_company_os",
+      "password": "redacted"
+    },
+    "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL": {
+      "configured": true,
+      "local": true,
+      "login": "company_executor_login",
+      "identity": "127.0.0.1:5432/hsm_company_os",
+      "password": "redacted"
+    },
+    "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL": {
+      "configured": true,
+      "local": true,
+      "login": "company_reconciler_login",
+      "identity": "127.0.0.1:5432/hsm_company_os",
+      "password": "redacted"
+    },
+    "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL": {
+      "configured": true,
+      "local": true,
+      "login": "company_readonly_login",
+      "identity": "127.0.0.1:5432/hsm_company_os",
+      "password": "redacted"
+    }
+  },
+  "migrationOwnerUrl": "explicitly empty; never read or copied",
+  "autoMigrate": false,
+  "migrationAllowlist": "20261013010000,20261013110000",
+  "cachedMigrationBlobEquality": {
+    "cachedOrigin": "620af442047f0ec55d92662dff030c8c1ad85940",
+    "publicationRefreshed": false,
+    "sameSqlFiles": 492,
+    "changedSqlFiles": [],
+    "absentSqlFiles": [
+      "migrations/20261013010000__desktop_agent_assignment_scope.sql",
+      "migrations/20261013110000__desktop_ui_state_recovery.sql"
+    ]
+  },
+  "operatingLedgerReceipt": {
+    "before": {
+      "path": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/operating-ledger-before.json",
+      "proof": {
+        "rows": 493,
+        "login": "company_runtime_login",
+        "effectiveRole": "hsm_company_runtime",
+        "readOnly": true,
+        "allVersionsAndChecksumsMatch": true
+      }
+    },
+    "after": {
+      "path": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/operating-ledger-after.json",
+      "present": false,
+      "completeAndMatching": false
+    }
+  },
+  "runtimeBinary": {
+    "path": "/Users/cno/.company-os-desktop/runtime-target/debug/hsm_console",
+    "ownerMatches": true,
+    "mode": "755",
+    "type": "file"
+  },
+  "configKeys": [
+    "HSM_COMPANY_OS_DATABASE_URL",
+    "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
+    "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
+    "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+    "HSM_COMPANY_OS_MIGRATION_DATABASE_URL",
+    "HSM_COMPANY_OS_AUTO_MIGRATE",
+    "HSM_COMPANY_OS_AUTH_HOME",
+    "HSM_COMPANY_OS_STATE_HOME",
+    "HSM_COMPANY_API_BEARER_FILE",
+    "HSM_RUN_CAPABILITY_SIGNING_KEY_FILE",
+    "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE",
+    "HSM_COMPANY_CREDENTIALS_KEY_FILE",
+    "HSM_COMPANY_OS_SKIP_BUILD",
+    "HSM_COMPANY_OS_RUNTIME_TARGET_DIR",
+    "CARGO_TARGET_DIR",
+    "HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS",
+    "COMPANY_OS_BROKER_ENV_FILE"
+  ],
+  "verificationStatus": "absent",
+  "blockers": [],
+  "warnings": [
+    "HSM_COMPANY_API_BEARER_TOKEN differs from retained file; company-os-local-auth.sh overwrites it before launch; confirm effective live PID environment at cutover"
+  ],
+  "operatingStateModified": false
+}

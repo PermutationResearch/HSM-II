@@ -1,0 +1,10 @@
+{
+  "schema": "hsm.linux_workspace_pilot.manifest.v1",
+  "host": { "os": "ubuntu", "version": "24.04", "architecture": "x86_64" },
+  "docker_firewall_backend": "iptables",
+  "minimum_free_bytes": 10737418240,
+  "runtime": { "revision": null, "sha256": null },
+  "probe_image": { "reference": null, "id": null },
+  "versions": { "docker": null, "squid": null, "tetragon": null },
+  "loopback_ports": [3847, 3000, 5432, 3850]
+}

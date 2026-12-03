@@ -1,0 +1,213 @@
+diff --git a/src/company_os/http_ops.rs b/src/company_os/http_ops.rs
+index c43e1ca2..ded41197 100644
+--- a/src/company_os/http_ops.rs
++++ b/src/company_os/http_ops.rs
+@@ -3240,6 +3240,7 @@ pub(crate) async fn require_company_mutation_admission(
+     if let Some(context) = super::run_capability_actions::validate_bound_mcp_request(
+         &state,
+         request.headers(),
++        request.method(),
+         request.uri().path(),
+     )
+     .await?
+diff --git a/src/company_os/run_capability_actions.rs b/src/company_os/run_capability_actions.rs
+index 5bebaf67..bbfcef1b 100644
+--- a/src/company_os/run_capability_actions.rs
++++ b/src/company_os/run_capability_actions.rs
+@@ -6,10 +6,11 @@
+ //! bounded metadata and digests are written to `governance_events`.
+ 
+ mod identity;
++mod mcp_transport;
+ 
+ use axum::{
+     extract::{Extension, Path, State},
+-    http::{HeaderMap, StatusCode},
++    http::{HeaderMap, Method, StatusCode},
+     routing::{get, post},
+     Json, Router,
+ };
+@@ -19,8 +20,8 @@ use sqlx::{types::Json as SqlxJson, Row};
+ use uuid::Uuid;
+ 
+ use company_os_run_capability::{
+-    eligible_native_action, native_action_binding_digest, sha256_digest, BaselineDecision,
+-    EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
++    canonical_world_tool_name, eligible_native_action, native_action_binding_digest, sha256_digest,
++    BaselineDecision, EligibleNativeAction as EligibleAction, NativeActionIntent, ACTION_SCHEMA,
+ };
+ 
+ use crate::console::ConsoleState;
+@@ -49,6 +50,7 @@ pub(crate) struct VerifiedBoundMcpContext {
+ pub(crate) async fn validate_bound_mcp_request(
+     state: &ConsoleState,
+     headers: &HeaderMap,
++    method: &Method,
+     path: &str,
+ ) -> Result<Option<VerifiedBoundMcpContext>, (StatusCode, Json<Value>)> {
+     if capability_path_identity(path).is_some() {
+@@ -107,12 +109,24 @@ pub(crate) async fn validate_bound_mcp_request(
+             .map_err(|message| {
+                 error(StatusCode::UNAUTHORIZED, "run_capability_invalid", message)
+             })?;
+-    if !path.starts_with("/api/company/")
+-        || !claims
+-            .scopes
+-            .iter()
+-            .any(|scope| scope == "company_os:tools")
+-    {
++    let signed_tool = claims
++        .mcp_tools
++        .iter()
++        .any(|tool| canonical_world_tool_name(tool) == canonical_world_tool_name(tool_name));
++    let required_scope = mcp_transport::required_scope(method, path, tool_name);
++    let transport_allowed = path.starts_with("/api/company/")
++        && required_scope
++            .is_some_and(|required| claims.scopes.iter().any(|scope| scope == required));
++    // A human one-shot approval can admit an exact tool outside the signed
++    // ceiling, but it never changes the grant's HTTP transport scope.
++    if !signed_tool && !transport_allowed {
++        return Err(error(
++            StatusCode::FORBIDDEN,
++            "run_capability_http_action",
++            "request tool is outside the signed grant",
++        ));
++    }
++    if !transport_allowed {
+         return Err(error(
+             StatusCode::FORBIDDEN,
+             "run_capability_http_scope",
+@@ -150,8 +164,8 @@ pub(crate) async fn validate_bound_mcp_request(
+         true,
+     )
+     .await?;
+-    let receipt: Option<SqlxJson<Value>> = sqlx::query_scalar(
+-        "SELECT payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
++    let receipt = sqlx::query(
++        "SELECT id,payload FROM governance_events WHERE company_id=$1 AND action='run_capability_action_allowed' AND subject_type='run_capability_action' AND subject_id=$2 AND NOT EXISTS (SELECT 1 FROM governance_events settled WHERE settled.company_id=$1 AND settled.action='run_capability_action_settled' AND settled.subject_type='run_capability_action' AND settled.subject_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1"
+     ).bind(claims.company_id).bind(action_id.to_string())
+         .fetch_optional(&mut *tx).await
+         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
+@@ -162,8 +176,11 @@ pub(crate) async fn validate_bound_mcp_request(
+             "action was not authorized",
+         )
+     })?;
+-    if receipt.0.get("grant_id").and_then(Value::as_str)
+-        != Some(claims.grant_id.to_string().as_str())
++    let receipt_id: Uuid = receipt.get("id");
++    let receipt: SqlxJson<Value> = receipt.get("payload");
++    if receipt.0.get("kind").and_then(Value::as_str) != Some("mcp")
++        || receipt.0.get("grant_id").and_then(Value::as_str)
++            != Some(claims.grant_id.to_string().as_str())
+         || receipt.0.get("run_id").and_then(Value::as_str)
+             != Some(claims.run_id.to_string().as_str())
+         || receipt.0.get("tool_name").and_then(Value::as_str) != Some(tool_name)
+@@ -174,6 +191,47 @@ pub(crate) async fn validate_bound_mcp_request(
+             "action receipt contradicts request",
+         ));
+     }
++    if !signed_tool {
++        // Trust the consumption link created by consume_one_shot_grant in
++        // the same transaction as this allowed receipt, not a JSON flag.
++        let consumed_approval: bool = sqlx::query_scalar(
++            r#"SELECT EXISTS (
++                SELECT 1 FROM company_approval_requests approval
++                JOIN governance_events allowed ON allowed.id=approval.consumed_receipt_id
++                WHERE approval.company_id=$1 AND allowed.company_id=$1 AND allowed.id=$2
++                  AND allowed.action='run_capability_action_allowed'
++                  AND allowed.subject_type='run_capability_action' AND allowed.subject_id=$3
++                  AND approval.action_type='native_action' AND approval.status='consumed'
++                  AND approval.consumed_at IS NOT NULL AND approval.decided_by<>$4
++                  AND approval.id::text=allowed.payload#>>'{approval,approval_request_id}'
++                  AND approval.subject_id=allowed.payload#>>'{approval,semantic_digest}'
++                  AND approval.request_payload->>'semantic_digest'=approval.subject_id
++                  AND approval.request_payload->>'schema'='hsm.company_os.native_action_approval_request.v1'
++                  AND approval.request_payload->>'company_id'=approval.company_id::text
++                  AND approval.request_payload->>'run_id'=allowed.payload->>'run_id'
++                  AND approval.request_payload->>'principal'=$4
++                  AND approval.request_payload->>'kind'='mcp'
++                  AND approval.request_payload->>'tool_name'=allowed.payload->>'tool_name'
++                  AND approval.decided_by=allowed.payload#>>'{approval,decided_by}'
++                  AND allowed.payload#>>'{approval,source}'='native_action_doorbell'
++                  AND allowed.payload#>>'{approval,one_shot}'='true'
++            )"#,
++        )
++        .bind(claims.company_id)
++        .bind(receipt_id)
++        .bind(action_id.to_string())
++        .bind(&claims.principal)
++        .fetch_one(&mut *tx)
++        .await
++        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, "run_capability_http_receipt", failure.to_string()))?;
++        if !consumed_approval {
++            return Err(error(
++                StatusCode::FORBIDDEN,
++                "run_capability_http_action",
++                "request tool is outside the signed grant and has no consumed exact approval",
++            ));
++        }
++    }
+     tx.commit().await.map_err(|failure| {
+         error(
+             StatusCode::INTERNAL_SERVER_ERROR,
+diff --git a/src/company_os/run_capability_actions/mcp_transport.rs b/src/company_os/run_capability_actions/mcp_transport.rs
+new file mode 100644
+index 00000000..827bafb1
+--- /dev/null
++++ b/src/company_os/run_capability_actions/mcp_transport.rs
+@@ -0,0 +1,55 @@
++//! The ordinary signed task MCP floor is an exact operation contract.
++//! It does not grant general tool dispatch or replace live principal admission.
++
++use axum::http::Method;
++use uuid::Uuid;
++
++use crate::company_os::work_package_governance::{SCOPE_TASKS, SCOPE_TOOLS};
++
++fn uuid(segment: &str) -> bool {
++    Uuid::parse_str(segment).is_ok()
++}
++
++/// Known task tools cannot use another route even with a broader signed scope.
++/// Other tools retain the existing tools transport requirement.
++pub(super) fn required_scope(method: &Method, path: &str, tool: &str) -> Option<&'static str> {
++    if tool == "company_os_health" {
++        return (*method == Method::GET && path == "/api/company/health").then_some(SCOPE_TASKS);
++    }
++    let parts: Vec<_> = path.split('/').collect();
++    let company_route = matches!(parts.as_slice(), ["", "api", "company", "companies", company, ..] if uuid(company));
++    let tail = if company_route { &parts[5..] } else { &[] };
++    let matches = match tool {
++        "company_os_get_company" => *method == Method::GET && company_route && tail.is_empty(),
++        "company_os_dashboard" => *method == Method::GET && tail == ["dashboard"],
++        "company_os_list_tasks" => *method == Method::GET && tail == ["tasks"],
++        "company_os_list_task_events" => {
++            *method == Method::GET && matches!(tail, ["tasks", task, "events"] if uuid(task))
++        }
++        "company_os_list_agent_runs" => *method == Method::GET && tail == ["agent-runs"],
++        "company_os_run_story" => {
++            *method == Method::GET && matches!(tail, ["agent-runs", run, "story"] if uuid(run))
++        }
++        "company_os_workflow_frame_timeline" => {
++            *method == Method::GET
++                && matches!(tail, ["agent-runs", run, "workflow-frames", "timeline"] if uuid(run))
++        }
++        "company_os_list_papercuts" => *method == Method::GET && tail == ["papercuts"],
++        "company_os_list_papercut_occurrences" => {
++            *method == Method::GET
++                && matches!(tail, ["papercuts", papercut, "occurrences"] if uuid(papercut))
++        }
++        "company_os_papercut" => *method == Method::POST && tail == ["papercuts"],
++        "company_os_describe_tool" => {
++            *method == Method::GET && matches!(tail, ["tools", key, "describe"] if !key.is_empty())
++        }
++        "company_os_delegate_subagent" => {
++            *method == Method::POST
++                && (matches!(tail, ["runs", run, "subagents"] if uuid(run))
++                    || matches!(tail, ["subagent-spawns", spawn, "execute"] if uuid(spawn)))
++        }
++        // Discovery persists evidence under SCOPE_TOOLS; it is not a task-floor read.
++        _ => return Some(SCOPE_TOOLS),
++    };
++    matches.then_some(SCOPE_TASKS)
++}

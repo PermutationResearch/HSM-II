@@ -1,0 +1,2 @@
+- 2026-10-13T13:17:21Z [manual] Owned UI metadata-cache restoration verified bytes but initially changed mtimes, causing Cargo to rebuild downstream dependencies. Restored original timestamps only for files whose recorded SHA still matched; retained newly compiled outputs. No broad cache reset; focused UI build continues. Regression check: preserve mtime during byte-verified metadata copies and record compiler outcome separately from cache recovery.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

@@ -1,0 +1,40 @@
+{
+  "schema": "hsm.private_candidate_C8_scaffold_checks.v1",
+  "syntax": "passed",
+  "plans": "passed",
+  "cache_guard_temporary_filesystem": "passed",
+  "parent_release_refusal": [
+    {
+      "driver": "build-driver.py",
+      "exit_code": 1,
+      "expected_held_refusal": true,
+      "stderr": "Traceback (most recent call last):\n  File \"/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/build-driver.py\", line 29, in <module>\n    assert release.get('allowed') is True and release.get('tree') == '83354a87855b9d3bcd562a200e237101bb899373', 'C8 execution remains held'\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: C8 execution remains held\n",
+      "compiler_or_PG_started": false
+    },
+    {
+      "driver": "verify-driver.py",
+      "exit_code": 1,
+      "expected_held_refusal": true,
+      "stderr": "Traceback (most recent call last):\n  File \"/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/verify-driver.py\", line 22, in <module>\n    assert release.get('allowed') is True and release.get('tree') == TREE, 'C8 execution held; no PG started'\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: C8 execution held; no PG started\n",
+      "compiler_or_PG_started": false
+    }
+  ],
+  "scoped_diff_check": "passed",
+  "shared_tree_doctor": {
+    "exit_code": 0,
+    "fatal": 0,
+    "warnings": 2,
+    "warning_scope": "unrelated untracked migrations preserved"
+  },
+  "workspace_drift_guard": {
+    "exit_code": 0,
+    "warnings": 3,
+    "typescript_safety": "passed: 810 source files / 11 strict tsconfigs",
+    "warning_scope": [
+      "unrelated tools/omp-extensions/README.md package-manager text",
+      "unrelated web/company-console/architecture/measured.generated.ts generated change",
+      "shared onboarding/front-door browser smoke required; C8 runtime/native smoke held"
+    ]
+  },
+  "full_C8_build_or_runtime": "not run: parent hold"
+}

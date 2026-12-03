@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import {comparisonSpecStream} from '../core/json-runtime/comparison-specstream.mjs';
+import test from 'node:test';
+
+test('comparison spec stream', async () => {
 const score=(mean,samples)=>({holdout:{mean,samples,eligible:4},baseline:{holdout:{mean:-.312}},outcome:{unit:'modeled_return_pct'}});
 const input={question:'NVDA comparison',product:'trenches',request:{split:1700000000,holdout_end:1700100000},result:{check:{costs:{description:'Fees modeled.'}},note:'Exploratory.',alternatives:[{name:'below',score:score(.065,3)},{name:'above',score:score(-1.442,1)}]}};
 const states=[...comparisonSpecStream(input)];
@@ -22,3 +25,4 @@ withStats.result.alternatives[0].score.holdout.median=null;assert.equal([...comp
 withStats.result.alternatives[0].score.holdout.positive_rate=Infinity;assert.throws(()=>[...comparisonSpecStream(withStats)],/Invalid/,'non-finite rates are refused');
 assert.throws(()=>[...comparisonSpecStream({...input,result:{...input.result,alternatives:[{name:'bad',score:score(Infinity,1)}]}})],/Invalid/,'non-finite data is refused');
 console.log('json-render SpecStream: validated incremental comparison states passed');
+});

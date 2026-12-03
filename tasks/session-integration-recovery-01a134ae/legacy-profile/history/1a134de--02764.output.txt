@@ -1,0 +1,144 @@
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/required-data-gates.json
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/source-files.json
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/human-discovery-parity-comparison.json
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/manifest-composition.json
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/legacy493-proposal.patch
+--- a/crates/company-os-core/build.rs
++++ b/crates/company-os-core/build.rs
+@@ -12,6 +12,16 @@
+         }
+         Err(_) => Vec::new(),
+     };
++    println!("cargo:rerun-if-changed=../../migration_profiles/legacy493");
++    println!("cargo:rerun-if-env-changed=HSM_VERIFIED_LEGACY493_MANIFEST");
++    let legacy = match std::env::var("HSM_VERIFIED_LEGACY493_MANIFEST") {
++        Ok(path) => {
++            println!("cargo:rerun-if-changed={path}");
++            std::fs::read(path).expect("verified legacy profile manifest must be readable")
++        }
++        Err(_) => Vec::new(),
++    };
+     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+     std::fs::write(output.join("migration-release-manifest"), manifest).unwrap();
++    std::fs::write(output.join("migration-release-legacy493-manifest"), legacy).unwrap();
+ }
+--- a/crates/company-os-core/src/database.rs
++++ b/crates/company-os-core/src/database.rs
+@@ -90,55 +90,17 @@
+         )
+     })?;
+     ensure_migration_target_matches_runtime(runtime_url.as_deref(), &url)?;
++    let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+     let pool =
+         connect_role_url(MIGRATION_URL, &url, 2, "hsm_company_migration_owner", true).await?;
+-    let migrator = sqlx::migrate!("../../migrations");
+-    guard_unpublished_migrations(&migrator, &pool).await?;
+-    migrator.run(&pool).await?;
++    if let Err(error) = profile
++        .verify_or_apply(&pool, crate::migration_history::MigrationIntent::Upgrade)
++        .await
++    {
++        pool.close().await;
++        return Err(error);
++    }
+     Ok(Some(pool))
+-}
+-
+-/// Refuse to advance shared schema with a migration that is not on origin/main.
+-///
+-/// Bead hsm-vmuz. The database only ratchets forward: once a migration is
+-/// applied, `sqlx` refuses to start any binary whose embedded set lacks it. So a
+            ensure!(
+                versions_seen.insert(migration.version),
+                "duplicate canonical version"
+            );
+            if let Some(row) = expected.get(&migration.version) {
+                ensure!(
+                    row.checksum.as_slice() == migration.checksum.as_ref(),
+                    "canonical SQL differs from reviewed profile at {}",
+                    migration.version
+                );
+                reviewed_seen += 1;
+            } else {
+                // Existing history is immutable. Later, published append-only
+                // canonical additions join this profile after its reserved forward.
+                ensure!(
+                    migration.version > ERASURE_FORWARD
+                        && migration.migration_type == MigrationType::Simple,
+                    "new canonical migration requires a separately reviewed profile"
+                );
+                // SQLx 0.8 parses the first underscore, then maps underscores
+                // to spaces. Reconstruct only the repository's simple filenames.
+                let filename = format!(
+                    "{}_{}.sql",
+                    migration.version,
+                    migration.description.replace(' ', "_")
+                );
+                ensure!(
+                    filename.starts_with(&format!("{}__", migration.version))
+                        && filename
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'),
+                    "unsupported appended migration filename"
+                );
+                ensure!(
+                    additions
+                        .insert(
+                            migration.version,
+                            KnownMigration {
+                                version: migration.version,
+                                filename,
+                                checksum: migration.checksum.to_vec(),
+                            }
+                        )
+                        .is_none(),
+                    "duplicate appended canonical version"
+                );
+            }
+        }
+        ensure!(
+            reviewed_seen == expected.len(),
+            "reviewed canonical migration is missing or duplicated"
+        );
+        ensure!(
+            hex(&Sha384::digest(ERASURE.as_bytes())) == ERASURE_CHECKSUM,
+            "legacy forward erasure differs from canonical erasure bytes"
+        );
+        let mut migrations: Vec<_> = canonical.iter().cloned().collect();
+        let at = migrations
+            .iter()
+            .position(|m| m.version == COLLISION)
+            .context("collision missing")?;
+        migrations[at] = Migration::new(
+            COLLISION,
+            Cow::Borrowed("desktop agent assignment scope"),
+            MigrationType::Simple,
+            Cow::Borrowed(DESKTOP),
+            false,
+        );
+        ensure!(
+            migrations[at].checksum.as_ref() == baseline[&COLLISION].checksum.as_slice(),
+            "preserved desktop SQL differs from applied history"
+        );
+        ensure!(
+            expected.keys().all(|version| *version < ERASURE_FORWARD),
+            "reserved legacy forward must follow the reviewed history"
+        );
+        migrations.push(Migration::new(
+            ERASURE_FORWARD,
+            Cow::Borrowed("company erasure outbox"),
+            MigrationType::Simple,
+            Cow::Borrowed(ERASURE),
+            false,
+        ));
+        migrations.sort_by_key(|m| m.version);
+        let mut sources = Vec::new();
+        for row in baseline
+            .values()
+            .chain(backfills.values())
+            .chain(additions.values())
+        {
+            let path = if row.version == COLLISION {
+                format!("migration_profiles/legacy493/{}", row.filename)
+            } else {
+                format!("migrations/{}", row.filename)

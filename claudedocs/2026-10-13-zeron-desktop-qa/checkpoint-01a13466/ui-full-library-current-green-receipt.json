@@ -1,0 +1,112 @@
+{
+  "args": [
+    "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 24.173053707985673,
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-full-library-current-green.log",
+  "disk": [
+    {
+      "seconds": 0.0,
+      "free_bytes": 2374234112
+    },
+    {
+      "seconds": 1.0,
+      "free_bytes": 2373455872
+    },
+    {
+      "seconds": 2.0,
+      "free_bytes": 2373292032
+    },
+    {
+      "seconds": 3.0,
+      "free_bytes": 2373365760
+    },
+    {
+      "seconds": 4.0,
+      "free_bytes": 2373414912
+    },
+    {
+      "seconds": 5.0,
+      "free_bytes": 2372919296
+    },
+    {
+      "seconds": 6.1,
+      "free_bytes": 2372698112
+    },
+    {
+      "seconds": 7.1,
+      "free_bytes": 2373128192
+    },
+    {
+      "seconds": 8.1,
+      "free_bytes": 2373042176
+    },
+    {
+      "seconds": 9.1,
+      "free_bytes": 2373005312
+    },
+    {
+      "seconds": 10.1,
+      "free_bytes": 2372997120
+    },
+    {
+      "seconds": 11.1,
+      "free_bytes": 2372947968
+    },
+    {
+      "seconds": 12.1,
+      "free_bytes": 2372739072
+    },
+    {
+      "seconds": 13.1,
+      "free_bytes": 2372804608
+    },
+    {
+      "seconds": 14.1,
+      "free_bytes": 2372739072
+    },
+    {
+      "seconds": 15.1,
+      "free_bytes": 2372554752
+    },
+    {
+      "seconds": 16.1,
+      "free_bytes": 2372665344
+    },
+    {
+      "seconds": 17.1,
+      "free_bytes": 2372542464
+    },
+    {
+      "seconds": 18.1,
+      "free_bytes": 2372521984
+    },
+    {
+      "seconds": 19.1,
+      "free_bytes": 2372485120
+    },
+    {
+      "seconds": 20.1,
+      "free_bytes": 2372419584
+    },
+    {
+      "seconds": 21.2,
+      "free_bytes": 2372460544
+    },
+    {
+      "seconds": 22.2,
+      "free_bytes": 2372300800
+    },
+    {
+      "seconds": 23.2,
+      "free_bytes": 2372218880
+    }
+  ],
+  "source_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "55872dcb541286cade592218833c2e961dbacf59fd6a5dbc2f5191f9d10f18f1",
+  "binary_bytes": 347676784
+}

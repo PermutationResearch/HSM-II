@@ -1,0 +1,199 @@
+{
+  "schema": "decision-audit.pilot-prospects.v1",
+  "checked_on": "2026-11-16",
+  "scope": "All three customer segments remain in scope. Six organizations are research leads; three individual-user communities are discovery channels, not qualified buyers.",
+  "commercial_evidence": {
+    "outreach_sent": 0,
+    "discovery_calls_completed": 0,
+    "paid_pilots": 0,
+    "repeat_purchases": 0,
+    "willingness_to_pay": "unknown"
+  },
+  "initial_priority": {
+    "segment": "agency",
+    "reason": "Agencies operating their own agents may be able to supply tool-level histories and change their own instructions. This is a qualification hypothesis, not proof of access or buying interest.",
+    "suggested_order": ["lowcode-agency", "agency-ai", "digital-by-default"],
+    "offer_reference": "PILOT.md"
+  },
+  "organization_leads": [
+    {
+      "id": "lowcode-agency",
+      "name": "LowCode Agency",
+      "segment": "agency",
+      "status": "research_only",
+      "source": "https://www.lowcode.agency/case-studies/ai-employees",
+      "source_type": "first_party_case_study",
+      "reported_evidence": "The agency describes deploying 17 internal agents, with company SOPs, communication protocols, and escalation rules documented for them.",
+      "fit_hypothesis": "An internal workflow could provide a first audit without initially requiring access to a client's production history.",
+      "buyer_role_to_verify": "Founder, delivery lead, or owner of internal agent operations",
+      "public_inquiry_route": "https://www.lowcode.agency/contact",
+      "pilot_to_discuss": "One internal follow-up or coordination agent: inspect missing context, tool failures, and decisions to act or hand off.",
+      "first_qualification_question": "Can the workflow owner supply selected tool calls, tool results, relevant instructions, and subsequent human corrections?",
+      "unknowns": [
+        "Trace export format and completeness",
+        "Existing evaluation process",
+        "Budget and buying interest"
+      ],
+      "important_limit": "The published deployment account has not been independently verified. It is not evidence that this agency needs or will buy an audit."
+    },
+    {
+      "id": "agency-ai",
+      "name": "Agency AI",
+      "segment": "agency",
+      "status": "research_only",
+      "source": "https://www.agencyaiuk.com/case-customer-service",
+      "source_type": "first_party_case_study",
+      "reported_evidence": "Its Peacock Salt case describes retrieving order and delivery evidence, preparing replies for human approval, and handing off requests requiring judgment.",
+      "fit_hypothesis": "The workflow offers concrete observation and handoff decisions to inspect against a customer-defined checklist.",
+      "buyer_role_to_verify": "Agent delivery lead or founder",
+      "public_inquiry_route": "https://www.agencyaiuk.com/contact",
+      "pilot_to_discuss": "Audit one delivery-query workflow for order matching, evidence freshness, unsupported draft claims, and appropriate handoffs.",
+      "first_qualification_question": "Can you provide an approved sample containing each lookup result, draft, reviewer correction, and handoff decision?",
+      "unknowns": [
+        "Client permission for a sample",
+        "Availability of tool-level logs",
+        "Interest in an independent review alongside existing QA"
+      ],
+      "important_limit": "The described workflow requires human approval for replies. Do not pitch it as an uncontrolled autonomous sender or claim an existing failure."
+    },
+    {
+      "id": "digital-by-default",
+      "name": "Digital by Default",
+      "segment": "agency",
+      "status": "research_only",
+      "source": "https://www.digitalbydefault.co.uk/",
+      "source_type": "first_party_service_description",
+      "reported_evidence": "The current service page offers agents connected to calendars and inboxes, with human approvals and handovers for service businesses.",
+      "fit_hypothesis": "Booking decisions and handoffs could be reviewed if transcripts and the corresponding action logs are available.",
+      "buyer_role_to_verify": "Implementation owner or agency principal",
+      "public_inquiry_route": "https://www.digitalbydefault.co.uk/",
+      "pilot_to_discuss": "One administrative enquiry or booking workflow, checking whether the agent obtains the needed details before booking or handing off.",
+      "first_qualification_question": "Can a selected transcript be joined to its calendar or inbox action log and the applicable booking rules?",
+      "unknowns": [
+        "Transcript and tool-call availability",
+        "Delivery history for a suitable workflow",
+        "Budget and buying interest"
+      ],
+      "important_limit": "The homepage labels its displayed weekly-report figures as illustrative. Do not treat those examples as verified client results or promise clinical assessment."
+    },
+    {
+      "id": "gamma",
+      "name": "Gamma",
+      "segment": "company_operator",
+      "status": "research_only",
+      "source": "https://fin.ai/customers/gamma",
+      "source_type": "vendor_published_customer_story",
+      "reported_evidence": "Fin's customer story describes Gamma using payment signals, sentiment, billing workflows, refund requests, and escalation rules in support.",
+      "fit_hypothesis": "An independent review of billing and escalation decisions may be useful to the CX owner if sufficiently detailed records can be exported.",
+      "buyer_role_to_verify": "CX or support-operations owner",
+      "public_inquiry_route": null,
+      "route_note": "A relevant business introduction has not been verified. Do not route a sales pitch into the customer-support queue.",
+      "pilot_to_discuss": "One billing or refund workflow, reviewing the evidence supporting an action or escalation.",
+      "first_qualification_question": "Which instructions and action-level observations can you access, and which behavior can your team change and retest?",
+      "unknowns": [
+        "Decision-level trace access",
+        "Sandbox or retest access",
+        "Existing Fin evaluation coverage",
+        "Buying interest"
+      ],
+      "important_limit": "A provider's customer story does not establish a failure, a current buyer, or access to hidden policy context."
+    },
+    {
+      "id": "heyreach",
+      "name": "HeyReach",
+      "segment": "company_operator",
+      "status": "research_only",
+      "source": "https://fin.ai/customers/heyreach",
+      "source_type": "vendor_published_customer_story",
+      "reported_evidence": "The customer story connects support quality with knowledge freshness and describes a Fin-first workflow with human handling of more nuanced cases.",
+      "fit_hypothesis": "Freshness and escalation criteria could form a focused review of one technical-support workflow.",
+      "buyer_role_to_verify": "Support or client-operations owner",
+      "public_inquiry_route": null,
+      "route_note": "A relevant business introduction has not been verified.",
+      "pilot_to_discuss": "Review whether the agent checks current account or campaign state before answering, retrying, or escalating.",
+      "first_qualification_question": "Can you provide reviewed conversations together with the knowledge version and integration results available at each decision?",
+      "unknowns": [
+        "Timestamped knowledge and integration logs",
+        "Editable decision controls",
+        "Overlap with existing quality reviews",
+        "Buying interest"
+      ],
+      "important_limit": "The published account does not prove a current quality defect or willingness to pay for an external audit."
+    },
+    {
+      "id": "debbie",
+      "name": "Debbie",
+      "segment": "company_operator",
+      "status": "research_only",
+      "source": "https://fin.ai/customers/debbie",
+      "source_type": "vendor_published_customer_story",
+      "reported_evidence": "Fin's customer story describes a small support team and planned expansion into workflows such as login changes and balance checks.",
+      "fit_hypothesis": "Prerequisite and handoff checks may matter when expanding account-support automation.",
+      "buyer_role_to_verify": "Support/CX owner together with the owner of the account workflow",
+      "public_inquiry_route": null,
+      "route_note": "A relevant business introduction has not been verified.",
+      "pilot_to_discuss": "An approved, minimized account-support sample: assess identity prerequisites and handoffs, without making account changes.",
+      "first_qualification_question": "Is a reviewed sample with the applicable account-support rules available, and who owns its approval?",
+      "unknowns": [
+        "Whether planned workflows are deployed",
+        "Permitted sample availability",
+        "Action-level context",
+        "Budget and buying interest"
+      ],
+      "important_limit": "Published plans are not proof of a live capability. No access to private account data or authority to change accounts is assumed."
+    }
+  ],
+  "individual_discovery_channels": [
+    {
+      "id": "claude-code-users",
+      "segment": "individual",
+      "kind": "discovery_channel_not_buyer",
+      "source": "https://github.com/anthropics/claude-code/issues/64447",
+      "reported_evidence": "A public bug report describes repeated waiting for permission choices; the issue was closed as a duplicate.",
+      "discovery_question": "Would a reviewed session audit help distinguish an actionable instruction change from a client or permission-system defect?",
+      "qualification_limit": "A bug report is not a purchase request. Do not claim a current unresolved defect or solicit through the issue thread."
+    },
+    {
+      "id": "codex-users",
+      "segment": "individual",
+      "kind": "discovery_channel_not_buyer",
+      "source": "https://github.com/openai/codex/issues/35226",
+      "reported_evidence": "A public report describes compaction cycles, repeated reads, lost progress, and usage consumption.",
+      "discovery_question": "Which failures can the owner fix through their editable workflow, and which need a reproducible report for the platform vendor?",
+      "qualification_limit": "The report does not prove that prompt optimization can fix the runtime problem or that an affected user will pay for diagnosis."
+    },
+    {
+      "id": "aider-users",
+      "segment": "individual",
+      "kind": "discovery_channel_not_buyer",
+      "source": "https://github.com/Aider-AI/aider/issues/1842",
+      "reported_evidence": "A historical report about Aider v0.58 describes looping after test output and unexpectedly high token transfer.",
+      "discovery_question": "Do users with an editable coding workflow want a small audit that identifies repeated unproductive actions and produces regression cases?",
+      "qualification_limit": "This is historical evidence only. Current demand and product behavior must be revalidated; the author is not treated as a sales lead."
+    }
+  ],
+  "data_access_findings": [
+    {
+      "source": "https://developers.intercom.com/docs/references/rest-api/api.intercom.io/data-export/createdataexport.md",
+      "verified_fact": "The content data-export endpoint exports outbound delivery and engagement data, not raw conversation content.",
+      "implication": "Do not describe this endpoint as a complete agent-history exporter."
+    },
+    {
+      "source": "https://developers.intercom.com/docs/guides/reporting/ai-agent-report",
+      "verified_fact": "The reporting tutorial uses the Conversations API for conversation metadata and AI-agent reporting.",
+      "implication": "Conversation reporting is not evidence that full tool calls, hidden context, and model state can be reconstructed. That access remains unverified."
+    },
+    {
+      "source": "https://developers.intercom.com/docs/guides/fin-agent-api",
+      "verified_fact": "The documented Agent API supports capabilities, procedures, replies, and escalation with workspace access.",
+      "implication": "A customer-owned orchestration layer may provide useful observed decisions, but endpoint documentation does not establish a historical trace export or a customer's access rights."
+    }
+  ],
+  "first_call_qualification": [
+    "Ask the workflow owner for one costly or recurring decision failure, with an example they can review.",
+    "Check whether the sample includes the instruction version, prior observations, tool calls, tool results, approvals, and human corrections.",
+    "Establish which policy or routing controls the owner can change and whether a sandbox retest is possible.",
+    "Ask what the existing QA process misses and what concrete pilot deliverable would be worth buying.",
+    "Agree the exact sample and permitted uses before processing; keep outcomes and payment evidence separate from interest."
+  ]
+}
