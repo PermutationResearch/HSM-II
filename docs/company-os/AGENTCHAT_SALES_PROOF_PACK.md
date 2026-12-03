@@ -4,7 +4,7 @@ This pack keeps the pitch tied to working Company OS surfaces. Use it for founde
 
 ## One-Line Positioning
 
-AgentChat is the AI control room for company work: people talk, Company OS turns intent into tasks, approvals, evidence, memory, and learning.
+AgentChat is where people delegate work. Company OS shows who authorized an action, what the agent did, and what evidence supports the result.
 
 ## The proof wedge
 
@@ -21,6 +21,16 @@ architecture or the current personal Velora experience into a savings claim.
 Use [`GESTION_VELORA_LIGHTHOUSE.md`](GESTION_VELORA_LIGHTHOUSE.md) as the
 replay brief and show one complete evidence-linked Company OS trace alongside
 the numbers.
+
+For that trace, start with the exact proposed distribution, the authorized
+reviewer's decision, and the receipt that can be checked against the outcome.
+For a technical walkthrough, use the Hearth isolation and restore exercise,
+Sentinel's allowed and blocked traffic, and the agent-me evaluation from a
+reviewed correction. Show evidence for completed exercises and report pending
+checks explicitly, using the scope and status from the
+[four-pillar validation](GESTION_VELORA_LIGHTHOUSE.md#four-pillar-validation).
+Use the [canonical positioning](COMPANY_OS_VALUE_PROPOSITION.md) for the
+capability boundaries, including receipt coverage and the status of fine-tuning.
 
 ## Five-Minute Demo Script
 
@@ -113,10 +123,10 @@ Ask:
 3. Category: Company OS turns conversations into operations.
 4. Product: Chat, task ledger, approvals, receipts.
 5. Demo: one spoken request becomes verified work.
-6. Moat: memory, policy, reputation, Beads, evals, voice, connectors.
-7. Technical proof: tests, runtime checks, evidence receipts, sandboxing.
+6. Product architecture — Company OS approvals and receipts, Hearth execution, Sentinel data controls, and agent-me learning from reviewed corrections.
+7. Technical proof — show the observed controls and outcomes from the Velora case, including which exercises are still pending.
 8. Buyer: teams that need delegation without losing control.
-9. Wedge: customer support, ops, founder chief-of-staff, engineering triage.
+9. First buyer workflow — board minutes, follow-up actions, and controlled distribution for property managers.
 10. Ask: capital/customer pilots to turn repeat workflows into proof-backed agent operations.
 
 ## Homepage Proof Strip
@@ -132,15 +142,15 @@ Current implementation: `web_interface/index.html` section `#sales-proof`.
 
 ## Claim-To-Proof Map
 
-| Public claim | Code/module surface | Test/evidence gate | Demo screen |
-|---|---|---|---|
-| Intent becomes work | `web/company-console/app/api/agent-chat-reply/stream/route.ts`, `web/company-console/app/lib/agent-chat-stream-server.ts` | `scripts/agent-chat-endpoint-check.sh`, `web/company-console/scripts/agent-chat-e2e.test.mjs` | `/workspace/start` |
-| Work becomes a task ledger | `src/harness/beads_ledger.rs`, `src/harness/beads_viewer.rs`, `web/company-console/app/workspace/beads/page.tsx` | `web/company-console/scripts/product-surface-contract.test.mjs` | `/workspace/beads` |
-| Risky actions pause | `web/company-console/app/workspace/approvals/page.tsx`, task human-gate APIs | `company-os-e2e-smoke.sh`, inbox route checks | `/workspace/approvals` |
-| Results carry evidence | `web/company-console/app/components/console/VerifiedRunTimeline.tsx`, `web/company-console/app/lib/verified-task-run.ts` | `web/company-console/scripts/verified-task-run-contract.test.mjs` | `/workspace/runs` |
-| Voice can become reviewed work | `web/company-console/app/components/workspace/VoiceToVerifiedTaskPanel.tsx`, `config/FREEFLOW_COMPANY_OS.md` | `web/company-console/scripts/voice-to-verified-task-contract.test.mjs` | `/workspace/voice` |
-| Agent evidence supports review | `src/company_os/reputation_v1.rs`, `web/company-console/app/api/sentinel/reputation/[[...path]]` | typed reputation contract tests; live acceptance still required | Agent cards, Beads triage, Sentinel panels; observation by default, existing human approval policy when enabled |
-| Market readiness is measurable | `scripts/company-os-market-readiness.sh`, `scripts/company-os-browser-smoke.mjs` | `runs/market-readiness/*/report.md` | report artifact |
+| Public claim                   | Code/module surface                                                                                                       | Test/evidence gate                                                                            | Demo screen                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Intent becomes work            | `web/company-console/app/api/agent-chat-reply/stream/route.ts`, `web/company-console/app/lib/agent-chat-stream-server.ts` | `scripts/agent-chat-endpoint-check.sh`, `web/company-console/scripts/agent-chat-e2e.test.mjs` | `/workspace/start`                                                                                              |
+| Work becomes a task ledger     | `src/harness/beads_ledger.rs`, `src/harness/beads_viewer.rs`, `web/company-console/app/workspace/beads/page.tsx`          | `web/company-console/scripts/product-surface-contract.test.mjs`                               | `/workspace/beads`                                                                                              |
+| Risky actions pause            | `web/company-console/app/workspace/approvals/page.tsx`, task human-gate APIs                                              | `company-os-e2e-smoke.sh`, inbox route checks                                                 | `/workspace/approvals`                                                                                          |
+| Results carry evidence         | `web/company-console/app/components/console/VerifiedRunTimeline.tsx`, `web/company-console/app/lib/verified-task-run.ts`  | `web/company-console/scripts/verified-task-run-contract.test.mjs`                             | `/workspace/runs`                                                                                               |
+| Voice can become reviewed work | `web/company-console/app/components/workspace/VoiceToVerifiedTaskPanel.tsx`, `config/FREEFLOW_COMPANY_OS.md`              | `web/company-console/scripts/voice-to-verified-task-contract.test.mjs`                        | `/workspace/voice`                                                                                              |
+| Agent evidence supports review | `src/company_os/reputation_v1.rs`, `web/company-console/app/api/sentinel/reputation/[[...path]]`                          | typed reputation contract tests; live acceptance still required                               | Agent cards, Beads triage, Sentinel panels; observation by default, existing human approval policy when enabled |
+| Market readiness is measurable | `scripts/company-os-market-readiness.sh`, `scripts/company-os-browser-smoke.mjs`                                          | `runs/market-readiness/*/report.md`                                                           | report artifact                                                                                                 |
 
 ## Business Panel Synthesis
 
