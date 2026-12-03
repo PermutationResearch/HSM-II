@@ -21,11 +21,11 @@ of internal infrastructure:
 This lighthouse uses ten real, redacted board-meeting records and runs the same
 cases through three arms:
 
-| Arm | What it means |
-| --- | --- |
-| Existing/manual process | Velora’s current process, timed from input handoff to a review-ready process-verbal and follow-up ledger. |
+| Arm                             | What it means                                                                                                                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Existing/manual process         | Velora’s current process, timed from input handoff to a review-ready process-verbal and follow-up ledger.                                                                                                                             |
 | Agent + Markdown + task tracker | A capable agent receives the same handbook, permitted business knowledge, model/settings, budgets, and functional tools; it may use Git, files, normal task tracking, and its harness recovery features. Setup and supervision count. |
-| Company OS | The Velora pack assigns the work, supplies scoped company context and tools, records approvals/escalations, verifies the result, and preserves reusable learning. |
+| Company OS                      | The Velora pack assigns the work, supplies scoped company context and tools, records approvals/escalations, verifies the result, and preserves reusable learning.                                                                     |
 
 The comparison is about operating value: correctness, cycle time, active human
 minutes, rework, escalations, model/tool cost, and knowledge reuse on the next
@@ -43,11 +43,11 @@ node scripts/gestion-velora-lighthouse.mjs \
 
 The checked-in generator starts with this honest state:
 
-| Arm | Complete cases | Correctness | Cycle time | Human minutes | Rework | Escalations | Model/tool cost | Knowledge reused |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Existing/manual process | 0/10 | — | — | — | — | — | — | — |
-| Agent + Markdown + task tracker | 0/10 | — | — | — | — | — | — | — |
-| Company OS | 0/10 | — | — | — | — | — | — | — |
+| Arm                             | Complete cases | Correctness | Cycle time | Human minutes | Rework | Escalations | Model/tool cost | Knowledge reused |
+| ------------------------------- | -------------: | ----------: | ---------: | ------------: | -----: | ----------: | --------------: | ---------------: |
+| Existing/manual process         |           0/10 |           — |          — |             — |      — |           — |               — |                — |
+| Agent + Markdown + task tracker |           0/10 |           — |          — |             — |      — |           — |               — |                — |
+| Company OS                      |           0/10 |           — |          — |             — |      — |           — |               — |                — |
 
 This is deliberate. The scorecard must not turn missing evidence into a zero,
 an estimate, or a success claim. It becomes ready for buyer review only when
@@ -136,6 +136,26 @@ input, memory, or skill reference. The Company OS record must also include the
 tenant-bound company ID, task ID, run ID, and receipt IDs. An approval or
 escalation is evidence of control—not automatically a failure.
 
+## Four-pillar validation
+
+Use a controlled copy of one board-minutes case to exercise the
+[four pillars](COMPANY_OS_VALUE_PROPOSITION.md#four-pillars-of-governed-delegation).
+Keep these exercises in the private experiment record alongside the
+[milestone's operational guarantees](WORKFLOW_VALUE_MILESTONE.md#five-operational-guarantees-to-exercise),
+outside the 30 timed case-arm records. For each exercise, record pass, fail, or
+not run, the deployment and policy revisions, and the evidence references.
+
+| Pillar         | Exercise and evidence                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Company OS** | Propose distribution of a specific reviewed document version to a disposable sink. Confirm the designated approver sees the version and destination, and that changing either requires a new approval. After the approved delivery, compare the sink acknowledgement with the outcome and evidence references in the [runtime receipt](APPROVALS_AND_RECEIPTS.md). Retain the proposal, decision, and outcome references. |
+| **Hearth**     | If the run uses Hearth, record the worker's assigned microVM and the storage checkpoint. In the controlled environment, confirm the worker's assigned storage scope, interrupt work, restore the checkpoint, and verify the expected local state. Reconcile any already submitted distribution against the sink before retrying.                                                                                          |
+| **Sentinel**   | If the run is routed through Sentinel, use synthetic sensitive fields and test destinations. Record the effective client policy, a minimized request accepted by the permitted upstream, and a prohibited destination denied before transmission. Confirm from the worker's network configuration and observed traffic that the pilot path uses the gateway.                                                              |
+| **agent-me**   | Capture one human correction, such as a proposed resolution misread as a vote. Review the selected trace, remove private meeting content and identifiers, and verify what the export contains. Turn the correction into a provenance-linked evaluation. Compare any proposed harness change against the baseline on separate held-out cases and record the human decision before activation.                              |
+
+Use the same case and run references to connect evidence across systems. Each
+producer keeps its own evidence reference. Show the exact controls observed on
+that deployment, and report unexercised integrations as not run.
+
 ## What the client should notice
 
 Lead with the workflow result:
@@ -145,13 +165,13 @@ Lead with the workflow result:
 
 The relevant comparison is not “which chatbot sounds best?” It is:
 
-| | Agent + Markdown + task tracker | Company OS |
-| --- | --- | --- |
-| Unit of work | The same business workflow | The same business workflow |
-| Durable knowledge | Markdown, Git, and permitted source records | The same handbook and permitted knowledge, with ledger references |
-| Coordination | Ordinary tracker and harness features; measure operator effort | Task claims, approvals, and receipts; measure operator effort |
-| Recovery | Existing harness recovery plus saved files/tracker | Runtime recovery plus persisted operational state |
-| Reuse | Approved notes and procedures available to later cases | Equivalently available approved knowledge supplied through company context |
+|                   | Agent + Markdown + task tracker                                | Company OS                                                                 |
+| ----------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Unit of work      | The same business workflow                                     | The same business workflow                                                 |
+| Durable knowledge | Markdown, Git, and permitted source records                    | The same handbook and permitted knowledge, with ledger references          |
+| Coordination      | Ordinary tracker and harness features; measure operator effort | Task claims, approvals, and receipts; measure operator effort              |
+| Recovery          | Existing harness recovery plus saved files/tracker             | Runtime recovery plus persisted operational state                          |
+| Reuse             | Approved notes and procedures available to later cases         | Equivalently available approved knowledge supplied through company context |
 
 Do not lead with the architecture table. Use it only after the scorecard and
 trace make the operating difference visible.
