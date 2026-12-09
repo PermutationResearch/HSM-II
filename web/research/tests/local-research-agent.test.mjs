@@ -3,7 +3,7 @@ import {runAgentTurn} from '../core/local-research-agent.mjs';
 import {createHtmlRenderTool} from '../core/html-render.mjs';
 import test from 'node:test';
 
-test('local research agent turn', async () => {
+test('preserves research tool, evidence, and monitoring rules during a turn', async () => {
 let thresholdSaves=0;
 const thresholdTool={name:'save_threshold_experiment',description:'Save',inputSchema:{type:'object',properties:{}},handler:async()=>{thresholdSaves++;return {id:'fixture'}}};
 let thresholdCalls=0;await runAgentTurn({question:'Inspect this threshold search',tools:[thresholdTool],emit:()=>{},modelCall:async()=>++thresholdCalls===1?{tool_calls:[{function:{name:'save_threshold_experiment',arguments:{}}}]}:{content:'Inspected.'}});assert.equal(thresholdSaves,0,'inspection alone must not save an experiment');

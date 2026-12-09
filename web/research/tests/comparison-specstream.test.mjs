@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {comparisonSpecStream} from '../core/json-runtime/comparison-specstream.mjs';
 import test from 'node:test';
 
-test('comparison spec stream', async () => {
+test('streams validated comparison results and rejects invalid statistics', () => {
 const score=(mean,samples)=>({holdout:{mean,samples,eligible:4},baseline:{holdout:{mean:-.312}},outcome:{unit:'modeled_return_pct'}});
 const input={question:'NVDA comparison',product:'trenches',request:{split:1700000000,holdout_end:1700100000},result:{check:{costs:{description:'Fees modeled.'}},note:'Exploratory.',alternatives:[{name:'below',score:score(.065,3)},{name:'above',score:score(-1.442,1)}]}};
 const states=[...comparisonSpecStream(input)];

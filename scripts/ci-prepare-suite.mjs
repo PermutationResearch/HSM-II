@@ -85,7 +85,10 @@ function preparation(root, selected) {
         ...packages,
       ]);
   } else {
-    if (suite.kind === "package") installPackage(suite.cwd);
+    if (suite.id === "node:web/research/tests") {
+      // Research imports the JSON runtime directly, independent of the parent dashboard package.
+      installPackage("web/research/core/json-runtime");
+    } else if (suite.kind === "package") installPackage(suite.cwd);
     else if (suite.requirements?.manifest)
       installPackage(posix.dirname(suite.requirements.manifest));
     const console = "web/company-console";

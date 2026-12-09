@@ -1,7 +1,26 @@
 # Receipt v1
 
-Every action leaves a receipt. If the action touches the outside world, the
-receipt proves a human approved that exact request first.
+A receipt records one action: who did it, on whose approval, and with what
+evidence. Anyone holding the receipts can verify their hashes, check for gaps
+in each system and customer's chain, and confirm the recorded approval for an
+external action covers the exact request. An independently trusted chain head
+is needed to establish completeness and detect a rehashed log.
+
+That approval rule covers only what each producer marks `external`. The
+verifier cannot see an outside action a producer left unmarked, or one that
+wrote no receipt.
+
+| Producer     | One receipt per                                                                     | Marked `external`                                                                   |
+| ------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Company OS   | sealed row of the governed ledger (`governance_events`) since 2026-10-01, by export | review deliveries, and committed extension effects whose class can leave the system |
+| Hearth       | finished tool call                                                                  | calls of `class = 'outside'`                                                        |
+| MailOps      | outcome of an approval-gated action                                                 | all of them                                                                         |
+| Sentinel     | signed allow or block verdict                                                       | none: its verdicts judge other people's traffic                                     |
+| Vercel Board | completed or failed task, or refused request, on a board running the watcher        | tasks labelled `external=true` when created                                         |
+
+The research desk writes no receipt.v1 yet (see
+[The five systems today](#the-five-systems-today)). Actions outside these
+ledgers leave no receipt.
 
 - Schema: [`schemas/receipt.v1.json`](../../schemas/receipt.v1.json)
 - Verifier: [`scripts/receipt-verify.mjs`](../../scripts/receipt-verify.mjs), no dependencies
@@ -60,9 +79,9 @@ Every hash is SHA-256 in lowercase hex.
 
 ## The three rules
 
-1. **Not edited.** `hash` matches the receipt.
-2. **Nothing removed.** In each chain, `seq` goes up by one and `prev` equals
-   the previous receipt's `hash`.
+1. **Matching hash.** `hash` matches the receipt.
+2. **Continuous sequence.** In each supplied chain, `seq` goes up by one and
+   `prev` equals the previous receipt's `hash`.
 3. **Approved first.** If `external` is true and the outcome is not `refused`,
    then `approval` exists, comes from a human other than the actor, covers the
    same `request`, and is dated no later than `at`.
@@ -174,6 +193,64 @@ the transaction that stores the verdict, under a per-tenant advisory lock
 - The existing Ed25519 envelope is unchanged; its own canonical form still
   sorts keys with `localeCompare`, so it is not the shared hash.
 - Print a tenant's chain with `npm run receipts:export -- <tenant-id>`.
+
+## Vercel Board
+
+[Vercel Board](https://vercel.com/docs/board) coordinates people and agents
+through channels, threads and tasks with leases. It has no approval records
+and no receipts, so
+[`services/board-receipts/receipts.mjs`](../../services/board-receipts/receipts.mjs)
+adds them. It is a watcher, mounted on a Board kept on our own Postgres with
+`postgres()`, and it writes one chain per board under the tenant it is given.
+
+A task asks for approval with Board's own commands:
+
+| Step              | Command                                                 | Receipt                                                                 |
+| ----------------- | ------------------------------------------------------- | ----------------------------------------------------------------------- |
+| The agent asks    | `tasks block <id> "<request>" --kind awaiting_approval` | none yet. The reason is the exact request the person is shown           |
+| A person approves | `tasks unblock <id>`                                    | none yet. This is the approval                                          |
+| The agent runs it | `tasks complete <id> "<request it ran>"`                | `executed`                                                              |
+| The run fails     | `tasks fail <id> "<reason>"`                            | `failed`, for the request that was held. A reopened task must ask again |
+| A person refuses  | `tasks cancel <id>` while it is held                    | `refused`, with the agent who asked as `actor`                          |
+
+- `request` is SHA-256 of the hold's reason, and of the completion's result.
+  When an agent runs something other than what was approved, the two differ
+  and the verifier reports `approval_request_mismatch`.
+- A new hold replaces the last one and its approval. A hold of another kind,
+  such as Board's own `edited`, voids the request.
+- `action` and `external` come from the task root's labels, `action=<name>`
+  and `external=true`, read when the task is created. Changing them later
+  changes nothing.
+- `actor` and `approval.by` come from Board's actor kind: `person` is
+  `human:`, `agent` (a profile) is `agent:`, and a deployment or workflow is
+  `service:`, so a CI run that lifts a hold is not a person's approval.
+- `evidence` is the hash of the Board event that ended the task and of the
+  one that approved it.
+
+What this needs from the deployment, and what it cannot prove:
+
+- **Pin each agent's profile.** In Board, a profile is a name, not a
+  permission: an agent holding its owner's credential can drop `--as` and lift
+  its own hold. Give agents the board through a proxy that sets
+  `x-board-profile` and `x-board-can`, as Board's `sandboxPolicy()` does.
+- **The receipt follows Board's write; it is not in the same transaction.**
+  A watcher retries a failed run, but off Vercel its retries live in the
+  process, so a restart at the wrong moment can lose a receipt.
+- **What ran is the agent's word.** Board coordinates and runs nothing, and
+  its middleware does not see task changes, so nothing stops a run that
+  differs from the approval: the verifier only reports it. Proof of what ran
+  comes from the executor, such as Hearth or MailOps.
+
+```bash
+npm --prefix services/board-receipts test
+npm --prefix services/board-receipts ci --ignore-scripts && bash services/board-receipts/test/e2e/run.sh
+```
+
+The second command plays three stories through Board's CLI against a real
+Board on a throwaway Postgres: an approved run, a refusal, and a run that
+differs from its approval. It needs PostgreSQL 16 binaries
+(`HSM_TEST_PG_BIN`). Checked with `@vercel/board` 0.57.0, which is
+experimental.
 
 ## Not in v1
 

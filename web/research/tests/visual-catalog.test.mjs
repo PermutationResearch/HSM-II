@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {checkVisual,createVisualTool,visualSpecStream} from '../core/json-runtime/visual-catalog.mjs';
 import test from 'node:test';
 
-test('visual catalog', async () => {
+test('supports progressive charts, streaming thresholds, and validated visual inputs', async () => {
 const tool={handler:checkVisual},input={kind:'bar',title:'Comparison',source:'Illustrative test',unit:'ms',rows:[{label:'A',value:2},{label:'B',value:-1}]};
 const result=tool.handler(input);assert.equal(result.kind,'bar');const snapshots=[...visualSpecStream(result)];assert.ok(snapshots.some(s=>s.elements?.root?.children?.length===1),'first datum streams independently');assert.equal(snapshots.at(-1).elements.root.children.length,2);assert.throws(()=>tool.handler({...input,rows:[{label:'bad',value:Infinity}]}),/Invalid/);assert.throws(()=>tool.handler({...input,source:''}),/Invalid/);console.log('visual catalog: bounded data and incremental states passed');
 const {runAgentTurn}=await import('../core/local-research-agent.mjs');

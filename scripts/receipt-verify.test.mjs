@@ -153,6 +153,36 @@ test("an external action needs a human approval of that exact request, given bef
   }
 });
 
+test("an approval within the same millisecond must still precede the action", () => {
+  const [first, approved] = mailops();
+  const receipt = (approvalAt) =>
+    sealed({
+      ...approved,
+      at: "2026-12-01T14:03:00.123450Z",
+      approval: { ...approved.approval, at: approvalAt },
+    });
+
+  assert.deepEqual(codes(verifyReceipts([first, receipt("2026-12-01T14:03:00.123451Z")])), [
+    "approved_after_action",
+  ]);
+  assert.deepEqual(codes(verifyReceipts([first, receipt("2026-12-01T14:03:00.12345Z")])), []);
+});
+
+test("an impossible UTC date is rejected", () => {
+  const [first] = mailops();
+  const invalid = sealed({ ...first, at: "2026-02-30T14:03:00Z" });
+  assert.deepEqual(codes(verifyReceipts([invalid])), ["invalid_field"]);
+});
+
+test("an approval from a non-string principal is rejected as malformed", () => {
+  const [first, approved] = mailops();
+  const invalid = sealed({
+    ...approved,
+    approval: { ...approved.approval, by: ["human:operator"] },
+  });
+  assert.deepEqual(codes(verifyReceipts([first, invalid])), ["invalid_field"]);
+});
+
 test("the command line exits 0 for a valid log and 1 with the reason for a tampered one", () => {
   const dir = mkdtempSync(join(tmpdir(), "receipt-verify-"));
   try {
