@@ -14,6 +14,8 @@ pub struct FileOptions {
     pub source_type: String,
     pub occurred_at: Option<String>,
     pub evidence_ref: Option<String>,
+    /// Customer's address; emails from anyone else are kept but never extracted.
+    pub customer_email: Option<String>,
 }
 impl Default for FileOptions {
     fn default() -> Self {
@@ -21,6 +23,7 @@ impl Default for FileOptions {
             source_type: "crm_note".into(),
             occurred_at: None,
             evidence_ref: None,
+            customer_email: None,
         }
     }
 }
@@ -231,13 +234,17 @@ fn email(bytes: &[u8], reference: &str, options: &FileOptions) -> Result<RawDocu
     let subject = mail.headers.get_first_value("Subject").unwrap_or_default();
     let sender = mail.headers.get_first_value("From").unwrap_or_default();
     let body = mail_text(&mail)?;
+    let mut metadata = json!({"format":"rfc822","subject":subject,"from":sender});
+    if let Some(address) = &options.customer_email {
+        metadata["customer_email"] = json!(address);
+    }
     Ok(RawDocument {
         source_type: "email".into(),
         source_id: id,
         evidence_ref: reference.into(),
         occurred_at: occurred,
         text: format!("From: {sender}\nSubject: {subject}\n\n{body}"),
-        metadata: json!({"format":"rfc822","subject":subject,"from":sender}),
+        metadata,
     })
 }
 fn mail_text(mail: &mailparse::ParsedMail<'_>) -> Result<String> {

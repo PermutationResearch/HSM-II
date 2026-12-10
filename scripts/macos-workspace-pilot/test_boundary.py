@@ -1,10 +1,11 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from boundary import probe, profile
+from boundary import SYSTEM_READ_LITERALS, SYSTEM_READ_SUBPATHS, probe, profile
 from native_proof import EXPECTED, judge, save_report
 
 
@@ -76,6 +77,57 @@ class EvidenceTests(unittest.TestCase):
             odd.touch()
             with self.assertRaises(ValueError):
                 profile(odd_stage, tool, odd, 12345)
+
+
+# Host data the sandboxed child must never read: Homebrew service data/config,
+# keychains, home directories, and system databases.
+FORBIDDEN_READS = ("/opt/homebrew/var", "/opt/homebrew/etc", "/Library/Keychains", "/Users",
+                   "/private/var/db", "/private/etc")
+RUST_TWIN = Path(__file__).resolve().parents[2] / "src/harness/macos_workspace_baseline.rs"
+
+
+class ProfileTextTests(unittest.TestCase):
+    PORT = 31337
+
+    def generated(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary) / "stage"
+            stage.mkdir()
+            probe_file = stage / "probe.py"
+            probe_file.touch()
+            tool = Path(temporary) / "tool"
+            tool.touch()
+            return profile(stage, tool, probe_file, self.PORT)
+
+    def test_profile_is_deny_default(self):
+        self.assertTrue(self.generated().startswith("(version 1)\n(deny default)\n"),
+                        "profile must open with (deny default)")
+
+    def test_no_read_grant_covers_host_data(self):
+        text = self.generated()
+        reads = [line for line in text.splitlines() if line.startswith("(allow file-read*")]
+        subpaths = [p for line in reads for p in re.findall(r'\(subpath "([^"]*)"\)', line)]
+        literals = [p for line in reads for p in re.findall(r'\(literal "([^"]*)"\)', line)]
+        self.assertIn("/System", subpaths)
+        for forbidden in FORBIDDEN_READS:
+            for granted in subpaths:
+                with self.subTest(forbidden=forbidden, granted=granted):
+                    self.assertFalse(forbidden == granted or forbidden.startswith(granted.rstrip("/") + "/"),
+                                     f"read subpath {granted} exposes {forbidden}")
+            self.assertNotIn(forbidden, literals)
+
+    def test_network_is_only_the_proxy_port(self):
+        rules = [line for line in self.generated().splitlines() if "network" in line]
+        self.assertEqual(rules, [f'(allow network-outbound (remote tcp "localhost:{self.PORT}"))'])
+
+    def test_python_and_rust_read_lists_match(self):
+        source = RUST_TWIN.read_text()
+        for name, python_list in (("SYSTEM_READ_SUBPATHS", SYSTEM_READ_SUBPATHS),
+                                  ("SYSTEM_READ_LITERALS", SYSTEM_READ_LITERALS)):
+            with self.subTest(name=name):
+                block = re.search(name + r": \[&str; \d+\] = \[(.*?)\];", source, re.S)
+                self.assertIsNotNone(block, f"{name} not found in {RUST_TWIN.name}")
+                self.assertEqual(set(re.findall(r'"([^"]*)"', block[1])), set(python_list))
 
 
 if __name__ == "__main__":

@@ -16,7 +16,8 @@ import sys
 import threading
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'linux-workspace-pilot'))
+if 'dns_fixture' not in sys.modules:  # proxy_proof's verified loader registers it first
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'linux-workspace-pilot'))
 import dns_fixture
 
 

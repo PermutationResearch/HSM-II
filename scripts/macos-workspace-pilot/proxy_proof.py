@@ -2,6 +2,8 @@
 """Real native Squid CONNECT/DNS proof, using owned loopback fixtures only."""
 import argparse
 import contextlib
+import hashlib
+import inspect
 import ipaddress
 import json
 import os
@@ -12,6 +14,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -23,6 +26,54 @@ from proxy_judge import judge
 
 HERE = Path(__file__).resolve().parent
 SQUID = Path('/opt/homebrew/opt/squid/sbin/squid')
+FIXTURE = HERE / 'privileged_fixture.py'
+DNS_FIXTURE = HERE.parent / 'linux-workspace-pilot/dns_fixture.py'
+
+
+def run_verified(argv):
+    """Run the fixture helper from verified bytes. argv: FIXTURE SHA256 DNS SHA256 -- ARGS.
+
+    Its source is passed to `python -I -B -S -c`, so the code that may run as root
+    reads each file once, refuses a digest mismatch before executing either, and
+    never imports from or adds the checkout to sys.path.
+    """
+    import hashlib
+    import sys
+    import types
+    fixture_path, fixture_sha256, dns_path, dns_sha256, separator, *rest = argv
+    if separator != '--':
+        raise SystemExit('verified loader: malformed arguments')
+    verified = []
+    for path, expected in ((fixture_path, fixture_sha256), (dns_path, dns_sha256)):
+        with open(path, 'rb') as stream:
+            data = stream.read()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise SystemExit('verified loader: digest mismatch, refusing ' + path)
+        verified.append(compile(data, path, 'exec'))
+    dns = types.ModuleType('dns_fixture')
+    dns.__file__ = dns_path
+    sys.modules['dns_fixture'] = dns
+    exec(verified[1], dns.__dict__)
+    main = types.ModuleType('__main__')
+    main.__file__ = fixture_path
+    sys.modules['__main__'] = main
+    sys.argv = [fixture_path, *rest]
+    exec(verified[0], main.__dict__)
+
+
+# Captured when this proof starts; the elevated command carries this text, not a path.
+LOADER = 'import sys\n' + inspect.getsource(run_verified) + 'run_verified(sys.argv[1:])\n'
+
+
+def helper_digests(fixture=FIXTURE, dns=DNS_FIXTURE):
+    """Read each helper source once; the loader accepts only these SHA-256 digests."""
+    return tuple((Path(path), hashlib.sha256(Path(path).read_bytes()).hexdigest()) for path in (fixture, dns))
+
+
+def helper_command(interpreter, digests, args):
+    (fixture, fixture_sha256), (dns, dns_sha256) = digests
+    return [str(interpreter), '-I', '-B', '-S', '-c', LOADER,
+            str(fixture), fixture_sha256, str(dns), dns_sha256, '--', *args]
 
 
 def control(port, token, command='snapshot'):
@@ -137,10 +188,17 @@ def run(report, authorize, escape_out=None):
         if parsed.returncode:
             report['parse_error'] = parsed.stderr.decode(errors='replace')[-6000:]
             raise RuntimeError('Squid configuration did not parse')
-        helper_argv = [str(native_interpreter()), '-B', str(HERE / 'privileged_fixture.py'), '--config', str(config_file)]
+        digests = helper_digests()
+        report['elevated_helper'] = {
+            'loader_sha256': hashlib.sha256(LOADER.encode()).hexdigest(),
+            'files': {str(path.relative_to(HERE.parent.parent)): value for path, value in digests}}
+        print('fixture helper runs only if these digests match: ' + ', '.join(
+            f'{path.name} sha256={value}' for path, value in digests), file=sys.stderr, flush=True)
+        helper_argv = helper_command(native_interpreter(), digests, ['--config', str(config_file)])
         if authorize:
             # JSON encodes the AppleScript string, shlex quotes each shell argument.
-            # The exact reviewed helper binds sockets and drops root before serving.
+            # The verified loader runs the reviewed helper, which binds sockets and
+            # drops root before serving.
             command = 'exec ' + shlex.join(helper_argv)
             helper_argv = ['/usr/bin/osascript', '-e', 'do shell script ' + json.dumps(command) + ' with administrator privileges']
         helper = subprocess.Popen(helper_argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

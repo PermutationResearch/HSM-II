@@ -109,7 +109,7 @@ Use `company_schema_evolution` before proposing a new approved query version tha
 - Raw SQL is refused in every deployment profile
 - The request names an exact approved query key and positive version
 - SQL digest and parameter contracts are checked against the immutable registry definition
-- Execution uses the database-enforced tenant read-only lane with bounded rows and timeout
+- Execution uses the read-only lane with bounded rows and timeout. On the three source tables (`company_orders`, `company_customer_source_records`, `company_business_sources`) PostgreSQL itself returns only the caller's company's rows, even to an approved query with no company predicate (`scripts/company-os-analytics-source-rls.test.sh`). On 2026-12-09, 111 other tables that carry `company_id` and that the read-only lane may read had no row-level security: there, isolation rests on the approved SQL's own predicate. A failed query returns a fixed message and the `analytics_query_failed` code; the database's error text stays in the server log
 - Typed result validation and an immutable execution receipt are required before publication
 - Compiler-owned definitions are recompiled and compared with their immutable registry version, typed semantic manifest and digest
 - Compiled results require human meaning approval and exact-instance reconciliation certification, checked again before publication

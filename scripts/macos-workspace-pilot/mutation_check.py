@@ -15,7 +15,9 @@ HERE = Path(__file__).resolve().parent
 NAMES = ("macos-pilot-result-check", "macos-pilot-child-spawn",
          "macos-pilot-private-peer", "macos-pilot-fresh-dns", "macos-pilot-lifecycle-control",
          "macos-pilot-bundle-missing", "macos-pilot-bundle-reviewed",
-         "macos-pilot-escape-results", "macos-pilot-package-results")
+         "macos-pilot-escape-results", "macos-pilot-package-results",
+         "macos-pilot-profile-deny-default", "macos-pilot-profile-homebrew-root",
+         "macos-pilot-profile-network-wide")
 
 
 def suite(root):
@@ -43,6 +45,11 @@ def main():
         fixtures = root / 'tests/fixtures/macos-workspace-pilot'
         fixtures.parent.mkdir(parents=True)
         shutil.copytree(HERE.parents[1] / 'tests/fixtures/macos-workspace-pilot', fixtures)
+        # test_boundary compares the profile read list with its Rust twin;
+        # test_proxy runs the real fixture helper, which imports dns_fixture.
+        for shared in ('src/harness/macos_workspace_baseline.rs', 'scripts/linux-workspace-pilot/dns_fixture.py'):
+            (root / shared).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(HERE.parents[1] / shared, root / shared)
         report["baseline"] = suite(root)
         if report["baseline"]["exit_code"]:
             raise RuntimeError("baseline failed")

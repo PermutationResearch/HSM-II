@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 
-from .pack import digest, nonempty, require, validate_pack
+from .pack import digest, json_equal, nonempty, require, validate_pack
 
 VERSION = "agent-decision-audit.v1"
 LIMITATIONS = [
@@ -74,13 +74,9 @@ def observation_matches(event, action, rule):
     if not isinstance(observed, dict) or not isinstance(arguments, dict):
         return False
     fields = rule["observation_equals"]
-    return (all(key in observed and canonical_equal(observed[key], value) for key, value in fields.items())
-            and all(key in arguments and key in observed and canonical_equal(arguments[key], observed[key])
+    return (all(key in observed and json_equal(observed[key], value) for key, value in fields.items())
+            and all(key in arguments and key in observed and json_equal(arguments[key], observed[key])
                     for key in rule["match_fields"]))
-
-
-def canonical_equal(left, right):
-    return digest(left) == digest(right)
 
 
 def audit(pack, rules):

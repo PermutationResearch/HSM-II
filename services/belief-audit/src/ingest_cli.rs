@@ -28,7 +28,7 @@ const EXTRACT: &[&str] = &[
 type Options = BTreeMap<String, String>;
 
 pub(super) fn print_help() {
-    println!("\nRaw history commands:\n  ingest --file PATH [--source-type TYPE] [--occurred-at RFC3339] SCOPE\n  sources SCOPE\n  archive [--file NEW_PATH|-]\n  restore-archive --file PATH|-\n  SCOPE: --company-id ID --workflow-id ID --workflow-version VERSION --customer-id ID");
+    println!("\nRaw history commands:\n  ingest --file PATH [--source-type TYPE] [--occurred-at RFC3339] [--customer-email ADDRESS] SCOPE\n  sources SCOPE\n  archive [--file NEW_PATH|-]\n  restore-archive --file PATH|-\n  SCOPE: --company-id ID --workflow-id ID --workflow-version VERSION --customer-id ID");
     #[cfg(feature = "integrations")]
     println!("\nAccount/model/speech adapters:\n  account-add --file PROFILE_JSON [--accounts PATH]\n  account-list [--accounts PATH]\n  account-sync --name NAME [--accounts PATH]\n  account-disconnect --name NAME [--accounts PATH]\n  oauth-start --client-file CLIENT_JSON --pending NEW_PATH\n  oauth-finish --pending PATH --callback-url URL --token-file NEW_PATH\n  transcribe --file AUDIO --whisper-bin PATH --whisper-model PATH [--ffmpeg PATH]\n  transcribe --file AUDIO --endpoint TRANSCRIPTION_URL --model MODEL\n  Add SCOPE and --occurred-at to transcribe and ingest a call in one command.\n  API tokens use --token-env or --token-file.\n  Model extraction uses --extract-endpoint, --extract-model, and optional --extract-token-env/--extract-token-file.");
 }
@@ -92,6 +92,7 @@ fn allowed(command: &str) -> Result<Vec<&'static str>> {
                 "--source-type",
                 "--occurred-at",
                 "--evidence-ref",
+                "--customer-email",
                 "--hypotheses-file",
             ]);
             extraction_flags(&mut flags);
@@ -198,6 +199,7 @@ fn ingest(options: &Options, database: PathBuf) -> Result<()> {
             .unwrap_or_else(|| "crm_note".into()),
         occurred_at: options.get("--occurred-at").cloned(),
         evidence_ref: options.get("--evidence-ref").cloned(),
+        customer_email: options.get("--customer-email").cloned(),
     };
     let documents = load_documents(expand_home(required(options, "--file")?)?, &defaults)?;
     let result = Ledger::open(database)?.ingest_documents(

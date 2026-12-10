@@ -1,5 +1,6 @@
 //! Optional raw-history ingestion and source-grounded belief proposals.
 
+mod authorship;
 mod extract;
 mod load;
 mod store;

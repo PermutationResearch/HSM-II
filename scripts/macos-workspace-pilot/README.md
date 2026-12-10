@@ -26,7 +26,9 @@ that interpreter can execute. This is a Python feasibility probe, not yet a
 shell/toolchain launcher. Fixture threads and child processes are joined.
 
 The tested profile is deny-default, with system/toolchain reads and writes only
-under the synthetic stage. It grants TCP to one **localhost port**, both IPv4
+under the synthetic stage. Reads are the explicit `SYSTEM_READ_*` lists in
+`boundary.py` (shared with the Rust baseline): `/opt/homebrew/var`, `/opt/homebrew/etc`
+as a whole, `/Library`, `/private/etc` and `/private/var/db` are not readable. It grants TCP to one **localhost port**, both IPv4
 and IPv6. macOS 26.5.1 rejects a numeric-IP remote rule in this profile syntax.
 Both allowed-family fixtures must be reachable; different live ports must be
 denied. Other unsandboxed host processes are trusted, not isolated peers.
@@ -94,6 +96,12 @@ groups/GID/UID to the config-file owner **before serving requests**. It performs
 no system configuration or file writes. A private authenticated control channel,
 owned stop marker, and 180-second bound stop the fixtures. The proof checks the
 reported UID, joins the helper, and refuses to pass without confirmed cleanup.
+Before the prompt the proof prints, and records under `elevated_helper`, the
+SHA-256 of `privileged_fixture.py` and `dns_fixture.py`; compare them with the files
+you reviewed. The elevated command is a fixed `python -I -B -S -c` loader that
+reads each file once and runs only bytes matching those digests, so an edit made
+after the proof starts is refused. This does not help if the interpreter, its
+standard library, or the checkout was already changed before the proof started.
 Omit `--authorize-fixtures` only when the caller already has suitable bind rights;
 an ordinary unprivileged run on this Mac will fail, not substitute a fake DNS run.
 

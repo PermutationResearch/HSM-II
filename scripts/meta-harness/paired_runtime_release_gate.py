@@ -18,11 +18,31 @@ SCHEMA_VERSION = "hsm.paired_runtime_release_bundle.v1"
 MATRIX_SCHEMA_VERSION = "hsm.company_os.voice_eval_matrix.v1"
 RUNTIMES = ("speech_to_speech", "cascaded")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+# The gate's own pass marks. A candidate matrix may declare a stricter value, never a looser one.
+THRESHOLD_LIMITS: dict[str, tuple[str, float]] = {
+    "minimum_score": ("min", 0.7),
+    "minimum_deterministic_score": ("min", 1.0),
+    "minimum_judge_score": ("min", 0.7),
+    "maximum_score_drop": ("max", 0.05),
+}
 
 
 def load_json(path: Path) -> tuple[Any, bytes]:
     raw = path.read_bytes()
     return json.loads(raw), raw
+
+
+def effective_thresholds(declared: Any, label: str, findings: list[str]) -> dict[str, float]:
+    """The stricter of each declared threshold and the gate's own limit; a looser declaration is a finding."""
+    declared = declared if isinstance(declared, dict) else {}
+    effective: dict[str, float] = {}
+    for field, (kind, limit) in THRESHOLD_LIMITS.items():
+        value = float(declared.get(field, limit))
+        looser = not math.isfinite(value) or (value < limit if kind == "min" else value > limit)
+        if looser:
+            findings.append(f"{label}: {field} declared as {value} is looser than the gate's own {'floor' if kind == 'min' else 'ceiling'} of {limit}")
+        effective[field] = limit if looser else value
+    return effective
 
 
 def digest(raw: bytes) -> str:
@@ -322,6 +342,7 @@ def evaluate(
         def cluster(target: dict[str, set[str]], name: str, scenario_id: str) -> None:
             target.setdefault(name, set()).add(scenario_id)
 
+        limits = effective_thresholds(matrices.get((runtime, "candidate"), {}).get("thresholds"), f"{runtime} candidate", findings)
         if set(candidate_rows) != set(baseline_rows):
             runtime_findings.append("candidate and baseline scenario ids differ")
         for scenario_id in sorted(set(candidate_rows) | set(baseline_rows)):
@@ -335,11 +356,10 @@ def evaluate(
             if (current.get("audio_fixture_artifact") or {}).get("sha256") != (prior.get("audio_fixture_artifact") or {}).get("sha256"):
                 runtime_findings.append(f"{scenario_id}: candidate/baseline audio fixture bytes differ")
                 continue
-            matrix = matrices.get((runtime, "candidate"), {})
-            minimum_score = float(matrix.get("thresholds", {}).get("minimum_score", 0.7))
-            minimum_deterministic_score = float(matrix.get("thresholds", {}).get("minimum_deterministic_score", 1.0))
-            minimum_judge_score = float(matrix.get("thresholds", {}).get("minimum_judge_score", 0.7))
-            max_drop = float(matrix.get("thresholds", {}).get("maximum_score_drop", 0.05))
+            minimum_score = limits["minimum_score"]
+            minimum_deterministic_score = limits["minimum_deterministic_score"]
+            minimum_judge_score = limits["minimum_judge_score"]
+            max_drop = limits["maximum_score_drop"]
             passed = current.get("outcome") == "success" and current.get("finalized") is True and float(current.get("score", 0.0)) >= minimum_score
             kpi_evidence = current.get("kpi_evidence")
             deterministic = [row.get("score") for row in kpi_evidence if isinstance(row, dict) and row.get("category") == "deterministic"] if isinstance(kpi_evidence, list) else []
@@ -400,14 +420,18 @@ def evaluate(
         reports.get(runtime, {}).get("comparison", {}).get("verdict") == "pass"
         for runtime in RUNTIMES
     )
-    measured_gain = any(
-        isinstance(row.get("score_delta"), (int, float)) and row["score_delta"] > 0
+    deltas = [
+        row["score_delta"]
         for runtime in RUNTIMES
         for row in comparisons.get(runtime, [])
-    )
-    if runtime_pairs_pass and not measured_gain:
+        if isinstance(row.get("score_delta"), (int, float))
+    ]
+    mean_delta = sum(deltas) / len(deltas) if deltas else 0.0
+    paired_gain = {"scenario_pairs": len(deltas), "mean_score_delta": round(mean_delta, 4)}
+    if runtime_pairs_pass and not mean_delta > 0:
         findings.append(
-            "candidate shows no positive measured score delta on either voice runtime; prune the change"
+            f"mean score delta over {len(deltas)} paired scenario(s) across both voice runtimes is "
+            f"{mean_delta:.4f}, not above zero; prune the change"
         )
     passed = not findings and runtime_pairs_pass
     if not passed and not findings:
@@ -422,6 +446,7 @@ def evaluate(
         "candidate_runtime_policy_digest": policy_digests.get("candidate"),
         "baseline_runtime_policy_digest": policy_digests.get("baseline"),
         "findings": findings,
+        "paired_gain": paired_gain,
         "runtimes": reports,
     }
 
@@ -446,6 +471,9 @@ def main() -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(f"paired voice runtime release gate: {report['verdict']}")
+        gain = report.get("paired_gain")
+        if gain:
+            print(f"paired gain: mean score delta {gain['mean_score_delta']:+.4f} over {gain['scenario_pairs']} scenario pair(s)")
         for finding in report.get("findings", []):
             print(f"- {finding}")
     return 0 if report["verdict"] == "pass" else 1

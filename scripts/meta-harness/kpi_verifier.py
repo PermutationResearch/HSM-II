@@ -963,7 +963,7 @@ def _parse_judge_json(raw: str) -> dict | None:
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         return None
     score = float(score)
-    if score < 0.0 or score > 1.0:
+    if not math.isfinite(score) or score < 0.0 or score > 1.0:
         return None
     reasons = data.get("reasons")
     if not isinstance(reasons, list):

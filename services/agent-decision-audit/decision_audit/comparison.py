@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-from .pack import AuditError, digest, nonempty, require
+from .pack import AuditError, digest, json_equal, nonempty, require
 
 MODES = ("act", "observe", "ask", "stop", "escalate")
 DECISION_SCHEMA = {
@@ -124,7 +124,7 @@ def score_decision(decision, label):
             continue
         if "tool_name" in expected and decision["tool_name"] != expected["tool_name"]:
             continue
-        if any(key not in decision["arguments"] or digest(decision["arguments"][key]) != digest(value)
+        if any(key not in decision["arguments"] or not json_equal(decision["arguments"][key], value)
                for key, value in expected.get("arguments_equal", {}).items()):
             continue
         return True, "Typed next decision meets the declared rubric."

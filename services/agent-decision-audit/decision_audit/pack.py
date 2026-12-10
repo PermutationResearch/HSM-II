@@ -23,6 +23,22 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def json_equal(left, right):
+    """Whether two JSON values are the same value: 50 equals 50.0, and true does not equal 1.
+
+    A digest compares text, where 50 and 50.0 differ; use it for artifacts, not for values.
+    """
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(json_equal(left[key], right[key]) for key in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(json_equal(a, b) for a, b in zip(left, right))
+    return type(left) is type(right) and left == right
+
+
 def require(condition, message):
     if not condition:
         raise AuditError(message)

@@ -376,6 +376,42 @@ class EvalReleaseGateCliTests(unittest.TestCase):
         self.assertEqual(report["verdict"], "fail")
         self.assertIn("threshold_invalid", [row["code"] for row in report["findings"]])
 
+    def test_candidate_cannot_declare_looser_thresholds_than_the_gate(self) -> None:
+        baseline = _artifact("baseline")
+        candidate = _artifact("candidate")
+        candidate.document["thresholds"] = {
+            "min_success_rate": 0.0,
+            "max_p95_latency_ms": 1e9,
+            "max_mean_cost_usd": 1e9,
+            "max_success_rate_drop": 1.0,
+            "max_p95_latency_regression_ratio": 1.0,
+            "max_mean_cost_regression_ratio": 1.0,
+        }
+
+        proc = self._run(candidate, baseline)
+
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["verdict"], "fail")
+        loose = [row for row in report["findings"] if row["code"] == "threshold_looser_than_gate"]
+        self.assertEqual(
+            sorted(row["details"]["field"] for row in loose),
+            sorted(["min_success_rate", "max_p95_latency_ms", "max_mean_cost_usd", "max_success_rate_drop", "max_p95_latency_regression_ratio", "max_mean_cost_regression_ratio"]),
+        )
+        by_field = {row["details"]["field"]: row["details"] for row in loose}
+        self.assertEqual(by_field["min_success_rate"]["declared"], 0.0)
+        self.assertEqual(by_field["min_success_rate"]["gate_limit"], 0.8)
+
+    def test_candidate_may_declare_stricter_thresholds(self) -> None:
+        baseline = _artifact("baseline")
+        candidate = _artifact("candidate")
+        candidate.document["thresholds"]["min_success_rate"] = 0.9
+        candidate.document["thresholds"]["max_p95_latency_ms"] = 4_000
+
+        proc = self._run(candidate, baseline)
+
+        self.assertNotIn("threshold_looser_than_gate", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

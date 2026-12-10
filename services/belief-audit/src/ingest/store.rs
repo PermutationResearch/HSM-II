@@ -1,5 +1,6 @@
 //! Durable source retention and auditable extraction, separate from source interpretation.
 
+use super::authorship::{offer, Offer};
 use super::{
     Archive, Candidate, ExtractionReceipt, Extractor, Hypotheses, IngestResult, RawDocument,
     SourceReceipt,
@@ -155,18 +156,34 @@ impl Ledger {
                     |r| r.get(0),
                 )
                 .optional()?;
+            let mut skipped = None;
             let candidates = match cached {
                 Some(json) => serde_json::from_str::<ExtractionReceipt>(&json)?.candidates,
-                None => extractor
-                    .extract(&source.document, hypotheses)
-                    .map_err(|e| {
-                        Error::invalid(format!("raw sources retained; extraction failed: {e}"))
-                    })?,
+                None => match offer(&source.document) {
+                    Offer::Skip(reason) => {
+                        skipped = Some(reason.to_owned());
+                        Vec::new()
+                    }
+                    Offer::Extract(view) => {
+                        let proposed = extractor.extract(&view, hypotheses).map_err(|e| {
+                            Error::invalid(format!("raw sources retained; extraction failed: {e}"))
+                        })?;
+                        // A quote that also appears in excluded text may ground there first.
+                        let mut kept = Vec::new();
+                        for candidate in proposed {
+                            let (start, end) = candidate.ground(&source.document, hypotheses)?;
+                            if view.text.get(start..end) == Some(candidate.quote.as_str()) {
+                                kept.push(candidate);
+                            }
+                        }
+                        kept
+                    }
+                },
             };
             for candidate in &candidates {
                 candidate.ground(&source.document, hypotheses)?;
             }
-            proposals.push((id, candidates));
+            proposals.push((id, candidates, skipped));
         }
         let tx = self
             .connection
@@ -174,7 +191,7 @@ impl Ledger {
         let recorded = now();
         let mut extractions = Vec::new();
         let mut evidence = Vec::new();
-        for (source, (id, candidates)) in sources.iter().zip(proposals) {
+        for (source, (id, candidates, skipped)) in sources.iter().zip(proposals) {
             let cached: Option<String> = tx
                 .query_row(
                     "SELECT receipt_json FROM extraction_receipts WHERE id=?1",
@@ -201,6 +218,7 @@ impl Ledger {
                 candidates,
                 evidence_ids: appended.iter().map(|r| r.id.clone()).collect(),
                 recorded_at: utc_text(recorded),
+                skipped,
             };
             tx.execute(
                 "INSERT INTO extraction_receipts(id,source_id,receipt_json) VALUES(?1,?2,?3)",

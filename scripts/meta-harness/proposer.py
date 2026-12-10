@@ -41,6 +41,7 @@ Usage:
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import os
@@ -625,6 +626,39 @@ async def propose_with_llm(
             failure_type=taxonomy.get("dominant_failure", ""),
             predicted_delta=parse_predicted_delta(obj.get("predicted_delta")),
         )
+
+
+class HarnessCheckpoint:
+    """Owns the bytes of the one harness file a run edits, so an edit can be undone exactly.
+
+    Pure file operations. `accept()` adopts what is on disk now, `reject()` puts the
+    last accepted bytes back, `restore_original()` puts the starting bytes back.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.original = path.read_bytes()
+        self.accepted = self.original
+
+    def accept(self) -> None:
+        self.accepted = self.path.read_bytes()
+
+    def reject(self) -> None:
+        self.path.write_bytes(self.accepted)
+
+    def restore_original(self) -> None:
+        self.path.write_bytes(self.original)
+
+    def accepted_patch(self) -> str:
+        """Unified diff from the original to the last accepted bytes; "" when nothing was accepted."""
+        if self.accepted == self.original:
+            return ""
+        return "".join(difflib.unified_diff(
+            self.original.decode("utf-8").splitlines(keepends=True),
+            self.accepted.decode("utf-8").splitlines(keepends=True),
+            fromfile=f"a/{self.path.name}",
+            tofile=f"b/{self.path.name}",
+        ))
 
 
 # ── Apply mutation to file ───────────────────────────────────────────────────

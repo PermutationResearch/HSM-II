@@ -126,5 +126,18 @@ class ProofTests(unittest.TestCase):
         self.assertIn("direct_ipv4_guarded", network_proof.judge(results))
 
 
+class SquidConfigTests(unittest.TestCase):
+    def test_hostname_allowlist_is_checked_before_destination_addresses(self):
+        directory = Path("/lab")
+        config = network_proof.squid_config(directory, directory / "hosts", directory / "auth.py")
+        rules = [line for line in config.splitlines() if line.startswith("http_access ")]
+        # Refused names are never resolved; allowlisted private names still hit private_dst.
+        self.assertEqual(rules, ["http_access deny !connect", "http_access deny !tls_port",
+                                 "http_access deny !allowed", "http_access deny private_dst",
+                                 "http_access allow authenticated", "http_access deny all"])
+        allowed = next(line for line in config.splitlines() if line.startswith("acl allowed "))
+        self.assertIn("private.example.test", allowed.split())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -286,3 +286,89 @@ fn eml_and_mbox_decode_headers_and_mime_without_manual_normalization() {
         2
     );
 }
+
+fn mail(from: &str, body: &str) -> RawDocument {
+    let mut doc = document(
+        &format!("mail-{}", body.len()),
+        &format!("From: {from}\nTo: other@example.com\nSubject: Re: pilot\n\n{body}"),
+    );
+    doc.metadata = json!({"provider":"gmail","customer_email":"buyer@acme.example"});
+    doc
+}
+
+fn ingest_one(doc: &RawDocument) -> belief_audit::ingest::IngestResult {
+    Ledger::in_memory()
+        .unwrap()
+        .ingest_documents(
+            &scope(),
+            std::slice::from_ref(doc),
+            &Hypotheses::default(),
+            &RuleExtractor,
+        )
+        .unwrap()
+}
+
+#[test]
+fn founder_authored_email_is_retained_but_offers_no_evidence() {
+    let doc = mail(
+        "Founder <founder@example.com>",
+        "We know manual reconciliation takes hours. This is urgent.",
+    );
+    let result = ingest_one(&doc);
+    assert_eq!(result.sources[0].document, {
+        let mut kept = doc.clone();
+        kept.normalize().unwrap();
+        kept
+    });
+    assert!(result.evidence.is_empty());
+    assert!(result.extractions[0].candidates.is_empty());
+    assert_eq!(
+        result.extractions[0].skipped.as_deref(),
+        Some("email was not written by the customer")
+    );
+}
+
+#[test]
+fn email_with_undeterminable_sender_fails_safe() {
+    let mut doc = mail("buyer@acme.example", "This is urgent.");
+    doc.metadata = json!({"provider":"gmail"});
+    let result = ingest_one(&doc);
+    assert!(result.extractions[0].candidates.is_empty());
+    assert!(result.extractions[0].skipped.is_some());
+}
+
+#[test]
+fn customer_email_excludes_quoted_and_reply_marker_text_and_keeps_byte_grounding() {
+    let doc = mail(
+        "Buyer <BUYER@acme.example>",
+        "Thanks for the call. Ça va. This is urgent.\n\
+         > We know manual reconciliation takes hours.\n\
+         On Mon, 2 Nov 2026 at 10:00, Founder <founder@example.com> wrote:\n\
+         We know manual reconciliation takes hours.\n",
+    );
+    let result = ingest_one(&doc);
+    assert_eq!(result.extractions[0].skipped, None);
+    let candidates = &result.extractions[0].candidates;
+    assert_eq!(candidates.len(), 1, "{candidates:?}");
+    assert_eq!(candidates[0].quote, "This is urgent.");
+    let start = doc.text.find("This is urgent.").unwrap();
+    let belief_audit::Event::History(item) = &result.evidence[0].event else {
+        panic!("extraction must record history")
+    };
+    assert_eq!(
+        item.evidence_ref,
+        format!(
+            "belief-audit:source:{}#bytes={start}-{}",
+            result.sources[0].id,
+            start + "This is urgent.".len()
+        )
+    );
+}
+
+#[test]
+fn plain_customer_email_still_yields_its_candidate() {
+    let doc = mail("buyer@acme.example", "This is urgent.");
+    let result = ingest_one(&doc);
+    assert_eq!(result.extractions[0].candidates.len(), 1);
+    assert_eq!(result.extractions[0].skipped, None);
+}

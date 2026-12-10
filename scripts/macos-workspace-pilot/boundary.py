@@ -9,6 +9,24 @@ from pathlib import Path
 
 MARKER = b"hsm-macos-fixture-v1"
 
+# System/toolchain reads for the pinned Homebrew Python 3.15, found by dropping one
+# entry at a time under sandbox-exec. Keep identical to SYSTEM_READ_SUBPATHS and
+# SYSTEM_READ_LITERALS in src/harness/macos_workspace_baseline.rs (test_boundary checks).
+# Deliberately absent: /opt/homebrew/var and /opt/homebrew/etc (service data and
+# config), /Library (Keychains), /private/etc, /private/var/db, /bin, /sbin, /dev.
+SYSTEM_READ_SUBPATHS = (
+    "/System",                       # dyld shared cache; SystemVersion.plist for platform/pip
+    "/usr",                          # libSystem, libffi trampolines (ctypes aborts without it)
+    "/opt/homebrew/Cellar",          # interpreter framework and its openssl@4/sqlite/xz dylibs
+    "/opt/homebrew/opt",             # symlinks the interpreter and lib-dynload load dylibs through
+    "/opt/homebrew/lib/python3.15",  # site-packages: pip and its vendored certifi bundle
+)
+SYSTEM_READ_LITERALS = (
+    "/opt/homebrew/etc/openssl@4/cert.pem",       # default SSL context CA file (a symlink)
+    "/opt/homebrew/etc/ca-certificates/cert.pem",  # that symlink's target
+    "/dev/null",                                   # PIP_CONFIG_FILE and DEVNULL stdin
+)
+
 
 def native_interpreter():
     framework = Path(sys.prefix) / "Resources/Python.app/Contents/MacOS/Python"
@@ -35,13 +53,13 @@ def profile(stage, interpreter, probe, port, executables=()):
     if not stage.is_dir() or not probe.is_relative_to(stage):
         raise ValueError("probe must be inside a real disposable stage")
     traversal = sorted({p for root in (stage, interpreter) for p in root.parents})
-    system = ("/System", "/usr", "/bin", "/sbin", "/Library", "/opt/homebrew",
-              "/private/etc", "/private/var/db", "/dev")
     return "\n".join([
         "(version 1)", "(deny default)",
         "(allow process-info* (target self))", "(allow process-fork)",
         "(allow sysctl-read)",
-        "(allow file-read* " + " ".join(f"(subpath {literal(p)})" for p in system) + ")",
+        # Fixed constants, quoted unresolved: literal() would follow the cert.pem symlink.
+        "(allow file-read* " + " ".join([*(f'(subpath "{p}")' for p in SYSTEM_READ_SUBPATHS),
+                                         *(f'(literal "{p}")' for p in SYSTEM_READ_LITERALS)]) + ")",
         "(allow file-read* " + " ".join(f"(literal {literal(p)})" for p in traversal) + ")",
         f"(allow file-read* file-write* (subpath {literal(stage)}))",
         '(allow file-write* (literal "/dev/null"))',

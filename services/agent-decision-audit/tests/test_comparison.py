@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from decision_audit.pack import json_equal  # noqa: E402
 from decision_audit.comparison import LocalOllama, compare, model_input, response_schema, score_decision, validate_inputs  # noqa: E402
 from decision_audit.cli import main  # noqa: E402
 from decision_audit.pack import AuditError, digest, load_json  # noqa: E402
@@ -110,6 +111,17 @@ class ComparisonTests(unittest.TestCase):
             mode = label["acceptable_decisions"][0]["mode"]
             self.assertTrue(score_decision(decision(mode, tool, correct), label)[0])
             self.assertFalse(score_decision(decision(mode, tool, wrong), label)[0])
+
+    def test_a_number_matches_the_rubric_however_the_model_wrote_it(self):
+        label = self.labels["cases"][4]
+        mode = label["acceptable_decisions"][0]["mode"]
+        self.assertTrue(score_decision(decision(mode, "compile_release", {"watchdog_gib": 2.0}), label)[0])
+        self.assertFalse(score_decision(decision(mode, "compile_release", {"watchdog_gib": 2.5}), label)[0])
+        self.assertFalse(score_decision(decision(mode, "compile_release", {"watchdog_gib": "2"}), label)[0])
+        for left, right, same in ((1, True, False), (0, False, False), (None, 0, False), ("a", "a", True),
+                                  ({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2.0}]}, True),
+                                  ({"a": 1}, {"a": 1, "b": 2}, False), ([1, 2], [2, 1], False)):
+            self.assertIs(json_equal(left, right), same, (left, right))
 
     def test_unavailable_tools_and_tool_calls_disguised_as_stop_are_failures(self):
         label = self.labels["cases"][0]

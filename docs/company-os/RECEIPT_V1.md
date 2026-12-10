@@ -2,8 +2,14 @@
 
 A receipt records one action: who did it, on whose approval, and with what
 evidence. Receipts are chained per system and customer, so anyone holding them
-can check offline that none was changed or removed. A receipt marked
-`external` must also show that a human approved that exact request first.
+can check offline that no single receipt was edited and none was removed from
+the middle. A receipt marked `external` must also show that a human approved
+that exact request first.
+
+Receipts are not signed. Whoever can rewrite the whole file can re-hash every
+receipt after the change, and a log cut short at the end is still a valid
+chain. A holder catches both only by keeping the chain head from an earlier
+check ([Verify](#verify)).
 
 That approval rule covers only what each producer marks `external`. The
 verifier cannot see an outside action a producer left unmarked, or one that
@@ -78,11 +84,19 @@ Every hash is SHA-256 in lowercase hex.
 ## The three rules
 
 1. **Not edited.** `hash` matches the receipt.
-2. **Nothing removed.** In each chain, `seq` goes up by one and `prev` equals
-   the previous receipt's `hash`.
+2. **Nothing removed from the middle.** In each chain, `seq` goes up by one,
+   `prev` equals the previous receipt's `hash`, and no `id` repeats.
 3. **Approved first.** If `external` is true and the outcome is not `refused`,
    then `approval` exists, comes from a human other than the actor, covers the
-   same `request`, and is dated no later than `at`.
+   same `request`, and is dated no later than `at`. The approver and the actor
+   are compared by name, ignoring the kind prefix and letter case, so
+   `agent:bot` cannot be approved by `human:bot`. One approval covers one
+   `executed` action: a retry after a `failed` outcome may carry it again, a
+   second `executed` receipt may not.
+
+A receipt with a missing field, a field of the wrong type, a field the schema
+does not name, or a date that is not a real UTC instant (month 13, 30 February)
+fails before any rule is applied.
 
 Rule 3 is the invariant the product sells. A refused action needs no approval:
 it never touched anything.
@@ -97,6 +111,18 @@ The input is one receipt per line, in `seq` order within each chain. Chains from
 different systems may interleave. Each chain must start at `seq` 1. Exit code 0
 means every receipt passed, 1 means at least one failed (each failure is printed
 with its line and reason), and 2 means the file could not be read.
+
+Every run prints one `head` line per chain: the chain, its last `seq` and that
+receipt's `hash`. Keep it, and pass it back the next time:
+
+```bash
+node scripts/receipt-verify.mjs receipts.jsonl --head company_os/<company-id>=<seq>:<hash>
+```
+
+The log must still contain that exact receipt. A log that only grew passes. A
+log that was cut short, or rewritten at or before that receipt, fails with
+`head_missing`. Without a kept head, the three rules show only that the file
+agrees with itself.
 
 Each system keeps its own chain, with no shared database and no coordination
 between systems. Anyone holding the receipts can check them offline.
@@ -240,7 +266,8 @@ experimental.
 Added only when a real need appears:
 
 - **Signatures.** Needed once an outside party must verify without trusting our
-  database. Sentinel's Ed25519 code is the starting point.
+  database. Sentinel's Ed25519 code is the starting point. Until then a kept
+  head is the only check against a full rewrite.
 - **Standing approvals.** One human approval covering a class of actions.
 - **An "outcome unknown" state.** For example, MailOps `reconcile_required`.
 - **Partial chains.** Verifying a slice that does not start at `seq` 1.

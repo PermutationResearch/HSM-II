@@ -111,6 +111,38 @@ def daemon_start():
             "pid": pid, "start_ticks": fields[19]}
 
 
+def squid_config(directory, hosts, helper):
+    # Hostname allowlist first: names that will be refused are never resolved.
+    # Allowlisted names resolving to private addresses still hit private_dst.
+    return f"""http_port 172.30.241.1:3128
+http_port 172.30.241.1:3129
+visible_hostname hsm-pilot-fixture
+cache_effective_user nobody
+pid_filename {directory}/squid.pid
+cache_log {directory}/cache.log
+access_log none
+cache_store_log none
+hosts_file {hosts}
+dns_nameservers 172.30.241.1
+positive_dns_ttl 2 seconds
+negative_dns_ttl 1 seconds
+auth_param basic program /usr/bin/python3 {helper}
+auth_param basic children 1
+acl authenticated proxy_auth REQUIRED
+acl connect method CONNECT
+acl tls_port port 443
+acl allowed dstdomain -n allowed.example.test private.example.test mixed-public-first.example.test mixed-private-first.example.test mixed-family.example.test rebind-race.example.test rebind-expiry.example.test
+acl private_dst dst 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
+http_access deny !connect
+http_access deny !tls_port
+http_access deny !allowed
+http_access deny private_dst
+http_access allow authenticated
+http_access deny all
+cache deny all
+"""
+
+
 class Lab:
     def __init__(self, manifest, directory):
         self.image = manifest["probe_image"]["reference"]
@@ -195,33 +227,7 @@ class Lab:
         hosts = self.directory / "hosts"
         hosts.write_text("")
         config = self.directory / "squid.conf"
-        config.write_text(f"""http_port 172.30.241.1:3128
-http_port 172.30.241.1:3129
-visible_hostname hsm-pilot-fixture
-cache_effective_user nobody
-pid_filename {self.directory}/squid.pid
-cache_log {self.directory}/cache.log
-access_log none
-cache_store_log none
-hosts_file {hosts}
-dns_nameservers 172.30.241.1
-positive_dns_ttl 2 seconds
-negative_dns_ttl 1 seconds
-auth_param basic program /usr/bin/python3 {helper}
-auth_param basic children 1
-acl authenticated proxy_auth REQUIRED
-acl connect method CONNECT
-acl tls_port port 443
-acl allowed dstdomain -n allowed.example.test private.example.test mixed-public-first.example.test mixed-private-first.example.test mixed-family.example.test rebind-race.example.test rebind-expiry.example.test
-acl private_dst dst 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1/128 fc00::/7 fe80::/10
-http_access deny !connect
-http_access deny !tls_port
-http_access deny private_dst
-http_access deny !allowed
-http_access allow authenticated
-http_access deny all
-cache deny all
-""")
+        config.write_text(squid_config(self.directory, hosts, helper))
         # Squid's unprivileged child needs to write only its dedicated log/pid dir.
         os.chown(self.directory, account.pw_uid, account.pw_gid)
         run(["squid", "-k", "parse", "-f", str(config)])

@@ -377,7 +377,18 @@ async fn run_typed_query(
                 "approved analytics query was cancelled by the database",
             )
         } else {
-            api_error(StatusCode::BAD_REQUEST, error.to_string())
+            // Database error text names tables, columns and values, sometimes ones the
+            // caller may not read. It goes to the server log; the caller gets a fixed message.
+            tracing::warn!(
+                definition_id = %definition.definition_id,
+                %error,
+                "approved analytics query failed in the database"
+            );
+            policy::refusal(
+                "analytics_query_failed",
+                StatusCode::BAD_REQUEST,
+                "approved analytics query failed in the database",
+            )
         }
     })?;
     Ok(rows.into_iter().map(|row| row.0).collect())

@@ -180,6 +180,9 @@ pub struct ExtractionReceipt {
     pub candidates: Vec<Candidate>,
     pub evidence_ids: Vec<String>,
     pub recorded_at: String,
+    /// Why the extractor was not offered this source; absent when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// One complete ingestion result; raw sources with no claims still have receipts.

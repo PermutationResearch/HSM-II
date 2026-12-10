@@ -254,21 +254,28 @@ fn sandbox_profile(
     original: &std::path::Path,
     executable: &std::path::Path,
 ) -> Result<String, String> {
-    let system = [
+    // Same reads, and reasons, as SYSTEM_READ_SUBPATHS/SYSTEM_READ_LITERALS in
+    // scripts/macos-workspace-pilot/boundary.py; test_boundary.py fails if they drift.
+    // Not /opt/homebrew/var or etc (service data and config), /Library (Keychains),
+    // /private/etc, /private/var/db, /bin, /sbin or all of /dev.
+    const SYSTEM_READ_SUBPATHS: [&str; 5] = [
         "/System",
         "/usr",
-        "/bin",
-        "/sbin",
-        "/Library",
-        "/opt/homebrew",
-        "/private/etc",
-        "/private/var/db",
-        "/dev",
+        "/opt/homebrew/Cellar",
+        "/opt/homebrew/opt",
+        "/opt/homebrew/lib/python3.15",
     ];
-    let reads = system
+    const SYSTEM_READ_LITERALS: [&str; 3] = [
+        "/opt/homebrew/etc/openssl@4/cert.pem",
+        "/opt/homebrew/etc/ca-certificates/cert.pem",
+        "/dev/null",
+    ];
+    let reads = SYSTEM_READ_SUBPATHS
         .iter()
-        .map(|path| {
-            sandbox_literal(std::path::Path::new(path)).map(|value| format!("(subpath {value})"))
+        .map(|path| ("subpath", path))
+        .chain(SYSTEM_READ_LITERALS.iter().map(|path| ("literal", path)))
+        .map(|(kind, path)| {
+            sandbox_literal(std::path::Path::new(path)).map(|value| format!("({kind} {value})"))
         })
         .collect::<Result<Vec<_>, _>>()?
         .join(" ");
