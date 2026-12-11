@@ -58,3 +58,10 @@ repos:
         entry: scripts/hooks/console-oxlint.sh
         language: script
         files: ^web/company-console/.*\.(ts|tsx|js|jsx|mjs|cjs)$
+      - id: console-prettier
+        name: prettier (web/company-console)
+        entry: prettier --check --
+        language: node
+        additional_dependencies: [prettier@3.8.1]
+        files: ^web/company-console/.*\.(css|html|js|jsx|mjs|cjs|ts|tsx|mts|cts|json|jsonc|md|mdx|yaml|yml)$
+        exclude: (^|/)(package-lock\.json|AGENTS\.md)$|/vendor/

@@ -8,7 +8,7 @@ catch real defects and stay fast enough that no one bypasses them.
 
 | When | Entry point | Checks | Typical time |
 | --- | --- | --- | --- |
-| `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint | ~1–2 s warm |
+| `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint and Prettier | ~1–2 s warm |
 | `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh` | the same hooks over every file the branch changed vs `origin/main`, gitleaks over the branch's commits, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1 s, up to ~25 s with typechecks |
 | `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh` | the same hooks over every file the branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
 | opt-in | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust` | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free | minutes |
@@ -127,6 +127,10 @@ skipped; verify those separately on Linux.
   every child module. The hook checks HEAD's copy: if HEAD was clean or the
   file is new it prints the one-file command; if HEAD was already unformatted
   it tells you to format only your own hunks.
+- **Console Prettier** checks staged files against the console's Prettier config.
+  Format the reported file in your editor or with `npx prettier@3.8.1 --write <file>`
+  when you own its changes. The hook also checks files with existing formatting debt
+  when you stage them. It skips package lockfiles, `AGENTS.md`, and vendored files.
 - **oxlint / ruff / shellcheck**: fix the reported line. Ruff runs only
   pyflakes rules (`F`), so failures are undefined names, unused variables and
   bad imports, not style.
