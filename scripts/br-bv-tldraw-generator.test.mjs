@@ -325,9 +325,9 @@ test("Console claim handoff requires an explicit authenticated receipt-backed ac
   assert.match(component, /queryOperatingContext\(apiBase, companyId, selection\.taskId\)/);
   assert.match(
     component,
-    /claimWork\(apiBase, companyId, selection\.taskId, .*offer, selection\.decisionId\)/,
+    /claimWork\(\s*apiBase,\s*companyId,\s*selection\.taskId,\s*[^,]+,\s*offer,\s*selection\.decisionId,?\s*\)/,
   );
-  assert.match(component, /It does not directly mutate/);
+  assert.match(component, /It does not\s+directly mutate/);
   assert.match(component, /trusted executor must settle it/i);
   assert.doesNotMatch(component, /\bbr\s+(claim|close|update)\b/);
   assert.match(issuesPage, /handoffIntent === "prepare-claim"/);
@@ -419,7 +419,7 @@ test("canonical opener binds and synchronizes real Company OS Flywheel evidence 
   assert.match(sync, /HSM_BEADS_OUTBOX_EXECUTOR_TOKEN/);
   assert.match(opener, /export HSM_FRONTIER_MAX_DISPATCH=0/);
   assert.match(sync, /external_system === 'hsm_auto'/);
-  assert.match(sync, /disposition: 'deferred_to_auto_dispatch_reconciler'/);
+  assert.match(sync, /disposition: 'deferred_to_authoritative_run_finalizer'/);
   assert.match(sync, /mirrorStateUpdatesDeferred/);
   assert.doesNotMatch(sync, /status: 'cancelled'/);
   assert.doesNotMatch(sync, /agent-runs\/\$\{run\.id\}/);
