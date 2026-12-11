@@ -4,15 +4,15 @@ This document labels the **supported product spine** vs legacy/research surfaces
 
 ## Canonical path (use for production work)
 
-| Layer | Path |
-|-------|------|
-| Customer desktop | `external/company-os-desktop/apps/zeron/` → `company-os-desktop` binary (Zeron-based native GPUI shell, [ADR 0004](../adr/0004-zeron-desktop-is-canonical.md); packaged release still gated) |
-| HTTP API | `src/bin/hsm_console.rs` → `src/company_os/` |
-| Database | `migrations/` (Postgres via `HSM_COMPANY_OS_DATABASE_URL`) |
-| Internal/admin web UI | `web/company-console/` |
-| One-command up | `./company-os` (`scripts/company-os-up.sh` is the internal supervisor) |
-| Sacred loop tests | `bash scripts/company-os-sacred-loops.sh` |
-| Eval → runtime promotion | `scripts/meta-harness/company_os_promote_runtime_policy.py` |
+| Layer                    | Path                                                                                                                                                                                         |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Customer desktop         | `external/company-os-desktop/apps/zeron/` → `company-os-desktop` binary (Zeron-based native GPUI shell, [ADR 0004](../adr/0004-zeron-desktop-is-canonical.md); packaged release still gated) |
+| HTTP API                 | `src/bin/hsm_console.rs` → `src/company_os/`                                                                                                                                                 |
+| Database                 | `migrations/` (Postgres via `HSM_COMPANY_OS_DATABASE_URL`)                                                                                                                                   |
+| Internal/admin web UI    | `web/company-console/`                                                                                                                                                                       |
+| One-command up           | `./company-os` (`scripts/company-os-up.sh` is the internal supervisor)                                                                                                                       |
+| Sacred loop tests        | `bash scripts/company-os-sacred-loops.sh`                                                                                                                                                    |
+| Eval → runtime promotion | `scripts/meta-harness/company_os_promote_runtime_policy.py`                                                                                                                                  |
 
 ## Product spine (mechanical contract)
 
@@ -26,12 +26,12 @@ The supported product is one line:
 
 > one authored company/agent surface → one turn runtime → Postgres Company OS ledger → console
 
-| Stage | What it is | Entrypoints |
-|-------|------------|-------------|
+| Stage                          | What it is                                                                                                                                                                                             | Entrypoints                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Authored company/agent surface | A company and its agents are authored once — a Passport industry pack (`starter_roster` + `first_task`) or an on-disk pack (`agents/*/AGENTS.md`, `skills/**/SKILL.md`) — and land as rows in Postgres | `config/company-passport-industry-packs.v1.json`, `src/company_os/http_company_passport.rs`, `hire-pack` in `src/company_os/agents.rs`, `src/company_os/paperclip_import.rs` |
-| One turn runtime | One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path | `Turn` / `TurnExecutor` in `crates/hsm-agent-core`, `RuntimeSession` in `crates/hsm-agent-runtime`, `src/company_os/http_worker.rs` |
-| Postgres Company OS ledger | The only world model: tasks, runs, agents, memory, governance receipts; every mutation takes the company authority lock in its own transaction and commits with its receipt or not at all | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx` |
-| Console | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `./company-os` |
+| One turn runtime               | One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path                                                                         | `Turn` / `TurnExecutor` in `crates/hsm-agent-core`, `RuntimeSession` in `crates/hsm-agent-runtime`, `src/company_os/http_worker.rs`                                          |
+| Postgres Company OS ledger     | The only world model: tasks, runs, agents, memory, governance receipts; every mutation takes the company authority lock in its own transaction and commits with its receipt or not at all              | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx`                                                                          |
+| Console                        | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only                                                                                                    | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `./company-os`                                                                                        |
 
 Cross-cutting authority is recorded in
 `config/company-os-canonical-authority-matrix.v1.json`. Entries are classified
@@ -43,13 +43,13 @@ Everything else is an **optional internal or a plugin**. The ledger
 reference ratchet, and `node scripts/product-spine-contract.mjs` enforces it
 (self-tests: `node --test scripts/product-spine-contract.test.mjs`):
 
-| Subsystem | Gate today | Rule |
-|-----------|-----------|------|
-| Paperclip experiments (`src/paperclip`, `/api/paperclip/*`, `sync/paperclip-*`) | Cargo feature `paperclip-experiments`, **off by default**; `hsm_console` never composes it | every spine reference must sit behind the feature cfg; count may only fall |
+| Subsystem                                                                                                   | Gate today                                                                                                                                                                                  | Rule                                                                                |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Paperclip experiments (`src/paperclip`, `/api/paperclip/*`, `sync/paperclip-*`)                             | Cargo feature `paperclip-experiments`, **off by default**; `hsm_console` never composes it                                                                                                  | every spine reference must sit behind the feature cfg; count may only fall          |
 | Hypergraph / stigmergic world model (`hypergraph`, `hyper_stigmergy`, `dream`, `dks`, `council`, `cass`, …) | unconditional in the root crate; the spine references none of it directly, but reaches it through `tools → hyper_stigmergy`, `api → council/meta_graph`, and `personal → federation/honcho` | spine reference count may only fall; a cfg gate needs those three seams moved first |
-| Federation | unconditional; the spine references none of it directly | same |
-| Evals and benchmarks (`eval`, `bench`, `experiment`) | unconditional; the compaction evidence vocabulary is ledger-owned (`company_os::compaction_evidence`) so the spine references `eval` nowhere | same |
-| Legacy binaries (every `[[bin]]` other than `hsm_console` without `required-features`) | 26 ungated; eight research/demo/historical-runtime binaries sit behind `research-tools` | count may only fall; a binary gains a feature gate or is retired, never the reverse |
+| Federation                                                                                                  | unconditional; the spine references none of it directly                                                                                                                                     | same                                                                                |
+| Evals and benchmarks (`eval`, `bench`, `experiment`)                                                        | unconditional; the compaction evidence vocabulary is ledger-owned (`company_os::compaction_evidence`) so the spine references `eval` nowhere                                                | same                                                                                |
+| Legacy binaries (every `[[bin]]` other than `hsm_console` without `required-features`)                      | 26 ungated; eight research/demo/historical-runtime binaries sit behind `research-tools`                                                                                                     | count may only fall; a binary gains a feature gate or is retired, never the reverse |
 
 The canonical binary `hsm_console` must carry no `required-features` and may
 not reference any optional subsystem at all — that rule has no baseline. The
@@ -97,18 +97,18 @@ specialized table and project it into the common receipt view instead.
 
 ## Legacy / research (do not treat as product defaults)
 
-| Surface | Label |
-|---------|--------|
-| `src/main.rs` (TUI mega-binary) | Legacy runtime |
-| `web_interface/viz/` (HSM-II Studio) | **Retired UI** — inert notice only; do not add product capabilities |
-| `src/bin/hypergraphd.rs` | Legacy/internal diagnostics API only; no supported operator UI |
-| Top-level `web/` (non company-console) | Legacy dashboard |
-| `best_config.json` without RuntimePolicyDelta | Eval artifact only — see `docs/EVAL_AND_META_HARNESS.md` |
-| `HSM_COMPANY_OS_HARNESS_POLICY_PATH` file policy | **Fallback only** — agent-chat prefers `runtime_policy_versions` via `/runtime-policy/active`; file path for local/dev when DB policy is unset |
-| Eval harness refiner steps marked “not implemented” | Research — `docs/company-os/continual-harness-implementation-plan.md` |
-| Binary upload in company-console | Not implemented — `AgentWorkspacePanel.tsx` |
-| `web/company-console-desktop/` | Non-canonical Electron development shell; never a customer or employee-device fallback |
-| `external/company-os-desktop/apps/gpuix/` | Abandoned GPUiX port (ADR 0004); not a product surface, may be removed |
+| Surface                                                                         | Label                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.rs` (TUI mega-binary)                                                 | Legacy runtime                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `web_interface/viz/` (HSM-II Studio)                                            | **Retired UI** — inert notice only; do not add product capabilities                                                                                                                                                                                                                                                                                                                                                                      |
+| `src/bin/hypergraphd.rs`                                                        | Legacy/internal diagnostics API only; no supported operator UI                                                                                                                                                                                                                                                                                                                                                                           |
+| Top-level `web/` (non company-console)                                          | Legacy dashboard                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `best_config.json` without RuntimePolicyDelta                                   | Eval artifact only — see `docs/EVAL_AND_META_HARNESS.md`                                                                                                                                                                                                                                                                                                                                                                                 |
+| `HSM_COMPANY_OS_HARNESS_POLICY_PATH` file policy                                | **Fallback only** — agent-chat prefers `runtime_policy_versions` via `/runtime-policy/active`; file path for local/dev when DB policy is unset                                                                                                                                                                                                                                                                                           |
+| Eval harness refiner steps marked “not implemented”                             | Research — `docs/company-os/continual-harness-implementation-plan.md`                                                                                                                                                                                                                                                                                                                                                                    |
+| Binary upload in company-console                                                | Not implemented — `AgentWorkspacePanel.tsx`                                                                                                                                                                                                                                                                                                                                                                                              |
+| `web/company-console-desktop/`                                                  | Non-canonical Electron development shell; never a customer or employee-device fallback                                                                                                                                                                                                                                                                                                                                                   |
+| `external/company-os-desktop/apps/gpuix/`                                       | Abandoned GPUiX port (ADR 0004); not a product surface, may be removed                                                                                                                                                                                                                                                                                                                                                                   |
 | `crates/companyos-device/`, `packaging/companyos/`, `native/companyos_desktop/` | **Phase-0 scaffold** for the planned employee device plane (`companyos` CLI + daemon; see [`docs/companyos-device`](../companyos-device/ARCHITECTURE.md)). Untracked, not a release claim, and not a second customer shell: its product identity and telemetry schema are pending a founder decision against ADR 0004. It joins the canonical table only once enrollment, a ledger heartbeat, and a Console device row exist end to end. |
 
 The desktop decision and fail-closed release inventory live in

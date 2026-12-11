@@ -8,13 +8,13 @@ If you only read one other file after this: **`docs/company-os/COMPANY_OS_AGENT_
 
 **Task guides.** This handbook explains the system and how to operate it. For step-by-step use, read:
 
-| Guide | Covers |
-|---|---|
-| [Company Console guide](./CONSOLE_GUIDE.md) | The browser workspace, page by page |
-| [Company OS desktop app](./DESKTOP_APP.md) | The desktop app, install status, connectors, computer control |
-| [Company OS command line](./CLI_REFERENCE.md) | `./company-os` and `companyos` commands |
-| [Connect agents](./CONNECT_AGENTS.md) | Codex, Claude Code, OMP, Cursor, Windsurf, Gemini, Tern, remote MCP |
-| [Approvals, receipts, and verification](./APPROVALS_AND_RECEIPTS.md) | What pauses, who decides, and how to verify a result |
+| Guide                                                                | Covers                                                              |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| [Company Console guide](./CONSOLE_GUIDE.md)                          | The browser workspace, page by page                                 |
+| [Company OS desktop app](./DESKTOP_APP.md)                           | The desktop app, install status, connectors, computer control       |
+| [Company OS command line](./CLI_REFERENCE.md)                        | `./company-os` and `companyos` commands                             |
+| [Connect agents](./CONNECT_AGENTS.md)                                | Codex, Claude Code, OMP, Cursor, Windsurf, Gemini, Tern, remote MCP |
+| [Approvals, receipts, and verification](./APPROVALS_AND_RECEIPTS.md) | What pauses, who decides, and how to verify a result                |
 
 ## What this is, in one breath {#what-this-is-one-breath}
 
@@ -47,12 +47,12 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 
 **What this guide fully covers:** the **Company OS + Company Console** product path — Postgres + **`hsm_console`** (`/api/company/…`), Next **`web/company-console`**, and **operator agent-chat** calling the same **`execute-worker`** / skill flows as the rest of that UI. **It does not catalog every binary or experiment in the repo** (eval harnesses, other agents, Telegram paths, etc.); for the **wider HSM-II** tool plane and MCP, use **`README.md`** and **`docs/HSMII_ACTION_LAYER.md`**.
 
-| If you are… | Do this one thing | How you know it worked |
-|-------------|-------------------|-------------------------|
-| A **human** trying the stack | Run **`curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh \| bash`**, then open **http://127.0.0.1:3050/workspace/start** | Console loads; **Start** shows create company, model choice, proof demo, success checklist, and trust summary |
-| An **LLM** asked to bring up or debug the stack | Read **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (or **`DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** on the docs site) before inventing ports | For a normal checkout launch, your answer gives `./company-os`, waits for its one URL, and keeps ports, Postgres, and `.env` details inside the launcher unless diagnosing a failure |
-| An **LLM** changing **how agent-chat runs** | Trace **Next** `app/api/agent-chat-reply` / `stream` → **`web/company-console/app/lib/agent-chat-server.ts`** (and related) → upstream **`HSM_CONSOLE_URL`** → **`/api/company/tasks/.../execute-worker`** | You cite **routes**, **telemetry wait** env vars (see **`.env.example`**), and **`web/company-console/app/lib/operator-chat-timeouts.ts`** |
-| An **LLM** extending **tools / MCP / connectors** | Read **`docs/HSMII_ACTION_LAYER.md`** and **`docs/company-os/connectors-sessions-and-triggers.md`** | You name **Rust modules** or **HTTP routes** from those docs, not guessed APIs |
+| If you are…                                       | Do this one thing                                                                                                                                                                                          | How you know it worked                                                                                                                                                               |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A **human** trying the stack                      | Run **`curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh \| bash`**, then open **http://127.0.0.1:3050/workspace/start**                                              | Console loads; **Start** shows create company, model choice, proof demo, success checklist, and trust summary                                                                        |
+| An **LLM** asked to bring up or debug the stack   | Read **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (or **`DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** on the docs site) before inventing ports                                              | For a normal checkout launch, your answer gives `./company-os`, waits for its one URL, and keeps ports, Postgres, and `.env` details inside the launcher unless diagnosing a failure |
+| An **LLM** changing **how agent-chat runs**       | Trace **Next** `app/api/agent-chat-reply` / `stream` → **`web/company-console/app/lib/agent-chat-server.ts`** (and related) → upstream **`HSM_CONSOLE_URL`** → **`/api/company/tasks/.../execute-worker`** | You cite **routes**, **telemetry wait** env vars (see **`.env.example`**), and **`web/company-console/app/lib/operator-chat-timeouts.ts`**                                           |
+| An **LLM** extending **tools / MCP / connectors** | Read **`docs/HSMII_ACTION_LAYER.md`** and **`docs/company-os/connectors-sessions-and-triggers.md`**                                                                                                        | You name **Rust modules** or **HTTP routes** from those docs, not guessed APIs                                                                                                       |
 
 **Product vs lab:** Product path is **Company OS**: installer, `/workspace/start`, model choice, proof demo, trust summary, and durable workspace memory. Lab path is eval harnesses, execution profiles, GEPA/Ax, and regression profiles; use **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** and **`docs/EVAL_AND_META_HARNESS.md`** when you are measuring or changing those systems.
 
@@ -60,24 +60,24 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 
 ## Quick links
 
-| I want to… | Go to |
-|------------|--------|
-| The main pitch (agents + companies + direction) | [What this is, in one breath](#what-this-is-one-breath) |
-| Plain-language branding, elevator pitch, and ChatGPT comparison | `docs/company-os/AGENTCHAT_BRANDING_AND_MARKETING.md` |
-| Why open the repo | [Why you’d actually open the repo](#why-try-it) |
-| Orient in 60s (human or LLM) | [In 60 seconds](#in-60-seconds) |
-| Start workspace + API + chat locally | `curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh \| bash`, or `./company-os` from a checkout — see [Install](#install-company-os-and-desktop-one-command) |
-| Understand what HSM-II *is* as a system | [HSM-II capabilities](#what-hsm-ii-is-capabilities) |
-| Understand Company OS vs “just chat” | [Company OS](#company-os-the-control-plane) |
-| See the whole Company OS / Task OS map | `docs/company-os/TASK_OS_SYSTEM_MAP.md` |
-| Understand how operator chat executes work | [Agent-chat](#agent-chat-how-the-operator-drives-work) |
-| Pick execution lane (Auto / harness / RLM) in console header | `docs/company-os/execution-profiles.md` — header **Execution lane** |
-| Locked harness env + two gates (meta-harness vs LongMemEval) | **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`** |
-| Smoke-test chat + API quality | `docs/EVAL_AND_META_HARNESS.md` (Python meta-harness section), `scripts/company-os-agent-chat-meta-harness-smoke.sh` |
-| Understand the friendly enterprise eval/observability product | `docs/company-os/agent-quality-observability-product.md` |
-| Graph, memory, approvals, spend | `docs/company-os/world-model-and-intelligence.md`, `docs/company-os/ops-overview-api.md` |
-| Connectors, sessions, triggers | `docs/company-os/connectors-sessions-and-triggers.md` |
-| Eval binaries vs live runtime | `docs/EVAL_AND_META_HARNESS.md` |
+| I want to…                                                      | Go to                                                                                                                                                                                            |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The main pitch (agents + companies + direction)                 | [What this is, in one breath](#what-this-is-one-breath)                                                                                                                                          |
+| Plain-language branding, elevator pitch, and ChatGPT comparison | `docs/company-os/AGENTCHAT_BRANDING_AND_MARKETING.md`                                                                                                                                            |
+| Why open the repo                                               | [Why you’d actually open the repo](#why-try-it)                                                                                                                                                  |
+| Orient in 60s (human or LLM)                                    | [In 60 seconds](#in-60-seconds)                                                                                                                                                                  |
+| Start workspace + API + chat locally                            | `curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh \| bash`, or `./company-os` from a checkout — see [Install](#install-company-os-and-desktop-one-command) |
+| Understand what HSM-II _is_ as a system                         | [HSM-II capabilities](#what-hsm-ii-is-capabilities)                                                                                                                                              |
+| Understand Company OS vs “just chat”                            | [Company OS](#company-os-the-control-plane)                                                                                                                                                      |
+| See the whole Company OS / Task OS map                          | `docs/company-os/TASK_OS_SYSTEM_MAP.md`                                                                                                                                                          |
+| Understand how operator chat executes work                      | [Agent-chat](#agent-chat-how-the-operator-drives-work)                                                                                                                                           |
+| Pick execution lane (Auto / harness / RLM) in console header    | `docs/company-os/execution-profiles.md` — header **Execution lane**                                                                                                                              |
+| Locked harness env + two gates (meta-harness vs LongMemEval)    | **`docs/company-os/AGENT_CHAT_REFERENCE_HARNESS_PROFILE.md`**                                                                                                                                    |
+| Smoke-test chat + API quality                                   | `docs/EVAL_AND_META_HARNESS.md` (Python meta-harness section), `scripts/company-os-agent-chat-meta-harness-smoke.sh`                                                                             |
+| Understand the friendly enterprise eval/observability product   | `docs/company-os/agent-quality-observability-product.md`                                                                                                                                         |
+| Graph, memory, approvals, spend                                 | `docs/company-os/world-model-and-intelligence.md`, `docs/company-os/ops-overview-api.md`                                                                                                         |
+| Connectors, sessions, triggers                                  | `docs/company-os/connectors-sessions-and-triggers.md`                                                                                                                                            |
+| Eval binaries vs live runtime                                   | `docs/EVAL_AND_META_HARNESS.md`                                                                                                                                                                  |
 
 ---
 
@@ -87,17 +87,17 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 
 At a glance (expanded in **`docs/HSMII_ACTION_LAYER.md`**):
 
-| Layer | What you get |
-|--------|----------------|
-| **Tools** | Rust-native tools (shell, git, files, browser helpers, HTTP, Company OS CRUD, etc.) plus optional **HTTP MCP** registration from manifests. |
-| **Sandboxing** | Configurable execution isolation (e.g. host `srt`, Docker-backed paths) so “run this” does not mean “run anything.” |
-| **Company OS** | Postgres-backed **companies, tasks, goals, agent runs, memory, governance, spend** — exposed under **`/api/company/…`** from **`hsm_console`**. |
-| **Console** | **`web/company-console`** (Next.js): workspace UI, rails, operator **agent-chat** — proxies to the Rust API. |
+| Layer                         | What you get                                                                                                                                                                            |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tools**                     | Rust-native tools (shell, git, files, browser helpers, HTTP, Company OS CRUD, etc.) plus optional **HTTP MCP** registration from manifests.                                             |
+| **Sandboxing**                | Configurable execution isolation (e.g. host `srt`, Docker-backed paths) so “run this” does not mean “run anything.”                                                                     |
+| **Company OS**                | Postgres-backed **companies, tasks, goals, agent runs, memory, governance, spend** — exposed under **`/api/company/…`** from **`hsm_console`**.                                         |
+| **Console**                   | **`web/company-console`** (Next.js): workspace UI, rails, operator **agent-chat** — proxies to the Rust API.                                                                            |
 | **Learning / eval (offline)** | **`hsm-eval`**, **`hsm_meta_harness`**, **`hsm_outer_loop`** — improve configs and benchmarks **without** assuming they are live until wired — see **`docs/EVAL_AND_META_HARNESS.md`**. |
 
 The rows above describe **HSM-II as a whole**. The rest of **this guide** goes deeper on **Company OS + agent-chat** only; treat **`docs/HSMII_ACTION_LAYER.md`** as the complement when your work is mostly tools/MCP/sandboxing outside the console.
 
-**Accuracy note:** HSM-II is **self-hostable** and **repo-first**. It is not positioned here as a hosted “infinite SaaS catalog” product; it *is* positioned as a **serious action + governance substrate** you can run yourself. See the scope callouts in **`docs/HSMII_ACTION_LAYER.md`**.
+**Accuracy note:** HSM-II is **self-hostable** and **repo-first**. It is not positioned here as a hosted “infinite SaaS catalog” product; it _is_ positioned as a **serious action + governance substrate** you can run yourself. See the scope callouts in **`docs/HSMII_ACTION_LAYER.md`**.
 
 ---
 
@@ -147,10 +147,10 @@ desktop release is a dependency-free customer installer.
 
 **Defaults (when you do not override ports):**
 
-| Surface | URL |
-|---------|-----|
+| Surface                                                    | URL                   |
+| ---------------------------------------------------------- | --------------------- |
 | **Company Console** (workspace + operator UI + agent-chat) | http://127.0.0.1:3050 |
-| **Company OS API** (`hsm_console`) | http://127.0.0.1:3847 |
+| **Company OS API** (`hsm_console`)                         | http://127.0.0.1:3847 |
 
 **Model choice:** the first-run flow lets you connect OpenRouter, select an installed Ollama model,
 or inspect the UI without execution. Advanced execution profiles live behind Lab Mode so the
@@ -243,7 +243,7 @@ Stop: **Ctrl+C** stops Next + `hsm_console`; Postgres container is usually **lef
 **`company_agents.reports_to`** bounds two things:
 
 - **Who may assign work to whom.** A task's **`owner_persona`**, a handoff's **`to_agent`**, and a spawn rule's **`subagent_persona`** must name the acting agent itself or someone in its subtree. Upward and sideways assignment is refused with **403**. Actors that are not company agents (runtime bindings, operator tokens) are not in the chart and keep their previous behaviour — they are bounded by delegation scope alone.
-- **Who may delegate to whom.** A delegation may be *carved from* another delegation. Pass **`parentDelegationId`** to `POST …/delegations`; authority then comes from **holding that parent**, not from owner/admin rank. Set **`redelegable: true`** on a grant to let its holder carve further grants for their own reports.
+- **Who may delegate to whom.** A delegation may be _carved from_ another delegation. Pass **`parentDelegationId`** to `POST …/delegations`; authority then comes from **holding that parent**, not from owner/admin rank. Set **`redelegable: true`** on a grant to let its holder carve further grants for their own reports.
 
 A carve-out can never widen what it came from: same **`action_scope`**, **`expires_at`** no later than the parent's, grantee inside the grantor's subtree, chain depth ≤ 4, and never **`*`**. Root grants (no parent) keep the original rule — an active owner/admin issues them.
 
@@ -265,19 +265,19 @@ Memory has a third scope alongside `shared` and `agent`: **`project`**, which re
 
 For a top-level split (work / research / personal), or for any project that wants its own br/bv flywheel, **make it its own company**. Each gets its own ledger, memory, delegation graph, and flywheel for free, with no code change.
 
-The cost is real and worth stating plainly: **cross-project rollup is a fan-out, not one query.** "What is my whole org doing?" means `company_os_list_companies` followed by a dashboard call per company. Use nested `projects` when you want containers *inside* one company that share its ledger and memory; use separate companies when you want isolation.
+The cost is real and worth stating plainly: **cross-project rollup is a fan-out, not one query.** "What is my whole org doing?" means `company_os_list_companies` followed by a dashboard call per company. Use nested `projects` when you want containers _inside_ one company that share its ledger and memory; use separate companies when you want isolation.
 
 ---
 
 ## How this compares to reading Paperclip’s docs
 
-| Paperclip idea | HSM-II / Company OS analogue |
-|----------------|------------------------------|
-| Control plane for AI-run companies | **`hsm_console`** + Postgres Company OS + **`web/company-console`** |
-| Hire / configure agents | Company **agents** roster, personas, tool policies |
-| Delegate tasks | **Tasks**, **goals**, **execute-worker**, skill dispatch |
-| Approve risky work | **Governance / approvals-shaped** states and ops overview (see API + UI as shipped in your branch) |
-| Watch work happen | **Agent runs**, stream events, task trail, spend |
+| Paperclip idea                     | HSM-II / Company OS analogue                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Control plane for AI-run companies | **`hsm_console`** + Postgres Company OS + **`web/company-console`**                                |
+| Hire / configure agents            | Company **agents** roster, personas, tool policies                                                 |
+| Delegate tasks                     | **Tasks**, **goals**, **execute-worker**, skill dispatch                                           |
+| Approve risky work                 | **Governance / approvals-shaped** states and ops overview (see API + UI as shipped in your branch) |
+| Watch work happen                  | **Agent runs**, stream events, task trail, spend                                                   |
 
 Paperclip’s site is a polished hosted handbook; **this repo’s truth is the code + the `docs/` tree**. Treat this file as the **onboarding map**; follow the linked documents for migrations, env vars, and edge cases.
 
@@ -287,18 +287,18 @@ Latest checked upstream release: `paperclipai/paperclip` `v2026.525.0` (released
 
 What HSM-II now adopts or already has:
 
-| Paperclip update | HSM-II / Company OS status |
-| --- | --- |
-| First-party sandbox-provider plugins (Modal alongside E2B, Cloudflare, Daytona) | BaseLayer is now added as a browser-hosting connector + native worker tool. Modal/E2B/Cloudflare-style sandbox-provider plugins remain a future connector/plugin lane. |
-| Workspace diffs as a first-class viewer plugin | Live: the Company Console review surface renders broker-authoritative task/run artifacts in unified or split mode and persists governed annotations. |
-| Routine env secrets with persisted revisions and safe metadata | Company OS has connector accounts, credentials, governance, and runtime policy deltas. Routine-scoped secret precedence (`agent < project < routine`) is not yet modeled as a first-class contract. |
-| Local Cloud Upstream sync | HSM-II has import/export, bundles, hosted docs, and SDKs. A conflict-preview local-to-cloud activation workflow is not implemented yet. |
-| ACPX-Claude local adapter diagnostics | HSM-II has Claude harness/agent-chat integration; ACPX-specific adapter support is not implemented yet. |
-| Scoped agent permissions and protected assignment controls | Company OS has governance events, DRI assignments, HITL, approvals, and task ownership. Principal/grant-backed protected assignment is a gap. |
-| SecretBindingPicker in plugin config forms | Connector account responses now redact token-shaped `auth_state`; a reusable frontend secret-binding picker remains a gap. |
-| Cheap recovery model fenced off from deliverable mutations | HSM-II has runtime policy, trace/reflex queues, and governance gates. A dedicated cheap-recovery mutation guard is a gap. |
-| Worktree reseed and safer worktree init | HSM-II uses workspace roots and task attachments; Paperclip-style managed worktree reseed is not yet a first-class command. |
-| MCP server exposing the Paperclip API | HSM-II now has a dedicated first-slice Company OS MCP server package at `services/company-os-mcp-server/`, with approval-sensitive tool calls requiring explicit confirmation. Install/client polish can continue, but the package is no longer a gap. |
+| Paperclip update                                                                | HSM-II / Company OS status                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| First-party sandbox-provider plugins (Modal alongside E2B, Cloudflare, Daytona) | BaseLayer is now added as a browser-hosting connector + native worker tool. Modal/E2B/Cloudflare-style sandbox-provider plugins remain a future connector/plugin lane.                                                                                 |
+| Workspace diffs as a first-class viewer plugin                                  | Live: the Company Console review surface renders broker-authoritative task/run artifacts in unified or split mode and persists governed annotations.                                                                                                   |
+| Routine env secrets with persisted revisions and safe metadata                  | Company OS has connector accounts, credentials, governance, and runtime policy deltas. Routine-scoped secret precedence (`agent < project < routine`) is not yet modeled as a first-class contract.                                                    |
+| Local Cloud Upstream sync                                                       | HSM-II has import/export, bundles, hosted docs, and SDKs. A conflict-preview local-to-cloud activation workflow is not implemented yet.                                                                                                                |
+| ACPX-Claude local adapter diagnostics                                           | HSM-II has Claude harness/agent-chat integration; ACPX-specific adapter support is not implemented yet.                                                                                                                                                |
+| Scoped agent permissions and protected assignment controls                      | Company OS has governance events, DRI assignments, HITL, approvals, and task ownership. Principal/grant-backed protected assignment is a gap.                                                                                                          |
+| SecretBindingPicker in plugin config forms                                      | Connector account responses now redact token-shaped `auth_state`; a reusable frontend secret-binding picker remains a gap.                                                                                                                             |
+| Cheap recovery model fenced off from deliverable mutations                      | HSM-II has runtime policy, trace/reflex queues, and governance gates. A dedicated cheap-recovery mutation guard is a gap.                                                                                                                              |
+| Worktree reseed and safer worktree init                                         | HSM-II uses workspace roots and task attachments; Paperclip-style managed worktree reseed is not yet a first-class command.                                                                                                                            |
+| MCP server exposing the Paperclip API                                           | HSM-II now has a dedicated first-slice Company OS MCP server package at `services/company-os-mcp-server/`, with approval-sensitive tool calls requiring explicit confirmation. Install/client polish can continue, but the package is no longer a gap. |
 
 This delta is intentionally product-level. When a feature becomes code, move it into the narrower contract doc for that subsystem.
 
@@ -312,18 +312,18 @@ Use this section when you want **machine-ingestible specs**, **integration / ben
 
 The **VitePress documentation site** in **`docs-site/`** mirrors these files as real pages **and** publishes **identical markdown bytes** under **`/llm/*.md`** (static files copied from `docs/` on every `npm run dev` / `npm run build`). Use **`DOCS_ORIGIN`** as the site origin (e.g. `http://127.0.0.1:5173` locally, or your deployed host).
 
-| Topic | Browse (rendered) | Markdown for LLM (plain `GET`) | Source in repo |
-|-------|-------------------|-------------------------------|----------------|
-| **This operator guide** | [/guide/operator-handbook](/guide/operator-handbook) | `DOCS_ORIGIN/llm/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md` | `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md` |
-| **Company OS + agent-chat launch** | [/guide/reference/company-os-agent-chat-launch](/guide/reference/company-os-agent-chat-launch) | `DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md` | `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md` |
-| **Action layer (tools, MCP, sandbox)** | [/guide/reference/hsmii-action-layer](/guide/reference/hsmii-action-layer) | `DOCS_ORIGIN/llm/HSMII_ACTION_LAYER.md` | `docs/HSMII_ACTION_LAYER.md` |
-| **Eval vs meta-harness vs Python harness** | [/guide/reference/eval-and-meta-harness](/guide/reference/eval-and-meta-harness) | `DOCS_ORIGIN/llm/EVAL_AND_META_HARNESS.md` | `docs/EVAL_AND_META_HARNESS.md` |
-| **Benchmark stack (three tracks)** | [/guide/reference/benchmark-stack](/guide/reference/benchmark-stack) | `DOCS_ORIGIN/llm/BENCHMARK_STACK.md` | `docs/BENCHMARK_STACK.md` |
-| **HSM-native / SMB benchmark** | [/guide/reference/hsm-native-bench](/guide/reference/hsm-native-bench) | `DOCS_ORIGIN/llm/HSM_NATIVE_BENCH.md` | `docs/HSM_NATIVE_BENCH.md` |
-| **World model & intelligence** | [/guide/reference/world-model-and-intelligence](/guide/reference/world-model-and-intelligence) | `DOCS_ORIGIN/llm/world-model-and-intelligence.md` | `docs/company-os/world-model-and-intelligence.md` |
-| **Ops overview API (recovery surface)** | [/guide/reference/ops-overview-api](/guide/reference/ops-overview-api) | `DOCS_ORIGIN/llm/ops-overview-api.md` | `docs/company-os/ops-overview-api.md` |
-| **Connectors, sessions, triggers** | [/guide/reference/connectors-sessions-and-triggers](/guide/reference/connectors-sessions-and-triggers) | `DOCS_ORIGIN/llm/connectors-sessions-and-triggers.md` | `docs/company-os/connectors-sessions-and-triggers.md` |
-| **Agent Skills (repo convention)** | [/guide/reference/agent-skills](/guide/reference/agent-skills) | `DOCS_ORIGIN/llm/AGENT_SKILLS.md` | `docs/AGENT_SKILLS.md` |
+| Topic                                      | Browse (rendered)                                                                                      | Markdown for LLM (plain `GET`)                        | Source in repo                                        |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | ----------------------------------------------------- |
+| **This operator guide**                    | [/guide/operator-handbook](/guide/operator-handbook)                                                   | `DOCS_ORIGIN/llm/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md` | `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md` |
+| **Company OS + agent-chat launch**         | [/guide/reference/company-os-agent-chat-launch](/guide/reference/company-os-agent-chat-launch)         | `DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`     | `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`     |
+| **Action layer (tools, MCP, sandbox)**     | [/guide/reference/hsmii-action-layer](/guide/reference/hsmii-action-layer)                             | `DOCS_ORIGIN/llm/HSMII_ACTION_LAYER.md`               | `docs/HSMII_ACTION_LAYER.md`                          |
+| **Eval vs meta-harness vs Python harness** | [/guide/reference/eval-and-meta-harness](/guide/reference/eval-and-meta-harness)                       | `DOCS_ORIGIN/llm/EVAL_AND_META_HARNESS.md`            | `docs/EVAL_AND_META_HARNESS.md`                       |
+| **Benchmark stack (three tracks)**         | [/guide/reference/benchmark-stack](/guide/reference/benchmark-stack)                                   | `DOCS_ORIGIN/llm/BENCHMARK_STACK.md`                  | `docs/BENCHMARK_STACK.md`                             |
+| **HSM-native / SMB benchmark**             | [/guide/reference/hsm-native-bench](/guide/reference/hsm-native-bench)                                 | `DOCS_ORIGIN/llm/HSM_NATIVE_BENCH.md`                 | `docs/HSM_NATIVE_BENCH.md`                            |
+| **World model & intelligence**             | [/guide/reference/world-model-and-intelligence](/guide/reference/world-model-and-intelligence)         | `DOCS_ORIGIN/llm/world-model-and-intelligence.md`     | `docs/company-os/world-model-and-intelligence.md`     |
+| **Ops overview API (recovery surface)**    | [/guide/reference/ops-overview-api](/guide/reference/ops-overview-api)                                 | `DOCS_ORIGIN/llm/ops-overview-api.md`                 | `docs/company-os/ops-overview-api.md`                 |
+| **Connectors, sessions, triggers**         | [/guide/reference/connectors-sessions-and-triggers](/guide/reference/connectors-sessions-and-triggers) | `DOCS_ORIGIN/llm/connectors-sessions-and-triggers.md` | `docs/company-os/connectors-sessions-and-triggers.md` |
+| **Agent Skills (repo convention)**         | [/guide/reference/agent-skills](/guide/reference/agent-skills)                                         | `DOCS_ORIGIN/llm/AGENT_SKILLS.md`                     | `docs/AGENT_SKILLS.md`                                |
 
 The mirror list is declared in **`docs-site/sync-manifest.json`** (add rows there to sync more docs). **GitHub raw** remains available if you prefer: `https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/<repo-path>`.
 
@@ -331,13 +331,13 @@ The mirror list is declared in **`docs-site/sync-manifest.json`** (add rows ther
 
 ### Integration benchmark (what to run when)
 
-| Track | Measures | Entry / doc |
-|-------|-----------|-------------|
-| **LongMemEval** | Cross-session memory fidelity | `hsm_longmemeval` / **`docs/BENCHMARK_STACK.md` §1**, **`docs/LONGMEMEVAL.md`** (if present) |
-| **YC-Bench** | Long-horizon company outcomes | `external_integrations/auto-harness-yc-bench/`, **`docs/BENCHMARK_STACK.md` §2**, **`docs/YC_BENCH.md`** (if present) |
-| **HSM-native (SMB)** | Stigmergic memory, belief revision, handoffs | `hsm-native-eval`, **`docs/HSM_NATIVE_BENCH.md`**, **`docs/BENCHMARK_STACK.md`** §3 |
-| **Company OS agent-chat (live)** | Next + `hsm_console` stream quality | **`docs/EVAL_AND_META_HARNESS.md`** (Python `scripts/meta-harness/`), **`scripts/company-os-agent-chat-meta-harness-smoke.sh`** |
-| **Rust meta-harness / eval** | Harness JSON search vs baseline | **`docs/EVAL_AND_META_HARNESS.md`**, binaries `hsm_meta_harness`, `hsm-eval` |
+| Track                            | Measures                                     | Entry / doc                                                                                                                     |
+| -------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **LongMemEval**                  | Cross-session memory fidelity                | `hsm_longmemeval` / **`docs/BENCHMARK_STACK.md` §1**, **`docs/LONGMEMEVAL.md`** (if present)                                    |
+| **YC-Bench**                     | Long-horizon company outcomes                | `external_integrations/auto-harness-yc-bench/`, **`docs/BENCHMARK_STACK.md` §2**, **`docs/YC_BENCH.md`** (if present)           |
+| **HSM-native (SMB)**             | Stigmergic memory, belief revision, handoffs | `hsm-native-eval`, **`docs/HSM_NATIVE_BENCH.md`**, **`docs/BENCHMARK_STACK.md`** §3                                             |
+| **Company OS agent-chat (live)** | Next + `hsm_console` stream quality          | **`docs/EVAL_AND_META_HARNESS.md`** (Python `scripts/meta-harness/`), **`scripts/company-os-agent-chat-meta-harness-smoke.sh`** |
+| **Rust meta-harness / eval**     | Harness JSON search vs baseline              | **`docs/EVAL_AND_META_HARNESS.md`**, binaries `hsm_meta_harness`, `hsm-eval`                                                    |
 
 **Rule of thumb:** pick **one** track per question — memory fidelity vs long-horizon vs native SMB vs **live** Company OS chat — then wire product changes only after you can **re-run** the same command and compare artifacts under `runs/` (often gitignored; copy summaries into `docs/` when you need history in git — see **`docs/HSM_NATIVE_BENCH.md`**).
 
@@ -510,29 +510,29 @@ Deliverable: Summary of constraints from the doc + a minimal patch plan + how yo
 
 Use MCP when you want **structured tool lists**, **live calls to configured servers**, or **HTTP MCP parity** without reading the whole Rust tree first.
 
-| Surface | Use it to… | Where to learn |
-|---------|------------|----------------|
-| **Cursor MCP** | List enabled servers, read tool schemas before `call_mcp_tool` | Project `mcps/` descriptors (when present) + Cursor MCP docs |
-| **Hermes `mcporter` skill** | List/configure/call MCP servers from CLI (`mcporter`) | `.claude/skills/hermes-main/mcp/mcporter/SKILL.md` |
-| **Hermes `native-mcp` skill** | Native MCP client patterns (stdio/HTTP, tool injection) | `.claude/skills/hermes-main/mcp/native-mcp/SKILL.md` |
-| **Optional FastMCP** | Build or wrap Python MCP servers | `.claude/skills/hermes-optional/mcp/fastmcp/SKILL.md` |
-| **Rust MCP bridge** | How HSM-II registers HTTP MCP tools from manifests | **`src/tools/mcp_bridge.rs`** (see also **`docs/HSMII_ACTION_LAYER.md`**) |
-| **Company OS connector + OpenAPI/MCP ingestion** | Product integration plane for accounts, sessions, triggers | **`docs/company-os/connectors-sessions-and-triggers.md`** |
+| Surface                                          | Use it to…                                                     | Where to learn                                                            |
+| ------------------------------------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| **Cursor MCP**                                   | List enabled servers, read tool schemas before `call_mcp_tool` | Project `mcps/` descriptors (when present) + Cursor MCP docs              |
+| **Hermes `mcporter` skill**                      | List/configure/call MCP servers from CLI (`mcporter`)          | `.claude/skills/hermes-main/mcp/mcporter/SKILL.md`                        |
+| **Hermes `native-mcp` skill**                    | Native MCP client patterns (stdio/HTTP, tool injection)        | `.claude/skills/hermes-main/mcp/native-mcp/SKILL.md`                      |
+| **Optional FastMCP**                             | Build or wrap Python MCP servers                               | `.claude/skills/hermes-optional/mcp/fastmcp/SKILL.md`                     |
+| **Rust MCP bridge**                              | How HSM-II registers HTTP MCP tools from manifests             | **`src/tools/mcp_bridge.rs`** (see also **`docs/HSMII_ACTION_LAYER.md`**) |
+| **Company OS connector + OpenAPI/MCP ingestion** | Product integration plane for accounts, sessions, triggers     | **`docs/company-os/connectors-sessions-and-triggers.md`**                 |
 
 **Workflow:** use **MCP tool descriptors** (or `mcporter tools <server>`) to confirm names and JSON shapes → read the **raw markdown** row for the feature area → implement against **`hsm_console`** / **`web/company-console`** as the doc specifies.
 
 ### Skills (recommendations)
 
-| Goal | Skill (read `SKILL.md`) |
-|------|-------------------------|
-| Tool names, schemas, progressive disclosure for LLMs | **`skills/llm-tool-skill-reasoning/SKILL.md`** |
-| Experiment specs, checklists, measurement loops | **`skills/research-experiment-loop/SKILL.md`** |
-| RLM-style prediction / policy hints | **`skills/predict-rlm/SKILL.md`** |
-| Repo-wide skill layout, `HSM_SKILL_EXTERNAL_DIRS` | **`docs/AGENT_SKILLS.md`** (and **`AGENTS.md`** in repo root) |
-| MCP CLI operations | **`.claude/skills/hermes-main/mcp/mcporter/SKILL.md`** |
-| MCP client integration in agents | **`.claude/skills/hermes-main/mcp/native-mcp/SKILL.md`** |
-| Hermes Agent umbrella (profiles, tools, gateway) | **`.claude/skills/hermes-main/autonomous-ai-agents/hermes-agent/SKILL.md`** |
-| Writing implementation plans with file paths | **`.claude/skills/hermes-main/software-development/writing-plans/SKILL.md`** |
+| Goal                                                 | Skill (read `SKILL.md`)                                                      |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Tool names, schemas, progressive disclosure for LLMs | **`skills/llm-tool-skill-reasoning/SKILL.md`**                               |
+| Experiment specs, checklists, measurement loops      | **`skills/research-experiment-loop/SKILL.md`**                               |
+| RLM-style prediction / policy hints                  | **`skills/predict-rlm/SKILL.md`**                                            |
+| Repo-wide skill layout, `HSM_SKILL_EXTERNAL_DIRS`    | **`docs/AGENT_SKILLS.md`** (and **`AGENTS.md`** in repo root)                |
+| MCP CLI operations                                   | **`.claude/skills/hermes-main/mcp/mcporter/SKILL.md`**                       |
+| MCP client integration in agents                     | **`.claude/skills/hermes-main/mcp/native-mcp/SKILL.md`**                     |
+| Hermes Agent umbrella (profiles, tools, gateway)     | **`.claude/skills/hermes-main/autonomous-ai-agents/hermes-agent/SKILL.md`**  |
+| Writing implementation plans with file paths         | **`.claude/skills/hermes-main/software-development/writing-plans/SKILL.md`** |
 
 `scripts/company-os-up.sh` prepends **`./skills`** when `HSM_SKILL_EXTERNAL_DIRS` does not already include it so **`skill_md_read`** sees these playbooks in Company OS runs.
 
@@ -548,4 +548,4 @@ Use MCP when you want **structured tool lists**, **live calls to configured serv
 
 ---
 
-*Documentation in this repository is for operators and contributors shipping HSM-II. For Paperclip’s own product, see [Paperclip documentation](https://docs.paperclip.ing/#/).*
+_Documentation in this repository is for operators and contributors shipping HSM-II. For Paperclip’s own product, see [Paperclip documentation](https://docs.paperclip.ing/#/)._

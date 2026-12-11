@@ -822,13 +822,7 @@ export type HsmSelfImprovementProposal = {
   target_surface: string;
   patch_kind: string;
   rationale: string;
-  status:
-    | "proposed"
-    | "replay_passed"
-    | "replay_failed"
-    | "applied"
-    | "rejected"
-    | "rolled_back";
+  status: "proposed" | "replay_passed" | "replay_failed" | "applied" | "rejected" | "rolled_back";
   auto_apply_eligible: boolean;
   replay_passed?: boolean | null;
   replay_report?: JsonObject | null;
@@ -928,7 +922,11 @@ export const CONTEXT_COMPACTION_THRESHOLD_PERCENT = 0.85;
  * One accounting row for a prompt section. `tokens` is an ESTIMATE
  * (chars/4, the divisor the Rust context estimator uses), never an exact count.
  */
-export function contextSectionUsage(section: string, label: string, text: string): ContextSectionUsage {
+export function contextSectionUsage(
+  section: string,
+  label: string,
+  text: string,
+): ContextSectionUsage {
   return { section, label, chars: text.length, tokens: Math.ceil(text.length / 4) };
 }
 

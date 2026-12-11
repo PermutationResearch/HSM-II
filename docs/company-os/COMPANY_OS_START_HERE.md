@@ -78,11 +78,11 @@ Company OS currently has several operator surfaces. The Zeron-based
 packaged self-serve release gates are not complete. The other surfaces remain
 internal or development references.
 
-| Surface | Best for | What you do there |
-| --- | --- | --- |
+| Surface                                                    | Best for                                                         | What you do there                                                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Company OS Desktop** (`company-os-desktop`, Zeron-based) | Nontechnical customer front door; packaged release blocked today | Install, complete guided company/identity/model setup, run work, recover, update, and uninstall without technical tooling. |
-| **Company Console** in a browser | Internal operators and capability/API reference during migration | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health. |
-| **API and command-line tools** | Administrators, developers, and automations | Start services, integrate other systems, diagnose the runtime, and automate governed workflows. |
+| **Company Console** in a browser                           | Internal operators and capability/API reference during migration | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health.             |
+| **API and command-line tools**                             | Administrators, developers, and automations                      | Start services, integrate other systems, diagnose the runtime, and automate governed workflows.                            |
 
 The repository also contains an Electron shell under `web/company-console-desktop`.
 It packages the browser Console for development. It is non-canonical and will
@@ -158,15 +158,15 @@ You do not need to specify a model or tool unless the choice matters. Describe t
 
 ### What the main desktop controls mean
 
-| Control | Meaning |
-| --- | --- |
-| **Projects or spaces** | Folders and work contexts available on this device. |
-| **New chat** | Starts a new work session in the selected project. |
-| **Company OS policy** | Uses the governed Company OS route rather than a direct, development-only agent connection. |
-| **Conversation** | Your request, the agent’s response, and visible execution updates. |
-| **Changes or diff** | Proposed file changes that should be reviewed before acceptance. |
-| **Receipts and evidence** | Records that help explain what ran, what was used, and what outcome was produced. |
-| **Stop** | Cancels the current run without erasing its history. |
+| Control                   | Meaning                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| **Projects or spaces**    | Folders and work contexts available on this device.                                         |
+| **New chat**              | Starts a new work session in the selected project.                                          |
+| **Company OS policy**     | Uses the governed Company OS route rather than a direct, development-only agent connection. |
+| **Conversation**          | Your request, the agent’s response, and visible execution updates.                          |
+| **Changes or diff**       | Proposed file changes that should be reviewed before acceptance.                            |
+| **Receipts and evidence** | Records that help explain what ran, what was used, and what outcome was produced.           |
+| **Stop**                  | Cancels the current run without erasing its history.                                        |
 
 ## What happens after you press Send
 

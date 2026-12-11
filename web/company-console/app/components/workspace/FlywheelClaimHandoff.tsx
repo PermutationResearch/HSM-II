@@ -5,7 +5,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { claimWork, queryOperatingContext } from "@/app/lib/company-control-v2";
-import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+import {
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 
 type HandoffState =
   | { kind: "idle" }
@@ -48,9 +53,15 @@ export function FlywheelClaimHandoff({
     let live = true;
     void fetch("/api/governance-session", { cache: "no-store" })
       .then(async (response) => object(await response.json().catch(() => ({}))))
-      .then((body) => { if (live) setPrincipalActive(body.active === true); })
-      .catch(() => { if (live) setPrincipalActive(false); });
-    return () => { live = false; };
+      .then((body) => {
+        if (live) setPrincipalActive(body.active === true);
+      })
+      .catch(() => {
+        if (live) setPrincipalActive(false);
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
   const dismiss = () => {
@@ -115,23 +126,28 @@ export function FlywheelClaimHandoff({
             Prepare claim for {beadId}
           </h2>
           <p className="mt-1 max-w-3xl text-[13px] leading-relaxed text-[#8e8e93]">
-            This records the selection, rechecks current Beads evidence, gates, capacity, budgets, and canonical task admission,
-            then creates a receipt-backed outbox intent. It does not directly mutate <code className="font-mono text-[#ebebf5]">br</code>.
+            This records the selection, rechecks current Beads evidence, gates, capacity, budgets,
+            and canonical task admission, then creates a receipt-backed outbox intent. It does not
+            directly mutate <code className="font-mono text-[#ebebf5]">br</code>.
           </p>
 
           {!companyMatches ? (
             <p className="mt-3 flex items-center gap-2 text-[12px] text-amber-400">
-              <AlertTriangle className="size-4" /> Select the company encoded by this handoff before continuing.
+              <AlertTriangle className="size-4" /> Select the company encoded by this handoff before
+              continuing.
             </p>
           ) : principalActive === false ? (
             <p className="mt-3 flex items-center gap-2 text-[12px] text-amber-400">
-              <AlertTriangle className="size-4" /> Activate a principal session under Operate → Governance before preparing the claim.
+              <AlertTriangle className="size-4" /> Activate a principal session under Operate →
+              Governance before preparing the claim.
             </p>
           ) : state.kind === "success" ? (
             <div className="mt-3 flex items-start gap-2 text-[12px] text-emerald-400" role="status">
               <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
               <span>
-                Claim intent {state.status}. Receipt <code className="font-mono">{state.operationId}</code>. The trusted executor must settle it.
+                Claim intent {state.status}. Receipt{" "}
+                <code className="font-mono">{state.operationId}</code>. The trusted executor must
+                settle it.
               </span>
             </div>
           ) : state.kind === "error" ? (
@@ -144,10 +160,19 @@ export function FlywheelClaimHandoff({
             <button
               type="button"
               onClick={() => void prepare()}
-              disabled={!companyMatches || principalActive !== true || state.kind === "working" || state.kind === "success"}
+              disabled={
+                !companyMatches ||
+                principalActive !== true ||
+                state.kind === "working" ||
+                state.kind === "success"
+              }
               className="border border-blue-400 bg-blue-400 px-3 py-2 text-[12px] font-semibold text-[#0b1018] transition-colors hover:bg-blue-300 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
             >
-              {state.kind === "working" ? state.label : state.kind === "success" ? "Claim intent prepared" : "Prepare governed claim"}
+              {state.kind === "working"
+                ? state.label
+                : state.kind === "success"
+                  ? "Claim intent prepared"
+                  : "Prepare governed claim"}
             </button>
             <button
               type="button"

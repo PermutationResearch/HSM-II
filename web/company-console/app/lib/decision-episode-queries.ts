@@ -29,9 +29,14 @@ function hasStrings(object: JsonObject, fields: readonly string[]): boolean {
   return fields.every((field) => isStringValue(object[field]));
 }
 
-function isDecisionEpisodeListItem(value: DecisionBoundaryValue): value is HsmDecisionEpisodeListItem {
+function isDecisionEpisodeListItem(
+  value: DecisionBoundaryValue,
+): value is HsmDecisionEpisodeListItem {
   const object = asObject(value);
-  return object !== null && hasStrings(object, ["episode_id", "decision_key", "dri_ref", "opened_at", "outcome_horizon_at"]);
+  return (
+    object !== null &&
+    hasStrings(object, ["episode_id", "decision_key", "dri_ref", "opened_at", "outcome_horizon_at"])
+  );
 }
 
 function isDecisionOption(value: DecisionBoundaryValue): value is HsmDecisionOption {
@@ -39,23 +44,31 @@ function isDecisionOption(value: DecisionBoundaryValue): value is HsmDecisionOpt
   return object !== null && hasStrings(object, ["key", "label"]);
 }
 
-function isDecisionRecommendation(value: DecisionBoundaryValue): value is HsmDecisionRecommendation {
+function isDecisionRecommendation(
+  value: DecisionBoundaryValue,
+): value is HsmDecisionRecommendation {
   const object = asObject(value);
   return object !== null && hasStrings(object, ["option_key", "rationale"]);
 }
 
-function isDecisionMissingContext(value: DecisionBoundaryValue): value is HsmDecisionMissingContext {
+function isDecisionMissingContext(
+  value: DecisionBoundaryValue,
+): value is HsmDecisionMissingContext {
   const object = asObject(value);
   return object !== null && hasStrings(object, ["key", "detail"]);
 }
 
 function isDecisionIntervention(value: DecisionBoundaryValue): value is HsmDecisionIntervention {
   const object = asObject(value);
-  return object !== null &&
+  return (
+    object !== null &&
     hasStrings(object, ["kind", "actor_ref", "rationale"]) &&
     (object.selected_option_key === null || isStringValue(object.selected_option_key)) &&
-    Array.isArray(object.reason_codes) && object.reason_codes.every(isStringValue) &&
-    Array.isArray(object.missing_context) && object.missing_context.every(isDecisionMissingContext);
+    Array.isArray(object.reason_codes) &&
+    object.reason_codes.every(isStringValue) &&
+    Array.isArray(object.missing_context) &&
+    object.missing_context.every(isDecisionMissingContext)
+  );
 }
 
 function isDecisionResolution(value: DecisionBoundaryValue): value is HsmDecisionResolution {
@@ -72,13 +85,18 @@ function isDecisionStory(value: DecisionBoundaryValue): value is HsmDecisionStor
   const object = asObject(value);
   const open = object ? asObject(object.open) : null;
   if (
-    object === null || open === null ||
+    object === null ||
+    open === null ||
     !hasStrings(object, ["schema", "decision_key"]) ||
     !hasStrings(open, ["episode_id", "question", "opened_at"]) ||
-    !Array.isArray(open.alternatives) || !open.alternatives.every(isDecisionOption) ||
-    !Array.isArray(object.recommendations) || !object.recommendations.every(isDecisionRecommendation) ||
-    !Array.isArray(object.interventions) || !object.interventions.every(isDecisionIntervention) ||
-    !Array.isArray(object.outcomes) || !object.outcomes.every(isDecisionOutcome)
+    !Array.isArray(open.alternatives) ||
+    !open.alternatives.every(isDecisionOption) ||
+    !Array.isArray(object.recommendations) ||
+    !object.recommendations.every(isDecisionRecommendation) ||
+    !Array.isArray(object.interventions) ||
+    !object.interventions.every(isDecisionIntervention) ||
+    !Array.isArray(object.outcomes) ||
+    !object.outcomes.every(isDecisionOutcome)
   ) {
     return false;
   }
@@ -112,7 +130,9 @@ export function useCompanyDecisionStories(apiBase: string, companyId: string | n
       );
       const episodesBody = await readJsonObject(episodesResponse);
       if (!episodesResponse.ok) {
-        throw new Error(getErrorMessage(episodesBody, `decision episodes ${episodesResponse.status}`));
+        throw new Error(
+          getErrorMessage(episodesBody, `decision episodes ${episodesResponse.status}`),
+        );
       }
       const episodes = parseArray(episodesBody.episodes, isDecisionEpisodeListItem);
       return Promise.all(

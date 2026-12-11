@@ -119,7 +119,9 @@ function useMoveTask(apiBase: string) {
       if (!r.ok) {
         const raw = await r.json().catch(() => ({}));
         const body = isRecordValue(raw) ? raw : {};
-        throw new Error((isStringValue(body.error) ? body.error : undefined) ?? `state ${r.status}`);
+        throw new Error(
+          (isStringValue(body.error) ? body.error : undefined) ?? `state ${r.status}`,
+        );
       }
       return r.json();
     },
@@ -174,10 +176,8 @@ function formatDue(due_at?: string | null, includeTime = false): string {
 
 function RunStatusDot({ status }: { status?: string | null }) {
   if (!status || status === "idle") return null;
-  if (status === "running")
-    return <Loader2 className="w-3 h-3 text-blue-400 animate-spin" />;
-  if (status === "success")
-    return <CheckCircle2 className="w-3 h-3 text-emerald-400" />;
+  if (status === "running") return <Loader2 className="w-3 h-3 text-blue-400 animate-spin" />;
+  if (status === "success") return <CheckCircle2 className="w-3 h-3 text-emerald-400" />;
   if (status === "error" || status === "failed")
     return <AlertCircle className="w-3 h-3 text-red-400" />;
   return <Circle className="w-3 h-3 text-muted-foreground" />;
@@ -289,9 +289,7 @@ function TaskCard({
       {task.checked_out_by && (
         <div className="mt-1.5 flex items-center gap-1">
           <Timer className="w-2.5 h-2.5 text-emerald-400" />
-          <span className="text-[9px] text-emerald-400/70">
-            {task.checked_out_by}
-          </span>
+          <span className="text-[9px] text-emerald-400/70">{task.checked_out_by}</span>
         </div>
       )}
 
@@ -334,7 +332,9 @@ function KanbanColumn({
       className={cn(
         "flex flex-col flex-shrink-0 w-[240px] rounded-xl transition-all",
         "bg-card border",
-        isDropTarget ? "border-[color:var(--col-color)] shadow-[0_0_0_1px_var(--col-color)]" : "border-border",
+        isDropTarget
+          ? "border-[color:var(--col-color)] shadow-[0_0_0_1px_var(--col-color)]"
+          : "border-border",
       )}
       style={columnStyle}
       onDragOver={(e) => onDragOver(e, col.state)}
@@ -434,7 +434,9 @@ function AttentionColumnView({
           />
         ))}
         {tasks.length === 0 && (
-          <p className="text-[11px] text-muted-foreground/70 text-center py-6">{col.id === "needs_you" ? "Nothing needs you" : "Nothing here"}</p>
+          <p className="text-[11px] text-muted-foreground/70 text-center py-6">
+            {col.id === "needs_you" ? "Nothing needs you" : "Nothing here"}
+          </p>
         )}
       </div>
     </div>
@@ -458,9 +460,7 @@ function TaskDetailDrawer({
 }) {
   if (!task) return null;
 
-  const assignee = agents.find(
-    (a) => a.name === task.owner_persona || a.id === task.owner_persona,
-  );
+  const assignee = agents.find((a) => a.name === task.owner_persona || a.id === task.owner_persona);
 
   return (
     <div
@@ -472,7 +472,9 @@ function TaskDetailDrawer({
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <div className="flex items-center gap-2">
             {task.display_number != null && (
-              <span className="text-xs font-mono text-muted-foreground">#{task.display_number}</span>
+              <span className="text-xs font-mono text-muted-foreground">
+                #{task.display_number}
+              </span>
             )}
             <span className={cn("text-xs font-bold", priorityColor(task.priority ?? 0))}>
               {priorityLabel(task.priority ?? 0)}
@@ -491,7 +493,9 @@ function TaskDetailDrawer({
 
           {/* State selector */}
           <div>
-            <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1.5">Move to</p>
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1.5">
+              Move to
+            </p>
             <div className="flex flex-wrap gap-1.5">
               {COLUMNS.map((col) => (
                 <button
@@ -550,7 +554,12 @@ function TaskDetailDrawer({
 
             {task.due_at && (
               <Row label="Due">
-                <span className={cn("text-xs", isOverdue(task.due_at, nowMs) ? "text-red-500" : "text-muted-foreground")}>
+                <span
+                  className={cn(
+                    "text-xs",
+                    isOverdue(task.due_at, nowMs) ? "text-red-500" : "text-muted-foreground",
+                  )}
+                >
                   {formatDue(task.due_at, true)}
                 </span>
               </Row>
@@ -685,7 +694,10 @@ export function KanbanBoardPanel() {
       <div className="flex items-center justify-between px-4 py-2.5 border-b border-border flex-shrink-0">
         <div className="flex items-center gap-2">
           <h2 className="text-[13px] font-semibold text-foreground">Board</h2>
-          <Badge variant="secondary" className="text-[10px] h-4 px-1.5 bg-muted text-muted-foreground border-0">
+          <Badge
+            variant="secondary"
+            className="text-[10px] h-4 px-1.5 bg-muted text-muted-foreground border-0"
+          >
             {data.total_tasks}
           </Badge>
           <div className="flex items-center rounded-md border border-border overflow-hidden ml-2">
