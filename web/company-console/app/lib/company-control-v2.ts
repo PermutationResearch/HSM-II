@@ -94,6 +94,7 @@ export async function claimWork(
   taskId: string,
   idempotencyKey: string,
   offer: CompanyControlActionOffer,
+  selectionDecisionId?: string,
 ): Promise<CompanyControlCommandResult> {
   if (
     offer.binding.company_id !== companyId ||
@@ -116,7 +117,7 @@ export async function claimWork(
       run_id: offer.binding.run_id,
       idempotency_key: idempotencyKey,
       offer_token: offer.offer_token,
-      command: { operation: "claim_work" },
+      command: { operation: "claim_work", selection_decision_id: selectionDecisionId },
     }),
   });
   const result = await controlJson<CompanyControlCommandResult>(response, "Claim command");

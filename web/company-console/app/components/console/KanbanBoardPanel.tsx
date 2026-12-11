@@ -34,6 +34,7 @@ import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import { cn } from "@/app/lib/utils";
+import { TaskDecisionRecommendations } from "./TaskDecisionRecommendations";
 
 // ── Column config (mirrors board.rs COLUMNS) ──────────────────────────────────
 
@@ -585,6 +586,7 @@ function TaskDetailDrawer({
               </pre>
             </div>
           )}
+          <TaskDecisionRecommendations taskId={task.id} />
         </div>
       </div>
     </div>

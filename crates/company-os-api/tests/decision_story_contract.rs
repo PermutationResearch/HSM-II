@@ -85,6 +85,41 @@ fn pending_request(open: &OpenDecision) -> DecisionOutcomeRequestRecord {
 }
 
 #[test]
+fn decision_story_preserves_codex_provenance_with_an_undisclosed_checkpoint() {
+    let provenance = serde_json::json!({
+        "provider": "codex",
+        "requested_model": "codex-model-alias",
+        "reported_model": null,
+        "checkpoint": null,
+        "provider_thread_id": "fixture-thread",
+        "inference_receipt_id": Uuid::from_u128(31),
+        "input_digest": format!("sha256:{}", "c".repeat(64)),
+        "output_digest": format!("sha256:{}", "d".repeat(64)),
+    });
+    let event: DecisionEvent = serde_json::from_value(serde_json::json!({
+        "kind": "recommendation_recorded",
+        "body": {
+            "option_key": "customer-a",
+            "rationale": "Customer A has the higher recorded service priority.",
+            "confidence": 0.78,
+            "evidence_refs": ["contract:customer-a:v4"],
+            "recommended_at": "2026-09-13T12:01:00Z",
+            "model_provenance": provenance,
+        }
+    }))
+    .unwrap();
+    let document = DecisionEpisodeDocumentV1::try_new(open_decision(), vec![event]).unwrap();
+    let story =
+        DecisionStoryV1::try_from_document("inventory:allocation:884".into(), document, None)
+            .unwrap();
+    let rendered = serde_json::to_value(story).unwrap();
+    assert_eq!(
+        rendered["recommendations"][0]["model_provenance"],
+        provenance
+    );
+}
+
+#[test]
 fn decision_story_keeps_advice_resolution_execution_and_settlement_separate() {
     let open = open_decision();
     let document = DecisionEpisodeDocumentV1::try_new(
@@ -96,6 +131,7 @@ fn decision_story_keeps_advice_resolution_execution_and_settlement_separate() {
                 confidence: 0.78,
                 evidence_refs: vec!["contract:customer-a:v4".into()],
                 recommended_at: "2026-09-13T12:01:00Z".parse().unwrap(),
+                model_provenance: None,
             }),
             DecisionEvent::HumanInterventionRecorded(HumanIntervention {
                 kind: InterventionKind::Override,

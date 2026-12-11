@@ -127,7 +127,9 @@ fn command_request_validation_bounds_nonempty_idempotency_and_offer_tokens() {
         run_id: None,
         idempotency_key: "claim-3".into(),
         offer_token: "offer:opaque:claim-3".into(),
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     assert!(command.validate().is_ok());
     command.idempotency_key = "  ".into();

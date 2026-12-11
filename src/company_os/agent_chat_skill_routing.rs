@@ -775,6 +775,7 @@ fn build_episode_plan(
             confidence: conditional_probability_mass,
             evidence_refs,
             recommended_at: now,
+            model_provenance: None,
         }),
         resolution: DecisionCommand::Resolve(DecisionResolution {
             option_key,

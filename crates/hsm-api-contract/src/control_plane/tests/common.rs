@@ -150,7 +150,9 @@ pub(super) fn valid_commands() -> Vec<ControlCommand> {
         ControlCommand::ProposeWorkGraph {
             proposal_ref: "proposal:1".into(),
         },
-        ControlCommand::ClaimWork,
+        ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
         ControlCommand::UpdateWork {
             transition: "start".into(),
             justification: "Work is ready".into(),

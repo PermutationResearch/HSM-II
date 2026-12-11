@@ -134,7 +134,9 @@ async fn control_v2_routes_are_composed_behind_outer_bearer_auth() {
         run_id: None,
         idempotency_key: "control-v2-route-test".into(),
         offer_token: "opaque-control-v2-route-test-offer".into(),
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     })
     .unwrap();
 

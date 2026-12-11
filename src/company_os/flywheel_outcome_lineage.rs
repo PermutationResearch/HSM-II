@@ -17,7 +17,7 @@ pub(crate) async fn bind_authoritative_run_tx(
     sqlx::query("SAVEPOINT flywheel_outcome_lineage")
         .execute(&mut **tx)
         .await?;
-    let result: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+    let result: Result<Option<(Uuid, Option<Uuid>, bool)>, sqlx::Error> = sqlx::query_as(
         r#"WITH exact_claim AS (
                SELECT operation.id
                  FROM company_bead_outbox_operations operation
@@ -32,30 +32,51 @@ pub(crate) async fn bind_authoritative_run_tx(
                 ORDER BY operation.ledger_sequence DESC,terminal.effect_at DESC,operation.id DESC
                 LIMIT 1
            )
-           SELECT company_flywheel_bind_authoritative_run($1,$2,$3,exact_claim.id)
-             FROM exact_claim"#,
+           SELECT exact_claim.id,lineage.selection_decision_id,
+                  CASE WHEN EXISTS (
+                      SELECT 1 FROM company_flywheel_run_claim_lineage binding
+                       WHERE binding.company_id=$1 AND binding.task_id=$2
+                         AND binding.run_id=$3 AND binding.claim_operation_id=exact_claim.id
+                  ) THEN true
+                  ELSE company_flywheel_bind_authoritative_run($1,$2,$3,exact_claim.id)
+                  END
+             FROM exact_claim
+             LEFT JOIN company_flywheel_exploration_claim_lineage lineage
+               ON lineage.company_id=$1 AND lineage.task_id=$2
+              AND lineage.claim_operation_id=exact_claim.id"#,
     )
     .bind(company_id)
     .bind(task_id)
     .bind(run_id)
     .fetch_optional(&mut **tx)
     .await;
-    if let Err(error) = result {
-        sqlx::query("ROLLBACK TO SAVEPOINT flywheel_outcome_lineage")
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("RELEASE SAVEPOINT flywheel_outcome_lineage")
-            .execute(&mut **tx)
-            .await?;
-        tracing::warn!(
-            target: "hsm.company_os.flywheel",
-            %company_id,
-            %task_id,
-            %run_id,
-            %error,
-            "advisory outcome-lineage binding failed; authoritative dispatch continues"
-        );
-        return Ok(());
+    match result {
+        Ok(Some((claim_operation_id, Some(selection_decision_id), false))) => {
+            tracing::warn!(
+                target: "hsm.company_os.flywheel",
+                %company_id,
+                %task_id,
+                %run_id,
+                %claim_operation_id,
+                %selection_decision_id,
+                reason = "guided_run_binding_refused",
+                "advisory outcome-lineage binding refused; authoritative dispatch continues"
+            );
+        }
+        Err(error) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT flywheel_outcome_lineage")
+                .execute(&mut **tx)
+                .await?;
+            tracing::warn!(
+                target: "hsm.company_os.flywheel",
+                %company_id,
+                %task_id,
+                %run_id,
+                %error,
+                "advisory outcome-lineage binding failed; authoritative dispatch continues"
+            );
+        }
+        Ok(_) => {}
     }
     sqlx::query("RELEASE SAVEPOINT flywheel_outcome_lineage")
         .execute(&mut **tx)

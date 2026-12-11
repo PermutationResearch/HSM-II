@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 
 import * as proxySafety from "../app/lib/proxy-safety.ts";
 import * as integrationImport from "../app/lib/integration-import.ts";
+import { claimWork } from "../app/lib/company-control-v2.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(root, path), "utf8");
@@ -375,8 +376,37 @@ test("Flywheel claim handoff consumes typed control.v2 query and command routes"
   assert.match(client, /\/api\/company\/control\/v2\/query/);
   assert.match(client, /\/api\/company\/control\/v2\/command/);
   assert.match(client, /operation: "get_operating_context"/);
-  assert.match(client, /command: \{ operation: "claim_work" \}/);
   assert.doesNotMatch(client, /x-hsm-principal-token/i);
+});
+
+test("Control v2 sends selection provenance only for a guided claim", async (t) => {
+  const companyId = "11111111-1111-4111-8111-111111111111";
+  const taskId = "22222222-2222-4222-8222-222222222222";
+  const decisionId = "33333333-3333-4333-8333-333333333333";
+  const offer = {
+    offer_token: "fixture-offer",
+    binding: { company_id: companyId, work_id: taskId, operation: "claim_work" },
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    input: { input_type: "no_input" },
+  };
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/company/control/v2/command");
+    requests.push(JSON.parse(options.body));
+    return Response.json({
+      schema: "company_os.control.v2",
+      company_id: companyId,
+      work_id: taskId,
+    });
+  });
+
+  await claimWork("", companyId, taskId, "fixture-direct", offer);
+  await claimWork("", companyId, taskId, "fixture-guided", offer, decisionId);
+
+  assert.deepEqual(
+    requests.map(({ command }) => command),
+    [{ operation: "claim_work" }, { operation: "claim_work", selection_decision_id: decisionId }],
+  );
 });
 
 test("secret-field recognition covers common camelCase credential names", () => {

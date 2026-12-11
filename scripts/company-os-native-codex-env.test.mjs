@@ -87,6 +87,29 @@ try {
   const untouchedLines = untouched.stdout.trimEnd().split("\n");
   assert.deepEqual(untouchedLines.slice(0, 3), ["native", "fixture-backend", "0"]);
 
+  const recommendationsOnly = loadEnvironment({
+    PATH: `${bin}:/usr/bin:/bin`,
+    CODEX_HOME: codexHome,
+    HSM_EXECUTION_BACKEND: "native",
+    HSM_EXECUTE_WORKER_BACKEND: "fixture-backend",
+    HSM_EXECUTOR: "0",
+    HSM_DECISION_CODEX_MODEL: "fixture-model",
+  });
+  assert.equal(recommendationsOnly.status, 0, recommendationsOnly.stderr);
+  assert.deepEqual(recommendationsOnly.stdout.split("\n").slice(0, 11), [
+    "native",
+    "fixture-backend",
+    "0",
+    "",
+    "",
+    "",
+    realpathSync(join(bin, "codex")),
+    join(codexHome, "auth.json"),
+    "",
+    "",
+    "",
+  ]);
+
   const noNode = loadEnvironment({
     PATH: "/usr/bin:/bin",
     CODEX_HOME: codexHome,

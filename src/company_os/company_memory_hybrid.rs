@@ -747,7 +747,7 @@ async fn query_expansion_terms(client: &Client, query: &str) -> Vec<String> {
     terms
 }
 
-fn lexical_query_for(query: &str, mode: LexicalMode) -> String {
+pub(super) fn lexical_query_for(query: &str, mode: LexicalMode) -> String {
     match mode {
         LexicalMode::ExactPhrase => query
             .trim_matches(|character| matches!(character, '"' | '\''))

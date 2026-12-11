@@ -8,6 +8,7 @@ import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
 import { isDoneTask, isPlanTask } from "@/app/lib/workspace-issue";
 import { cn } from "@/app/lib/utils";
 import { companyScopedRunHref } from "@/app/lib/company-scoped-routes";
+import { TaskDecisionRecommendations } from "./TaskDecisionRecommendations";
 
 type WorkspaceTaskInspectorProps = {
   selection: { id: string; title?: string };
@@ -183,6 +184,8 @@ export function WorkspaceTaskInspector({
               />
             </div>
           ) : null}
+
+          <TaskDecisionRecommendations taskId={task.id} />
 
           {isPlanTask(task) && isDoneTask(task) ? (
             <div className="mb-3">

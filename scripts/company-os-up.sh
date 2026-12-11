@@ -535,7 +535,7 @@ export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-docker}"
 #   openrouter: compatibility label for explicit cloud/free-model runs
 export HSM_EXECUTION_BACKEND="${HSM_EXECUTION_BACKEND:-native}"
 export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
-if [[ "${HSM_EXECUTION_BACKEND}" == "codex" ]]; then
+if [[ "${HSM_EXECUTION_BACKEND}" == "codex" || -n "${HSM_DECISION_CODEX_MODEL:-}" ]]; then
   # shellcheck source=scripts/company-os-native-codex-env.sh
   source "$ROOT/scripts/company-os-native-codex-env.sh"
 fi

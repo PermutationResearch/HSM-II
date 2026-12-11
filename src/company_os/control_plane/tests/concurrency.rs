@@ -80,7 +80,9 @@ fn command(fixture: &Fixture, offer: ActionOffer, command_id: Uuid, key: &str) -
         run_id: None,
         idempotency_key: key.into(),
         offer_token: offer.offer_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     }
 }
 

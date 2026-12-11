@@ -18,7 +18,14 @@ If you only read one other file after this: **`docs/company-os/COMPANY_OS_AGENT_
 
 ## What this is, in one breath {#what-this-is-one-breath}
 
-**The pitch that matches what you’re actually building.**
+**Company OS is built to let a business own and operate its AI stack from
+compute to frontline work.** The goal is for the company to train or fine-tune
+open-weight models with its own business ontology and authorized data.
+Company OS applies company rules and approvals during operations and records
+the decisions and outcomes. The
+[canonical product path](CANONICAL_PRODUCT_PATH.md#customer-controlled-ai-stack)
+describes the current capabilities and the remaining work for company-run
+training.
 
 This stack is for people who want **coding and ops agents that can see their own world**—the **repo**, the **runtime state**, **skills**, **instructions**, what ran, what failed—not a model in a vacuum reading only the last user message.
 

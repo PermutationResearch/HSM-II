@@ -2,7 +2,7 @@
 # Configure the supported local Codex subscription execution lane.
 # This file is sourced by company-os-up.sh and is independently testable.
 
-if [[ "${HSM_EXECUTION_BACKEND:-}" != "codex" ]]; then
+if [[ "${HSM_EXECUTION_BACKEND:-}" != "codex" && -z "${HSM_DECISION_CODEX_MODEL:-}" ]]; then
   return 0 2>/dev/null || exit 0
 fi
 
@@ -45,14 +45,19 @@ if [[ -z "$_company_os_codex_auth" ]]; then
   fi
 fi
 
+export HSM_VENDOR_CLI_CODEX_BIN="$_company_os_codex_bin"
+export HSM_VENDOR_CLI_CODEX_AUTH_FILE="$_company_os_codex_auth"
+if [[ "${HSM_EXECUTION_BACKEND:-}" != "codex" ]]; then
+  unset _company_os_codex_root _company_os_node_bin _company_os_codex_entry _company_os_codex_bin _company_os_codex_auth
+  return 0 2>/dev/null || exit 0
+fi
+
 export HSM_EXECUTE_WORKER_BACKEND="vendor_cli:codex"
 export HSM_EXECUTOR=1
 export HSM_OPERATOR_CLAUDE_CODE_MODE=0
 export HSM_VENDOR_CLI_SHIM_CMD="$_company_os_node_bin"
 export HSM_VENDOR_CLI_ARGS="${HSM_VENDOR_CLI_ARGS:-${_company_os_codex_root}/services/vendor-cli-shim/dist/index.js}"
 export HSM_VENDOR_CLI_EXEC_ALLOWLIST="${HSM_VENDOR_CLI_EXEC_ALLOWLIST:-$_company_os_node_bin}"
-export HSM_VENDOR_CLI_CODEX_BIN="$_company_os_codex_bin"
-export HSM_VENDOR_CLI_CODEX_AUTH_FILE="$_company_os_codex_auth"
 export HSM_VENDOR_CLI_VERSION="${HSM_VENDOR_CLI_VERSION:-codex-local-v1}"
 export HSM_EXECUTOR_MCP_COMMAND="${HSM_EXECUTOR_MCP_COMMAND:-$_company_os_node_bin}"
 export HSM_EXECUTOR_MCP_SCRIPT="${HSM_EXECUTOR_MCP_SCRIPT:-${_company_os_codex_root}/services/executor/dist/mcp-server.js}"

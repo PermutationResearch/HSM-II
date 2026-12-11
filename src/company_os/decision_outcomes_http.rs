@@ -1,5 +1,7 @@
 //! Outcome-evidence and Decision Story adapters for first-class decisions.
 
+mod memory_retrieval;
+
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -135,11 +137,11 @@ async fn list_outcome_requests(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| super::db_err("decision outcome request read", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    super::http_ops::require_company_decision_read_principal_tx(&mut tx, company_id, &headers)
+        .await?;
     let requests =
         PostgresDecisionEpisodeRepository::list_outcome_requests_tx(&mut tx, company_id, 100)
             .await
@@ -231,11 +233,53 @@ async fn observe_outcome(
             Json(json!({"error":"duplicate_idempotency_key"})),
         ));
     }
-    let stored = match PostgresDecisionEpisodeRepository::append_tx(
-        &mut tx, company_id, episode_id, command,
-    )
-    .await
-    {
+    let verified_use = if let Some(use_ref) = &body.memory_retrieval_use {
+        match memory_retrieval::verify_use_tx(
+            &mut tx,
+            company_id,
+            episode_id,
+            &actor,
+            &governance,
+            &body.observation,
+            use_ref,
+        )
+        .await
+        {
+            Ok(verified) => Some(verified),
+            Err(error) if error.0.is_client_error() => {
+                receipt(
+                    &mut tx,
+                    company_id,
+                    &actor,
+                    "decision_episode_command_refused",
+                    episode_id,
+                    json!({"code":error.1.0["error"],"event_kind":"outcome_observed"}),
+                    &governance,
+                )
+                .await?;
+                tx.commit()
+                    .await
+                    .map_err(|error| super::db_err("memory retrieval use refusal", error))?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    let appended = if let Some(verified) = &verified_use {
+        PostgresDecisionEpisodeRepository::append_if_head_tx(
+            &mut tx,
+            company_id,
+            episode_id,
+            command,
+            &verified.head,
+        )
+        .await
+    } else {
+        PostgresDecisionEpisodeRepository::append_tx(&mut tx, company_id, episode_id, command).await
+    };
+    let stored = match appended {
         Ok(stored) => stored,
         Err(DecisionEpisodeStoreError::Domain(error)) => {
             receipt(
@@ -272,6 +316,18 @@ async fn observe_outcome(
         &governance,
     )
     .await?;
+    if let Some(verified) = verified_use {
+        receipt(
+            &mut tx,
+            company_id,
+            &actor,
+            "memory_retrieval_use_verified",
+            episode_id,
+            verified.evidence,
+            &governance,
+        )
+        .await?;
+    }
     tx.commit()
         .await
         .map_err(|error| super::db_err("decision outcome commit", error))?;
@@ -284,11 +340,11 @@ async fn get_decision_story(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| super::db_err("decision story read", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    super::http_ops::require_company_decision_read_principal_tx(&mut tx, company_id, &headers)
+        .await?;
     let stored = PostgresDecisionEpisodeRepository::load_tx(&mut tx, company_id, episode_id)
         .await
         .map_err(store_error)?;

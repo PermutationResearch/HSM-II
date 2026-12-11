@@ -1,7 +1,7 @@
 use chrono::{Duration, TimeZone, Utc};
 use company_os_core::decision_episode::{
-    DecisionAlternative, DecisionCommand, DecisionMode, DecisionResolution, ExpectedOutcome,
-    OpenDecision, OutcomeDirection, Recommendation,
+    DecisionAlternative, DecisionCommand, DecisionEvent, DecisionMode, DecisionResolution,
+    ExpectedOutcome, OpenDecision, OutcomeDirection, Recommendation, RecommendationModelProvenance,
 };
 use company_os_core::decision_episode_store::{
     DecisionEpisodeRepository, DecisionEpisodeStoreError, DecisionExecutionSourceKind,
@@ -58,6 +58,7 @@ fn recommendation(at: chrono::DateTime<Utc>) -> DecisionCommand {
         confidence: 0.78,
         evidence_refs: vec!["metric:blocked-hours/2026-w37".into()],
         recommended_at: at,
+        model_provenance: None,
     })
 }
 
@@ -192,8 +193,7 @@ async fn invalid_commands_do_not_append_partial_events() {
         .is_empty());
 }
 
-#[sqlx::test]
-async fn postgres_repository_persists_the_same_public_contract(pool: sqlx::PgPool) {
+async fn install_episode_schema(pool: &sqlx::PgPool) -> Uuid {
     sqlx::raw_sql(
         r#"
         CREATE TABLE public.companies (
@@ -215,6 +215,126 @@ async fn postgres_repository_persists_the_same_public_contract(pool: sqlx::PgPoo
         LANGUAGE sql STABLE AS $$
             SELECT nullif(current_setting('app.current_company_id', true), '')::uuid
         $$;
+        "#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(STORAGE_MIGRATION)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let company_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO public.companies(id, slug, display_name) VALUES ($1,$2,$3)")
+        .bind(company_id)
+        .bind(format!("company-{company_id}"))
+        .bind("Decision test")
+        .execute(pool)
+        .await
+        .unwrap();
+    company_id
+}
+
+#[sqlx::test]
+async fn conditional_append_rejects_a_stale_sequence_or_hash(pool: sqlx::PgPool) {
+    let company_id = install_episode_schema(&pool).await;
+    let repository = PostgresDecisionEpisodeRepository::new(pool.clone());
+    let episode_id = Uuid::new_v4();
+    let open = open_decision(company_id, episode_id);
+    let created = repository
+        .create("head-checked", open.clone())
+        .await
+        .unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let appended = PostgresDecisionEpisodeRepository::append_if_head_tx(
+        &mut tx,
+        company_id,
+        episode_id,
+        recommendation(open.opened_at),
+        &created.head,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut wrong_hash = appended.head.clone();
+    wrong_hash.event_hash = None;
+    for expected in [&created.head, &wrong_hash] {
+        let mut tx = pool.begin().await.unwrap();
+        let result = PostgresDecisionEpisodeRepository::append_if_head_tx(
+            &mut tx,
+            company_id,
+            episode_id,
+            recommendation(open.opened_at),
+            expected,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(DecisionEpisodeStoreError::HeadConflict)
+        ));
+        tx.commit().await.unwrap();
+    }
+    let loaded = repository.load(company_id, episode_id).await.unwrap();
+    assert_eq!(loaded.head, appended.head);
+    assert_eq!(loaded.document.events.len(), 1);
+}
+
+#[sqlx::test]
+async fn codex_provenance_is_preserved_when_reloading_the_episode(pool: sqlx::PgPool) {
+    let company_id = install_episode_schema(&pool).await;
+    let repository = PostgresDecisionEpisodeRepository::new(pool.clone());
+    let episode_id = Uuid::new_v4();
+    let open = open_decision(company_id, episode_id);
+    let created = repository
+        .create("codex-provenance", open.clone())
+        .await
+        .unwrap();
+    let provenance = RecommendationModelProvenance {
+        provider: "codex".into(),
+        requested_model: "codex-model-alias".into(),
+        reported_model: None,
+        checkpoint: None,
+        provider_thread_id: "fixture-thread".into(),
+        inference_receipt_id: Uuid::from_u128(31),
+        input_digest: format!("sha256:{}", "a".repeat(64)),
+        output_digest: format!("sha256:{}", "b".repeat(64)),
+    };
+    let DecisionCommand::RecordRecommendation(mut recommendation) = recommendation(open.opened_at)
+    else {
+        panic!("expected a recommendation command")
+    };
+    recommendation.model_provenance = Some(provenance.clone());
+
+    let mut tx = pool.begin().await.unwrap();
+    let appended = PostgresDecisionEpisodeRepository::append_if_head_tx(
+        &mut tx,
+        company_id,
+        episode_id,
+        DecisionCommand::RecordRecommendation(recommendation),
+        &created.head,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let reloaded = repository.load(company_id, episode_id).await.unwrap();
+    assert_eq!(reloaded.head, appended.head);
+    let [DecisionEvent::RecommendationRecorded(recommendation)] =
+        reloaded.document.events.as_slice()
+    else {
+        panic!("expected exactly one persisted recommendation")
+    };
+    assert_eq!(recommendation.model_provenance.as_ref(), Some(&provenance));
+}
+
+#[sqlx::test]
+async fn postgres_repository_persists_the_same_public_contract(pool: sqlx::PgPool) {
+    let company_id = install_episode_schema(&pool).await;
+    sqlx::raw_sql(
+        r#"
         CREATE TABLE public.company_command_execution_receipts (
             execution_id UUID PRIMARY KEY,
             company_id UUID,
@@ -238,20 +358,7 @@ async fn postgres_repository_persists_the_same_public_contract(pool: sqlx::PgPoo
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(STORAGE_MIGRATION)
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::raw_sql(ACTION_BINDING_MIGRATION)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let company_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO public.companies(id, slug, display_name) VALUES ($1,$2,$3)")
-        .bind(company_id)
-        .bind(format!("company-{company_id}"))
-        .bind("Decision test")
         .execute(&pool)
         .await
         .unwrap();

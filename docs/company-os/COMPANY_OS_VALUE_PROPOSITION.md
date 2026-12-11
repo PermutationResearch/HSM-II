@@ -2,6 +2,22 @@
 
 ## Canonical positioning
 
+**Company OS is built to let a business own and operate its AI stack from
+compute to frontline work.** The goal is for the company to train or fine-tune
+open-weight models on infrastructure it controls using its own business
+ontology and data it authorizes for training. The ontology defines the
+entities, relationships, rules, and responsibilities that structure the
+business. The company retains control of its data, operating logic, model
+artifacts, and business decisions.
+
+Company OS applies company rules through governed data access, tools,
+workflows, and approvals. Operators can trace recorded decisions to their
+inputs, authority, and outcomes and use reviewed evidence to improve future
+work. The [canonical product path](CANONICAL_PRODUCT_PATH.md#customer-controlled-ai-stack)
+describes the current capabilities and what remains to prove.
+
+## Governed delegation today
+
 Company OS helps businesses delegate work to AI agents while keeping control of
 who can authorize an action, where it runs, what data it can disclose, and how
 its result can be verified. The operating goal is more accepted work per dollar

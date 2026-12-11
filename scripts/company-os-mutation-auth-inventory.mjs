@@ -1710,6 +1710,10 @@ const discoveredLockingHelpers = new Set(discoveredLockingHelperSites.keys());
 // authority model and lock lifetime are reviewed. Scope-selecting wrappers
 // are traced separately from the definition that actually acquires the lock.
 const REVIEWED_LOCKING_HELPER_SITES = new Map([
+  [
+    "codex_recommendation_admission_tx",
+    ["src/company_os/decision_episodes_http/codex_recommendation.rs"],
+  ],
   // Enterprise-context mutation routes share one helper that opens the transaction, takes the
   // canonical company lock, and revalidates before handing that transaction back to the handler.
   ["begin_mutation", ["src/company_os/enterprise_context.rs"]],
@@ -1839,6 +1843,22 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  [
+    "codex_recommendation_admission_tx",
+    {
+      site: "src/company_os/decision_episodes_http/codex_recommendation.rs",
+      params: [/&'a\s+PgPool/],
+      body: [
+        /admission\.require_company\s*\(\s*company_id\s*\)\?\s*;/,
+        /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+        /lock_mutation_authority_tx\s*\(\s*&mut\s+tx\s*,\s*company_id\s*,\s*SCOPE_TASKS\s*\)/,
+        /revalidate_mutation_admission_tx\s*\(\s*&mut\s+tx\s*,\s*headers\s*,\s*admission\s*,\s*SCOPE_TASKS\s*\)/,
+        /active_human_decider_authority_tx\s*\(/,
+        /role_is_owner_or_admin\s*\(/,
+        /Ok\s*\(\s*\(\s*tx\s*,/,
+      ],
+    },
+  ],
   [
     "dispatch_external_wake_with_admission_inner",
     {

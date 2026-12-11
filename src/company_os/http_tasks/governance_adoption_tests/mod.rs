@@ -11,6 +11,7 @@ use tower::ServiceExt;
 
 mod agent_own_task_state_tests;
 mod assignment_authority_tests;
+mod authenticated_reopen_test;
 mod close_pending_state_regression_tests;
 mod conversation_delete_tests;
 mod evidence_class_tests;

@@ -6,11 +6,13 @@
 //! uplift. Randomized evidence is evaluated only on a chronological holdout
 //! with supported-action clipped IPS/SNIPS and explicit censoring.
 
+mod memory_retrieval;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
 };
@@ -43,6 +45,7 @@ struct CalibrationQuery {
     window_days: i64,
     #[serde(default = "default_limit")]
     limit: i64,
+    choice_class: Option<String>,
 }
 
 fn default_window_days() -> i64 {
@@ -56,6 +59,7 @@ fn default_limit() -> i64 {
 #[derive(Clone, Debug, FromRow)]
 struct ShadowDecisionRow {
     decision_id: Uuid,
+    selection_decision_id: Uuid,
     task_id: Uuid,
     bead_id: Option<String>,
     selector_version: String,
@@ -96,6 +100,7 @@ async fn load_rows(
                 LIMIT $3
            )
            SELECT decision.id AS decision_id,
+                  decision.selection_decision_id,
                   decision.chosen_task_id AS task_id,
                   offer.bead_id,
                   selection.selector_version,
@@ -461,6 +466,7 @@ fn report_json(
         .map(|row| {
             json!({
                 "decisionId":row.decision_id,
+                "selectionDecisionId":row.selection_decision_id,
                 "taskId":row.task_id,
                 "beadId":row.bead_id,
                 "selectorVersion":row.selector_version,
@@ -640,14 +646,27 @@ fn report_json(
 async fn calibration_report(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Query(query): Query<CalibrationQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
     let window_days = query.window_days.clamp(1, MAX_WINDOW_DAYS);
     let limit = query.limit.clamp(1, MAX_LIMIT);
+    match query.choice_class.as_deref() {
+        Some("memory_retrieval") => {
+            return memory_retrieval::report(pool, company_id, &headers, window_days, limit).await;
+        }
+        None | Some(DECISION_FAMILY) => {}
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"unsupported_flywheel_calibration_choice_class"})),
+            ));
+        }
+    }
+    verify_company(pool, company_id).await?;
     let generated_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(pool)
         .await
@@ -698,6 +717,7 @@ mod tests {
         };
         ShadowDecisionRow {
             decision_id: Uuid::from_u128(index as u128),
+            selection_decision_id: Uuid::from_u128(40_000 + index as u128),
             task_id: chosen_task_id,
             bead_id: Some(format!("bead-{index}")),
             selector_version: "hsm.flywheel.selector.v1".into(),

@@ -346,10 +346,9 @@ export async function buildDecisionEnvelope() {
   for (const operation of flywheel.operations) {
     if (!outboxByBead.has(operation.bead_id)) outboxByBead.set(operation.bead_id, operation);
   }
-  const outcomesByBead = new Map();
-  for (const point of flywheel.calibration?.points ?? []) {
-    if (point.beadId && !outcomesByBead.has(point.beadId)) outcomesByBead.set(point.beadId, point);
-  }
+  const outcomesBySelection = new Map(
+    flywheel.calibration?.points?.map((point) => [point.selectionDecisionId, point]),
+  );
   const admissionByBead = new Map();
   const admissionByTask = new Map();
   for (const decision of flywheel.admissionControl?.decisions ?? []) {
@@ -365,13 +364,23 @@ export async function buildDecisionEnvelope() {
     const flywheelRecommendation = flywheelByBead.get(issue.id) ?? null;
     const capacityFit = capacityProjection(flywheelRecommendation);
     const latestOutbox = outboxByBead.get(issue.id) ?? null;
-    const outcome = outcomesByBead.get(issue.id) ?? null;
     const ready = readyIds.has(issue.id);
     const admissionDecision =
       admissionByBead.get(issue.id) ??
       (flywheelRecommendation?.task_id
         ? admissionByTask.get(flywheelRecommendation.task_id)
         : null);
+    const selection = admissionDecision?.identity;
+    const point = selection?.selectionDecisionId
+      ? outcomesBySelection.get(selection.selectionDecisionId)
+      : null;
+    const outcome =
+      point?.beadId === issue.id &&
+      selection?.beadId === issue.id &&
+      point.taskId === selection.taskId
+        ? point
+        : null;
+    const outcomeObserved = outcome?.scorable === true && outcome.censored === false;
     const operator = admissionDecision
       ? {
           state: admissionDecision.state,
@@ -447,8 +456,12 @@ export async function buildDecisionEnvelope() {
       execution: executionProjection(latestOutbox, issue.status),
       outcomes: outcome
         ? {
-            status: "observed",
-            completionOutcome: outcome.completionOutcome,
+            status: outcomeObserved ? "observed" : "not_observed",
+            selectionDecisionId: outcome.selectionDecisionId,
+            outcomeState: outcome.outcomeState,
+            outcomeReason: outcome.outcomeReason,
+            censored: outcome.censored,
+            completionOutcome: outcomeObserved ? outcome.completionOutcome : null,
             verifiedQuality: outcome.verifiedQuality,
             leadTimeHours: outcome.leadTimeHours,
             latencyMs: outcome.latencyMs,

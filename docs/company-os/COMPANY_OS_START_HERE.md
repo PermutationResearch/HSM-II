@@ -1,5 +1,11 @@
 # Company OS: start here
 
+**Company OS is built to let a business own and operate its AI stack from
+compute to frontline work.** The goal is for the company to train or fine-tune
+open-weight models using its own business ontology and data it authorizes for
+training. Its teams retain control over business definitions, rules, and
+decisions throughout the work the models help carry out.
+
 > **Current capability:** Company OS gives people and agents governed company
 > context, permissions, work coordination, approvals and evidence, with selected
 > decision workflows that can be reviewed and learned from. Its enterprise-
@@ -8,12 +14,13 @@
 > records. Its shipped decision engines cover inventory/service-level policy
 > and rolling-horizon re-optimization.
 >
-> **Ambition:** Connect governed enterprise meaning to predictions, uncertainty,
-> alternatives, constraints, decisions and measured outcomes, then reuse reviewed
-> learning in later decisions. Company OS is not yet a complete enterprise
-> semantic layer or a generally proven closed-loop decision system. Broad
-> operational and financial scorecards, and demonstrated improvement to later
-> decisions or business outcomes, are not general current capabilities.
+> **Product direction:** Connect governed enterprise meaning to predictions,
+> uncertainty, alternatives, constraints, decisions, and measured outcomes. Use
+> reviewed outcomes to improve later decisions and, where authorized, train
+> the next company-owned model version. An integrated company-run training and
+> release workflow, broad operational and financial scorecards, and generally
+> demonstrated improvement to business outcomes remain proof targets. See the
+> [canonical product path](CANONICAL_PRODUCT_PATH.md#customer-controlled-ai-stack).
 
 Company OS helps a company turn what it knows and what it wants into work that people and AI can carry out safely.
 

@@ -135,6 +135,7 @@ pub enum DecisionEpisodeStoreError {
     InvalidOutcomeRequest,
     InvalidBindingActor,
     IdempotencyConflict,
+    HeadConflict,
     NotFound,
     ExecutionSourceNotFound,
     SettlementEvidenceUnavailable,
@@ -398,8 +399,31 @@ impl PostgresDecisionEpisodeRepository {
         episode_id: Uuid,
         command: DecisionCommand,
     ) -> Result<StoredDecisionEpisode, DecisionEpisodeStoreError> {
+        Self::append_with_head_tx(tx, company_id, episode_id, command, None).await
+    }
+
+    pub async fn append_if_head_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        episode_id: Uuid,
+        command: DecisionCommand,
+        expected_head: &DecisionEpisodeHead,
+    ) -> Result<StoredDecisionEpisode, DecisionEpisodeStoreError> {
+        Self::append_with_head_tx(tx, company_id, episode_id, command, Some(expected_head)).await
+    }
+
+    async fn append_with_head_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        episode_id: Uuid,
+        command: DecisionCommand,
+        expected_head: Option<&DecisionEpisodeHead>,
+    ) -> Result<StoredDecisionEpisode, DecisionEpisodeStoreError> {
         set_tenant(tx, company_id).await?;
         let current = load_in_transaction(tx, company_id, episode_id, true).await?;
+        if expected_head.is_some_and(|head| *head != current.head) {
+            return Err(DecisionEpisodeStoreError::HeadConflict);
+        }
         let (_, event) = current.document.replay()?.handle(command)?;
         let sequence = current.head.sequence + 1;
         let previous_event_hash = current.head.event_hash;
@@ -441,13 +465,31 @@ impl PostgresDecisionEpisodeRepository {
         tx: &mut Transaction<'_, Postgres>,
         company_id: Uuid,
     ) -> Result<Vec<DecisionEpisodeListItem>, DecisionEpisodeStoreError> {
+        Self::list_matching_task_tx(tx, company_id, None).await
+    }
+
+    pub async fn list_for_task_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        task_id: Uuid,
+    ) -> Result<Vec<DecisionEpisodeListItem>, DecisionEpisodeStoreError> {
+        Self::list_matching_task_tx(tx, company_id, Some(task_id)).await
+    }
+
+    async fn list_matching_task_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        task_id: Option<Uuid>,
+    ) -> Result<Vec<DecisionEpisodeListItem>, DecisionEpisodeStoreError> {
         set_tenant(tx, company_id).await?;
         let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
             "SELECT id, decision_key, dri_ref, opened_at, outcome_horizon_at \
              FROM company_decision_episodes WHERE company_id=$1 \
+             AND ($2::uuid IS NULL OR task_id=$2) \
              ORDER BY opened_at DESC, id",
         )
         .bind(company_id)
+        .bind(task_id)
         .fetch_all(&mut **tx)
         .await?;
         Ok(rows

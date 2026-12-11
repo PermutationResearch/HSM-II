@@ -1,6 +1,27 @@
 # Canonical Company OS product path
 
-This document labels the **supported product spine** vs legacy/research surfaces (Phase 6).
+This document records the supported product spine, the product direction, and
+the evidence required to expand the supported path.
+
+## Customer-controlled AI stack
+
+The [Company OS positioning](COMPANY_OS_VALUE_PROPOSITION.md#canonical-positioning)
+is company ownership of the AI stack, from compute to frontline work. In this
+product direction, the company defines its business ontology, authorizes the
+use of its data, trains or fine-tunes open-weight models on compute it controls,
+and deploys the resulting artifacts with its own tools, rules, and approval
+authorities. Operational outcomes and human corrections provide evidence for
+future improvement.
+
+| Stage                       | Current product path                                                                                                                                                                             | Evidence needed for the full ownership path                                                                                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compute and inference       | The launcher runs the local control plane. Workspace Start checks that the worker reports OpenRouter for Cloud or Ollama for Local. The Models surface configures and tests inference providers. | A company-controlled deployment with a pinned model artifact, a verified data boundary, and a proof task executed on the selected model.                                                                         |
+| Company ontology and data   | Company Passport authors the initial company and work. The ledger, Schema Catalog, Enterprise Context, and Living World expose operational and semantic capabilities.                            | An operator can author or import a versioned company ontology in the supported onboarding path and trace the authorized version and data inputs through a proof workflow.                                        |
+| Training and model release  | Training utilities can export examples and report dataset readiness in a dry run. Company-operated training and release are product proof targets.                                               | An authorized dataset tied to a versioned ontology produces an evaluated open-weight artifact. A company operator approves and activates the exact artifact, runs a proof task on it, and demonstrates rollback. |
+| Frontline work and feedback | AgentChat and the task runtime record work, approvals, and receipts. The selector, improvement paths, and World Repair consume specific execution or outcome evidence.                           | A field outcome can be reviewed and fed into a governed improvement cycle, with the resulting change and its effect attributable to the original work.                                                           |
+
+See the [product path and flywheel review](PRODUCT_PATH_FLYWHEEL_REVIEW.md)
+for the recorded findings and the scope of the follow-up tests.
 
 ## Canonical path (use for production work)
 

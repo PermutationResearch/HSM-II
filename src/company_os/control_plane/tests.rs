@@ -370,7 +370,9 @@ async fn claim_offer_prepares_one_effect_and_exact_replay_is_stable(pool: PgPool
         run_id: None,
         idempotency_key: "control-v2-claim-1".into(),
         offer_token: offer.offer_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let command_json = serde_json::to_value(&command).unwrap();
     let first_state = state(&pool);
@@ -542,7 +544,9 @@ async fn claim_offer_denies_stale_authority_without_creating_an_effect(pool: PgP
         run_id: None,
         idempotency_key: "control-v2-stale-claim".into(),
         offer_token: offer.offer_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let (status, body) = request_json(
         state(&pool),
@@ -633,7 +637,9 @@ async fn expired_offer_denial_is_immutable_and_cannot_be_reused(pool: PgPool) {
         run_id: None,
         idempotency_key: "control-v2-expired-claim".into(),
         offer_token: expired_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let command_json = serde_json::to_value(&command).unwrap();
     let (first_status, first_body) = request_json(
@@ -700,6 +706,9 @@ mod concurrency;
 
 #[path = "tests/claim_result.rs"]
 mod claim_result;
+
+#[path = "tests/guided_claim.rs"]
+mod guided_claim;
 
 #[path = "tests/reconciliation.rs"]
 mod reconciliation;

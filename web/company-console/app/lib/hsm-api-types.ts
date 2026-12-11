@@ -125,9 +125,21 @@ export type HsmDecisionOption = {
   label: string;
 };
 
+export type HsmDecisionRecommendationProvenance = {
+  provider: string;
+  requested_model: string;
+  reported_model: string | null;
+  checkpoint: string | null;
+  provider_thread_id: string;
+  inference_receipt_id: string;
+  input_digest: string;
+  output_digest: string;
+};
+
 export type HsmDecisionRecommendation = {
   option_key: string;
   rationale: string;
+  model_provenance?: HsmDecisionRecommendationProvenance;
 };
 
 export type HsmDecisionMissingContext = {
@@ -160,6 +172,7 @@ export type HsmDecisionStory = {
   decision_key: string;
   open: {
     episode_id: string;
+    task_id?: string | null;
     question: string;
     alternatives: HsmDecisionOption[];
     opened_at: string;

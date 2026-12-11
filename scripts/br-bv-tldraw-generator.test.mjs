@@ -322,13 +322,16 @@ test("Console claim handoff requires an explicit authenticated receipt-backed ac
   assert.match(component, /fetch\("\/api\/governance-session"/);
   assert.match(component, /principalActive !== true/);
   assert.match(component, /flywheel\/selection-decisions/);
-  assert.match(component, /prepare-claim/);
-  assert.match(component, /onClick=\{\(\) => void prepare\(\)\}/);
+  assert.match(component, /queryOperatingContext\(apiBase, companyId, selection\.taskId\)/);
+  assert.match(
+    component,
+    /claimWork\(apiBase, companyId, selection\.taskId, .*offer, selection\.decisionId\)/,
+  );
   assert.match(component, /It does not directly mutate/);
   assert.match(component, /trusted executor must settle it/i);
   assert.doesNotMatch(component, /\bbr\s+(claim|close|update)\b/);
   assert.match(issuesPage, /handoffIntent === "prepare-claim"/);
-  assert.match(issuesPage, /requestedCompanyId === companyId/);
+  assert.match(component, /companyId === requestedCompanyId/);
   assert.match(issuesPage, /<FlywheelClaimHandoff/);
 });
 

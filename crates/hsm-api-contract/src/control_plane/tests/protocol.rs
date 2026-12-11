@@ -187,7 +187,9 @@ fn command_wire_shape_is_versioned_and_semantic() {
         run_id: None,
         idempotency_key: "claim-3-at-v7".into(),
         offer_token: "offer:opaque:claim-3".into(),
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let json = serde_json::to_value(&command).unwrap();
     assert_eq!(json["schema"], CONTROL_PROTOCOL_SCHEMA);
@@ -574,4 +576,14 @@ fn provenance_lattice_blocks_external_model_and_principal_escalation() {
         ..provenance()
     };
     assert!(valid.validate().is_ok());
+}
+#[test]
+fn claim_command_round_trips_optional_selection_provenance() {
+    let selection = Uuid::new_v4();
+    let guided = serde_json::json!({"operation": "claim_work", "selection_decision_id": selection});
+    let direct = serde_json::json!({"operation": "claim_work"});
+    for wire in [guided, direct] {
+        let claim: ControlCommand = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(claim).unwrap(), wire);
+    }
 }

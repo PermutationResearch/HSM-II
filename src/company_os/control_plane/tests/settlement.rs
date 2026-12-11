@@ -2,6 +2,7 @@ use super::*;
 use crate::company_os::{
     bead_correlation::stamp_completion,
     bead_outbox::{begin_execution, settle_execution, ExecutionObservation},
+    flywheel_outcome_lineage::bind_authoritative_run_tx,
 };
 
 pub(super) async fn stage_close_pending(
@@ -10,14 +11,25 @@ pub(super) async fn stage_close_pending(
     slug: &str,
 ) -> (Uuid, String) {
     let bead_id = format!("{slug}-bead");
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+        .bind(fixture.company_id)
+        .bind(fixture.work_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     let run_id: Uuid = sqlx::query_scalar(
         "INSERT INTO agent_runs(company_id,task_id,status,external_system) VALUES($1,$2,'settlement_pending','hsm') RETURNING id",
     )
     .bind(fixture.company_id)
     .bind(fixture.work_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .unwrap();
+    bind_authoritative_run_tx(&mut tx, fixture.company_id, fixture.work_id, run_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     stamp_completion(pool, fixture.company_id, &bead_id, run_id, "control-worker")
         .await
         .unwrap();

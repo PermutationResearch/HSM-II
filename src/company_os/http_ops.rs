@@ -399,6 +399,16 @@ pub(crate) async fn require_company_surface_read_principal_tx(
         .await
 }
 
+/// Decision review is available to company agents and device-authorized owners and admins.
+#[cfg(any(feature = "decision-calibration", feature = "self-improvement"))]
+pub(crate) async fn require_company_decision_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
+}
+
 /// The Console CRM is shared with the company's owners and admins signed in on
 /// an authorized device: deal records and the order, invoice and ticket
 /// activity lists. Members and viewers are refused, and only those reads use
@@ -428,6 +438,24 @@ pub(crate) async fn require_company_human_owner_admin_read(
     if let Some(platform) = verified_platform_principal(headers) {
         return Ok(platform);
     }
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("owner read admission", error))?;
+    let result =
+        require_company_human_owner_admin_read_tx(&mut tx, company_id, headers, action).await;
+    tx.rollback()
+        .await
+        .map_err(|error| db_err("owner read admission close", error))?;
+    result
+}
+
+/// Authenticate a tenant owner/admin in the caller's read snapshot.
+pub(super) async fn require_company_human_owner_admin_read_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -441,15 +469,10 @@ pub(crate) async fn require_company_human_owner_admin_read(
                 ),
             )
         })?;
-    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
-        .await
-        .map_err(|error| db_err("owner read admission", error))?;
     let Some((token_id, actor)) =
-        super::work_package_governance::verify_principal_token_read_only_tx(
-            &mut tx, company_id, token,
-        )
-        .await
-        .map_err(|error| db_err("owner read principal verification", error))?
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| db_err("owner read principal verification", error))?
     else {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -473,12 +496,9 @@ pub(crate) async fn require_company_human_owner_admin_read(
     )
     .bind(company_id)
     .bind(token_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| db_err("owner read authority", error))?;
-    tx.rollback()
-        .await
-        .map_err(|error| db_err("owner read admission close", error))?;
     if allowed {
         Ok(actor)
     } else {
@@ -2382,6 +2402,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // with task-scope revalidation under one handler-owned authority lock.
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/commands"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/recommend-with-codex"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/outcome-requests"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/outcomes"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/executions"),

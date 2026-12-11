@@ -4916,6 +4916,60 @@ async fn patch_task_state(
                 ));
             }
         }
+    } else if matches!(current_state.as_str(), "done" | "closed") {
+        let refusal: Option<String> = if state == "open" {
+            let token_hash = headers
+                .get(PRINCIPAL_TOKEN_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(hash_principal_token)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error":"authenticated owner/admin principal token required"})),
+                    )
+                })?;
+            sqlx::query_scalar("SELECT public.company_runtime_reopen_task($1,$2,$3,$4,$5,$6,$7,$8)")
+                .bind(company_id)
+                .bind(task_id)
+                .bind(&current_state)
+                .bind(current_version)
+                .bind(&actor)
+                .bind(token_hash)
+                .bind(reason.as_deref())
+                .bind(source_revision)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(task_db_err)?
+        } else {
+            Some("task_reopen_requires_open".to_string())
+        };
+        if let Some(code) = refusal {
+            task_mutation_receipt_tx(
+                &mut tx,
+                company_id,
+                &actor,
+                "task_state_change_refused",
+                "task",
+                &task_id.to_string(),
+                json!({"code":code,"from":current_state,"to":state,"current_version":current_version}),
+                &governance,
+            )
+            .await?;
+            tx.commit().await.map_err(task_db_err)?;
+            let status = if code == "task_reopen_authority_required" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::CONFLICT
+            };
+            return Err((
+                status,
+                Json(
+                    json!({"error":"task reopen refused","code":code,"current_state":current_state}),
+                ),
+            ));
+        }
     } else {
         sqlx::query("UPDATE tasks SET state=$2, updated_at=NOW() WHERE id=$1")
             .bind(task_id)

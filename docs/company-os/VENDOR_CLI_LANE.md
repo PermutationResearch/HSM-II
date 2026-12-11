@@ -163,6 +163,39 @@ bash scripts/company-os doctor --execution-path codex --offline
 Omit `--offline` when the executor is already running. The online doctor checks
 its health endpoint as well as the static command, auth, and MCP configuration.
 
+### Recommendations from task details
+
+Set `HSM_DECISION_CODEX_MODEL` in the launcher’s `.env` to enable
+**Recommend with Codex** for an open Decision Episode attached to a task. For
+example, use `HSM_DECISION_CODEX_MODEL=gpt-6.1-terra` when that model is
+available on the configured Codex subscription. A device-authorized company owner or admin submits it. The
+native Codex CLI sends the task title and specification, decision question,
+objective, alternatives, and expected outcomes to the configured Codex provider.
+It also searches current shared memory for the task title and decision question.
+Only tag an entry `codex-share` if its contents can be sent to Codex. Eligible
+entries apply company-wide or are bound to the exact task. The request receipt
+records the ID, version, and digest of each prepared excerpt. The inference
+receipt records the same references after Codex responds.
+
+The recommendation records the requested model, the model reported by Codex
+when available, the Codex thread, and the inference receipt. The receipt
+includes digests of the decision input and the exact assistant output. The
+checkpoint field is null when Codex does not attest the weight checkpoint.
+
+An owner or admin verifying downstream memory use must confirm the specific
+recommendation by including its `governance:<inference receipt ID>` in the
+decision intervention. Resolve the decision and settle the task through its
+normal path. When recording a mature, observed outcome, supply
+`memory_retrieval_use` with `inference_receipt_id`, `terminal_receipt_id`,
+`memory_id`, and `version`. The server checks the accepted recommendation,
+the original inference receipt, and the task's current terminal receipt.
+The Flywheel calibration report with `choice_class=memory_retrieval` counts
+these verified uses by memory version and task result.
+Before the next Codex call, current verified uses from the last 30 days break
+ties between equally relevant rules of the same scope. The signal applies to
+the exact memory ID, version, and content. A reopened source task drops its
+signal until a new outcome is verified against its current terminal receipt.
+
 | Variable                         | Purpose                                                                                                             |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `HSM_VENDOR_CLI_SHIM_CMD`        | Absolute Node.js executable used to launch the shim program.                                                        |

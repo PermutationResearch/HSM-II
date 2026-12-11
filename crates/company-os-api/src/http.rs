@@ -15,6 +15,8 @@ pub const DECISION_EPISODE_PATH: &str =
     "/api/company/companies/:company_id/decision-episodes/:episode_id";
 pub const DECISION_EPISODE_COMMANDS_PATH: &str =
     "/api/company/companies/:company_id/decision-episodes/:episode_id/commands";
+pub const DECISION_EPISODE_CODEX_RECOMMENDATION_PATH: &str =
+    "/api/company/companies/:company_id/decision-episodes/:episode_id/recommend-with-codex";
 pub const DECISION_EPISODE_STORY_PATH: &str =
     "/api/company/companies/:company_id/decision-episodes/:episode_id/story";
 pub const DECISION_OUTCOME_REQUESTS_PATH: &str =

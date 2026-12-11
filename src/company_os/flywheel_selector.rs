@@ -322,22 +322,11 @@ fn normalized_skill_set(values: impl IntoIterator<Item = String>) -> BTreeSet<St
 }
 
 fn required_skills(capability_refs: &Value) -> Vec<String> {
-    let Some(refs) = capability_refs.as_array() else {
-        return vec![];
-    };
-    let mut out = BTreeSet::new();
-    for reference in refs {
-        if reference.get("kind").and_then(Value::as_str) != Some("skill") {
-            continue;
-        }
-        if let Some(value) = reference.get("ref").and_then(Value::as_str) {
-            let value = value.trim().to_ascii_lowercase();
-            if !value.is_empty() {
-                out.insert(value);
-            }
-        }
-    }
-    out.into_iter().collect()
+    super::capability_integrity::required_capability_refs(capability_refs)
+        .into_iter()
+        .filter(|entry| entry.kind == "skill")
+        .map(|entry| entry.reference)
+        .collect()
 }
 
 fn agent_skills(capabilities: Option<&str>, adapter_config: &Value) -> BTreeSet<String> {
@@ -362,15 +351,20 @@ fn score_candidate(
     evaluated_at: DateTime<Utc>,
 ) -> Option<FlywheelRecommendation> {
     let required = required_skills(&candidate.capability_refs.0);
-    let required_set = normalized_skill_set(required.clone());
     let matched: Vec<String> = candidate_agent_skills
-        .map(|skills| required_set.intersection(skills).cloned().collect())
+        .map(|skills| {
+            required
+                .iter()
+                .filter(|skill| skills.contains(*skill))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
-    let capability_fit = if required_set.is_empty() {
+    let capability_fit = if required.is_empty() {
         "not_required".to_string()
     } else if candidate_agent_skills.is_none() {
         "not_evaluated".to_string()
-    } else if matched.len() == required_set.len() {
+    } else if matched.len() == required.len() {
         "exact".to_string()
     } else {
         "missing_required_skill".to_string()

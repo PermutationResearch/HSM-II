@@ -177,6 +177,7 @@ pub fn recommendation(record: &DecisionRecord, recommended_at: DateTime<Utc>) ->
             format!("source_snapshot:{}", record.source_snapshot.content_digest),
         ],
         recommended_at,
+        model_provenance: None,
     }
 }
 

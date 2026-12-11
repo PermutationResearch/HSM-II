@@ -14,7 +14,9 @@ fn refused_exact_claim_is_denied_not_reported_pending() {
         run_id: None,
         idempotency_key: "refused-claim".into(),
         offer_token: "opaque-refused-offer".into(),
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let projection = Projection {
         versions: AuthorityVersionVector {

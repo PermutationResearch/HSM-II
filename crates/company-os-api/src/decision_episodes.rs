@@ -46,6 +46,17 @@ pub struct DecisionEpisodeCommandRequest {
 #[serde(deny_unknown_fields)]
 pub struct ObserveDecisionOutcomeRequest {
     pub observation: OutcomeObservation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_retrieval_use: Option<VerifyMemoryRetrievalUse>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyMemoryRetrievalUse {
+    pub inference_receipt_id: uuid::Uuid,
+    pub terminal_receipt_id: uuid::Uuid,
+    pub memory_id: uuid::Uuid,
+    pub version: i32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
