@@ -25,11 +25,11 @@ import {
   excludeConversationArchives,
   fenceRetrieved,
 } from "@/app/lib/prompt-data-fence";
-import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import {
-  renderStableFirst,
-  splitStableAndPerTurn,
-} from "@/app/lib/agent-chat-prompt-layout.mjs";
+  renderAudienceModeSection,
+  renderPeekContextMapPolicy,
+} from "@/app/lib/agent-chat-prompt-policy.mjs";
+import { renderStableFirst, splitStableAndPerTurn } from "@/app/lib/agent-chat-prompt-layout.mjs";
 import { powerModeExecuteBackend } from "@/app/lib/power-mode-server";
 import {
   executionProfileReceiptMeta,
@@ -40,7 +40,12 @@ import { patchRunTurnPlan, runCanonicalWorker } from "@/app/lib/canonical-worker
 import { buildOperatorTurnPlan } from "@/app/lib/build-turn-plan";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import type { HostModelBinding } from "@/app/lib/host-model-binding";
-import { attachRunId, turnPlanToLegacyRoute, turnPlanWorkerLane, type TurnPlanV1 } from "@/app/lib/turn-plan";
+import {
+  attachRunId,
+  turnPlanToLegacyRoute,
+  turnPlanWorkerLane,
+  type TurnPlanV1,
+} from "@/app/lib/turn-plan";
 import {
   gradeArtifactOutput,
   renderWorkModeWorkerContract,
@@ -62,10 +67,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@/app/lib/json-value";
-import {
-  contextSectionUsage,
-  type ContextSectionUsage,
-} from "@/app/lib/hsm-api-types";
+import { contextSectionUsage, type ContextSectionUsage } from "@/app/lib/hsm-api-types";
 import { selectCompanyOsQualityContextForPrompt } from "@/app/lib/company-os-quality-context";
 import { hostBoundRuntimeModel } from "@/app/lib/host-bound-runtime-model.mjs";
 import { persistAgentRunFinalization, postTaskNote } from "@/app/lib/agent-run-finalization";
@@ -150,7 +152,10 @@ type ExecuteWorkerPayload = {
   host_model_binding?: HostModelBinding;
 };
 
-export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
+export const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(
+  /\/+$/,
+  "",
+);
 export function normalizeModel(m: string): string {
   const t = m.trim();
   if (!t.startsWith("openrouter/")) return t;
@@ -218,7 +223,11 @@ async function readResponseObject(res: Response): Promise<JsonObject> {
   return isRecordValue(value) ? value : {};
 }
 
-async function fetchOptionalJson(url: string, context: string, signal?: AbortSignal): Promise<JsonValue | null> {
+async function fetchOptionalJson(
+  url: string,
+  context: string,
+  signal?: AbortSignal,
+): Promise<JsonValue | null> {
   try {
     const res = await fetch(url, { signal });
     return await readJsonCapped(res);
@@ -261,10 +270,37 @@ export type OptimizeCommand =
   | { kind: "task" };
 
 export type AgentChatBackend =
-  | { provider: "openrouter"; label: "openrouter"; model: string; baseUrl: string; apiKey: string; hostModelBinding?: HostModelBinding }
-  | { provider: "sglang"; label: "sglang"; model: string; baseUrl: string; apiKey: string; hostModelBinding?: HostModelBinding }
-  | { provider: "company_os"; label: "company_os_runtime"; model: string; baseUrl: string; apiKey: string; hostModelBinding?: HostModelBinding }
-  | { provider: "ollama"; label: "ollama"; model: string; baseUrl: string; hostModelBinding?: HostModelBinding };
+  | {
+      provider: "openrouter";
+      label: "openrouter";
+      model: string;
+      baseUrl: string;
+      apiKey: string;
+      hostModelBinding?: HostModelBinding;
+    }
+  | {
+      provider: "sglang";
+      label: "sglang";
+      model: string;
+      baseUrl: string;
+      apiKey: string;
+      hostModelBinding?: HostModelBinding;
+    }
+  | {
+      provider: "company_os";
+      label: "company_os_runtime";
+      model: string;
+      baseUrl: string;
+      apiKey: string;
+      hostModelBinding?: HostModelBinding;
+    }
+  | {
+      provider: "ollama";
+      label: "ollama";
+      model: string;
+      baseUrl: string;
+      hostModelBinding?: HostModelBinding;
+    };
 
 /** Canonical Company Console model boundary: authenticated API client into Rust RuntimeSession. */
 export function readCompanyRuntimeChatBackend(
@@ -274,9 +310,7 @@ export function readCompanyRuntimeChatBackend(
   const model =
     hostBoundRuntimeModel(hostModelBinding) ??
     normalizeModel(
-      process.env.HSM_AGENT_CHAT_MODEL ??
-      process.env.DEFAULT_LLM_MODEL ??
-      DEFAULT_MODEL,
+      process.env.HSM_AGENT_CHAT_MODEL ?? process.env.DEFAULT_LLM_MODEL ?? DEFAULT_MODEL,
     );
   return {
     provider: "company_os",
@@ -319,11 +353,23 @@ export function looksLikeCodingToolIntentBody(text: string): boolean {
   if (!t) return false;
   if (/```/.test(text)) return true;
   if (/`[^`\n]{4,200}`/.test(text)) return true;
-  if (/\b(src\/|apps\/|web\/|crates\/|packages\/|lib\/|tests?\/|scripts\/|\.github\/)\S+/i.test(text)) return true;
-  if (/\S+\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh)\b/i.test(text)) return true;
-  if (/\b(cargo|pnpm|npm|yarn|npx|bun|git|make|cmake|pytest|jest|vitest|deno|docker|kubectl)\s+/i.test(text)) return true;
+  if (
+    /\b(src\/|apps\/|web\/|crates\/|packages\/|lib\/|tests?\/|scripts\/|\.github\/)\S+/i.test(text)
+  )
+    return true;
+  if (/\S+\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|rs|go|py|toml|json|ya?ml|md|sh)\b/i.test(text))
+    return true;
+  if (
+    /\b(cargo|pnpm|npm|yarn|npx|bun|git|make|cmake|pytest|jest|vitest|deno|docker|kubectl)\s+/i.test(
+      text,
+    )
+  )
+    return true;
   if (/\b(Cargo\.toml|package\.json|pnpm-lock|Dockerfile|go\.mod)\b/i.test(text)) return true;
-  if (/\b(bug|stack\s*trace|TypeError|panic|undefined is not|failing test|test failed)\b/i.test(text)) return true;
+  if (
+    /\b(bug|stack\s*trace|TypeError|panic|undefined is not|failing test|test failed)\b/i.test(text)
+  )
+    return true;
   return false;
 }
 
@@ -339,7 +385,9 @@ export function looksPurelyConversationalChitChat(text: string): boolean {
   if (/\.\w{1,6}\b/.test(t)) return false;
   // Require the greeting/ack word fills the WHOLE message — "ok, please fix the bug" is not chitchat.
   return (
-    /^(hi|hello|hey|thanks|thank you|thx|ok+|okay|yes|no|bye|good morning|good night)[\s!.?,]*$/i.test(t) || t.length <= 4
+    /^(hi|hello|hey|thanks|thank you|thx|ok+|okay|yes|no|bye|good morning|good night)[\s!.?,]*$/i.test(
+      t,
+    ) || t.length <= 4
   );
 }
 
@@ -356,7 +404,9 @@ export function looksLikePureAnswerRequest(text: string): boolean {
     )
   )
     return false;
-  return /^(please\s+)?(say|answer|reply|respond|summari[sz]e|explain|describe|tell me)\b/i.test(answerText);
+  return /^(please\s+)?(say|answer|reply|respond|summari[sz]e|explain|describe|tell me)\b/i.test(
+    answerText,
+  );
 }
 
 export function normalizePureAnswerRequestPrompt(text: string): string {
@@ -380,7 +430,10 @@ export function repairPureAnswerFormatting(operatorText: string, reply: string):
     .filter((line) => /^\d+[.)]\s+\S/.test(line))
     .map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
   if (numberedLines.length >= 2) {
-    return numberedLines.slice(0, 2).map((line) => `- ${line.replace(/[.!?]$/, "")}`).join("\n");
+    return numberedLines
+      .slice(0, 2)
+      .map((line) => `- ${line.replace(/[.!?]$/, "")}`)
+      .join("\n");
   }
 
   const cleaned = reply
@@ -403,9 +456,13 @@ function hasQuickToolPathReference(text: string): boolean {
   const relDotPath = /(?:^|[\s([{<,])\.{1,2}\/[\w./-]+/i.test(text);
   const deepRelFile = new RegExp(`[\\w.-]+(?:\\/[\\w.-]+)+\\.(?:${ext})\\b`, "i");
   const backtickPathLike = /`[^`\n]*(?:\/|\.\/|\.\.\/)[^`\n]{1,240}`/i.test(text);
-  const backtickFileish = new RegExp("`[^`\\n]{1,240}\\.(?:" + ext + ")\\b[^`\\n]{0,40}`", "i").test(text);
+  const backtickFileish = new RegExp(
+    "`[^`\\n]{1,240}\\.(?:" + ext + ")\\b[^`\\n]{0,40}`",
+    "i",
+  ).test(text);
   const fileWithExt = new RegExp(`\\b[\\w./-]*[\\w.-]+\\.(?:${ext})\\b`, "i");
-  return segmentPath.test(text) ||
+  return (
+    segmentPath.test(text) ||
     relDotPath ||
     deepRelFile.test(text) ||
     /\bCargo\.toml\b|\bpackage\.json\b|\bpnpm-lock\.yaml\b|\bDockerfile\b|\bgo\.mod\b|\bflake\.nix\b|\b(?:WORKSPACE|MODULE\.bazel)\b/i.test(
@@ -414,20 +471,29 @@ function hasQuickToolPathReference(text: string): boolean {
     backtickPathLike ||
     backtickFileish ||
     fileWithExt.test(text) ||
-    /`[^`\n]{2,260}`/.test(text);
+    /`[^`\n]{2,260}`/.test(text)
+  );
 }
 
 function hasQuickToolActionPhrase(text: string): boolean {
   const ext = QUICK_TOOL_FILE_EXTENSIONS;
   const readPhrasing =
-    /\b(can you|could you|please)\s+(read|open|show|view|display|print|peek at|pull up|grab|load)\b/i.test(text) ||
-    /\b(show me|let me see|i(?:'d)?\s+like to see|i need to see|want to see|take a look at)\b/i.test(text) ||
-    /\b(what'?s?\s+in|what is in|contents of|content of|look inside|open up|snippet from|paste)\b/i.test(text) ||
+    /\b(can you|could you|please)\s+(read|open|show|view|display|print|peek at|pull up|grab|load)\b/i.test(
+      text,
+    ) ||
+    /\b(show me|let me see|i(?:'d)?\s+like to see|i need to see|want to see|take a look at)\b/i.test(
+      text,
+    ) ||
+    /\b(what'?s?\s+in|what is in|contents of|content of|look inside|open up|snippet from|paste)\b/i.test(
+      text,
+    ) ||
     /\b(read|open|view|show)\s+[`'"]?[\w./-]/i.test(text) ||
     /\b(head|tail)\s+[`'"]?[\w./-]/i.test(text) ||
     /\b(grep|rg)\b.{0,160}\bin\b/i.test(text);
   const editPhrasing =
-    /\b(can you|could you|please)\s+(change|update|edit|modify|patch|fix|replace|rename)\b/i.test(text) ||
+    /\b(can you|could you|please)\s+(change|update|edit|modify|patch|fix|replace|rename)\b/i.test(
+      text,
+    ) ||
     new RegExp(
       "\\b(change|update|edit|modify|replace|append to|delete|remove from)\\s+.{0,140}(`[^`]{2,200}`|\\./|(?:src|web|apps|lib|tests?|app|components)/|\\S+\\.(?:" +
         ext +
@@ -469,15 +535,21 @@ export function looksLikeImplicitWorkspacePointer(text: string): boolean {
   if (looksPurelyConversationalChitChat(text)) return false;
   if (/\b(?:run|execute|dispatch)\s+/.test(t)) return false;
   return (
-    /\b(?:it'?s|its)\s+in\s+(?:the\s+)?(?:files?|file|repo|repository|workspace|codebase|tree)\b/i.test(t) ||
-    /\bin\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase)\s+(?:here|already|now)\b/i.test(t) ||
+    /\b(?:it'?s|its)\s+in\s+(?:the\s+)?(?:files?|file|repo|repository|workspace|codebase|tree)\b/i.test(
+      t,
+    ) ||
+    /\bin\s+(?:the\s+)?(?:files?|repo|repository|workspace|codebase)\s+(?:here|already|now)\b/i.test(
+      t,
+    ) ||
     /\blook\s+(?:in|at)\s+(?:the\s+)?(?:files?|repo|workspace)\b/i.test(t) ||
     /\b(?:on|under)\s+dis(?:k|c)\b/i.test(t) ||
     /\bfiles\b.*\bcompany\b/i.test(t) ||
     /\bwhat(?:'s|s|\s+are)\s+(?:the\s+)?files\b.*\bcompany\b/i.test(t) ||
     /\bwhat\s+files\b.*\b(?:company|repo|workspace|codebase)\b/i.test(t) ||
     /\bwhich\s+files\b.*\b(?:company|repo|workspace)\b/i.test(t) ||
-    /\b(list|enumerate|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:files|directories|folders)\b.*\b(?:company|repo|workspace)\b/i.test(t)
+    /\b(list|enumerate|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:files|directories|folders)\b.*\b(?:company|repo|workspace)\b/i.test(
+      t,
+    )
   );
 }
 
@@ -519,11 +591,14 @@ export function looksLikeCapabilityQuestion(text: string): boolean {
   if (!t || t.length > 500) return false;
   if (looksLikeOperatorMetaQuestion(text)) return true;
   const asksCapability =
-    /\b(can you|could you|you can|are you able to|do you have access to|are you allowed to)\b/i.test(t) ||
-    /\bdo you (?:read|access|see|open|modify|edit|write)\b/i.test(t);
+    /\b(can you|could you|you can|are you able to|do you have access to|are you allowed to)\b/i.test(
+      t,
+    ) || /\bdo you (?:read|access|see|open|modify|edit|write)\b/i.test(t);
   if (!asksCapability) return false;
   const mentionsResources =
-    /\b(file|files|repo|repository|workspace|directory|folder|codebase|internal|company)\b/i.test(t);
+    /\b(file|files|repo|repository|workspace|directory|folder|codebase|internal|company)\b/i.test(
+      t,
+    );
   if (!mentionsResources) return false;
   const asksConcreteExecution =
     /\b(please|go ahead|now|right now)\b/i.test(t) ||
@@ -725,14 +800,15 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   // "create a follow-up task: Implement XYZ"
   // "create task: ..." | "new task: ..." | "add task: ..." | "open task: ..."
   const createM =
-    /^(?:please\s+)?(?:create|add|open|make|new)\s+(?:a\s+)?(?:follow[\s-]up\s+)?(?:company\s+|workspace\s+)?task(?:\s+titled)?[:\s]+(.+)/is.exec(t);
+    /^(?:please\s+)?(?:create|add|open|make|new)\s+(?:a\s+)?(?:follow[\s-]up\s+)?(?:company\s+|workspace\s+)?task(?:\s+titled)?[:\s]+(.+)/is.exec(
+      t,
+    );
   if (createM) {
     const body = createM[1].trim();
     // First sentence / line is the title; remainder is spec
     const lineBreak = body.search(/[\n\r]/);
     const periodBreak = body.search(/\.\s+[A-Z]/);
-    const splitAt =
-      lineBreak > 10 ? lineBreak : periodBreak > 10 ? periodBreak + 1 : body.length;
+    const splitAt = lineBreak > 10 ? lineBreak : periodBreak > 10 ? periodBreak + 1 : body.length;
     const title = body.slice(0, splitAt).trim().replace(/\.$/, "");
     const spec = body.slice(splitAt).trim();
     return { kind: "create_task", raw: t, title, spec: spec || undefined };
@@ -741,7 +817,9 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   // ── assign task ──────────────────────────────────────────────────────────
   // "assign this to maya" | "assign to @kai" | "reassign to ..."
   const assignM =
-    /^(?:please\s+)?(?:assign|re-?assign)\s+(?:this\s+)?(?:task\s+)?to\s+[@]?(\w[\w\s-]{0,40})/i.exec(t);
+    /^(?:please\s+)?(?:assign|re-?assign)\s+(?:this\s+)?(?:task\s+)?to\s+[@]?(\w[\w\s-]{0,40})/i.exec(
+      t,
+    );
   if (assignM) {
     return { kind: "assign_task", raw: t, targetPersona: assignM[1].trim() };
   }
@@ -757,7 +835,9 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   // ── mark done ────────────────────────────────────────────────────────────
   // "mark done" | "mark this done" | "mark complete" | "close task"
   if (
-    /^(?:please\s+)?(?:mark\s+(?:this\s+)?(?:done|complete[d]?)|close\s+(?:this\s+)?task|done\s+with\s+this)\b/i.test(t)
+    /^(?:please\s+)?(?:mark\s+(?:this\s+)?(?:done|complete[d]?)|close\s+(?:this\s+)?task|done\s+with\s+this)\b/i.test(
+      t,
+    )
   ) {
     return { kind: "mark_done", raw: t };
   }
@@ -765,7 +845,9 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   // ── requires human ───────────────────────────────────────────────────────
   // "needs human" | "flag for human review" | "requires human"
   if (
-    /^(?:please\s+)?(?:needs?\s+human|flag\s+(?:for\s+)?human|requires?\s+human|escalat[e]?\s+to\s+human)\b/i.test(t)
+    /^(?:please\s+)?(?:needs?\s+human|flag\s+(?:for\s+)?human|requires?\s+human|escalat[e]?\s+to\s+human)\b/i.test(
+      t,
+    )
   ) {
     return { kind: "requires_human", raw: t };
   }
@@ -776,8 +858,9 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
   // ── invite specialist ─────────────────────────────────────────────────────
   // "invite maya" | "bring in kai" | "call in dex" | "@invite:nova"
   const inviteM =
-    /^(?:please\s+)?(?:invite|bring\s+in|call\s+in|add|pull\s+in)\s+[@]?(\w[\w\s-]{0,40})(?:[:\s]+(.+))?/i.exec(t) ??
-    /^@(?:invite|specialist):(\w[\w-]{0,40})(?:[:\s]+(.+))?/i.exec(t);
+    /^(?:please\s+)?(?:invite|bring\s+in|call\s+in|add|pull\s+in)\s+[@]?(\w[\w\s-]{0,40})(?:[:\s]+(.+))?/i.exec(
+      t,
+    ) ?? /^@(?:invite|specialist):(\w[\w-]{0,40})(?:[:\s]+(.+))?/i.exec(t);
   if (inviteM) {
     const raw_persona = inviteM[1].trim();
     // Don't misfire on "invite human" / "invite operator" — those are escalations
@@ -793,8 +876,7 @@ export function parseTaskManagementAction(text: string): TaskAction | null {
 
   // ── add note ─────────────────────────────────────────────────────────────
   // "add note: ..." | "note: ..." | "add a note: ..." | "log: ..."
-  const noteM =
-    /^(?:please\s+)?(?:add\s+(?:a\s+)?note|note|log)[:\s]+(.+)/is.exec(t);
+  const noteM = /^(?:please\s+)?(?:add\s+(?:a\s+)?note|note|log)[:\s]+(.+)/is.exec(t);
   if (noteM) {
     return { kind: "add_note", raw: t, noteBody: noteM[1].trim() };
   }
@@ -861,9 +943,15 @@ async function executeCreateTaskAction(params: TaskActionExecution): Promise<Tas
 async function executeAssignTaskAction(params: TaskActionExecution): Promise<TaskActionResult> {
   const { action, companyId, taskId, persona } = params;
   const target = action.targetPersona ?? persona;
-  const listResponse = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`);
+  const listResponse = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
+  );
   if (!listResponse.ok) {
-    return { ok: false, kind: "assign_task", message: `Could not load task list (${listResponse.status})` };
+    return {
+      ok: false,
+      kind: "assign_task",
+      message: `Could not load task list (${listResponse.status})`,
+    };
   }
   const patchResponse = await fetch(
     `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}`,
@@ -893,16 +981,25 @@ async function executeAssignTaskAction(params: TaskActionExecution): Promise<Tas
     persona,
     "assignment note",
   );
-  return { ok: true, kind: "assign_task", taskId, message: `Task assigned to **${target}**.`, data: { target } };
+  return {
+    ok: true,
+    kind: "assign_task",
+    taskId,
+    message: `Task assigned to **${target}**.`,
+    data: { target },
+  };
 }
 
 async function executeHandBackAction(params: TaskActionExecution): Promise<TaskActionResult> {
   const { taskId, persona } = params;
-  const response = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/release`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor: persona }),
-  });
+  const response = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/release`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: persona }),
+    },
+  );
   const note = response.ok
     ? `Task checkout released by ${persona}.`
     : `Release request noted (release endpoint returned ${response.status}).`;
@@ -928,8 +1025,9 @@ async function executeMarkDoneAction(params: TaskActionExecution): Promise<TaskA
       ok: false,
       kind: "mark_done",
       taskId,
-      message: (isStringValue(channelBody.error) ? channelBody.error : undefined)
-        ?? `Completion request channel failed (${channelResponse.status}).`,
+      message:
+        (isStringValue(channelBody.error) ? channelBody.error : undefined) ??
+        `Completion request channel failed (${channelResponse.status}).`,
     };
   }
   const requestResponse = await fetch(
@@ -953,8 +1051,9 @@ async function executeMarkDoneAction(params: TaskActionExecution): Promise<TaskA
       ok: false,
       kind: "mark_done",
       taskId,
-      message: (isStringValue(requestBody.error) ? requestBody.error : undefined)
-        ?? `Completion review request failed (${requestResponse.status}).`,
+      message:
+        (isStringValue(requestBody.error) ? requestBody.error : undefined) ??
+        `Completion review request failed (${requestResponse.status}).`,
     };
   }
   return {
@@ -964,7 +1063,9 @@ async function executeMarkDoneAction(params: TaskActionExecution): Promise<TaskA
     message: "Completion requested for human review. The task remains unchanged until approval.",
     data: {
       channel_id: channelId,
-      message_id: isStringValue(requestBody.source_message_id) ? requestBody.source_message_id : undefined,
+      message_id: isStringValue(requestBody.source_message_id)
+        ? requestBody.source_message_id
+        : undefined,
       proposed_state: "done",
     },
   };
@@ -972,11 +1073,14 @@ async function executeMarkDoneAction(params: TaskActionExecution): Promise<TaskA
 
 async function executeRequiresHumanAction(params: TaskActionExecution): Promise<TaskActionResult> {
   const { action, taskId, persona } = params;
-  const response = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/requires-human`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ requires_human: true, actor: persona, reason: action.raw }),
-  });
+  const response = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/requires-human`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requires_human: true, actor: persona, reason: action.raw }),
+    },
+  );
   const message = response.ok
     ? "Task flagged for human review."
     : `Human-review flag noted (API returned ${response.status}); added task note.`;
@@ -991,11 +1095,14 @@ async function executeRequiresHumanAction(params: TaskActionExecution): Promise<
 
 async function executeAddNoteAction(params: TaskActionExecution): Promise<TaskActionResult> {
   const { action, taskId, persona } = params;
-  const response = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: action.noteBody ?? action.raw, actor: persona }),
-  });
+  const response = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: action.noteBody ?? action.raw, actor: persona }),
+    },
+  );
   return {
     ok: response.ok,
     kind: "add_note",
@@ -1004,7 +1111,9 @@ async function executeAddNoteAction(params: TaskActionExecution): Promise<TaskAc
   };
 }
 
-async function executeInviteSpecialistAction(params: TaskActionExecution): Promise<TaskActionResult> {
+async function executeInviteSpecialistAction(
+  params: TaskActionExecution,
+): Promise<TaskActionResult> {
   const { action, taskId, persona } = params;
   const target = action.targetPersona ?? persona;
   const introText = action.reason
@@ -1025,13 +1134,20 @@ export async function executeTaskAction(params: TaskActionExecution): Promise<Ta
   const { action } = params;
 
   switch (action.kind) {
-    case "create_task": return executeCreateTaskAction(params);
-    case "assign_task": return executeAssignTaskAction(params);
-    case "hand_back": return executeHandBackAction(params);
-    case "mark_done": return executeMarkDoneAction(params);
-    case "requires_human": return executeRequiresHumanAction(params);
-    case "add_note": return executeAddNoteAction(params);
-    case "invite_specialist": return executeInviteSpecialistAction(params);
+    case "create_task":
+      return executeCreateTaskAction(params);
+    case "assign_task":
+      return executeAssignTaskAction(params);
+    case "hand_back":
+      return executeHandBackAction(params);
+    case "mark_done":
+      return executeMarkDoneAction(params);
+    case "requires_human":
+      return executeRequiresHumanAction(params);
+    case "add_note":
+      return executeAddNoteAction(params);
+    case "invite_specialist":
+      return executeInviteSpecialistAction(params);
     default:
       return { ok: false, kind: action.kind, message: "Unknown action kind." };
   }
@@ -1060,7 +1176,15 @@ export const COMPANY_SCENARIO_RUN_TOOL_SCHEMA = {
       },
       scenario_type: {
         type: "string",
-        enum: ["what_if", "forecast", "risk", "capacity", "demand", "decision", "workflow_economics"],
+        enum: [
+          "what_if",
+          "forecast",
+          "risk",
+          "capacity",
+          "demand",
+          "decision",
+          "workflow_economics",
+        ],
       },
       workflow_economics: {
         type: "object",
@@ -1152,7 +1276,9 @@ const SCENARIO_TOOL_RETRIEVAL_TERMS = [
   "next month",
 ];
 
-function inferScenarioTypeFromPrompt(text: string): ScenarioToolCallPlan["parameters"]["scenario_type"] {
+function inferScenarioTypeFromPrompt(
+  text: string,
+): ScenarioToolCallPlan["parameters"]["scenario_type"] {
   const t = text.toLowerCase();
   if (/\bforecast|predict|projection|next\s+(week|month|quarter|year)\b/.test(t)) return "forecast";
   if (/\bdemand|pipeline|sales volume|ticket volume|order volume\b/.test(t)) return "demand";
@@ -1168,9 +1294,11 @@ function scenarioToolRetrievalScore(text: string): number {
   for (const term of SCENARIO_TOOL_RETRIEVAL_TERMS) {
     if (t.includes(term)) score += term.includes(" ") ? 0.12 : 0.08;
   }
-  if (/\b(should we|can we|would it|what happens|how would|compare|option)\b/.test(t)) score += 0.16;
+  if (/\b(should we|can we|would it|what happens|how would|compare|option)\b/.test(t))
+    score += 0.16;
   if (/\b(increase|decrease|spike|drop|double|halve|30%|50%|2x|3x)\b/.test(t)) score += 0.14;
-  if (/\b(customer|support|sales|finance|orders|inventory|supplier|invoice|cash|revenue)\b/.test(t)) score += 0.12;
+  if (/\b(customer|support|sales|finance|orders|inventory|supplier|invoice|cash|revenue)\b/.test(t))
+    score += 0.12;
   if (t.trim().endsWith("?")) score += 0.04;
   return Math.min(0.98, score);
 }
@@ -1211,7 +1339,11 @@ export function parseScenarioCommand(text: string): ScenarioCommand | null {
   if (slash?.[1] && slash?.[2]?.trim()) {
     const token = slash[1].toLowerCase();
     return {
-      kind: token.includes("forecast") ? "forecast" : token.includes("what") ? "what_if" : "simulate",
+      kind: token.includes("forecast")
+        ? "forecast"
+        : token.includes("what")
+          ? "what_if"
+          : "simulate",
       prompt: slash[2].trim(),
       raw: t,
     };
@@ -1238,12 +1370,12 @@ function scenarioTypeForCommand(kind: ScenarioCommandKind): string {
   return "decision";
 }
 
-function scenarioIdFromPayload(payload: JsonValue | null, path: "scenario" | "run" | "report" | "task"): string | undefined {
+function scenarioIdFromPayload(
+  payload: JsonValue | null,
+  path: "scenario" | "run" | "report" | "task",
+): string | undefined {
   const obj = toObject(payload);
-  const target =
-    path === "task"
-      ? toObject(obj?.proof)?.ledger_task_id
-      : toObject(obj?.[path])?.id;
+  const target = path === "task" ? toObject(obj?.proof)?.ledger_task_id : toObject(obj?.[path])?.id;
   return isStringValue(target) && target.trim() ? target.trim() : undefined;
 }
 
@@ -1276,11 +1408,14 @@ async function executeScenarioRunApi(params: {
   };
   if (workflowEconomics) scenarioBody.workflow_economics = workflowEconomics;
   if (confirmationNonce) scenarioBody.confirmation_nonce = confirmationNonce;
-  const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/scenarios/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(scenarioBody),
-  });
+  const res = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/scenarios/run`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(scenarioBody),
+    },
+  );
   const payload = await readJsonCapped<JsonValue>(res).catch(() => null);
   const payloadObj = toObject(payload);
   if (!res.ok) {
@@ -1554,7 +1689,8 @@ export async function querySentinelReputation(params: {
         data,
       };
     }
-    if (!parseSentinelReputation(data).available) return { ok: false, status: 502, error: "Invalid Sentinel reputation response" };
+    if (!parseSentinelReputation(data).available)
+      return { ok: false, status: 502, error: "Invalid Sentinel reputation response" };
     return { ok: true, status: res.status, data };
   } catch (e) {
     return { ok: false, status: 502, error: e instanceof Error ? e.message : String(e) };
@@ -1698,7 +1834,6 @@ export type CompactedContextBundle = {
   sections: Array<{ name: string; bytes: number; tier: 0 | 1 | 2 }>;
 };
 
-
 /** Fetch with a timeout; returns null on any error. */
 export async function safeFetch(url: string, timeoutMs = 3000): Promise<JsonValue | null> {
   try {
@@ -1724,13 +1859,16 @@ export async function patchRunLoopState(params: {
   const { companyId, runId, currentMeta, from, to, extraMeta } = params;
   if (!canTransitionRunLoopState(from, to)) return false;
   try {
-    await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        meta: { ...currentMeta, loop_state: to, ...extraMeta },
-      }),
-    });
+    await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          meta: { ...currentMeta, loop_state: to, ...extraMeta },
+        }),
+      },
+    );
     return true;
   } catch {
     return false;
@@ -1756,12 +1894,15 @@ export async function buildStrictToolFlowTrace(
   const q = query.trim();
   if (!q) return null;
   try {
-    const discoverRes = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/discover`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: q, limit: 5 }),
-      signal,
-    });
+    const discoverRes = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/discover`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, limit: 5 }),
+        signal,
+      },
+    );
     if (!discoverRes.ok) return null;
     const discoverJson = await readJsonCapped<{
       matches?: Array<{ tool_key?: string }>;
@@ -1770,14 +1911,25 @@ export async function buildStrictToolFlowTrace(
       .map((m) => (m.tool_key ?? "").trim())
       .filter(Boolean);
     if (discovered.length === 0) {
-      return { query: q, discovered_tool_keys: [], described_tool_key: null, dry_run_execution_id: null };
+      return {
+        query: q,
+        discovered_tool_keys: [],
+        described_tool_key: null,
+        dry_run_execution_id: null,
+      };
     }
     const describedTool = discovered[0];
     const describeRes = await fetch(
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/${encodeURIComponent(describedTool)}/describe`,
       { signal },
     );
-    if (!describeRes.ok) return { query: q, discovered_tool_keys: discovered, described_tool_key: null, dry_run_execution_id: null };
+    if (!describeRes.ok)
+      return {
+        query: q,
+        discovered_tool_keys: discovered,
+        described_tool_key: null,
+        dry_run_execution_id: null,
+      };
 
     const callRes = await fetch(
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/${encodeURIComponent(describedTool)}/call`,
@@ -1794,7 +1946,9 @@ export async function buildStrictToolFlowTrace(
         }),
       },
     );
-    const callJson = await readJsonCapped<{ execution?: { id?: string } }>(callRes).catch(() => null);
+    const callJson = await readJsonCapped<{ execution?: { id?: string } }>(callRes).catch(
+      () => null,
+    );
     return {
       query: q,
       discovered_tool_keys: discovered,
@@ -1817,13 +1971,20 @@ export async function fetchWorkspaceFile(companyId: string, path: string): Promi
   return isStringValue(content) ? content : null;
 }
 
-async function writeWorkspaceFile(companyId: string, path: string, content: string): Promise<boolean> {
+async function writeWorkspaceFile(
+  companyId: string,
+  path: string,
+  content: string,
+): Promise<boolean> {
   try {
-    const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, content }),
-    });
+    const res = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/workspace/file`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, content }),
+      },
+    );
     return res.ok;
   } catch {
     return false;
@@ -1877,12 +2038,16 @@ This repository uses a file-backed run protocol for long-horizon agent work.
 `;
 
   const stateLine = `- ${new Date().toISOString()} run=${runId} task=${taskId} persona=${persona} skill=${skillSlug} path=${runPath}`;
-  const existingState = (await fetchWorkspaceFile(companyId, ".recursive/STATE.md")) ?? "# STATE\n\n## Active runs\n";
-  const stateContent = existingState.includes(stateLine) ? existingState : `${existingState.trimEnd()}\n${stateLine}\n`;
+  const existingState =
+    (await fetchWorkspaceFile(companyId, ".recursive/STATE.md")) ?? "# STATE\n\n## Active runs\n";
+  const stateContent = existingState.includes(stateLine)
+    ? existingState
+    : `${existingState.trimEnd()}\n${stateLine}\n`;
 
   const decisionLine = `- ${new Date().toISOString()}: run ${runId} uses recursive artifacts in \`${runPath}\` and requires worker evidence for completion.`;
   const existingDecisions =
-    (await fetchWorkspaceFile(companyId, ".recursive/DECISIONS.md")) ?? "# DECISIONS\n\n## Ledger\n";
+    (await fetchWorkspaceFile(companyId, ".recursive/DECISIONS.md")) ??
+    "# DECISIONS\n\n## Ledger\n";
   const decisionsContent = existingDecisions.includes(decisionLine)
     ? existingDecisions
     : `${existingDecisions.trimEnd()}\n${decisionLine}\n`;
@@ -1932,7 +2097,11 @@ _Record automated checks and outcomes._
 
   const writes = await Promise.all([
     writeWorkspaceFile(companyId, ".recursive/RECURSIVE.md", recursiveSpec),
-    writeWorkspaceFile(companyId, ".recursive/memory/README.md", "# Recursive Memory\n\nDurable operational notes.\n"),
+    writeWorkspaceFile(
+      companyId,
+      ".recursive/memory/README.md",
+      "# Recursive Memory\n\nDurable operational notes.\n",
+    ),
     writeWorkspaceFile(companyId, ".recursive/STATE.md", stateContent),
     writeWorkspaceFile(companyId, ".recursive/DECISIONS.md", decisionsContent),
     writeWorkspaceFile(companyId, reqPath, reqContent),
@@ -1948,12 +2117,7 @@ _Record automated checks and outcomes._
 
 /** Normalize skill hints and slug segments for dash/underscore/space equivalence. */
 function normalizeSkillToken(s: string): string {
-  return s
-    .trim()
-    .toLowerCase()
-    .replace(/_/g, "-")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-");
+  return s.trim().toLowerCase().replace(/_/g, "-").replace(/\s+/g, "-").replace(/-+/g, "-");
 }
 
 /** Map free-text / bracket hint to a canonical slug from the allow-list. */
@@ -2043,10 +2207,11 @@ type AgentRunIdentity = {
 
 function agentRunIdentity(taskId: string, opts?: CreateAgentRunOptions): AgentRunIdentity {
   const externalSystem = (opts?.externalSystem ?? "operator-chat").trim() || "operator-chat";
-  const executionMode = opts?.executionMode
-    ?? (externalSystem === "operator-chat" ? "llm_simulated" : "worker");
-  const externalRunId = opts?.externalRunId?.trim()
-    || (externalSystem === "operator-chat" ? undefined : `${externalSystem}:${taskId}:${Date.now()}`);
+  const executionMode =
+    opts?.executionMode ?? (externalSystem === "operator-chat" ? "llm_simulated" : "worker");
+  const externalRunId =
+    opts?.externalRunId?.trim() ||
+    (externalSystem === "operator-chat" ? undefined : `${externalSystem}:${taskId}:${Date.now()}`);
   return { externalSystem, executionMode, externalRunId };
 }
 
@@ -2088,15 +2253,23 @@ export async function createAgentRun(
       company_agent_id: agentId ?? null,
       external_system: identity.externalSystem,
       summary: opts?.summary ?? `Skill dispatched: ${skillSlug}`,
-      meta: agentRunInitialMeta(skillSlug, identity.externalSystem, identity.executionMode, opts?.hostModelBinding),
+      meta: agentRunInitialMeta(
+        skillSlug,
+        identity.externalSystem,
+        identity.executionMode,
+        opts?.hostModelBinding,
+      ),
     };
     if (identity.externalRunId) body.external_run_id = identity.externalRunId;
-    const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: opts?.signal,
-    });
+    const res = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: opts?.signal,
+      },
+    );
     if (!res.ok) return null;
     const j = await readResponseObject(res);
     const run = toObject(j.run);
@@ -2113,16 +2286,19 @@ export async function finalizeAgentRun(
   summary: string,
   status: "success" | "error",
 ): Promise<void> {
-  const response = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      status,
-      expected_status: "running",
-      summary,
-      finished_at: true,
-    }),
-  });
+  const response = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status,
+        expected_status: "running",
+        summary,
+        finished_at: true,
+      }),
+    },
+  );
   if (!response.ok) {
     throw new Error(`agent run finalization failed (${response.status})`);
   }
@@ -2167,7 +2343,11 @@ type CompanyOsHarnessPolicyV1 = {
   prompt_addendum?: string;
 };
 
-let harnessPolicyCache: { path: string; mtimeMs: number; policy: CompanyOsHarnessPolicyV1 | null } | null = null;
+let harnessPolicyCache: {
+  path: string;
+  mtimeMs: number;
+  policy: CompanyOsHarnessPolicyV1 | null;
+} | null = null;
 
 /** Optional versioned policy from HSM_COMPANY_OS_HARNESS_POLICY_PATH (see continual-harness plan). */
 export async function loadCompanyOsHarnessPolicy(): Promise<CompanyOsHarnessPolicyV1 | null> {
@@ -2237,7 +2417,9 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
   return { source: "none" };
 }
 
-type SelectedQualityContext = NonNullable<ReturnType<typeof selectCompanyOsQualityContextForPrompt>>;
+type SelectedQualityContext = NonNullable<
+  ReturnType<typeof selectCompanyOsQualityContextForPrompt>
+>;
 
 type PromptPart = { section: string; text: string };
 
@@ -2308,17 +2490,33 @@ function buildUnscopedSystemPrompt(params: {
   sections?: ContextSectionUsage[];
   quality: SelectedQualityContext | null;
 }): PromptPart[] {
-  const stance = params.audience === "operator_chat"
-    ? renderAudienceModeSection("operator_chat", params.thin, operatorChatPolicyVariant())
-    : "Execute the requested skill and report results clearly.";
+  const stance =
+    params.audience === "operator_chat"
+      ? renderAudienceModeSection("operator_chat", params.thin, operatorChatPolicyVariant())
+      : "Execute the requested skill and report results clearly.";
   const sink: PromptSectionSink = { parts: [], usage: params.sections };
-  appendPromptSection(sink, "identity", "Identity", `You are ${params.persona}, a Company OS agent.`);
+  appendPromptSection(
+    sink,
+    "identity",
+    "Identity",
+    `You are ${params.persona}, a Company OS agent.`,
+  );
   appendPromptSection(sink, "date", "Date", `Today is ${params.now}.`);
   appendPromptSection(sink, "policy", "Harness policy", stance);
-  if (params.audience === "operator_chat" && !params.thin && process.env.NEXT_PUBLIC_COMPANY_OPENUI !== "0") appendPromptSection(sink, "visuals", "Inline visuals", OPENUI_PROMPT);
+  if (
+    params.audience === "operator_chat" &&
+    !params.thin &&
+    process.env.NEXT_PUBLIC_COMPANY_OPENUI !== "0"
+  )
+    appendPromptSection(sink, "visuals", "Inline visuals", OPENUI_PROMPT);
   appendPromptSection(sink, "security", "Retrieved content policy", RETRIEVED_CONTENT_POLICY);
   if (strictSecurityEnabled()) {
-    appendPromptSection(sink, "security", "Security guardrails", strictUntrustedContentInstruction());
+    appendPromptSection(
+      sink,
+      "security",
+      "Security guardrails",
+      strictUntrustedContentInstruction(),
+    );
   }
   if (params.quality) {
     appendPromptSection(
@@ -2332,11 +2530,14 @@ function buildUnscopedSystemPrompt(params: {
 }
 
 function findPersonaAgent(agents: AgentRecord[], persona: string): AgentRecord | undefined {
-  return agents.find(
-    (agent) => agent.agent_ref === persona
-      || agent.title?.toLowerCase() === persona.toLowerCase()
-      || (agent.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
-  ) ?? agents.find((agent) => agent.title?.toLowerCase().includes(persona.toLowerCase()));
+  return (
+    agents.find(
+      (agent) =>
+        agent.agent_ref === persona ||
+        agent.title?.toLowerCase() === persona.toLowerCase() ||
+        (agent.adapter_config?.paperclip?.agent_dir ?? "").includes(persona),
+    ) ?? agents.find((agent) => agent.title?.toLowerCase().includes(persona.toLowerCase()))
+  );
 }
 
 async function loadCompanyPromptMaterial(params: {
@@ -2346,26 +2547,31 @@ async function loadCompanyPromptMaterial(params: {
   taskId: string;
 }): Promise<CompanyPromptMaterial> {
   const taskContextRequest = params.skillSlug
-    ? safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/llm-context`, 5000)
+    ? safeFetch(
+        `${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/llm-context`,
+        5000,
+      )
     : Promise.resolve(null);
-  const [agentsData, skillsData, memoryData, visionContent, taskContextData, contextMapData] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agents`),
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/skills`),
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory`),
-    fetchWorkspaceFile(params.companyId, "VISION.md"),
-    taskContextRequest,
-    safeFetch(
-      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory?scope=shared&artifact_type=context_map&latest_only=true`,
-      3000,
-    ),
-  ]);
+  const [agentsData, skillsData, memoryData, visionContent, taskContextData, contextMapData] =
+    await Promise.all([
+      safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agents`),
+      safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/skills`),
+      safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory`),
+      fetchWorkspaceFile(params.companyId, "VISION.md"),
+      taskContextRequest,
+      safeFetch(
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory?scope=shared&artifact_type=context_map&latest_only=true`,
+        3000,
+      ),
+    ]);
   const agents = parseAgentRecords(agentsData);
   const me = findPersonaAgent(agents, params.persona);
   const skills = parseSkillRecords(skillsData);
   const mySkillSlugs = me?.adapter_config?.paperclip?.skills ?? [];
   return {
     me,
-    mySkills: mySkillSlugs.length > 0 ? skills.filter((skill) => mySkillSlugs.includes(skill.slug)) : [],
+    mySkills:
+      mySkillSlugs.length > 0 ? skills.filter((skill) => mySkillSlugs.includes(skill.slug)) : [],
     memories: parseMemoryRecords(memoryData),
     contextMaps: parseMemoryRecords(contextMapData),
     teammates: agents
@@ -2393,10 +2599,16 @@ function appendCompanyIdentity(
   }
   appendPromptSection(sink, "date", "Date", `\nToday is ${params.now}.`);
   if (material.visionContent) {
-    const snippet = material.visionContent.length > params.limits.visionMax
-      ? `${material.visionContent.slice(0, params.limits.visionMax)}\n…[truncated]`
-      : material.visionContent;
-    appendPromptSection(sink, "vision", "Company vision", `\n## Company Vision\n${fenceRetrieved("vision", snippet)}`);
+    const snippet =
+      material.visionContent.length > params.limits.visionMax
+        ? `${material.visionContent.slice(0, params.limits.visionMax)}\n…[truncated]`
+        : material.visionContent;
+    appendPromptSection(
+      sink,
+      "vision",
+      "Company vision",
+      `\n## Company Vision\n${fenceRetrieved("vision", snippet)}`,
+    );
   }
 }
 
@@ -2429,9 +2641,10 @@ async function appendHarnessPolicy(
   const policy = await loadActiveRuntimePolicyAddendum(companyId);
   const addendum = policy.addendum?.trim();
   if (!addendum) return;
-  const label = policy.source === "db"
-    ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
-    : "Company OS runtime policy";
+  const label =
+    policy.source === "db"
+      ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
+      : "Company OS runtime policy";
   appendPromptSection(
     sink,
     "policy",
@@ -2450,7 +2663,9 @@ function appendContextMaps(
   const mapLines = contextMaps
     .slice(0, mapMax)
     .map((memory) => {
-      const body = (memory.summary_l1 ?? memory.content ?? memory.body ?? "").trim().slice(0, mapChars);
+      const body = (memory.summary_l1 ?? memory.content ?? memory.body ?? "")
+        .trim()
+        .slice(0, mapChars);
       return `### ${memory.title ?? "Context map"}\n${body}`;
     })
     .filter((line) => line.trim().length > 0)
@@ -2486,8 +2701,14 @@ function appendSkillExecution(
   }
   const skill = material.mySkills.find((candidate) => candidate.slug === params.skillSlug);
   appendPromptSection(sink, "skill", "Skill execution", "\n## SKILL EXECUTION MODE");
-  appendPromptSection(sink, "skill", "Skill execution", `Dispatched skill: **${params.skillSlug}**.`);
-  if (skill?.description) appendPromptSection(sink, "skill", "Skill execution", `Skill purpose: ${skill.description}`);
+  appendPromptSection(
+    sink,
+    "skill",
+    "Skill execution",
+    `Dispatched skill: **${params.skillSlug}**.`,
+  );
+  if (skill?.description)
+    appendPromptSection(sink, "skill", "Skill execution", `Skill purpose: ${skill.description}`);
   if (material.taskContext?.combined_system_addon) {
     appendPromptSection(
       sink,
@@ -2499,8 +2720,15 @@ function appendSkillExecution(
   if (material.taskContext?.context_notes.length) {
     const notes = material.taskContext.context_notes
       .slice(-params.limits.noteMax)
-      .map((note) => `[${note.actor ?? "?"}] ${(note.text ?? "").slice(0, params.limits.noteChars)}`);
-    appendPromptSection(sink, "skill", "Skill execution", `\n### Recent context\n${fenceRetrieved("task_notes", notes.join("\n"))}`);
+      .map(
+        (note) => `[${note.actor ?? "?"}] ${(note.text ?? "").slice(0, params.limits.noteChars)}`,
+      );
+    appendPromptSection(
+      sink,
+      "skill",
+      "Skill execution",
+      `\n### Recent context\n${fenceRetrieved("task_notes", notes.join("\n"))}`,
+    );
   }
   appendPromptSection(
     sink,
@@ -2518,24 +2746,40 @@ function appendCompanyKnowledge(
 ): void {
   if (material.teammates.length > 0) {
     const team = material.teammates.slice(0, limits.teamMax);
-    const suffix = thin && material.teammates.length > limits.teamMax
-      ? ` (+${material.teammates.length - limits.teamMax} more)`
-      : "";
+    const suffix =
+      thin && material.teammates.length > limits.teamMax
+        ? ` (+${material.teammates.length - limits.teamMax} more)`
+        : "";
     appendPromptSection(sink, "team", "Team", `\n## Your team\n${team.join("\n")}${suffix}`);
   }
   if (material.mySkills.length > 0) {
     const lines = thin
       ? material.mySkills.map((skill) => `- ${skill.slug}`).join(", ")
-      : material.mySkills.map((skill) => `- **${skill.slug}**: ${skill.description ?? ""}`).join("\n");
-    appendPromptSection(sink, "skills", "Skill catalog", `${thin ? "\nYour skills: " : "\n## Your skills\n"}${lines}`);
+      : material.mySkills
+          .map((skill) => `- **${skill.slug}**: ${skill.description ?? ""}`)
+          .join("\n");
+    appendPromptSection(
+      sink,
+      "skills",
+      "Skill catalog",
+      `${thin ? "\nYour skills: " : "\n## Your skills\n"}${lines}`,
+    );
   }
   const promptMemories = excludeConversationArchives(material.memories);
   if (promptMemories.length > 0) {
     const lines = promptMemories
       .slice(0, limits.memoryMax)
-      .map((memory) => `- [${memory.kind ?? "note"}] ${memory.title ?? ""}: ${(memory.content ?? "").slice(0, limits.memoryChars)}`)
+      .map(
+        (memory) =>
+          `- [${memory.kind ?? "note"}] ${memory.title ?? ""}: ${(memory.content ?? "").slice(0, limits.memoryChars)}`,
+      )
       .join("\n");
-    appendPromptSection(sink, "memory", "Company memory", `\n## Company memory (recent)\n${fenceRetrieved("company_memory", lines)}`);
+    appendPromptSection(
+      sink,
+      "memory",
+      "Company memory",
+      `\n## Company memory (recent)\n${fenceRetrieved("company_memory", lines)}`,
+    );
   }
 }
 
@@ -2577,14 +2821,15 @@ async function buildSystemPromptParts(
     timeZoneName: "short",
   });
   const selectedQualityContext = selectPromptQualityContext(qualityContext, thin);
-  if (!companyId) return buildUnscopedSystemPrompt({
-    persona,
-    now,
-    audience,
-    thin,
-    sections,
-    quality: selectedQualityContext,
-  });
+  if (!companyId)
+    return buildUnscopedSystemPrompt({
+      persona,
+      now,
+      audience,
+      thin,
+      sections,
+      quality: selectedQualityContext,
+    });
 
   const material = await loadCompanyPromptMaterial({ companyId, persona, skillSlug, taskId });
   const limits = promptRenderLimits(thin);
@@ -2593,7 +2838,8 @@ async function buildSystemPromptParts(
   appendCompanyIdentity(sink, material, { persona, now, thin, limits });
 
   await appendHarnessPolicy(sink, companyId, audience, thin);
-  if (audience === "operator_chat" && !thin && process.env.NEXT_PUBLIC_COMPANY_OPENUI !== "0") appendPromptSection(sink, "visuals", "Inline visuals", OPENUI_PROMPT);
+  if (audience === "operator_chat" && !thin && process.env.NEXT_PUBLIC_COMPANY_OPENUI !== "0")
+    appendPromptSection(sink, "visuals", "Inline visuals", OPENUI_PROMPT);
 
   if (selectedQualityContext) {
     appendPromptSection(
@@ -2622,6 +2868,35 @@ async function buildSystemPromptParts(
   return sink.parts;
 }
 
+/** A roster read that failed, kept apart from "no agent matched the persona". */
+export type RosterReadFailure = { status: number; code: string | null };
+
+// safeFetch turns every failure into null, which made a refused roster read
+// (for example an expired principal token) look like a persona missing from
+// the roster. Keep the status so callers can report the real cause.
+async function readCompanyRoster(
+  companyId: string,
+  timeoutMs: number,
+): Promise<{ data: JsonValue | null; failure: RosterReadFailure | null }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`,
+      { signal: ctrl.signal },
+    );
+    const body = await readJsonCapped<JsonValue>(res).catch(() => null);
+    if (res.ok) return { data: body, failure: null };
+    const code = isRecordValue(body) ? body.code : null;
+    return { data: null, failure: { status: res.status, code: isStringValue(code) ? code : null } };
+  } catch {
+    // Timeout or transport failure: the roster could not be read at all.
+    return { data: null, failure: { status: 502, code: null } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function resolveAgentForPersona(
   companyId: string,
   persona: string,
@@ -2630,12 +2905,13 @@ export async function resolveAgentForPersona(
   mySkillSlugs: string[];
   allKnownSlugs: string[];
   agentAdapterConfig: AgentAdapterConfig | null;
+  rosterFailure: RosterReadFailure | null;
 }> {
-  const [agentsData, skillsData] = await Promise.all([
-    safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents`, 2000),
+  const [roster, skillsData] = await Promise.all([
+    readCompanyRoster(companyId, 2000),
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/skills`, 2000),
   ]);
-  const agents = parseAgentRecords(agentsData);
+  const agents = parseAgentRecords(roster.data);
   const me = matchAgentForPersona(agents, persona);
 
   const skills = parseSkillRecords(skillsData);
@@ -2645,6 +2921,7 @@ export async function resolveAgentForPersona(
     agentRegistryId: me?.id,
     mySkillSlugs,
     allKnownSlugs,
+    rosterFailure: roster.failure,
     agentAdapterConfig: (() => {
       const source = me?.adapter_config?.paperclip;
       if (!source) return null;
@@ -2697,7 +2974,9 @@ type TaskSnapshot = {
   run?: TaskRunSnapshot | null;
 };
 
-function parseAgentRunSnapshot(value: JsonValue | RuntimeMetadata | null | undefined): AgentRunSnapshot | null {
+function parseAgentRunSnapshot(
+  value: JsonValue | RuntimeMetadata | null | undefined,
+): AgentRunSnapshot | null {
   const obj = toObject(value);
   if (!obj) return null;
   return {
@@ -2733,7 +3012,10 @@ function toObject<T>(v: T): JsonObject | null {
 
 function asStringArray(v: JsonValue | undefined): string[] {
   if (!Array.isArray(v)) return [];
-  return v.filter((x): x is string => isStringValue(x)).map((x) => x.trim()).filter(Boolean);
+  return v
+    .filter((x): x is string => isStringValue(x))
+    .map((x) => x.trim())
+    .filter(Boolean);
 }
 
 export function deriveToolExecutionPolicy<T extends object>(
@@ -2761,10 +3043,9 @@ export function deriveToolExecutionPolicy<T extends object>(
         : "workspace_write";
 
   const blockNetRaw = network.block_network_for_bash;
-  const block_network_for_bash =
-    isBooleanValue(blockNetRaw)
-      ? blockNetRaw
-      : String(toolPolicy.network_mode ?? "").toLowerCase() === "deny";
+  const block_network_for_bash = isBooleanValue(blockNetRaw)
+    ? blockNetRaw
+    : String(toolPolicy.network_mode ?? "").toLowerCase() === "deny";
 
   const out: ToolExecutionPolicySnapshot = {
     sandbox_mode,
@@ -2816,7 +3097,10 @@ export async function buildCompactedContextBundle(params: {
   const [taskCtxData, threadData, memoryData] = await Promise.all([
     safeFetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/llm-context`, 5000),
     includeOperatorThreadDigest && agentRegistryId
-      ? safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents/${encodeURIComponent(agentRegistryId)}/operator-thread`, 5000)
+      ? safeFetch(
+          `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agents/${encodeURIComponent(agentRegistryId)}/operator-thread`,
+          5000,
+        )
       : Promise.resolve(null),
     safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`, 5000),
   ]);
@@ -2833,9 +3117,27 @@ export async function buildCompactedContextBundle(params: {
     .join("\n");
 
   const sections: Array<{ name: string; text: string; tier: 0 | 1 | 2; cap: number }> = [];
-  if (compactDigest) sections.push({ name: "operator_thread", text: compactDigest, tier: 0, cap: Math.floor(budgetBytes * 0.38) });
-  if (llmAddon) sections.push({ name: "task_llm_context", text: llmAddon, tier: 1, cap: Math.floor(budgetBytes * 0.44) });
-  if (memoryLines) sections.push({ name: "company_memory_recent", text: memoryLines, tier: 2, cap: Math.floor(budgetBytes * 0.18) });
+  if (compactDigest)
+    sections.push({
+      name: "operator_thread",
+      text: compactDigest,
+      tier: 0,
+      cap: Math.floor(budgetBytes * 0.38),
+    });
+  if (llmAddon)
+    sections.push({
+      name: "task_llm_context",
+      text: llmAddon,
+      tier: 1,
+      cap: Math.floor(budgetBytes * 0.44),
+    });
+  if (memoryLines)
+    sections.push({
+      name: "company_memory_recent",
+      text: memoryLines,
+      tier: 2,
+      cap: Math.floor(budgetBytes * 0.18),
+    });
 
   let used = 0;
   const out: string[] = [];
@@ -2868,23 +3170,29 @@ export async function upsertThreadSessionState(params: {
 }): Promise<void> {
   const { companyId, persona, taskId, runId, state } = params;
   const sessionKey = `${persona}:${taskId}`.toLowerCase();
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/thread-sessions`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      session_key: sessionKey,
-      title: `${persona} · ${taskId.slice(0, 8)}`,
-      participants: ["operator", persona],
-      state: { ...state, run_id: runId ?? null, updated_at: new Date().toISOString() },
-      is_active: true,
-      created_by: "operator_chat",
-    }),
-  }).catch((error) => logBestEffortFailure("thread session upsert", error));
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/thread-sessions/${encodeURIComponent(sessionKey)}/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ participant: persona }),
-  }).catch((error) => logBestEffortFailure("thread session join", error));
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/thread-sessions`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_key: sessionKey,
+        title: `${persona} · ${taskId.slice(0, 8)}`,
+        participants: ["operator", persona],
+        state: { ...state, run_id: runId ?? null, updated_at: new Date().toISOString() },
+        is_active: true,
+        created_by: "operator_chat",
+      }),
+    },
+  ).catch((error) => logBestEffortFailure("thread session upsert", error));
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/thread-sessions/${encodeURIComponent(sessionKey)}/join`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ participant: persona }),
+    },
+  ).catch((error) => logBestEffortFailure("thread session join", error));
 }
 
 async function patchRunMetaExecutionMode(
@@ -2902,15 +3210,18 @@ async function patchRunMetaExecutionMode(
   if (isBooleanValue(executionVerified)) {
     Object.assign(metaPayload, { execution_verified: executionVerified });
   }
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      meta: {
-        ...metaPayload,
-      },
-    }),
-  });
+  await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        meta: {
+          ...metaPayload,
+        },
+      }),
+    },
+  );
 }
 
 async function checkoutTaskForWorker(
@@ -2918,12 +3229,15 @@ async function checkoutTaskForWorker(
   persona: string,
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; error?: string; status: number }> {
-  const checkoutRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/checkout`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ agent_ref: persona, ttl_sec: 3600 }),
-    signal,
-  });
+  const checkoutRes = await fetch(
+    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/checkout`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_ref: persona, ttl_sec: 3600 }),
+      signal,
+    },
+  );
   const checkoutJ = await readResponseObject(checkoutRes);
   if (!checkoutRes.ok) {
     return {
@@ -2951,17 +3265,20 @@ async function createFallbackDispatchTask(params: {
   ]
     .filter(Boolean)
     .join("\n");
-  const res = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title,
-      specification,
-      owner_persona: persona,
-      priority: 0,
-    }),
-    signal: params.signal,
-  });
+  const res = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tasks`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        specification,
+        owner_persona: persona,
+        priority: 0,
+      }),
+      signal: params.signal,
+    },
+  );
   if (!res.ok) return null;
   const j = await readResponseObject(res);
   const task = toObject(j.task);
@@ -2981,7 +3298,10 @@ export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
   taskId: string;
 }): Promise<{ patched: boolean; root?: string }> {
   const tasksJson = toObject(
-    await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, 8000),
+    await safeFetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`,
+      8000,
+    ),
   );
   const task = (Array.isArray(tasksJson?.tasks) ? tasksJson.tasks : [])
     .map((value) => toObject(value))
@@ -2990,7 +3310,10 @@ export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
   const paths = normalizeTaskWorkspacePaths(task.workspace_attachment_paths);
   if (paths.length > 0) return { patched: false };
   const companyJson = toObject(
-    await safeFetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}`, 5000),
+    await safeFetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}`,
+      5000,
+    ),
   );
   const company = toObject(companyJson?.company);
   let root =
@@ -2998,11 +3321,14 @@ export async function ensureTaskWorkspaceFromCompanyDefaults(params: {
     (isStringValue(company?.hsmii_home) ? company.hsmii_home.trim() : "");
   if (!root) return { patched: false };
   try {
-    const res = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/context`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspace_attachment_paths: [root] }),
-    });
+    const res = await fetch(
+      `${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.taskId)}/context`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace_attachment_paths: [root] }),
+      },
+    );
     return { patched: res.ok, root };
   } catch {
     return { patched: false };
@@ -3106,7 +3432,9 @@ function extractHighValueToolSignalsFromSummary(summary: string): Set<string> {
   return out;
 }
 
-function extractHighValueToolSignalsFromRunMeta(meta: RuntimeMetadata | null | undefined): Set<string> {
+function extractHighValueToolSignalsFromRunMeta(
+  meta: RuntimeMetadata | null | undefined,
+): Set<string> {
   const out = new Set<string>();
   const metaObject = toObject(meta);
   if (!metaObject) return out;
@@ -3129,7 +3457,9 @@ function outputMentionsFileReference(text: string): boolean {
 }
 
 function outputMentionsEvidenceArtifact(text: string): boolean {
-  return /\b(retrieval_evidence|company_retrieval_program_run|artifact:briefing|evidence artifact)\b/i.test(text);
+  return /\b(retrieval_evidence|company_retrieval_program_run|artifact:briefing|evidence artifact)\b/i.test(
+    text,
+  );
 }
 
 async function countRecentCheapGradedSuccesses(params: {
@@ -3154,7 +3484,10 @@ async function countRecentCheapGradedSuccesses(params: {
       const meta = run.meta ?? {};
       const grade = isRecordValue(meta.artifact_grade) ? meta.artifact_grade : null;
       const plan = isRecordValue(meta.turn_plan) ? meta.turn_plan : null;
-      if (grade?.passed === true && (grade.mode === params.workMode || plan?.work_mode === params.workMode)) {
+      if (
+        grade?.passed === true &&
+        (grade.mode === params.workMode || plan?.work_mode === params.workMode)
+      ) {
         count += 1;
       }
     }
@@ -3184,8 +3517,7 @@ async function buildArtifactGradeMeta(params: {
     status: params.status,
     evidenceItemCount: params.evidenceItemCount,
     evidenceArtifactSeen:
-      outputMentionsEvidenceArtifact(summary) ||
-      cheapGradeHintObject?.evidence_artifact === true,
+      outputMentionsEvidenceArtifact(summary) || cheapGradeHintObject?.evidence_artifact === true,
     fileReferencesSeen:
       outputMentionsFileReference(summary) ||
       extractHighValueToolSignalsFromRunMeta(params.runMeta ?? null).size > 0 ||
@@ -3214,17 +3546,22 @@ async function buildArtifactGradeMeta(params: {
 
 function detectWorkerExecutionFailureReason(summary: string): string | null {
   const s = summary.toLowerCase();
-  if (s.includes("llm unavailable for agentic execution")) return "Worker LLM unavailable for agentic execution.";
+  if (s.includes("llm unavailable for agentic execution"))
+    return "Worker LLM unavailable for agentic execution.";
   if (s.includes("worker llm error")) return "Worker LLM error during execution.";
   if (s.includes("ollama returned status 404")) return "Ollama model/provider not available (404).";
-  if (s.includes("no llm providers configured")) return "No LLM provider configured for worker runtime.";
-  if (s.includes("no tool calls were executed")) return "Worker exited without executing any real tool calls.";
+  if (s.includes("no llm providers configured"))
+    return "No LLM provider configured for worker runtime.";
+  if (s.includes("no tool calls were executed"))
+    return "Worker exited without executing any real tool calls.";
   if (s.includes("typeerror: tools.") || s.includes("referenceerror: tools."))
     return "Worker tool program failed before producing a valid final artifact.";
   if (s.includes("company_id required") || s.includes("hsm_company_id"))
     return "Company OS tool failed: missing company_id (worker should inject from task context — restart hsm_console after upgrade).";
-  if (s.includes("no successful non-dispatch tool completions observed")) return "Worker ran tools but none completed successfully.";
-  if (s.includes("ended without a final answer (max turns reached)")) return "Worker exhausted tool loop without producing a final answer.";
+  if (s.includes("no successful non-dispatch tool completions observed"))
+    return "Worker ran tools but none completed successfully.";
+  if (s.includes("ended without a final answer (max turns reached)"))
+    return "Worker exhausted tool loop without producing a final answer.";
   return null;
 }
 
@@ -3292,7 +3629,9 @@ function stripWorkerReplyEnvelope(text: string): string {
   const successIdx = lower.lastIndexOf("worker success:");
   const startIdx = Math.max(replyIdx, successIdx);
   if (startIdx >= 0) {
-    const marker = lower.startsWith("worker reply:", startIdx) ? "worker reply:" : "worker success:";
+    const marker = lower.startsWith("worker reply:", startIdx)
+      ? "worker reply:"
+      : "worker success:";
     return text.slice(startIdx + marker.length).trim();
   }
   return text;
@@ -3310,7 +3649,11 @@ function stripWorkerDoneMarker(text: string): string {
 
 function trimLeakedWorkerReasoning(text: string): string | null {
   const stripped = stripLeadingReasoningLines(text);
-  if (!/^(we need to|i need to|need to|probably|unclear|hard to guess|maybe\b|might be\b)/i.test(stripped)) {
+  if (
+    !/^(we need to|i need to|need to|probably|unclear|hard to guess|maybe\b|might be\b)/i.test(
+      stripped,
+    )
+  ) {
     return stripped;
   }
   const anchors = [
@@ -3329,12 +3672,14 @@ function trimLeakedWorkerReasoning(text: string): string | null {
 
 function isWorkerMirrorPlaceholder(text: string): boolean {
   const lower = text.toLowerCase();
-  return lower.startsWith("routed this turn through the worker agent loop")
-    || lower.startsWith("routed to worker — no conversational")
-    || lower.startsWith("routed to worker (quick read/edit")
-    || lower.includes("agentic tool loop ended without a final answer")
-    || lower.includes("worker tool execution required but no tool calls were executed")
-    || lower.startsWith("worker error:");
+  return (
+    lower.startsWith("routed this turn through the worker agent loop") ||
+    lower.startsWith("routed to worker — no conversational") ||
+    lower.startsWith("routed to worker (quick read/edit") ||
+    lower.includes("agentic tool loop ended without a final answer") ||
+    lower.includes("worker tool execution required but no tool calls were executed") ||
+    lower.startsWith("worker error:")
+  );
 }
 
 export function sanitizeWorkerMirrorText(summary: string): string | null {
@@ -3421,12 +3766,13 @@ async function resolveWorkerCheckout(params: {
   let activeTaskId = params.taskId;
   let checkout = await checkoutTaskForWorker(activeTaskId, params.persona, params.signal);
   let fallbackUsed = false;
-  const canFallback = params.externalSystem === "worker-dispatch-chat"
-    || params.externalSystem === "worker-dispatch";
+  const canFallback =
+    params.externalSystem === "worker-dispatch-chat" || params.externalSystem === "worker-dispatch";
   const checkoutError = String(checkout.error ?? "").toLowerCase();
-  const shouldRetry = checkoutError.includes("task not found")
-    || checkoutError.includes("already checked out")
-    || checkoutError.includes("checkout failed");
+  const shouldRetry =
+    checkoutError.includes("task not found") ||
+    checkoutError.includes("already checked out") ||
+    checkoutError.includes("checkout failed");
   if (!checkout.ok && canFallback && shouldRetry) {
     const fallbackTaskId = await createFallbackDispatchTask({
       companyId: params.companyId,
@@ -3541,12 +3887,14 @@ async function emitWorkerDispatchSignals(params: {
   fallbackUsed: boolean;
   dispatchNoteText?: string;
 }): Promise<void> {
-  const shouldPersist = params.persistAgentNote
-    && params.externalSystem !== "worker-dispatch-chat"
-    && params.externalSystem !== "worker-dispatch";
+  const shouldPersist =
+    params.persistAgentNote &&
+    params.externalSystem !== "worker-dispatch-chat" &&
+    params.externalSystem !== "worker-dispatch";
   if (shouldPersist) {
-    const text = params.dispatchNoteText
-      ?? `Dispatched skill \`${params.skillSlug}\` to worker runtime.${params.fallbackUsed ? ` (fallback task ${params.activeTaskId})` : ""}`;
+    const text =
+      params.dispatchNoteText ??
+      `Dispatched skill \`${params.skillSlug}\` to worker runtime.${params.fallbackUsed ? ` (fallback task ${params.activeTaskId})` : ""}`;
     await postTaskActionNote(params.activeTaskId, text, "system", "dispatch stigmergic note");
   }
   await fetch(
@@ -3599,9 +3947,12 @@ function baseWorkerExecutionPrompt(
       `Original request: ${operatorMessage}`,
     ].join("\n");
   }
-  const isDispatchChat = externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch";
-  const primeWorkspace = isDispatchChat
-    && (looksLikeImplicitWorkspacePointer(operatorMessage) || looksLikeCodingToolIntent(operatorMessage));
+  const isDispatchChat =
+    externalSystem === "worker-dispatch-chat" || externalSystem === "worker-dispatch";
+  const primeWorkspace =
+    isDispatchChat &&
+    (looksLikeImplicitWorkspacePointer(operatorMessage) ||
+      looksLikeCodingToolIntent(operatorMessage));
   if (!primeWorkspace) return operatorMessage;
   return [
     operatorMessage,
@@ -3662,11 +4013,12 @@ async function prepareWorkerPrompt(params: {
   );
   const policy = await loadActiveRuntimePolicyAddendum(params.companyId);
   const addendum = policy.addendum?.trim();
-  const policyLabel = policy.source === "db"
-    ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
-    : policy.source === "file"
-      ? "file harness policy (fallback)"
-      : "Company OS runtime policy";
+  const policyLabel =
+    policy.source === "db"
+      ? `active runtime policy${policy.version ? ` (${policy.version})` : ""}`
+      : policy.source === "file"
+        ? "file harness policy (fallback)"
+        : "Company OS runtime policy";
   const quality = selectCompanyOsQualityContextForPrompt({
     task: executePrompt,
     harness: params.hostModelBinding?.provider ?? "company-os-worker",
@@ -3676,7 +4028,9 @@ async function prepareWorkerPrompt(params: {
     executePrompt,
     quality?.rendered ?? "",
     addendum ? `## Harness policy (${policyLabel})\n${addendum}` : "",
-  ].filter(Boolean).join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const notebook = isStringValue(params.extraMeta?.notebook_context)
     ? params.extraMeta.notebook_context.trim()
     : "";
@@ -3686,9 +4040,10 @@ async function prepareWorkerPrompt(params: {
   const contextBlocks = [notebook, referenceAtlas].filter(Boolean);
   return {
     operatorMessage,
-    prompt: contextBlocks.length > 0
-      ? `${contextBlocks.join("\n\n---\n\n")}\n\n---\n\n${governedPrompt}`
-      : governedPrompt,
+    prompt:
+      contextBlocks.length > 0
+        ? `${contextBlocks.join("\n\n---\n\n")}\n\n---\n\n${governedPrompt}`
+        : governedPrompt,
     intelPrefix: "",
   };
 }
@@ -3759,9 +4114,10 @@ async function startDirectWorkerExecution(params: {
   }
   const response = start.response;
   const payloadBody = await readResponseObject(response);
-  const canonicalRunId = isStringValue(payloadBody.run_id) && payloadBody.run_id.trim()
-    ? payloadBody.run_id.trim()
-    : null;
+  const canonicalRunId =
+    isStringValue(payloadBody.run_id) && payloadBody.run_id.trim()
+      ? payloadBody.run_id.trim()
+      : null;
   const canonicalRunMeta: RuntimeMetadata = {};
   if (canonicalRunId) canonicalRunMeta.canonical_run_id = canonicalRunId;
   return {
@@ -3799,7 +4155,9 @@ function abortableWorkerDelay(milliseconds: number, signal?: AbortSignal): Promi
     const onAbort = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"));
+      reject(
+        signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"),
+      );
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -3820,7 +4178,9 @@ function workerEvidenceObservation(params: {
   const runtimeToolName = runtimeActivityToolName(params.activity);
   const highValueFromRuntime = isHighValueRuntimeTool(runtimeToolName);
   const highValueFromText = hasHighValueWorkerTextEvidence(
-    [params.run?.summary ?? "", params.task?.run?.log_tail ?? "", params.runSummary ?? ""].join("\n"),
+    [params.run?.summary ?? "", params.task?.run?.log_tail ?? "", params.runSummary ?? ""].join(
+      "\n",
+    ),
     params.run?.meta ?? null,
   );
   const observedHighValue = highValueFromRuntime || highValueFromText;
@@ -3838,15 +4198,19 @@ function workerToolCallCount(run: AgentRunSnapshot | null, task: TaskSnapshot | 
 }
 
 function isHighValueRuntimeTool(toolName: string): boolean {
-  return toolName.length > 0
-    && toolName !== "worker_dispatch"
-    && toolName !== "claude_harness"
-    && HIGH_VALUE_WORKER_TOOLS.has(toolName);
+  return (
+    toolName.length > 0 &&
+    toolName !== "worker_dispatch" &&
+    toolName !== "claude_harness" &&
+    HIGH_VALUE_WORKER_TOOLS.has(toolName)
+  );
 }
 
 function hasHighValueWorkerTextEvidence(text: string, meta: RuntimeMetadata | null): boolean {
-  return extractHighValueToolSignalsFromSummary(text).size > 0
-    || extractHighValueToolSignalsFromRunMeta(meta).size > 0;
+  return (
+    extractHighValueToolSignalsFromSummary(text).size > 0 ||
+    extractHighValueToolSignalsFromRunMeta(meta).size > 0
+  );
 }
 
 async function pollWorkerTelemetry(params: {
@@ -3858,16 +4222,32 @@ async function pollWorkerTelemetry(params: {
   signal?: AbortSignal;
 }): Promise<WorkerPollObservation | null> {
   const [runResponse, tasksResponse, activity] = await Promise.all([
-    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.observedRunId)}`, { signal: params.signal }),
-    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, { signal: params.signal }),
-    fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, params.activityContext, params.signal),
+    fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.observedRunId)}`,
+      { signal: params.signal },
+    ),
+    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, {
+      signal: params.signal,
+    }),
+    fetchOptionalJson(
+      `${UPSTREAM}/api/company/runtime/activity`,
+      params.activityContext,
+      params.signal,
+    ),
   ]);
   if (!runResponse.ok || !tasksResponse.ok) return null;
   const runPayload = await readResponseObject(runResponse);
   const run = parseAgentRunSnapshot(runPayload.run);
   const tasksPayload = await readResponseObject(tasksResponse);
-  const task = parseTaskSnapshots(tasksPayload).find((candidate) => candidate.id === params.activeTaskId);
-  const evidence = workerEvidenceObservation({ run, task, activity, runSummary: params.runSummary });
+  const task = parseTaskSnapshots(tasksPayload).find(
+    (candidate) => candidate.id === params.activeTaskId,
+  );
+  const evidence = workerEvidenceObservation({
+    run,
+    task,
+    activity,
+    runSummary: params.runSummary,
+  });
   return {
     run,
     task,
@@ -3920,8 +4300,9 @@ async function rejectNoEvidenceTimeout(params: {
   dispatchStartedAt: number;
 }): Promise<WorkerDispatchResult> {
   const elapsedMs = Date.now() - params.dispatchStartedAt;
-  const summary = `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; `
-    + "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
+  const summary =
+    `Worker run produced no tool evidence within ${Math.round(elapsedMs / 1000)}s; ` +
+    "refusing optimistic completion (HSM_OPERATOR_CHAT_NO_EVIDENCE_TIMEOUT_MS).";
   await patchRejectedWorkerRun({
     companyId: params.companyId,
     runId: params.runId,
@@ -3988,20 +4369,33 @@ function workerCompletionRejection(params: {
     };
   }
   const hardFailure = detectWorkerExecutionFailureReason(params.summary);
-  if ((params.observation.status === "success" && (missingWorker || missingHighValue)) || hardFailure) {
+  if (
+    (params.observation.status === "success" && (missingWorker || missingHighValue)) ||
+    hardFailure
+  ) {
     const summary = hardFailure
       ? `${hardFailure} No non-dispatch tool execution observed.`
       : missingWorker
         ? "Worker run finished without non-dispatch tool evidence; refusing optimistic completion."
         : "Worker run finished without high-value tool evidence; refusing optimistic completion.";
-    return { summary, operatorError: summary, failureContext: "worker optimistic-completion rejection patch" };
+    return {
+      summary,
+      operatorError: summary,
+      failureContext: "worker optimistic-completion rejection patch",
+    };
   }
-  const validateDeliveryText = [params.summary ?? "", params.observation.task?.run?.log_tail ?? ""].join("\n");
-  if (params.skillSlug === "validate-delivery"
-    && params.observation.status === "success"
-    && !/\b(PASS|FAIL|BLOCKED)\b/.test(validateDeliveryText)) {
-    const summary = "validate-delivery finished without a PASS/FAIL/BLOCKED verdict; run rejected. "
-      + "The worker must inspect build/test/requirements evidence and state an explicit verdict.";
+  const validateDeliveryText = [
+    params.summary ?? "",
+    params.observation.task?.run?.log_tail ?? "",
+  ].join("\n");
+  if (
+    params.skillSlug === "validate-delivery" &&
+    params.observation.status === "success" &&
+    !/\b(PASS|FAIL|BLOCKED)\b/.test(validateDeliveryText)
+  ) {
+    const summary =
+      "validate-delivery finished without a PASS/FAIL/BLOCKED verdict; run rejected. " +
+      "The worker must inspect build/test/requirements evidence and state an explicit verdict.";
     return { summary, operatorError: summary, failureContext: "validate-delivery rejection patch" };
   }
   return null;
@@ -4054,13 +4448,21 @@ async function finalizeTerminalWorker(params: {
     // The outcome is not in Company OS, so the turn is not finalized there.
     logBestEffortFailure(`agent run ${params.runId} finalize write`, recorded.detail);
   }
-  const shouldMirror = params.persistAgentNote
-    && params.observation.status === "success"
-    && params.state.sawWorkerEvidence
-    && (params.externalSystem === "worker-dispatch-chat" || params.externalSystem === "worker-dispatch");
+  const shouldMirror =
+    params.persistAgentNote &&
+    params.observation.status === "success" &&
+    params.state.sawWorkerEvidence &&
+    (params.externalSystem === "worker-dispatch-chat" ||
+      params.externalSystem === "worker-dispatch");
   if (shouldMirror && params.summary) {
     const mirrorText = sanitizeWorkerMirrorText(params.summary);
-    if (mirrorText) await postTaskActionNote(params.activeTaskId, mirrorText, params.persona, "worker mirror note");
+    if (mirrorText)
+      await postTaskActionNote(
+        params.activeTaskId,
+        mirrorText,
+        params.persona,
+        "worker mirror note",
+      );
   }
   return {
     ok: true,
@@ -4144,8 +4546,9 @@ async function finishTerminalTelemetryTimeout(params: {
   canonicalRunMeta: RuntimeMetadata;
   state: WorkerTelemetryState;
 }): Promise<WorkerDispatchResult> {
-  const summary = params.state.latestSummary
-    ?? (params.state.sawWorkerEvidence
+  const summary =
+    params.state.latestSummary ??
+    (params.state.sawWorkerEvidence
       ? "Worker dispatch did not reach terminal status within the telemetry window."
       : "No worker tool activity observed within telemetry window.");
   await patchRejectedWorkerRun({
@@ -4188,8 +4591,9 @@ async function finishSoftTelemetryTimeout(params: {
   canonicalRunMeta: RuntimeMetadata;
   state: WorkerTelemetryState;
 }): Promise<WorkerDispatchResult> {
-  const evidencePending = params.requireWorkerEvidence
-    && (!params.state.sawWorkerEvidence || !params.state.sawHighValueToolEvidence);
+  const evidencePending =
+    params.requireWorkerEvidence &&
+    (!params.state.sawWorkerEvidence || !params.state.sawHighValueToolEvidence);
   if (!evidencePending) {
     return {
       ok: true,
@@ -4202,8 +4606,9 @@ async function finishSoftTelemetryTimeout(params: {
       finalized: false,
     };
   }
-  const summary = params.state.latestSummary
-    ?? "No worker tool activity observed within telemetry window yet; run remains pending until evidence arrives.";
+  const summary =
+    params.state.latestSummary ??
+    "No worker tool activity observed within telemetry window yet; run remains pending until evidence arrives.";
   await fetch(
     `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
     {
@@ -4267,7 +4672,9 @@ function workerNoEvidenceWindow(): WorkerNoEvidenceWindow {
   };
 }
 
-async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promise<WorkerDispatchResult> {
+async function monitorDirectWorker(
+  params: WorkerTelemetryMonitorParams,
+): Promise<WorkerDispatchResult> {
   const endAt = Date.now() + Math.max(0, params.waitForTelemetryMs);
   const noEvidence = workerNoEvidenceWindow();
   const dispatchStartedAt = Date.now();
@@ -4280,9 +4687,11 @@ async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promis
   };
   while (Date.now() < endAt) {
     params.signal?.throwIfAborted();
-    if (params.requireWorkerEvidence
-      && !state.sawHighValueToolEvidence
-      && Date.now() >= noEvidence.deadline) {
+    if (
+      params.requireWorkerEvidence &&
+      !state.sawHighValueToolEvidence &&
+      Date.now() >= noEvidence.deadline
+    ) {
       return rejectNoEvidenceTimeout({
         companyId: params.companyId,
         runId: params.runId,
@@ -4318,8 +4727,8 @@ async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promis
     if (observation.status === "success" || observation.status === "error") {
       return handleTerminalWorker({ ...params, observation, state });
     }
-    const evidenceMissing = params.requireWorkerEvidence
-      && (!state.sawWorkerEvidence || !state.sawHighValueToolEvidence);
+    const evidenceMissing =
+      params.requireWorkerEvidence && (!state.sawWorkerEvidence || !state.sawHighValueToolEvidence);
     await abortableWorkerDelay(evidenceMissing ? 400 : 2500, params.signal);
   }
   if (params.terminalOnTelemetryTimeout) {
@@ -4341,12 +4750,13 @@ async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promis
   });
 }
 
-
 /**
  * Worker-first dispatch for skill execution (checkout path), with optional
  * telemetry-based finalization of `agent_runs`.
  */
-export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promise<WorkerDispatchResult> {
+export async function dispatchSkillToWorker(
+  params: WorkerDispatchParams,
+): Promise<WorkerDispatchResult> {
   const {
     companyId,
     taskId,
@@ -4422,9 +4832,10 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     persona,
     skillSlug,
     activeTaskId,
-    userPrompt: (isStringValue(extraMetaObject?.operator_message)
-      ? extraMetaObject.operator_message
-      : runSummary) ?? "",
+    userPrompt:
+      (isStringValue(extraMetaObject?.operator_message)
+        ? extraMetaObject.operator_message
+        : runSummary) ?? "",
   });
   await emitWorkerDispatchSignals({
     companyId,
