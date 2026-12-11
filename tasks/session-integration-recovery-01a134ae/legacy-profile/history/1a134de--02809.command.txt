@@ -1,0 +1,4 @@
+/bin/zsh
+-lc
+sh -n /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.sh
+node --check /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.test.mjs

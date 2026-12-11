@@ -1,0 +1,45 @@
+{
+  "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+  "mode": "check",
+  "credential_disclosed": false,
+  "binding_refreshed": false,
+  "principal_session_usage_stamp": true,
+  "executor_admission": "not_probed",
+  "checks": [
+    {
+      "method": "GET",
+      "path": "/api/company/health",
+      "http_status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/company/companies/0af683d6-f3f5-486d-940b-b5836ca795dc/work-packages/principal-session",
+      "http_status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/company/companies/0af683d6-f3f5-486d-940b-b5836ca795dc",
+      "http_status": 200
+    }
+  ],
+  "identity": {
+    "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+    "principal": "owner",
+    "principal_kind": "company_agent",
+    "principal_id": "155eb222-c328-4592-b2eb-2a2a660ab721",
+    "principal_token_id": "[opaque credential-row identifier verified privately]",
+    "role": "owner",
+    "expires_at": "2026-11-12 16:56:56.173881+00"
+  },
+  "result": {
+    "schema": "hsm.company_os.beads_binding_check.v1",
+    "status": "verified",
+    "transport": "verified",
+    "principal": "verified",
+    "workspace": "verified",
+    "refreshed": false,
+    "claim_boundary": "Transport, principal identity and workspace only; executor heartbeat/claim/close admission is unverified."
+  },
+  "binding_unchanged": true,
+  "status": "verified"
+}

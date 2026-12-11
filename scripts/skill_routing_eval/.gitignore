@@ -1,0 +1,4 @@
+# Runs hold real user messages and reasoning summaries: keep them local.
+runs/
+ws/
+__pycache__/

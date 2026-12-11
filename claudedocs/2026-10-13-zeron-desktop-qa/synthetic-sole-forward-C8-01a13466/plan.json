@@ -1,0 +1,133 @@
+{
+  "schema": "zeron.synthetic_sole_forward_driver.v1",
+  "source": "/Users/cno/hyper-stigmergic-morphogenesisII/scripts/company-os-integration-postgres.mjs",
+  "sourceSha256": "5a0c850021796ead9836414525d2f3ef6c89779da320340dd209682bae0a8aa2",
+  "driverSha256": "179b0469ae778409e18cde25485be1d67fa03d9ea307c9c57665f463ab76187b",
+  "changedSeam": "only apply(upgrade migrations, integration_upgrade, pending)",
+  "candidate": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5",
+  "expectedTree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "checks": "/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/checks-C8.json",
+  "checksSha256": "622b8ae922b0c339843de94db4551fec6484e993aa371bf7cf3c0fb2ef2ae8f3",
+  "soleForwardSqlSha256": "b5f7d33e5876e6484f2427a5597ed730bf62ffe6aaf5eadc9632107f963d44d8",
+  "fixedSubstitutions": [
+    "operating database→integration_upgrade",
+    "operating port5432→generated private high port"
+  ],
+  "login": "company_migration_login created by original synthetic role bootstrap (unchanged name)",
+  "preserved": [
+    "493 baseline checksum guard",
+    "raw forward SQL bytes",
+    "SQLx advisory/ledger locks",
+    "SQLx ledger bookkeeping",
+    "all8 standard checks",
+    "fresh schema apply",
+    "role bootstrap",
+    "private generated credentials",
+    "cleanup lifecycle"
+  ],
+  "clusterStarted": false,
+  "operatingStateTouched": false,
+  "apiFixture": "/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/private-candidate-api-with-papercuts.mjs",
+  "apiFixtureSha256": "acb1a12783d5451cc3b9caa23143e5d82bae58e28ed0c571ef360120b570760e",
+  "apiFixtureRepair": "C8 Papercut-enriched fixture acb1a127; original C7 fixtures and failures preserved separately",
+  "status": "reviewable_C8_plan_only",
+  "actualCandidateTree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "C8OfficialPrepared": false,
+  "standardVerification": "failed",
+  "standardFullGatePassed": false,
+  "checkCount": 8,
+  "requiredChecks": [
+    {
+      "name": "actual frozen candidate API and typed wrappers build; verified private fixture binary",
+      "kind": "build",
+      "argv": [
+        "python3",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/cached-build-check.py"
+      ]
+    },
+    {
+      "name": "signed worker exchange and renewal, durable OpenUI, truthful health and actual Papercut capture/settlement/readback",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "HSM_INTEGRATION_CONSOLE_BINARY=/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/bin/hsm_console",
+        "node",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/private-candidate-api-with-papercuts.mjs"
+      ]
+    },
+    {
+      "name": "actual protected credentials CLI public behavior",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "CARGO_TARGET_DIR=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+        "CARGO_PROFILE_DEV_DEBUG=0",
+        "CARGO_PROFILE_TEST_DEBUG=0",
+        "CARGO_INCREMENTAL=0",
+        "CARGO_BUILD_JOBS=1",
+        "RUSTC_WRAPPER=",
+        "RUSTC_WORKSPACE_WRAPPER=",
+        "RUSTUP_AUTO_INSTALL=0",
+        "cargo",
+        "+1.97.0",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-credentials",
+        "--test",
+        "desktop_agent_binding",
+        "--",
+        "--test-threads=2"
+      ]
+    },
+    {
+      "name": "broker sidecar actual credentials CLI binding and fail-closed refusal",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "COMPANY_OS_TEST_CREDENTIALS_BINARY=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+        "node",
+        "--test",
+        "scripts/company-os-desktop-task-binding.test.mjs"
+      ]
+    },
+    {
+      "name": "launcher preserves explicit existing state-home and compatibility",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-state-home.test.mjs"
+      ]
+    },
+    {
+      "name": "signed synthetic five-provider durable history seam",
+      "kind": "runtime",
+      "argv": [
+        "bash",
+        "scripts/company-os-provider-history.test.sh"
+      ]
+    },
+    {
+      "name": "protected provider-config reference reaches signed ACP and excludes MCP authority",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-provider-config-reference.test.mjs"
+      ]
+    },
+    {
+      "name": "packaged OpenUI reordered transcript acceptance and forged transcript refusal",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "integrations/company-os-openui/test/server-entry.test.mjs"
+      ]
+    }
+  ],
+  "releaseRequired": "root/admission release after full exact C8 gates; no heavy overlap",
+  "runCommand": "HSM_SYNTHETIC_SOLE_FORWARD_RELEASE=after-standard-C8-gates node /private/tmp/zeron-synthetic-sole-forward-C8-01a13466/run.mjs --run"
+}

@@ -1,7 +1,9 @@
 # Market Desk
 
 One product with one front door. Agents and institutions connect to one URL with one key. The owner gets a daily
-desk that remembers their mistakes. Nothing in it signs, sends or places an order.
+desk that remembers their mistakes. The paper harness never signs or places orders. A separate local broker connection
+contains an approval-gated path to stage a previewed order with Robinhood; see `CONNECT_FLOW.md` for its boundaries and
+verification status before relying on it.
 
 "Market Desk" is a working name. The pages are a visual reconstruction of robinhoodtrenches.com, a third-party site,
 so they are fine for personal and internal use. Replace the design and names before any public release, and keep
@@ -151,8 +153,9 @@ node council-cli.mjs close 12 --exit 179.10
 node council-cli.mjs scorecard                      # followed vs overridden, by rule and tag, calibration
 ```
 
-Accepting a call records your decision. To trade, use your broker; with Robinhood's MCP, every order needs your
-explicit yes. Each mistake you tag becomes a checklist item on the next call for that symbol or rule. You cannot
+Accepting a call records your decision; it does not itself place an order. The separate Robinhood connection can stage
+an exact preview only after your confirmation and a fresh check that broker trade approvals are on. Each mistake you
+tag becomes a checklist item on the next call for that symbol or rule. You cannot
 accept that call until you acknowledge it.
 
 ## Many users
@@ -162,7 +165,8 @@ answer and Company OS's open shared-hosting risk TM-03 come first, so Phase A is
 
 ## Invariants
 
-- No keys, no signing, no orders anywhere in Market Desk.
+- The paper harness is keyless and never signs or places orders. The separate broker connection follows the
+  approval-gated policy in `CONNECT_FLOW.md`; its access token is stored locally in the macOS Keychain.
 - The data service's `/mcp` is public read-only data. The council journal and brokerage data never reach it or the gateway.
 - Sizing comes from `harness-risk.mjs`. A proposal that brings its own size is refused.
 - Missing pool state, a stale quote or unconfirmed eligibility is a veto, never an assumption.

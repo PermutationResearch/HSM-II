@@ -1,0 +1,68 @@
+{
+  "allow_subagents": false,
+  "command_prefixes": [
+    "pwd",
+    "git status",
+    "git diff",
+    "git log",
+    "rg"
+  ],
+  "company_id": "23e999cb-16e3-4e28-a319-d27f64bbe2e2",
+  "delegable": false,
+  "egress_domains": [
+    "127.0.0.1",
+    "localhost"
+  ],
+  "expires_at_unix": 1791918514,
+  "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+  "guardrail_contract_digest": "sha256:a5b30821b34481d50b3d6c1037207ecb254e5a49e2ae36e915aff3f920332924",
+  "issued_at_unix": 1791917614,
+  "mcp_tools": [
+    "company_os_health",
+    "company_os_get_company",
+    "company_os_dashboard",
+    "company_os_list_tasks",
+    "company_os_list_papercuts",
+    "company_os_list_papercut_occurrences",
+    "company_os_papercut",
+    "company_os_list_task_events",
+    "company_os_list_agent_runs",
+    "company_os_run_story",
+    "company_os_workflow_frame_timeline",
+    "company_os_discover_tools",
+    "company_os_describe_tool",
+    "company_os_quality_context"
+  ],
+  "model": "openai-codex/gpt-5.6-sol",
+  "native_tools": [
+    "bash",
+    "read",
+    "read_file",
+    "file_view",
+    "file_info",
+    "list_directory",
+    "ls",
+    "grep",
+    "find",
+    "glob",
+    "search_files",
+    "skills_list",
+    "skill_md_read",
+    "finalize_response"
+  ],
+  "policy_version": null,
+  "principal": "zeron-desktop-7b9e5097aa70985b4ced",
+  "provider": "omp",
+  "risk_ceiling": 0.65,
+  "role": "worker",
+  "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+  "schema": "hsm.company_os.run_capability_grant.v1",
+  "scopes": [
+    "company_os:tasks",
+    "company_os:provider_evidence"
+  ],
+  "task_id": null,
+  "workspace_roots": [
+    "/private/tmp/cos-integration-runtime-sfNFea/worker-workspace"
+  ]
+}

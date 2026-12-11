@@ -1,0 +1,15 @@
+
+running 1 test
+test composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip ... 
+thread 'composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip' (17033021) panicked at crates/ui/src/composer.rs:11115:17:
+expanded controls must finish on the left: model=Bounds { origin: Point { x: 89px, y: 68.5px }, size: Size { 79px × 32px } }, surface=Bounds { origin: Point { x: 16px, y: 0px }, size: Size { 560px × 109.5px } }, expected=59px, handoff=0, reflow=false, flip=None
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1528 filtered out; finished in 0.05s
+

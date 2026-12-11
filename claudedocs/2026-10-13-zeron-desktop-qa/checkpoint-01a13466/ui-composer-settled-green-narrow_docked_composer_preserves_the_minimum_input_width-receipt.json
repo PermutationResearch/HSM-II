@@ -1,0 +1,42 @@
+{
+  "args": [
+    "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+    "composer::tests::narrow_docked_composer_preserves_the_minimum_input_width",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 6.043658584007062,
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-settled-green-narrow_docked_composer_preserves_the_minimum_input_width.log",
+  "disk": [
+    {
+      "seconds": 0.0,
+      "free_bytes": 1999376384
+    },
+    {
+      "seconds": 1.0,
+      "free_bytes": 1996206080
+    },
+    {
+      "seconds": 2.0,
+      "free_bytes": 1996025856
+    },
+    {
+      "seconds": 3.0,
+      "free_bytes": 1995825152
+    },
+    {
+      "seconds": 4.0,
+      "free_bytes": 1997742080
+    },
+    {
+      "seconds": 5.0,
+      "free_bytes": 1998897152
+    }
+  ],
+  "source_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "71bf1dc03313d5a8c0ea664cef83760ca75d9f7e83a67b885f45fe92b06719e1",
+  "binary_bytes": 347676784
+}

@@ -1035,6 +1035,54 @@ fn is_company_mutation(method: &Method, path: &str) -> bool {
         || path == company_os_api::http::COMPANY_RUNTIME_CHAT_PATH)
 }
 
+/// `/api/company/companies/{id}` with no segment after the id: the company's
+/// own root resource. Its authority is that company's owner/admin, not the
+/// platform, because erasing one workspace is not a cross-tenant mutation of
+/// anybody else's data.
+fn company_root_resource_id(path: &str) -> Option<Uuid> {
+    let suffix = path.strip_prefix("/api/company/companies/")?;
+    if suffix.is_empty() || suffix.contains('/') {
+        return None;
+    }
+    Uuid::parse_str(suffix).ok()
+}
+
+/// How the SCOPE_ANY guard treats a tenant principal on a global route.
+#[derive(Debug, PartialEq, Eq)]
+enum CompanyRootErasure {
+    /// DELETE of the caller's own company by its owner or admin.
+    Admitted,
+    /// DELETE of the caller's own company by anyone else: refused with the
+    /// same code the erasure handler uses.
+    OwnerOrAdminRequired,
+    /// Any other SCOPE_ANY mutation, including PATCH of the company root
+    /// (which can repoint `hsmii_home`): platform authority only.
+    NotCompanyRootErasure,
+}
+
+/// Every SCOPE_ANY route mutates across tenants, so only the platform may
+/// reach it. The one exception is erasing a company: the erasure plan takes
+/// the global authority lock and then requires an owner or admin of that same
+/// company, so the guard admits exactly that principal for DELETE and nothing
+/// else on the company root.
+fn company_root_erasure_admission(
+    method: &Method,
+    path: &str,
+    company_id: Uuid,
+    is_owner_or_admin: bool,
+) -> CompanyRootErasure {
+    if *method != Method::DELETE || company_root_resource_id(path) != Some(company_id) {
+        return CompanyRootErasure::NotCompanyRootErasure;
+    }
+    if is_owner_or_admin {
+        CompanyRootErasure::Admitted
+    } else {
+        CompanyRootErasure::OwnerOrAdminRequired
+    }
+}
+
+#[cfg(test)]
+mod company_root_admission_tests;
 mod world_repair_admission;
 use world_repair_admission::world_repair_executor_route;
 
@@ -1343,6 +1391,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/openapi/", SCOPE_TOOLS),
     MutationScopeRule::contains("/tool-sources", SCOPE_TOOLS),
     MutationScopeRule::contains("/web-run", SCOPE_TOOLS),
+    MutationScopeRule::contains("/web-search", SCOPE_TOOLS),
     MutationScopeRule::contains("/dialogue/", SCOPE_TOOLS),
     MutationScopeRule::contains("/hitl", SCOPE_POLICY),
     MutationScopeRule::contains("/policies", SCOPE_POLICY),
@@ -2093,6 +2142,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/governance/events"),
     MutationRoutePattern::template("/api/company/companies/*/policies/rules"),
     MutationRoutePattern::template("/api/company/companies/*/web-run/egress-policy"),
+    // The web search gateway revalidates SCOPE_TOOLS in its own transaction,
+    // releases it across the provider call, and writes evidence, cache and
+    // its receipt after a second revalidation.
+    MutationRoutePattern::template("/api/company/companies/*/web-search"),
     MutationRoutePattern::template("/api/company/companies/*/review-annotations/*/ack"),
     MutationRoutePattern::template("/api/company/companies/*/tasks/*/dispatch"),
     // zwzy: run telemetry now takes the SCOPE_TASKS authority lock and
@@ -2131,6 +2184,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-chat"),
     MutationRoutePattern::template("/api/company/companies/*/companion-history"),
     MutationRoutePattern::template("/api/company/tasks/*/execute-worker"),
+    // The fixed operator-only Mac baseline owns short admission/settlement
+    // transactions and revalidates task authority before any subprocess starts.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/workspace-baseline-selftest",
+    ),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard
     // before the handler opens those own transactions.
@@ -3223,10 +3281,26 @@ async fn admit_company_mutation_guard(
         .and_then(Value::as_str)
         == Some("delegated");
     if scope == super::work_package_governance::SCOPE_ANY {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"configured platform authority required for global mutation"})),
-        ));
+        match company_root_erasure_admission(method, path, company_id, is_owner_or_admin) {
+            CompanyRootErasure::Admitted => {}
+            CompanyRootErasure::OwnerOrAdminRequired => {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "only an owner or admin of this company can delete it",
+                        "code": "owner_or_admin_required",
+                    })),
+                ));
+            }
+            CompanyRootErasure::NotCompanyRootErasure => {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(
+                        json!({"error":"configured platform authority required for global mutation"}),
+                    ),
+                ));
+            }
+        }
     }
     if super::work_package_governance::delegation_enforced_tx(&mut tx, company_id)
         .await

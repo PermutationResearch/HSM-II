@@ -32,6 +32,8 @@ mod execution_contract;
 mod microcompaction;
 #[path = "stack/observation_projection.rs"]
 mod observation_projection;
+#[path = "stack/task_aware.rs"]
+mod task_aware;
 
 /// Scripted base provider service: pops one result per call and records what
 /// each dispatch actually carried.

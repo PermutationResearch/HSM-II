@@ -1,0 +1,101 @@
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261013020000__outside_agent_consent.sql
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261013010000__company_erasure_outbox.sql
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261013010100__workbench_helper_company_erasure.sql
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261013020100__desktop_agent_assignment_scope_forward.sql
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261013010200__company_erasure_cascade_exception.sql
+#!/bin/sh
+# Release-build authority for the explicitly named legacy profile, never runtime input.
+set -eu
+release_commit=${1:?expected full release commit}
+project=${2:?expected project directory}
+manifest=${3:?expected output manifest}
+case "$release_commit" in *[!0-9a-f]*|'') echo 'release commit must be a full Git SHA' >&2; exit 1 ;; esac
+[ "${#release_commit}" = 40 ] || exit 1
+verification_repo=$(mktemp -d)
+trap 'rm -rf "$verification_repo"' EXIT HUP INT TERM
+git -C "$verification_repo" init --quiet
+git -C "$verification_repo" remote add origin https://github.com/PermutationResearch/HSM-II.git
+git -C "$verification_repo" fetch --quiet --no-tags origin main
+published_main=$(git -C "$verification_repo" rev-parse FETCH_HEAD)
+git -C "$verification_repo" cat-file -e "$release_commit^{commit}"
+git -C "$verification_repo" merge-base --is-ancestor "$release_commit" "$published_main"
+mkdir "$verification_repo/published"
+git -C "$verification_repo" archive "$release_commit" migrations migration_profiles/legacy493 |
+  tar -x -C "$verification_repo/published"
+for directory in migrations migration_profiles/legacy493; do
+  diff -r "$verification_repo/published/$directory" "$project/$directory" >/dev/null || {
+    echo 'profile build inputs differ from the published release commit' >&2; exit 1;
+  }
+done
+emit_source() {
+  source=$1
+  [ -f "$project/$source" ] && [ ! -L "$project/$source" ] || {
+    echo 'profile publication source must be a regular file' >&2; exit 1;
+  }
+  checksum=$(sha384sum "$project/$source")
+  printf 'source\t%s\t%s\n' "$source" "${checksum%% *}"
+}
+{
+  printf 'hsm.company_os.migration_profile_release.v1\nprofile\tlegacy493-v1\nrelease_commit\t%s\npublished_main\t%s\n' "$release_commit" "$published_main"
+  for migration in "$project"/migrations/*.sql; do
+    file=$(basename "$migration")
+    version=${file%%__*}
+    case "$version" in *[!0-9]*|'') exit 1 ;; esac
+    [ "$version" != 20261013010000 ] || continue
+    emit_source "migrations/$file"
+  done
+  for file in 20261013010000__desktop_agent_assignment_scope.sql \
+              20261013020200__company_erasure_outbox.sql \
+              baseline-0001-0250.tsv baseline-0251-0493.tsv canonical-backfills.tsv; do
+    emit_source "migration_profiles/legacy493/$file"
+  done
+} > "$manifest"
+fn main() {
+    // `sqlx::migrate!` embeds the repository migration set at compile time.
+    println!("cargo:rerun-if-changed=../../migrations");
+    println!("cargo:rerun-if-env-changed=HSM_VERIFIED_MIGRATION_MANIFEST");
+    // Only the release-image verifier supplies this input. Embed it into the
+    // binary so runtime provenance never depends on mutable runtime files or
+    // the now-absent compile-time checkout. Ordinary dev builds retain Git checks.
+    let manifest = match std::env::var("HSM_VERIFIED_MIGRATION_MANIFEST") {
+        Ok(path) => {
+            println!("cargo:rerun-if-changed={path}");
+            std::fs::read(path).expect("verified migration manifest must be readable")
+        }
+        Err(_) => Vec::new(),
+    };
+    println!("cargo:rerun-if-changed=../../migration_profiles/legacy493");
+    println!("cargo:rerun-if-env-changed=HSM_VERIFIED_LEGACY493_MANIFEST");
+    let legacy = match std::env::var("HSM_VERIFIED_LEGACY493_MANIFEST") {
+        Ok(path) => {
+            println!("cargo:rerun-if-changed={path}");
+            std::fs::read(path).expect("verified legacy profile manifest must be readable")
+        }
+        Err(_) => Vec::new(),
+    };
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(output.join("migration-release-manifest"), manifest).unwrap();
+    std::fs::write(output.join("migration-release-legacy493-manifest"), legacy).unwrap();
+}
+46:        std::env::var("HSM_COMPANY_OS_AUTO_MIGRATE")
+71:        std::env::var("HSM_COMPANY_OS_AUTO_MIGRATE")
+94:    let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+121:        "exact history preflight requires {MIGRATION_URL} even when auto-migration is disabled; runtime credentials are never a fallback"
+153:        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+316:        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+319:            bootstrap.lock().await?;
+320:            // Existing ledger ownership determines the read-only preflight
+322:            // A pre-cutover login can read its own ledger; otherwise assume the
+328:                sqlx::query("SET ROLE hsm_company_migration_owner")
+332:                .preflight_published_connection(
+338:                sqlx::query("RESET ROLE").execute(&mut bootstrap).await?;
+340:            validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
+341:            bootstrap.unlock().await?;
+353:                validate_and_assume_capability(connection, capability_role, false).await?;
+425:async fn validate_and_assume_capability(
+458:            "unsafe database LOGIN principal {session_user}: before SET ROLE current_user must equal session_user and LOGIN must be NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+621:        "hsm_company_migration_owner" => "SET ROLE hsm_company_migration_owner",
+622:        "hsm_company_runtime" => "SET ROLE hsm_company_runtime",
+623:        "hsm_company_executor" => "SET ROLE hsm_company_executor",
+624:        "hsm_company_reconciler" => "SET ROLE hsm_company_reconciler",
+625:        "hsm_company_readonly" => "SET ROLE hsm_company_readonly",

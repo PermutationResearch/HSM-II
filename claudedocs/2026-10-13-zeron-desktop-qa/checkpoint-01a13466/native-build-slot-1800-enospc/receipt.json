@@ -1,0 +1,12 @@
+{
+  "exit": 101,
+  "abort": null,
+  "source_unchanged": true,
+  "recoverable_workspace_outputs_intact": true,
+  "elapsed_seconds": 153,
+  "source_root": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+  "target": "/private/tmp/zeron-repair-01a13466-app",
+  "log": "/private/tmp/zeron-final-desktop-build-01a13466/build.log",
+  "macho_load_commands_valid": null,
+  "macho_load_commands_status": "skipped: no completed build"
+}

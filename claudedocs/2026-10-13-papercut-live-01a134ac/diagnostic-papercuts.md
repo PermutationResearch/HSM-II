@@ -1,0 +1,2 @@
+- 2026-10-13T20:42:34Z [manual] Owner-reported installed native OMP admission refuses before generation with generic device-authorization message. Source maps all signed-exchange HTTP 401/403, including service bearer mismatch, to the same message and hides backend code. Exact cause still under owner investigation; this local diagnostic is not canonical native capture proof.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

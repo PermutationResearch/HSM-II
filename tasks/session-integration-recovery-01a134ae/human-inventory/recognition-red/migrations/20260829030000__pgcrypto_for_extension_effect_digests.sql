@@ -1,0 +1,25 @@
+-- `pgcrypto`, which the extension-effect policy identity functions already assume.
+--
+-- WHAT WAS BROKEN. `20260812040000__extension_effect_policy_identity.sql` computes
+-- every policy/task/effect digest with `encode(digest(convert_to(...), 'sha256'), 'hex')`
+-- in roughly nine places. `digest()` is a `pgcrypto` function, and nothing in the
+-- migration set ever created that extension -- `vector` is the only `CREATE EXTENSION`
+-- in the tree. PL/pgSQL resolves function calls at execution time, not at definition
+-- time, so those functions were created happily and then failed at runtime with
+-- SQLSTATE 42883 `function digest(bytea, unknown) does not exist`, taking every
+-- extension-effect prepare/transition path down with them.
+--
+-- WHY AN EXTENSION AND NOT A REWRITE. The obvious alternative is to swap `digest(x,
+-- 'sha256')` for the built-in `sha256(x)` (PostgreSQL 11+) and carry no extension
+-- dependency at all. That is the better long-term shape, but it would mean editing an
+-- already-applied migration, which changes its checksum and makes existing databases
+-- refuse to start. Declaring the dependency the code already has is the additive fix;
+-- a future migration can move the call sites to `sha256()` and drop this.
+--
+-- The digests are content addresses over canonical JSON, not password or key
+-- material, so `digest()` and `sha256()` are interchangeable here -- and both must
+-- keep producing identical bytes for previously stored `sha256:`-prefixed values to
+-- keep verifying. `pgcrypto` installs into `public`, which is already on the
+-- `SET search_path = pg_catalog, public` those functions declare.
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;

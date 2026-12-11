@@ -1,0 +1,8 @@
+/bin/zsh
+-lc
+rg -n 'splitn|description|replace' /Users/cno/.cargo/registry/src/*/sqlx-core-0.8.6/src/migrate/source.rs; python3 - <<'PY'
+from pathlib import Path
+import hashlib
+p=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/canonical-backfills.tsv')
+print(hashlib.sha384(p.read_bytes()).hexdigest())
+PY

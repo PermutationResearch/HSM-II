@@ -1,0 +1,40 @@
+{
+  "schema": "zeron.C8_rollout_preparation.v1",
+  "expectedTree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "status": "reviewable_scaffolding_only",
+  "officialC8Prepared": false,
+  "C8Verified": false,
+  "syntax": "passed",
+  "contractTests": {
+    "passed": 11,
+    "failed": 0,
+    "withoutGuardFailed": 9
+  },
+  "sourceBackfillReview": "blank_error read-only review no actionable findings; no extra test reruns",
+  "existingC7EvidencePreserved": true,
+  "forwardIdentityChanged": false,
+  "sqlOnlyChange": "expected source tree provenance comment, transaction body identical",
+  "requiredChecks": 8,
+  "allFreshRuntimeReceiptsRequired": 7,
+  "allUpgradeRuntimeReceiptsRequired": 7,
+  "freshBuildRequired": true,
+  "clusterStarted": false,
+  "operatingChanges": false,
+  "providerRequests": 0,
+  "files": {
+    "verification-contract.test.mjs": "3b112829a3c3ed54153f168b3bbceb77859480e1a2c67516cf7a7ba25f81006d",
+    "apply-single-forward.mjs": "25ea36ae2e5756b882552abf6ee6e1c91eb7f6b8bef91a18398087c15d18ddbd",
+    "verification-contract.mjs": "534f937daf5910eca11afe470e36f3cb2ab08a10788e631d33214e1205e4efe8",
+    "prepare-runtime-config.mjs": "e58d862e2d9b147f659cb3689e1173507521b9374f7c5549b816b506dc4181ce",
+    "verify-ledger.mjs": "95811a77a3d12c66c04243f2c9aecf238cc8617f653569037b268a1a73f51979",
+    "plan-scaffolding.mjs": "3a2b230a5b54d8553c6310c0aab941254dedb926d41d1e8b9949cfecf08c8f40",
+    "prepare-single-forward.mjs": "a0f8fac0924190264e861dcc1241c182fbdfc8643675ccdce8f9bfdad02a4643",
+    "verify-ledger.test.mjs": "0d23a1db7807159c31ad501cbc8d704ed18c9474cdf181cb03d47aeddd6c4309",
+    "read-operating-ledger.mjs": "57129107a0e45164efe285bd24b65559aaa685a4d352cd4edf2d8f1d5123d85c"
+  },
+  "syntheticFiles": {
+    "run.mjs": "eb97aa1f7f80544e086517f7030aa63f65e39811254948b2dfadc5d9321103f8",
+    "prepare.mjs": "5745358ee2324914b4c63def601181a51ccf5cb9fee03f8cacde385b96e13fed",
+    "driver.mjs": "179b0469ae778409e18cde25485be1d67fa03d9ea307c9c57665f463ab76187b"
+  }
+}

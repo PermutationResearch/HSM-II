@@ -1,0 +1,98 @@
+[
+  {
+    "path": "crates/company-os-core/build.rs",
+    "original_sha256": "57482d7f1aafb127643f37b0518a5a8c520e5a2dc002d033d68b99479e15d26f",
+    "proposed_sha256": "3bddc2550925890e27c522471764ec5f9d72b9dd1bd845fda759a035936a33a5",
+    "lines": 27
+  },
+  {
+    "path": "crates/company-os-core/src/database.rs",
+    "original_sha256": "7881210d6bec3a85849d3d24c65283beefb58b909b3b444af589dcbabe6323cd",
+    "proposed_sha256": "2a5d3ea1dcb07831a5b933852b4c23e987e652cbf75641e84d530afbea09c118",
+    "lines": 1043
+  },
+  {
+    "path": "crates/company-os-core/src/lib.rs",
+    "original_sha256": "64d76e05fe45fdf994d205df2676d38d39712ec80cb4e31b866779179c58f4dd",
+    "proposed_sha256": "5a352e1d9a097e329948989009967c2350f986ce0becb4ce23897895125899be",
+    "lines": 53
+  },
+  {
+    "path": "crates/company-os-core/src/migration_history/tests.rs",
+    "original_sha256": null,
+    "proposed_sha256": "f6dc5a2d817b58563f7097d64d860f3a5c38f205e7058e49249491a8d9ff3352",
+    "lines": 330
+  },
+  {
+    "path": "crates/company-os-core/src/migration_history.rs",
+    "original_sha256": null,
+    "proposed_sha256": "9b196a8b60c81000e1588165c51bced9577c65bcfa947f8c6e6d4fb0e6b90b73",
+    "lines": 162
+  },
+  {
+    "path": "crates/company-os-core/src/migration_profile.rs",
+    "original_sha256": null,
+    "proposed_sha256": "7eb1e23e726f21dd2bbf4bacceec4e28015882c5a27c23bc26eab9babd0183ca",
+    "lines": 312
+  },
+  {
+    "path": "crates/company-os-core/src/migration_profile_provenance.rs",
+    "original_sha256": null,
+    "proposed_sha256": "96623e50b516cc8cd7a3609d84d419ababc97248a970c7748ebe986d94aef67a",
+    "lines": 136
+  },
+  {
+    "path": "crates/company-os-core/src/migration_provenance.rs",
+    "original_sha256": "b9a0ba155590b3f702d9c63cfd8363aac4ba9242cedc5a6d11ff628e896a0f17",
+    "proposed_sha256": "226acc560b014ca5d0f50e435391fc9c16c079c213da27bb488f533b4d47c0a1",
+    "lines": 786
+  },
+  {
+    "path": "infrastructure/docker/Dockerfile",
+    "original_sha256": "273c61d017fca8774ce2c8afd0e10d311fccce6830a243d5ee354c0ce8e8b4cd",
+    "proposed_sha256": "8cd8501551860287af76b95b7c4b75a0693c5ad32dddfa9d3d3e0835547bb21b",
+    "lines": 175
+  },
+  {
+    "path": "infrastructure/docker/verify-legacy493-release.sh",
+    "original_sha256": null,
+    "proposed_sha256": "47a9f32932f36465300a5912e46c3debd994608b9145fbc67bd59d3ba7ad1909",
+    "lines": 47
+  },
+  {
+    "path": "infrastructure/docker/verify-legacy493-release.test.mjs",
+    "original_sha256": null,
+    "proposed_sha256": "fb714594d18b7ee87440d643ca5eb78cef25d677bf10a4a59698dc1e66d15e43",
+    "lines": 69
+  },
+  {
+    "path": "migration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql",
+    "original_sha256": null,
+    "proposed_sha256": "61d8e22c535cbf3c69ee39f53e9cbf8eb5d31619d1815d142a1cb4738a87c81a",
+    "lines": 311
+  },
+  {
+    "path": "migration_profiles/legacy493/20261013020200__company_erasure_outbox.sql",
+    "original_sha256": null,
+    "proposed_sha256": "dbc6f760b0bed7f06d7c3e8055186ae39baf0ae6ff90f70543cccfa656ffff9c",
+    "lines": 82
+  },
+  {
+    "path": "migration_profiles/legacy493/baseline-0001-0250.tsv",
+    "original_sha256": null,
+    "proposed_sha256": "14e6f3610a9e62e2303542b294c016a3160da406113c41857f45ef2a71d2770f",
+    "lines": 250
+  },
+  {
+    "path": "migration_profiles/legacy493/baseline-0251-0493.tsv",
+    "original_sha256": null,
+    "proposed_sha256": "ac9f8c5c68aa2b0654d198118273daee43bab967b3f71ea3a1005bc01ce40a4b",
+    "lines": 243
+  },
+  {
+    "path": "migration_profiles/legacy493/canonical-backfills.tsv",
+    "original_sha256": null,
+    "proposed_sha256": "5164e4858b3526d5942f835c5889ed2240d7477f082a8d916345483a488b43d0",
+    "lines": 48
+  }
+]

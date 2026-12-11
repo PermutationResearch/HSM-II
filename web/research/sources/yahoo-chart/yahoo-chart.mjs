@@ -13,6 +13,20 @@ export function equitySymbol(input) {
 
 export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } = {}) {
   const cache=new Map(),pending=new Map();
+  async function search({ query, limit = 8 } = {}) {
+    const text = String(query || '').trim();
+    if (text.length < 2 || text.length > 120) throw Error('Search needs 2–120 characters');
+    const count = Math.min(12, Math.max(1, Number(limit) || 8));
+    const url = new URL('https://query1.finance.yahoo.com/v1/finance/search');
+    url.searchParams.set('q', text); url.searchParams.set('quotesCount', String(count)); url.searchParams.set('newsCount', '0');
+    const response = await fetchImpl(url, { headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0 research-desk' }, signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw Error(`Yahoo symbol search returned HTTP ${response.status}`);
+    const body = await response.json();
+    return { source: 'Yahoo Finance symbol search (unofficial public endpoint)', observed_at: Math.floor(now() / 1000),
+      instruments: (body.quotes || []).filter(quote => typeof quote.symbol === 'string' && SYMBOL.test(quote.symbol.toUpperCase())).slice(0, count)
+        .map(quote => ({ symbol: quote.symbol.toUpperCase(), name: quote.longname || quote.shortname || quote.symbol,
+          exchange: quote.exchDisp || quote.exchange || null, instrument_type: quote.quoteType || quote.typeDisp || null })) };
+  }
   async function fetchChart({ symbol, interval = '1d', days = 365 } = {}) {
     const s = equitySymbol(symbol), [iv] = RANGES[interval] || [];
     if (!iv) throw new Error(`interval must be one of ${Object.keys(RANGES).join(', ')}`);
@@ -37,5 +51,5 @@ export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } =
     const work=fetchChart(args).then(value=>{if(cache.size>=64)cache.delete(cache.keys().next().value);cache.set(key,{value,expires:now()+15000});return {...value,cache:{hit:false,ttl_ms:15000}}});
     pending.set(key,work);try{return structuredClone(await work)}finally{pending.delete(key)}
   }
-  return { chart };
+  return { chart, search };
 }

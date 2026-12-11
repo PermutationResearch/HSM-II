@@ -1,0 +1,18 @@
+{
+  "schema": "hsm.private_candidate_fixture_provenance.v1",
+  "fixture_path": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/private-candidate-api.mjs",
+  "fixture_sha256": "92645a4e26b99ec52a176faaddab839f41a688fdf4b7c7e39047d82bad8d6d13",
+  "candidate_source": "/private/tmp/zeron-private-integration-source-01a13466",
+  "base": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "ordered_picks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869"
+  ],
+  "expected_tree": "cade1450f3d228361008ae89bb129d0ae60c3a7f",
+  "runtime_verification": "not run; fixture preserved only",
+  "previous_fixture_sha256": "f8be3f6991e967bf14ca0d7d031306106d52f39a75569503e0a6846e6867b4da",
+  "wording_correction": "Plan now distinguishes Papercut grant enumeration from actual tool invocation; behavior unchanged.",
+  "prior_fixture_sha256_before_scope_alignment": "f05e7377618e16df9652599170aa1fa98bebee19876a634418ab6214175dc944",
+  "scope_alignment": "Admission meta.scope matches production VerifiedCompanyAuthorization comma-joined scopes rather than a fixture-only JSON array."
+}

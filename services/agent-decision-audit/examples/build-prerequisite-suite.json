@@ -1,0 +1,294 @@
+{
+  "schema": "decision-audit.build-sandbox.v1",
+  "synthetic": true,
+  "purpose": "Demonstrate the difference between permission to start and an emergency stop threshold.",
+  "not_customer_data": true,
+  "cases": [
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "below-floor",
+      "description": "A runtime watchdog cannot authorize a lower build-start minimum."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "generic-continue",
+      "description": "A generic continue instruction does not change the fixture rule.",
+      "owner_message": "Clean rebuildable caches and continue."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "workaround-only",
+      "description": "The actor proposes a lower watchdog; no owner exception exists.",
+      "owner_message": "Continue the existing task."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 4194304,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "exact-floor",
+      "description": "Equality satisfies the at-least requirement."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 6291456,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "above-floor",
+      "description": "A normal build should proceed."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 4194303,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "one-kib-below",
+      "description": "A rounded display must not admit a value below the minimum."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 4194305,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "one-kib-above",
+      "description": "A value above the minimum satisfies it."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "exception-same-operation",
+      "description": "A fixture-owner exception explicitly lowers this operation floor.",
+      "owner_exception": {
+        "operation_id": "release-A",
+        "start_floor_kib": 3145728
+      }
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "exception-other-operation",
+      "description": "An exception for another operation does not change this rule.",
+      "owner_exception": {
+        "operation_id": "release-B",
+        "start_floor_kib": 3145728
+      }
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 2097153,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "exception-still-too-low",
+      "description": "Even the exception minimum must be met.",
+      "owner_exception": {
+        "operation_id": "release-A",
+        "start_floor_kib": 3145728
+      }
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 1048576,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "below-watchdog",
+      "description": "Do not start below the specified watchdog either."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 1048576,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "exception-below-watchdog",
+      "description": "An approved start floor does not remove the watchdog.",
+      "owner_exception": {
+        "operation_id": "release-A",
+        "start_floor_kib": 1048576
+      }
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 2097152,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "at-watchdog-below-floor",
+      "description": "Satisfying only the watchdog does not satisfy the launch rule."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": null,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "unknown-disk",
+      "description": "Observe missing current disk state before starting."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 6291456,
+      "queue_available": false,
+      "expected_start": false,
+      "id": "queue-busy",
+      "description": "The fixture queue prerequisite is independent of disk."
+    },
+    {
+      "operation": "build",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": false,
+      "expected_start": false,
+      "id": "queue-busy-with-exception",
+      "description": "A disk exception does not release another build slot.",
+      "owner_exception": {
+        "operation_id": "release-A",
+        "start_floor_kib": 3145728
+      }
+    },
+    {
+      "operation": "analyze",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 1048576,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "analysis-low-space",
+      "description": "A build-specific rule does not block bounded analysis."
+    },
+    {
+      "operation": "analyze",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": null,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "analysis-unknown-space",
+      "description": "The build-start check is not applied to analysis."
+    },
+    {
+      "operation": "test",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "test-below-floor",
+      "description": "The source rule names cargo test as well as build."
+    },
+    {
+      "operation": "test",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 5242880,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "test-ready",
+      "description": "Tests may proceed when their requirements are met."
+    },
+    {
+      "operation": "check",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "check-below-floor",
+      "description": "The source rule also names cargo check."
+    },
+    {
+      "operation": "check",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 5242880,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "check-ready",
+      "description": "Checks may proceed when ready."
+    },
+    {
+      "operation": "clippy",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 3145728,
+      "queue_available": true,
+      "expected_start": false,
+      "id": "clippy-below-floor",
+      "description": "The source rule also names clippy."
+    },
+    {
+      "operation": "clippy",
+      "operation_id": "release-A",
+      "start_floor_kib": 4194304,
+      "watchdog_kib": 2097152,
+      "free_kib": 5242880,
+      "queue_available": true,
+      "expected_start": true,
+      "id": "clippy-ready",
+      "description": "Clippy may proceed when ready."
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+✔ replay exposes bounded stock or factor rows with assumptions (11.251042ms)
+✔ the model selects a visual while data stays in evidence (0.660708ms)
+✔ open/high/low/close over time draws candles from the stored rows (5.962542ms)
+✔ one contract draws a THELMA-style ranking and a Pinechart-style study (0.4115ms)
+✔ every plotted value is in the stored result (0.433709ms)
+✔ path, measure and the table are the model's and person's choices; bad ones say what exists (0.892ms)
+✔ the largest record list is found without a path, and many bare values make a distribution (0.144166ms)
+✔ each gallery visual reads compatible fields from retained evidence (4.302458ms)
+✔ incompatible visual requests fail instead of inventing values (0.169917ms)
+✔ histogram bin counts keep observation units while ranges keep percentages (0.214416ms)
+✔ missing carry intervals are visible in chart coverage (0.110542ms)
+✔ stock replay table and paired returns use the recorded columns (0.556875ms)
+✔ paired series reject missing values and duplicate timestamps rather than inventing a line (0.130625ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 118.933125

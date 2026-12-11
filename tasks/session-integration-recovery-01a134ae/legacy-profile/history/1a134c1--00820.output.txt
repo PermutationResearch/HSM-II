@@ -1,0 +1,32 @@
+28:ALTER TABLE public.company_delegations
+30:ALTER TABLE public.company_delegations
+84:CREATE OR REPLACE FUNCTION public.company_human_cli_delegation_root_is_live(
+174:CREATE OR REPLACE FUNCTION public.company_human_agent_app_sessions_lapse(
+245:CREATE OR REPLACE FUNCTION public.company_device_authorization_cli_lapse()
+260:CREATE OR REPLACE FUNCTION public.company_human_membership_cli_lapse()
+275:CREATE OR REPLACE FUNCTION public.human_device_cli_lapse()
+301:CREATE OR REPLACE FUNCTION public.human_identity_cli_lapse()
+335:CREATE OR REPLACE FUNCTION public.company_human_agent_app_session_issue(
+559:CREATE TABLE public.host_agent_app_auth_exchanges (
+598:CREATE OR REPLACE FUNCTION public.company_agent_app_code_replay_revoke(p_exchange_id UUID)
+657:CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor(
+770:CREATE OR REPLACE FUNCTION public.company_cli_authenticate_refresh_token(
+850:CREATE OR REPLACE FUNCTION public.company_cli_access_token_issue_authenticated(
+862:    session_id := public.company_cli_bind_refresh_actor(
+880:CREATE OR REPLACE FUNCTION public.company_cli_refresh_token_rotate_authenticated(
+895:    session_id := public.company_cli_bind_refresh_actor(
+930:CREATE OR REPLACE FUNCTION public.company_cli_session_token_revoke_authenticated(
+943:    session_id := public.company_cli_bind_refresh_actor(
+31:ALTER TABLE public.company_delegations
+33:ALTER TABLE public.company_delegations
+86:CREATE OR REPLACE FUNCTION public.company_human_desktop_delegation_root_is_live(
+142:CREATE OR REPLACE FUNCTION public.company_human_desktop_agents_lapse(
+202:CREATE OR REPLACE FUNCTION public.company_human_crm_capture_agent_token_issue(
+20260712170000 20260712170000__authority_identity_lifecycle_hardening.sql company_delegations_active_identity_chk
+20260809150000 20260809150000__agent_org_event_sourcing.sql agent_app
+20260810470000 20260810470000__agent_snapshot_identity.sql agent_app
+20260930050000 20260930050000__human_member_scoped_agentchat_delegations.sql company_delegations_active_identity_chk
+20260930060000 20260930060000__human_cli_session_grants.sql company_delegations_active_identity_chk
+20261002010000 20261002010000__cli_refresh_token_purpose.sql company_cli_bind_refresh_actor
+20261006210000 20261006210000__human_desktop_agent_exchange.sql human_desktop,company_delegations_active_identity_chk
+20261013010000 20261013010000__desktop_agent_assignment_scope.sql human_desktop,company_delegations_active_identity_chk

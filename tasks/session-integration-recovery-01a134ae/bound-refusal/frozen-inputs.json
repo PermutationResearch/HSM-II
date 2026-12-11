@@ -1,0 +1,32 @@
+{
+  "schema": "company_os.bound_refusal_frozen_inputs.v1",
+  "candidate": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/checkout",
+  "tree": "12d8121078becb24ecff92632f782b558e871ed6",
+  "base": "8a0c4463f848b58e1d0f121b44aff34c54bdf73c",
+  "migrations": 541,
+  "changed_paths": 294,
+  "source_pins": {
+    "src/company_os/run_capability_actions.rs": "a6f98c19498e1d23c6706ab81bb9596a5d62394ddbad18eeacd5dcdd512cb8eb",
+    "src/company_os/http_ops.rs": "2270c2a825791d6ccd3b37569616eedfda8426060d6e7ad8e932ee0c311ab50f"
+  },
+  "source_seams": {
+    "src/company_os/run_capability_actions/mcp_transport.rs": "b6453dc797ae3ae1918d885f17b2635432bba445e4ed735520c31da22deefe6b",
+    "src/company_os/run_capability_actions/identity.rs": "2925283d9c811377747b609a2eb0bc65f4b668ae7ddf458cb2697015c02c8a34",
+    "src/company_os/agent_runs.rs": "83127cc149fe6c32e611716482509d218d72f4aa94b3f9eb5d4f142b31c64e6a",
+    "src/company_os/http_worker.rs": "ba69bf51f6bd7a0f2df4035b07ace540cf56fa5c9e9f0f1ae1123bb753070622",
+    "scripts/company-os-integrate.mjs": "60c1bbe71ad216bd2f7a15e5ea5b66008297ddc50c2f5b7bfa26c3003aa00520",
+    "scripts/company-os-integration-postgres.mjs": "3de653b35e43c54b522a04006a62ff20e8f51ebefca5db9bf81fcebc1572baf5",
+    "scripts/company-os-integration-runtime.mjs": "5345791a7f3063fb85fccfbe13b0b744d42d9ad6572078e0b664bb5ea8f67763",
+    "scripts/company-os-integration-papercut.mjs": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83"
+  },
+  "fixture_files": {
+    "probe.mjs": "5101a20ff5f3bed2aef03ab9a995b29758d6ae46ad4dcd218eb15970c81ce623",
+    "run-fixture.mjs": "fbadd299511c719f770411df645660b0e264aa7c98bf7df7ad2805f6f1158ed6",
+    "verify-bound-refusals.mjs": "0987e83a26ee5dce6d37f1c588080883e3067fe65c273a6885ebeb94d2494fc6"
+  },
+  "scratch": "canonical generated private/tmp PostgreSQL only",
+  "runtime_slot": "held until explicit Root release",
+  "build": "not_run",
+  "binary_expected_sha256": "1b6106b6ff43b7df55630d2e4bbae5a100c3e38457ededaede1a0b2bbd8dec02",
+  "binary_exact_private_recovery_exception": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/artifacts/hsm_console-189918"
+}

@@ -98,6 +98,7 @@ mod operator_utilities;
 mod papercuts;
 pub(crate) mod research_workflow;
 pub mod run_advisor;
+pub(crate) mod workspace_baseline;
 // One durable cancellation primitive for run trees, agents and whole companies.
 pub(crate) mod run_cancellation;
 pub mod run_fork;
@@ -408,6 +409,7 @@ pub mod wait_poller;
 pub(crate) mod weakness_selection;
 pub mod web_run_api;
 pub mod web_run_egress;
+pub mod web_search_gateway;
 pub mod webauthn;
 pub(crate) mod webauthn_api;
 mod work_package_api;

@@ -707,10 +707,12 @@ env -i \
   "$BROKER" --provider omp --protocol acp
 recovered_grant="$(sed -n '1p' "$recovered_grant_fixture")"
 recovered_signature="$(sed -n '2p' "$recovered_grant_fixture")"
-"$TEST_TMP/bin/node" - "$recovered_grant" <<'JS'
+recovered_mcp_tools="$("$TEST_TMP/bin/node" - "$recovered_grant" <<'JS'
 const claims = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
 if (claims.expires_at_unix <= Math.floor(Date.now() / 1000)) process.exit(1);
+console.log(claims.mcp_tools.join(","));
 JS
+)"
 env -i \
   "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
   "PATH=$TEST_PATH" \
@@ -725,6 +727,7 @@ env -i \
   "COMPANY_OS_BROKER_MODEL=openai/gpt-5.5" \
   "COMPANY_OS_BROKER_RUN_GRANT=$recovered_grant" \
   "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE=$recovered_signature" \
+  "COMPANY_OS_TEST_EXPECTED_MCP_TOOLS=$recovered_mcp_tools" \
   "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE=$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
   "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA=hsm.company_os.host_model_binding.v1" \
   "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER=omp" \
@@ -738,6 +741,10 @@ env -i \
   >"$TEST_TMP/recovered-grant-output"
 grep -q '^adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 ' \
   "$TEST_TMP/recovered-grant-output"
+grep -q '^omp_mcp=ok$' "$TEST_TMP/recovered-grant-output" || {
+  echo 'recovered grant did not install its admitted MCP tools' >&2
+  exit 1
+}
 [[ -e "$TEST_TMP/bin/omp-launch.marker" ]]
 
 validate_grant_fixture() {

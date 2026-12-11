@@ -1,0 +1,34 @@
+--- privateC9/device-key-store.ts
++++ canonicalHEAD/device-key-store.ts
+@@ -141,7 +141,20 @@
+   return env.NODE_ENV !== "production" && env.HSM_DEVICE_KEYCHAIN_REQUIRED !== "1";
+ }
+ 
++function explicitDevelopmentFileBackend(env: Environment): boolean {
++  const backend = env.HSM_DEVICE_IDENTITY_BACKEND?.trim();
++  if (!backend) return false;
++  if (backend !== "file" || !developmentFallbackAllowed(env)) {
++    throw new Error("Explicit file device identity requires development without mandatory Keychain");
++  }
++  return true;
++}
++
+ export async function readDeviceIdentity(env: Environment = process.env): Promise<DeviceIdentity | null> {
++  if (explicitDevelopmentFileBackend(env)) {
++    const file = await readDevelopmentFile(env);
++    return file ? parseIdentity(file) : null;
++  }
+   const keychain = await readKeychain();
+   if (keychain) return parseIdentity(keychain);
+   if (!developmentFallbackAllowed(env)) return null;
+@@ -151,6 +164,10 @@
+ 
+ export async function persistDeviceIdentity(identity: DeviceIdentity, env: Environment = process.env): Promise<void> {
+   const contents = JSON.stringify(identity);
++  if (explicitDevelopmentFileBackend(env)) {
++    await writeDevelopmentFile(contents, env);
++    return;
++  }
+   if (process.platform === "darwin") {
+     await writeKeychain(contents);
+     return;

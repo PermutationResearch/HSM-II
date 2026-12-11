@@ -29,6 +29,9 @@ into it and are not written as business truth.
 
 - Bearer and principal tokens stay in the authenticated host. They are not
   placed in ACP frames, process arguments, transcripts, or the local cache.
+- An approval is never granted in the desktop. When policy requires one, the app
+  shows **Authorization required** with the options **Review in Company OS** and
+  **Cancel governed work**. The signed decision returns through Company OS.
 - A governed tool call that needs approval is never granted in the desktop. The
   app shows **Authorization required** with the options **Review in Company OS**
   and **Cancel governed work**. The signed decision returns through Company OS.
@@ -49,13 +52,13 @@ into it and are not written as business truth.
 The download page copy (`web_interface/company-os-site/pages.json`, key
 `download`) says:
 
-| Item | Exact text |
-| --- | --- |
-| Page title | "Download Company OS Desktop" |
-| Status label | "Preview build not yet published" |
-| Status note | "The packaged desktop build will appear here as soon as it is published to this site. Until then, use the Company Console or build the app from source." |
-| Platform | "Apple silicon, macOS 12 or later" |
-| First launch | "This preview build is not notarized. On first launch, right-click the app and choose Open." |
+| Item         | Exact text                                                                                                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page title   | "Download Company OS Desktop"                                                                                                                            |
+| Status label | "Preview build not yet published"                                                                                                                        |
+| Status note  | "The packaged desktop build will appear here as soon as it is published to this site. Until then, use the Company Console or build the app from source." |
+| Platform     | "Apple silicon, macOS 12 or later"                                                                                                                       |
+| First launch | "This preview build is not notarized. On first launch, right-click the app and choose Open."                                                             |
 
 When a build is published, the page shows these steps: open `Company OS.dmg`,
 drag Company OS into Applications and launch it, then "The Company Passport
@@ -122,11 +125,11 @@ failure output.
 
 When the app opens it starts or reuses the Company OS service:
 
-| Situation | What the app does | On quit |
-| --- | --- | --- |
-| The API is already healthy | Attaches to it. | Leaves it running. |
-| A source checkout is known (`HSMII_HOME`) | Starts `scripts/company-os --no-open`. | Stops it only if this app started it. |
-| No source checkout | Runs the published installer, which pulls, provisions, and starts a Docker stack. | The stack keeps running; only an installer still mid-run is stopped. |
+| Situation                                 | What the app does                                                                 | On quit                                                              |
+| ----------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| The API is already healthy                | Attaches to it.                                                                   | Leaves it running.                                                   |
+| A source checkout is known (`HSMII_HOME`) | Starts `scripts/company-os --no-open`.                                            | Stops it only if this app started it.                                |
+| No source checkout                        | Runs the published installer, which pulls, provisions, and starts a Docker stack. | The stack keeps running; only an installer still mid-run is stopped. |
 
 Set `COMPANY_OS_DESKTOP_AUTOSTART` to `0`, `false`, or `off` to stop the app
 from starting a service. Use this when an operator owns the service lifecycle
@@ -156,6 +159,9 @@ Home opens on "What needs you today?" with the tabs **Today**, **Bots**,
   model you choose in the model picker. It uses the same run pipeline as a new
   chat from the composer.
 - **Bots** lists Company OS bots. Its bottom bar has **Bots**, **AgentChat**,
+  **Sessions**, and **Tasks**. Chatting with a bot opens a durable local 1:1
+  chat. In group rooms, each visible agent reply comes from a Company OS task run
+  for that room member.
   **Sessions**, and **Tasks**. Chatting with a bot currently opens a local 1:1
   model chat that writes no Company OS history. The server side now offers the
   durable path: a governed AgentChat turn on the person's thread with that bot

@@ -68,6 +68,7 @@ pub struct CompanyOsSpillStore {
     trace_id: Option<Uuid>,
     actor: String,
     governance: Value,
+    recall_session_id: Option<String>,
 }
 
 impl CompanyOsSpillStore {
@@ -94,7 +95,69 @@ impl CompanyOsSpillStore {
             trace_id,
             actor,
             governance,
+            recall_session_id: None,
         })
+    }
+
+    /// Bind recall to the admitted run's immutable session, never model input.
+    pub fn with_recall_session(mut self, session_id: impl Into<String>) -> Self {
+        self.recall_session_id = Some(session_id.into());
+        self
+    }
+}
+
+/// Register the shared recall implementation behind the existing registry.
+/// Policy, approvals, tenant identity and the outer execution journal still
+/// apply to every call; this wrapper adds no new execution authority.
+pub fn install_tool_output_recall(
+    registry: &mut crate::tools::ToolRegistry,
+    store: Arc<dyn hsm_agent_transport::RecallStore>,
+    session_id: impl Into<String>,
+) {
+    registry.register(Arc::new(GovernedToolOutputRecall {
+        inner: hsm_agent_transport::ToolOutputRecall::new(store),
+        session_id: session_id.into(),
+    }));
+}
+
+struct GovernedToolOutputRecall {
+    inner: hsm_agent_transport::ToolOutputRecall,
+    session_id: String,
+}
+
+#[async_trait]
+impl crate::tools::Tool for GovernedToolOutputRecall {
+    fn name(&self) -> &str {
+        hsm_agent_tools::Tool::name(&self.inner)
+    }
+
+    fn description(&self) -> &str {
+        "Retrieve an exact bounded page of a persisted tool result using its locator and source digest."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        hsm_agent_tools::Tool::definition(&self.inner).parameters
+    }
+
+    async fn execute(&self, params: Value) -> crate::tools::ToolOutput {
+        let input = match hsm_agent_tools::ToolInput::function(&params) {
+            Ok(input) => input,
+            Err(error) => return crate::tools::ToolOutput::error(error.to_string()),
+        };
+        let result = hsm_agent_tools::Tool::execute(
+            &self.inner,
+            input,
+            hsm_agent_tools::ToolContext {
+                session_id: &self.session_id,
+                call_id: "governed-recall",
+            },
+        )
+        .await;
+        if result.success() {
+            crate::tools::ToolOutput::success(result.output)
+        } else {
+            crate::tools::ToolOutput::error(result.output)
+        }
     }
 }
 

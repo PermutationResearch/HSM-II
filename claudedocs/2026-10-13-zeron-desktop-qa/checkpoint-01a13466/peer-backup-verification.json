@@ -1,0 +1,20 @@
+{
+  "operation_by": "authorized integration chat",
+  "verified_in_this_session": true,
+  "files": [
+    {
+      "name": "pre-final-renewal-company-os-desktop.gz",
+      "bytes": 154230706,
+      "matches_receipt": true,
+      "source_link": true,
+      "destination": "/Volumes/LaCie/company-os-session-integration-20261013-01a134ae/approved-zeron-build-backups/pre-final-renewal-company-os-desktop.gz"
+    },
+    {
+      "name": "preliminary-shared-source-hsm_console.gz",
+      "bytes": 84074493,
+      "matches_receipt": true,
+      "source_link": true,
+      "destination": "/Volumes/LaCie/company-os-session-integration-20261013-01a134ae/approved-zeron-build-backups/preliminary-shared-source-hsm_console.gz"
+    }
+  ]
+}

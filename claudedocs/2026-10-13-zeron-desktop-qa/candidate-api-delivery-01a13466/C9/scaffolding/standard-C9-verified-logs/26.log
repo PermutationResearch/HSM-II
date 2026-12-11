@@ -1,0 +1,28 @@
+✔ packaged compiler requests authenticated company read before compiling (265.785791ms)
+✔ packaged compiler refuses forged transcripts and arbitrary binding IDs (374.729458ms)
+✔ grounded records use tenant backend and expose only allowlisted fields (392.528667ms)
+✔ packaged publish accepts recursively reordered backend JSON object keys (370.645958ms)
+▶ packaged publish still refuses changed JSON fields, types and array order
+  ✔ method (125.398958ms)
+  ✔ path order (114.174583ms)
+  ✔ body string (121.619875ms)
+  ✔ missing field (120.254125ms)
+  ✔ null field (119.641333ms)
+  ✔ scalar type (128.50875ms)
+  ✔ extra field (117.886167ms)
+  ✔ nested array order (120.823ms)
+  ✔ opaque snapshot text (128.509625ms)
+✔ packaged publish still refuses changed JSON fields, types and array order (1219.582708ms)
+✔ published form snapshot is inert and read merges validated actor draft (618.496042ms)
+✔ submit validates required fields before governed admission and returns durable queue identity (658.06275ms)
+✔ packaged submit keeps serialized form input strings opaque (1113.33525ms)
+✔ submission refuses a future revision that was never compiled (382.568791ms)
+✔ generic Surface event seam validates stored form schema before admission (748.164458ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6227.814167

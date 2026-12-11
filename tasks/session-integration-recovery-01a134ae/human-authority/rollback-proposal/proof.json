@@ -1,0 +1,55 @@
+{
+  "status": "applied_to_owned_candidate_only; unstaged Root-owned freeze",
+  "paths": [
+    "scripts/company-os-integration-human-authority.mjs",
+    "scripts/company-os-integration-runtime.mjs",
+    "scripts/company-os-integration-postgres.mjs"
+  ],
+  "before": {
+    "scripts/company-os-integration-human-authority.mjs": "519c0fce99b32dbd04f5e2cff0a962ee837b75627b4fd4bb505bbe4a4bd5debb",
+    "scripts/company-os-integration-runtime.mjs": "5c160d4da8ef46d808dc50352ea9030260894386f38899e2fe54163ebcfc65cf",
+    "scripts/company-os-integration-postgres.mjs": "3de653b35e43c54b522a04006a62ff20e8f51ebefca5db9bf81fcebc1572baf5"
+  },
+  "after": {
+    "scripts/company-os-integration-human-authority.mjs": "2885688b72c2481f07cbc07f83cc4a478f322084dd6c013dfbf23bebaf9bbeec",
+    "scripts/company-os-integration-runtime.mjs": "f88579116ed015beedfce84529ddb4c9a7b02b80c904c39e8f44cf3545226786",
+    "scripts/company-os-integration-postgres.mjs": "a7d4862883c9fcdb97d7e8007e3711df1eb8ccf35f292e6a86f5685b93c75cc0"
+  },
+  "patch_sha256": "14c6100356dfac59a1aa280113a7dfd5d6fb2ea0f259fddf0201e0df4cf13396",
+  "runtime_not_run": true,
+  "checks": {
+    "three_node_syntax_checks": "passed",
+    "git_diff_check": "passed",
+    "existing_failclosed_runtime_tests": "5 passed, 0 failed, 0 skipped",
+    "scoped_hooks": {
+      "passed": [
+        "merge conflicts",
+        "case conflicts",
+        "large files",
+        "gitleaks"
+      ],
+      "skipped_no_applicable_files": [
+        "YAML",
+        "TOML",
+        "JSON",
+        "ruff",
+        "shellcheck",
+        "rustfmt",
+        "oxlint"
+      ],
+      "failed": [],
+      "initial_attempt": "did not run: existing pre-commit binary directory absent from PATH; normal wrapper rerun with existing binary passed"
+    },
+    "isolated_candidate_doctor": "0 fatal, 0 warning",
+    "post_edit_drift": {
+      "exit_code": 0,
+      "typescript": "889 source files, 12 strict configs passed",
+      "existing_warnings": [
+        "bun convention",
+        "measured.generated.ts"
+      ]
+    },
+    "Cargo": "not run",
+    "private PostgreSQL/runtime": "not run; Root owns canonical verifier rerun"
+  }
+}

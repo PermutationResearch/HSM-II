@@ -1,0 +1,97 @@
+{
+  "schema": "hsm.legacy493.phase2_static.v1",
+  "status": "static_checks_passed",
+  "source_tree": "08add2336ec3ce235467d72e91d5f596dfca4605",
+  "checks": [
+    {
+      "name": "hooks",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-hooks.log"
+    },
+    {
+      "name": "drift",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-drift.log"
+    },
+    {
+      "name": "doctor",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-doctor.log"
+    },
+    {
+      "name": "syntax-company-os-legacy-profile-rehearsal",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-syntax-company-os-legacy-profile-rehearsal.log"
+    },
+    {
+      "name": "syntax-company-os-integration-runtime",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-syntax-company-os-integration-runtime.log"
+    },
+    {
+      "name": "syntax-company-os-integration-runtime.test",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-syntax-company-os-integration-runtime.test.log"
+    },
+    {
+      "name": "syntax-verify-legacy493-release.test",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-syntax-verify-legacy493-release.test.log"
+    },
+    {
+      "name": "exact Native catalog checker and bounded creation",
+      "status": "passed"
+    },
+    {
+      "name": "upgrade_ui guards red without new kind",
+      "exit_code": 1,
+      "status": "expected_failure",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-runtime-guards-red.log"
+    },
+    {
+      "name": "runtime-guards-green",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-runtime-guards-green.log"
+    },
+    {
+      "name": "publication red without two UI overrides",
+      "exit_code": 1,
+      "status": "expected_failure",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/phase2-publication-red.log"
+    }
+  ],
+  "publication_green": {
+    "session_id": 22446,
+    "tests": 15,
+    "passed": 15,
+    "failed": 0,
+    "skipped": 0,
+    "actual_duration_ms": 62110.395875
+  },
+  "runtime_green": {
+    "tests": 11,
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0
+  },
+  "cargo": "not_started",
+  "postgres": "not_started",
+  "operating_actions": false,
+  "four_lane_red_green": "prepared_pending_actual_compilation_and_database_slot"
+}

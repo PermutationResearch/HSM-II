@@ -1,0 +1,9 @@
+
+running 4 tests
+test company_auth::device_refresh::tests::device_exchange_connection_failure_keeps_device_authorization ... ok
+test company_auth::device_refresh::tests::device_exchange_old_runtime_requests_an_update ... ok
+test company_auth::device_refresh::tests::device_exchange_authorization_denial_remains_final ... ok
+test company_auth::device_refresh::tests::device_exchange_server_failure_does_not_sign_the_user_out ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.31s
+

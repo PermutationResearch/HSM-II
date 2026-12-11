@@ -1,0 +1,3 @@
+   Compiling company-os-credentials v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-credentials)
+    Finished `test` profile [unoptimized] target(s) in 1.00s
+  Executable tests/desktop_agent_binding.rs (target/company-os-commands/debug/deps/desktop_agent_binding-5f07b63c949464c0)

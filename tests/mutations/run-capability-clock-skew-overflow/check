@@ -1,0 +1,2 @@
+set -euo pipefail
+bash scripts/cargo-reliable.sh test --locked --offline -p company-os-run-capability --test properties active_verification_handles_clock_extremes -- --exact

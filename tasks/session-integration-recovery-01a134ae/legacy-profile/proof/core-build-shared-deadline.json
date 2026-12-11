@@ -1,0 +1,7 @@
+{
+  "original_started_at": "2026-10-13T20:26:01.322559+00:00",
+  "shared_deadline_at": "2026-10-13T20:36:01.322559+00:00",
+  "total_budget_seconds_across_attempts": 600,
+  "guard": "driver remaining budget derives from the preserved first-attempt anchor;2.5GiB floors",
+  "retry_started_at": "2026-10-13T20:31:32.791912+00:00"
+}

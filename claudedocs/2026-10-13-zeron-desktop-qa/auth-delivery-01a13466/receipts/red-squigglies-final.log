@@ -1,0 +1,5 @@
+Company OS TypeScript safety: PASS (810 source files, 11 strict tsconfigs)
+agent red-squiggle: This workspace uses bun, not npm. Use bun commands or update the package-manager convention first. File: tools/omp-extensions/README.md
+agent red-squiggle: You edited a generated file. Run the generator instead, then commit the generated output. File: web/company-console/architecture/measured.generated.ts
+agent red-squiggle: You changed onboarding or the public front door. Run the browser harness smoke in docs/company-os/BROWSER_HARNESS.md.
+agent red-squigglies: 3 warning(s)

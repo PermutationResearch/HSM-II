@@ -1,0 +1,11 @@
+2026-10-13 07:24:40.892 EDT [34292] LOG:  starting PostgreSQL 16.14 (Homebrew) on aarch64-apple-darwin25.4.0, compiled by Apple clang version 21.0.0 (clang-2100.0.123.102), 64-bit
+2026-10-13 07:24:40.892 EDT [34292] LOG:  listening on IPv4 address "127.0.0.1", port 52332
+2026-10-13 07:24:40.892 EDT [34292] LOG:  listening on Unix socket "/private/tmp/cos-integration-pg-HNRdi3/socket/.s.PGSQL.52332"
+2026-10-13 07:24:40.895 EDT [34296] LOG:  database system was shut down at 2026-10-13 07:24:40 EDT
+2026-10-13 07:24:40.898 EDT [34292] LOG:  database system is ready to accept connections
+2026-10-13 07:24:49.558 EDT [34649] LOG:  invalid length of startup packet
+2026-10-13 07:24:54.183 EDT [36008] LOG:  invalid length of startup packet
+2026-10-13 07:25:04.517 EDT [38501] LOG:  invalid length of startup packet
+2026-10-13 07:25:22.005 EDT [39800] LOG:  invalid length of startup packet
+2026-10-13 07:25:24.517 EDT [34292] LOG:  received immediate shutdown request
+2026-10-13 07:25:24.520 EDT [34292] LOG:  database system is shut down

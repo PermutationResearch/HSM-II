@@ -1,0 +1,23 @@
+{
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "b24c8fbecdcd20a63dd2b61a167f72fae502a2bfbb50f2b0c7d01adb6c453c2f",
+  "binary_bytes": 347623264,
+  "transcript_source_sha256": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "checks": [
+    {
+      "filter": "admission_401_error_row_explains_recovery_and_preserves_diagnostics",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-focused-green-admission_401_error_row_explains_recovery_and_preserves_diagnostics.log"
+    },
+    {
+      "filter": "unrelated_error_row_preserves_its_message",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-focused-green-unrelated_error_row_preserves_its_message.log"
+    },
+    {
+      "filter": "terminal_error_reaches_transcript_without_user_interaction",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-focused-green-terminal_error_reaches_transcript_without_user_interaction.log"
+    }
+  ]
+}

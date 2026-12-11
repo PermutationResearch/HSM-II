@@ -1,0 +1,88 @@
+{
+  "schema": "hsm.legacy493.core_compile.v1",
+  "source_tree": "71604f588f86dd6be995d8c33518e9335e4d478e",
+  "started_at": "2026-10-13T20:39:55.370983+00:00",
+  "budget_seconds": 600,
+  "target": "/Volumes/HSMAuditBuildCache/hsm-console-chat-fix-1013/target",
+  "tmpdir": "/Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/compiler-tmp",
+  "shared_deadline_at": "2026-10-13T20:49:55.371399+00:00",
+  "original_started_at": "2026-10-13T20:39:55.371409+00:00",
+  "total_budget_seconds_across_attempts": 600,
+  "status": "core_builds_and_four_pure_tests_passed",
+  "stages": [
+    {
+      "name": "rehearsal",
+      "command": [
+        "bash",
+        "scripts/cargo-reliable.sh",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-core",
+        "--test",
+        "legacy493_profile_rehearsal",
+        "--no-run",
+        "--message-format=json"
+      ],
+      "start": "2026-10-13T20:39:55.483974+00:00",
+      "status": "passed",
+      "pid": 77148,
+      "pgid": 77148,
+      "exit_code": 0,
+      "end": "2026-10-13T20:41:17.630153+00:00",
+      "receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-attestation-acl/rehearsal-build-receipt.json"
+    },
+    {
+      "name": "lib",
+      "command": [
+        "bash",
+        "scripts/cargo-reliable.sh",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-core",
+        "--lib",
+        "--no-run",
+        "--message-format=json"
+      ],
+      "start": "2026-10-13T20:41:18.076552+00:00",
+      "status": "passed",
+      "pid": 89178,
+      "pgid": 89178,
+      "exit_code": 0,
+      "end": "2026-10-13T20:42:40.267138+00:00",
+      "receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-attestation-acl/lib-build-receipt.json"
+    }
+  ],
+  "database_connected": false,
+  "production_binary_built": false,
+  "pure_tests": [
+    {
+      "name": "migration_history::tests::legacy_upgrade_accepts_only_exact_baseline_and_ordered_execution_prefix",
+      "exit_code": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-attestation-acl/legacy_upgrade_accepts_only_exact_baseline_and_ordered_execution_prefix.log"
+    },
+    {
+      "name": "migration_history::tests::every_baseline_checksum_is_checked_and_dirty_unknown_duplicate_rows_refuse",
+      "exit_code": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-attestation-acl/every_baseline_checksum_is_checked_and_dirty_unknown_duplicate_rows_refuse.log"
+    },
+    {
+      "name": "migration_history::tests::selected_profile_cannot_relabel_the_other_history",
+      "exit_code": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-attestation-acl/selected_profile_cannot_relabel_the_other_history.log"
+    },
+    {
+      "name": "migration_history::tests::legacy_approved_494_accepts_only_pinned_ui_and_ordered_remaining_prefix",
+      "exit_code": 0,
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-attestation-acl/legacy_approved_494_accepts_only_pinned_ui_and_ordered_remaining_prefix.log"
+    }
+  ],
+  "completed_at": "2026-10-13T20:42:42.257067+00:00"
+}

@@ -1,0 +1,31 @@
+{
+  "exit_code": 0,
+  "dir": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/checkout/web/company-console",
+  "build_id": "lYiYGjjJ4yskVOfe5fEq7",
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/console-receipt/historical-inputs/console-evidence-logs/console-production-build-bounded.log",
+  "source_tree": "12d8121078becb24ecff92632f782b558e871ed6",
+  "source_subtree": "bbe1c687a313e70b8e821d6c63c4e9ff775aded1",
+  "production_files_sha256": {
+    ".next/BUILD_ID": "9d5c5be094fac03e1a90c46f9afcc7063675c318aa2bd5d5eb29865d8a45bd05",
+    ".next/build-manifest.json": "5ba21892385a7e8a2c8b5f2e1484f340756efe1164ed2d826ff39c3a562ebf64",
+    ".next/prerender-manifest.json": "4ff253733cb2bfcabe9c6034389fe26f50b77588f5f464f9dc377e778a6f566d"
+  },
+  "build_kind": "historical successful production Next webpack build, artifact restored unchanged; no new Next build",
+  "source_tree_binding": "Console projection only: every tracked Console file matches the persisted historical post-build source fingerprint; this does not claim the later complete repository tree was built",
+  "historical_whole_repository_build_start_tree_recorded": false,
+  "source_fingerprint_timing": "Fingerprint captured after successful build and final smoke; no build-start hash capture was performed. Console authored source was frozen before the successful build; subsequent changes were generated-output relocation and metadata symlinks only.",
+  "actual_historical_metrics": {
+    "pid": 18277,
+    "free_before": 3507216384,
+    "limit_bytes": 1073741824,
+    "minimum_free_bytes": 1610612736,
+    "output": "/private/tmp/company-os-integration-active-01a134ae/web/company-console/.next-candidate-frozen",
+    "exit_code": 0,
+    "duration_seconds": 116.22,
+    "max_output_bytes": 52379516,
+    "min_free_bytes": 3153391616,
+    "abort_reason": null
+  },
+  "log_sha256": "47233ea56b2d69c47a4a641a0643d6974dd9c81ea08aa598ad0d1284e7424bbd",
+  "proof": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/console-receipt/console-compatibility-proof.json"
+}

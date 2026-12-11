@@ -1,0 +1,85 @@
+{
+  "schema": "papercut.projection-followup.v1",
+  "entries": [
+    {
+      "id": "global-376",
+      "status": "needs-runtime-verification",
+      "source_change": "src/company_os/http_tasks.rs get/list task SELECTs now read terminal status/finished_at from the exact same company+task+run agent_runs row only when stored snapshot is running. Cancelled maps to task error. Existing settlement_pending/terminal snapshots, generation and terminal_run_id visibility filters preserved. Terminal status parameters derive from RunStatus::is_finished. No ledger write.",
+      "proof": "Actual endpoint SELECT SQL executed in isolated SQLite with only PostgreSQL ANY-array syntax adapted: before17pass/10fail,after27pass/0fail. Includes cross-company/task/run exclusion, missing/unbound run, cancelled, waiting, deferred with corrupt finished stamp, pending/terminal preservation and terminal_run_id filter.",
+      "remaining": "Rust compile, SQLx/PostgreSQL parameter binding and actual HTTP readback remain unrun; no rebuild/restart authorized in this scope.",
+      "paths": [
+        "src/company_os/http_tasks.rs:788",
+        "src/company_os/http_tasks.rs:1738",
+        "src/company_os/http_tasks.rs:2185"
+      ]
+    },
+    {
+      "id": "global-301",
+      "status": "needs-runtime-verification",
+      "finding": "Task-bound observational creation forcibly retains task_lifecycle_authority=none and result_classification=observational_nonterminal. Generic PATCH allows exactly-once terminal observation without granting task lifecycle authority. Current terminal-settlement-integrity checker excludes authority=none from canonical terminal receipt population; zero canonical execution_complete receipts is not inherently a failure for an observational parent.",
+      "paths": [
+        "src/company_os/agent_runs.rs:1451",
+        "src/company_os/agent_runs.rs:2418",
+        "src/company_os/agent_runs.rs:3587",
+        "scripts/company-os-terminal-settlement-integrity.sh:58",
+        "scripts/company-os-terminal-settlement-integrity.sh:90"
+      ],
+      "remaining": "Identify original generic story checker and compare parent observation versus child canonical execution receipts. Existing SQLx observational public-handler test was inspected but not executed. No engine/live story proof in this task.",
+      "next_check": "On authorized read-only DB, run scripts/company-os-terminal-settlement-integrity.sh; correlate parent and child metadata/dispatch_generation separately."
+    },
+    {
+      "id": "global-379",
+      "status": "needs-runtime-verification",
+      "finding": "ACP typed MCP denial verifier binds company/run/action/binding_digest/receipt_event_id/tool and canonical argument digest. Settle path reads authenticated capability-action status and marks exact denied tool action cancelled, allowing turn continuation. Source has positive MCP denial continuation test and mismatched tool/argument/missing argument rejection tests. Historical180second marker timeout was not reproduced or resolved by source presence.",
+      "paths": [
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:5038",
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:5982",
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:11821",
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:12030"
+      ],
+      "remaining": "Read original run/action/receipt/journal correlation; verify authenticated /capability-actions/{action_id}/status and prompt continuation in authorized isolated native harness once build capacity permits. No provider request or live denial mutation performed."
+    },
+    {
+      "id": "global-424",
+      "status": "needs-runtime-verification",
+      "finding": "hsm_console starts supervised automation and independent native reclaimer. Native candidates require external_system=hsm, running, nonnull lease generation, expired lease, task in_progress. Native recovery goes through canonical scheduler RunAuthority and counts/deadletters repeated refusals. Host-grant and leaseless reconciliation also exist, but only late inside broad optional automation tick after several fallible operations; native reclaimer healthy does not prove these separate reconciliation passes ran.",
+      "paths": [
+        "src/bin/hsm_console.rs:328",
+        "src/company_os/http_ops.rs:2991",
+        "src/company_os/http_ops.rs:3047",
+        "src/company_os/http_ops.rs:3350",
+        "src/company_os/http_ops.rs:3432",
+        "src/company_os/http_ops.rs:4010",
+        "src/company_os/agent_runs.rs:47",
+        "src/company_os/agent_runs.rs:234"
+      ],
+      "remaining": "No current stale-run row readback or reconciliation invoked. Read exact run external_system/task state/lease generation/expiry/refusal counter plus company-automation health and toggles. If late-pass starvation reproduces, separately supervise host/leaseless reclaim or move it before unrelated fallible jobs without weakening authority."
+    }
+  ],
+  "checks": {
+    "sql_simulation": "redexit1;greenexit0,27cases",
+    "diff_check": "passed",
+    "run_status_authority": "passed",
+    "drift_guard": "1warning: Source changed without nearby test change; scratch proof is intentionally not a repository/Rust engine test",
+    "shared_tree_doctor": "exit0,0fatal,2existing untracked-migration warnings"
+  },
+  "scope": "Only anchored http_tasks.rs import/helper/get/list query hunks edited; existing staged/unstaged edits preserved; no formatting,compile,cache cleanup,restart,live mutation/grant or staging/commit.",
+  "integrity": {
+    "before_sha256": "1e25b055937a79c19c4b8f91e9c83b3462c1611338b6199bf41e4274ad45b5c1",
+    "current_sha256": "3a929415e08aaa55c0023d2953d30081d8c4209449d494a5c5cedaba2e03d9b4",
+    "bytes": 213309,
+    "nul_bytes": 0
+  },
+  "proof_files": [
+    "/private/tmp/papercut-task-projection-fixture.py",
+    "/private/tmp/papercut-task-projection-red.json",
+    "/private/tmp/papercut-task-projection-green.json",
+    "/private/tmp/papercut-task-projection-get-before.sql",
+    "/private/tmp/papercut-task-projection-list-before.sql"
+  ],
+  "portable_commands": {
+    "before": "python3 <fixture.py> <red.json> --queries-dir <copied-before-SQL-directory>",
+    "after": "python3 <fixture.py> <green.json> --source <candidate>/src/company_os/http_tasks.rs"
+  },
+  "limitations": "SQLite SQL simulation is not PostgreSQL, SQLx, Rust binding/serialization or live HTTP/worker proof. All four IDs retain runtime verification pending."
+}

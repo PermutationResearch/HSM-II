@@ -1,0 +1,495 @@
+diff --git a/integrations/company-os-openui/server-entry.mjs b/integrations/company-os-openui/server-entry.mjs
+index e2b61084..dfdc060a 100644
+--- a/integrations/company-os-openui/server-entry.mjs
++++ b/integrations/company-os-openui/server-entry.mjs
+@@ -3,6 +3,21 @@ import { parseFormProps, validateFormValues } from './form-values.mjs';
+ import { decodeOpenUISurface } from '../../web/company-console/app/lib/openui-surface-storage.ts';
+ import { handleOpenUI, OpenUIRequestError } from '../../web/company-console/app/lib/openui-server.ts';
+ 
++// Backend calls cross a JSON boundary; object key order is not part of that contract.
++// Keep field presence, array order, scalar types and opaque strings exact.
++function sameJson(left, right) {
++  if (left === right) return true;
++  if (left === null || right === null || typeof left !== typeof right) return false;
++  if (typeof left !== 'object') return false;
++  if (Array.isArray(left) || Array.isArray(right)) {
++    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
++      && left.every((value, index) => sameJson(value, right[index]));
++  }
++  const keys = Object.keys(left);
++  return keys.length === Object.keys(right).length
++    && keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && sameJson(left[key], right[key]));
++}
++
+ // A bounded request/response trampoline keeps all authority and IO in Rust.
+ // The compiler process receives inert JSON only; it has no credentials or database access.
+ export async function dispatch(input) {
+@@ -32,7 +47,7 @@ export async function dispatch(input) {
+       const call = { method, path, ...(body === undefined ? {} : { body }) };
+       const cached = responses[cursor++];
+       if (!cached) throw Object.assign(new Error('Backend read required'), { call });
+-      if (JSON.stringify(cached.call) !== JSON.stringify(call)) throw new Error('Compiler backend transcript mismatch');
++      if (!sameJson(cached.call, call)) throw new Error('Compiler backend transcript mismatch');
+       return cached.result;
+     });
+     return { result };
+diff --git a/integrations/company-os-openui/test/server-entry.test.mjs b/integrations/company-os-openui/test/server-entry.test.mjs
+index 171884ab..006a08f4 100644
+--- a/integrations/company-os-openui/test/server-entry.test.mjs
++++ b/integrations/company-os-openui/test/server-entry.test.mjs
+@@ -44,6 +44,40 @@ function surfaceFixture() {
+   assert.equal(publication.method,'POST');
+   return { id:surfaceId,companyId,owner:"agent",revision:1,lifecycle:'active',provenance:{kind:'agent',sourceId:'agent'},createdAt:'2026-10-09T00:00:00Z',updatedAt:'2026-10-09T00:00:00Z',content:publication.body.content };
+ }
++function reverseObjectKeys(value) {
++  if (Array.isArray(value)) return value.map(reverseObjectKeys);
++  if (value === null || typeof value !== 'object') return value;
++  return Object.fromEntries(Object.entries(value).reverse().map(([key, child]) => [key, reverseObjectKeys(child)]));
++}
++test('packaged publish accepts recursively reordered backend JSON object keys', () => {
++  const request = {operation:'publish',companyId,source,state:{},title:'Contact',runId:surfaceId,idempotencyKey:'publish-once'};
++  const call = invoke({request}).call;
++  const result = invoke({request,responses:[{call:reverseObjectKeys(call),result:surfaceFixture()}]});
++  assert.equal(result.error, undefined, JSON.stringify(result));
++  assert.equal(result.result.id, surfaceId);
++});
++test('packaged publish still refuses changed JSON fields, types and array order', async t => {
++  const request = {operation:'publish',companyId,source,state:{},title:'Contact',runId:surfaceId,idempotencyKey:'publish-once'};
++  const initial = invoke({request}).call;
++  const changes = [
++    ['method', call => { call.method = 'GET'; }],
++    ['path order', call => { call.path.reverse(); }],
++    ['body string', call => { call.body.idempotencyKey = 'forged'; }],
++    ['missing field', call => { delete call.body.idempotencyKey; }],
++    ['null field', call => { call.body.idempotencyKey = null; }],
++    ['scalar type', call => { call.body.idempotencyKey = 1; }],
++    ['extra field', call => { call.body.extra = false; }],
++    ['nested array order', call => { call.body.content.tree.children.reverse(); }],
++    ['opaque snapshot text', call => { call.body.content.tree.children[0].text += ' '; }],
++  ];
++  for (const [name, change] of changes) await t.test(name, () => {
++    const call = structuredClone(initial);
++    change(call);
++    const rejected = invoke({request,responses:[{call,result:{id:surfaceId}}]});
++    assert.equal(rejected.status, 400, JSON.stringify(rejected));
++    assert.match(rejected.error, /transcript mismatch/);
++  });
++});
+ test('published form snapshot is inert and read merges validated actor draft', () => {
+   const surface = surfaceFixture();
+   assert.equal(surface.content.tree.children.at(-1).key,'form-contact');
+@@ -71,6 +105,19 @@ test('submit validates required fields before governed admission and returns dur
+   assert.equal(result.threadId,surfaceId);
+   assert.equal(result.revision,2);
+ });
++test('packaged submit keeps serialized form input strings opaque', () => {
++  const request = {operation:'submit',companyId,surfaceId,formId:'contact',values:{email:'saved@example.com'},expectedRevision:1,idempotencyKey:'submit-once'};
++  const read = invoke({request}).call;
++  const responses = [{call:read,result:surfaceFixture()}];
++  const admitted = invoke({request,responses}).call;
++  const reordered = reverseObjectKeys(admitted);
++  const result = {threadId:surfaceId,inputId:surfaceId,revision:2,replayed:false};
++  assert.equal(invoke({request,responses:[...responses,{call:reordered,result}]}).result.threadId, surfaceId);
++  reordered.body.input = '{ "email": "saved@example.com" }';
++  const rejected = invoke({request,responses:[...responses,{call:reordered,result}]});
++  assert.equal(rejected.status, 400);
++  assert.match(rejected.error, /transcript mismatch/);
++});
+ test('submission refuses a future revision that was never compiled', () => {
+   const surface = surfaceFixture();
+   const request = {operation:'submit',companyId,surfaceId,formId:'contact',values:{email:'saved@example.com'},expectedRevision:2,idempotencyKey:'future-revision'};
+diff --git a/web/company-console/app/lib/company-surface.ts b/web/company-console/app/lib/company-surface.ts
+index 210bcbe4..dacd4cf7 100644
+--- a/web/company-console/app/lib/company-surface.ts
++++ b/web/company-console/app/lib/company-surface.ts
+@@ -1,3 +1,4 @@
++import { isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+ import { companyOsUrl } from "@/app/lib/company-api-url";
+ 
+ export const COMPANY_SURFACE_SCHEMA = "hsm.company_os.surface.v0";
+@@ -43,26 +44,24 @@ export type CompanySurfaceDocument = {
+   };
+ };
+ 
+-function object(value: unknown): Record<string, unknown> | null {
+-  return value !== null && typeof value === "object" && !Array.isArray(value)
+-    ? value as Record<string, unknown>
+-    : null;
++function object(value: JsonValue | undefined): JsonObject | null {
++  return isRecordValue(value) ? value : null;
+ }
+ 
+-function string(value: unknown): value is string {
+-  return typeof value === "string";
++function string(value: JsonValue | undefined): value is string {
++  return isStringValue(value);
+ }
+ 
+-function uuid(value: unknown): value is string {
++function uuid(value: JsonValue | undefined): value is string {
+   return typeof value === "string"
+     && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+ }
+ 
+-function stringArray(value: unknown): value is string[] {
++function stringArray(value: JsonValue | undefined): value is string[] {
+   return Array.isArray(value) && value.every(string);
+ }
+ 
+-function node(value: unknown, keys: Set<string>, depth = 1): value is SurfaceNode {
++function node(value: JsonValue | undefined, keys: Set<string>, depth = 1): value is SurfaceNode {
+   const item = object(value);
+   if (!item || depth > 8 || keys.size >= 128 || !string(item.key) || !item.key
+     || item.key.length > 64 || !string(item.type) || keys.has(item.key)) return false;
+@@ -72,16 +71,19 @@ function node(value: unknown, keys: Set<string>, depth = 1): value is SurfaceNod
+     return Array.isArray(item.children) && item.children.every((child) => node(child, keys, depth + 1));
+   }
+   if (item.type === "text" || item.type === "markdown" || item.type === "diff" || item.type === "code") {
+-    return string(item.text);
++    return string(item.text) && (item.type !== "code"
++      || item.language == null || string(item.language));
+   }
+   if (item.type === "badge") return string(item.label);
+   if (item.type === "kv") return Array.isArray(item.entries) && item.entries.every((entry) => {
+     const pair = object(entry);
+     return pair && string(pair.label) && string(pair.value);
+   });
+-  if (item.type === "table") return stringArray(item.columns)
+-    && Array.isArray(item.rows)
+-    && item.rows.every((row) => stringArray(row) && row.length === (item.columns as string[]).length);
++  if (item.type === "table") {
++    const columns = item.columns;
++    return stringArray(columns) && Array.isArray(item.rows)
++      && item.rows.every((row) => stringArray(row) && row.length === columns.length);
++  }
+   if (item.type === "artifactRef") return string(item.artifactId) && string(item.label);
+   if (item.type === "resourceRef") return string(item.resourceId) && string(item.label);
+   if (item.type === "actionRef") return string(item.actionId) && string(item.label);
+@@ -116,7 +118,7 @@ export async function submitSurfaceInput(
+       eventType: "surface.submit", nodeKey, input,
+     }),
+   });
+-  const data: unknown = await response.json().catch(() => null);
++  const data: JsonValue = await response.json().catch(() => null);
+   if (!response.ok) {
+     const error = object(data)?.error;
+     throw new Error(string(error) ? error : `Surface submit failed (${response.status})`);
+@@ -129,25 +131,38 @@ export async function submitSurfaceInput(
+     body: JSON.stringify({ operation: "obtain", thread_id: threadId, message: "" }),
+   });
+   if (!resume.ok) {
+-    const result: unknown = await resume.json().catch(() => null);
++    const result: JsonValue = await resume.json().catch(() => null);
+     const error = object(result)?.error;
+     throw new Error(string(error) ? error : `AgentChat resume failed (${resume.status})`);
+   }
+ }
+ 
+-export function parseCompanySurface(value: unknown): CompanySurfaceDocument | null {
++export function parseCompanySurface<T>(value: T): CompanySurfaceDocument | null {
++  if (!isRecordValue(value)) return null;
+   const surface = object(value);
+   const provenance = object(surface?.provenance);
+   const content = object(surface?.content);
+   if (!surface || !content || !provenance || content.schema !== COMPANY_SURFACE_SCHEMA
+     || !string(surface.id) || !string(surface.companyId) || !string(surface.owner)
+     || !Number.isSafeInteger(surface.revision) || Number(surface.revision) < 1
+-    || !["active", "waiting", "completed", "archived"].includes(String(surface.lifecycle))
+-    || !["agent", "runtime", "extension"].includes(String(provenance.kind))
++    || (surface.lifecycle !== "active" && surface.lifecycle !== "waiting"
++      && surface.lifecycle !== "completed" && surface.lifecycle !== "archived")
++    || (provenance.kind !== "agent" && provenance.kind !== "runtime" && provenance.kind !== "extension")
+     || !string(provenance.sourceId) || !string(surface.createdAt) || !string(surface.updatedAt)
+-    || !string(content.kind) || !string(content.title) || !node(content.tree, new Set())) return null;
+-  // The API is the source of authority; this runtime check only protects the renderer.
+-  return value as CompanySurfaceDocument;
++    || !string(content.kind) || !string(content.title)
++    || (content.runId != null && !string(content.runId))
++    || (content.taskId != null && !string(content.taskId))
++    || !node(content.tree, new Set())) return null;
++  return {
++    id: surface.id, companyId: surface.companyId, owner: surface.owner,
++    revision: Number(surface.revision), lifecycle: surface.lifecycle,
++    provenance: { kind: provenance.kind, sourceId: provenance.sourceId },
++    createdAt: surface.createdAt, updatedAt: surface.updatedAt,
++    content: {
++      schema: COMPANY_SURFACE_SCHEMA, kind: content.kind, title: content.title,
++      runId: content.runId, taskId: content.taskId, tree: content.tree,
++    },
++  };
+ }
+ 
+ export async function fetchRunSurfaces(apiBase: string, companyId: string, runId: string): Promise<CompanySurfaceDocument[]> {
+@@ -155,7 +170,7 @@ export async function fetchRunSurfaces(apiBase: string, companyId: string, runId
+     apiBase,
+     `/api/company/companies/${encodeURIComponent(companyId)}/surfaces?runId=${encodeURIComponent(runId)}&limit=50`,
+   ), { credentials: "include" });
+-  const data: unknown = await response.json().catch(() => null);
++  const data: JsonValue = await response.json().catch(() => null);
+   if (!response.ok) {
+     const error = object(data)?.error;
+     throw new Error(string(error) ? error : `Surface read failed (${response.status})`);
+@@ -165,5 +180,5 @@ export async function fetchRunSurfaces(apiBase: string, companyId: string, runId
+   if (surfaces.some((surface) => !surface || surface.companyId !== companyId || surface.content.runId !== runId)) {
+     throw new Error("Surface list contains an invalid company or run binding");
+   }
+-  return surfaces as CompanySurfaceDocument[];
++  return surfaces.filter((surface): surface is CompanySurfaceDocument => surface !== null);
+ }
+diff --git a/web/company-console/app/lib/openui-server.ts b/web/company-console/app/lib/openui-server.ts
+new file mode 100644
+index 00000000..b6fdf0cc
+--- /dev/null
++++ b/web/company-console/app/lib/openui-server.ts
+@@ -0,0 +1,141 @@
++import { isRecordValue, isStringValue, isNumberValue, type JsonObject, type JsonValue } from "./json-value";
++import { compileVisual, type CompiledNode, type CompiledVisual } from '../../../../integrations/company-os-openui/compiler.mjs';
++import { validateFormValues, parseFormProps, type FormProps } from '../../../../integrations/company-os-openui/form-values.mjs';
++import { parseCompanySurface, type CompanySurfaceDocument } from './company-surface';
++import { decodeOpenUISurface, encodeOpenUISurface } from './openui-surface-storage';
++
++export type OpenUIBackend = (method: string, path: string[], body?: JsonValue) => Promise<JsonValue>;
++const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++export class OpenUIRequestError extends Error {
++  status: number;
++  constructor(message: string, status = 400) { super(message); this.status = status; }
++}
++function object<T>(value: T): JsonObject {
++  if (!isRecordValue(value)) throw new OpenUIRequestError('Expected an object');
++  return value;
++}
++function id<T>(value: T): string {
++  if (!isStringValue(value) || !uuid.test(value)) throw new OpenUIRequestError('Invalid record identity');
++  return value;
++}
++function text<T>(value: T, limit = 262144): string {
++  if (!isStringValue(value) || new TextEncoder().encode(value).length > limit) throw new OpenUIRequestError('Invalid or oversized text');
++  return value;
++}
++function forms(document: CompiledVisual): FormProps[] {
++  const found: FormProps[] = [];
++  const visit = (node: CompiledNode | null) => {
++    if (!node) return;
++    if (node.typeName === 'Form') found.push(parseFormProps(node.props));
++    node.props.children?.forEach(visit);
++  };
++  visit(document.root);
++  return found;
++}
++function cleanState<T>(document: CompiledVisual, value: T) {
++  const state = object(value);
++  const definitions = new Map(forms(document).map(form => [form.id, form]));
++  const result: Record<string, Record<string, string | number | boolean>> = {};
++  for (const [key, values] of Object.entries(state)) {
++    const definition = definitions.get(key);
++    if (!definition) throw new OpenUIRequestError('Unknown form state');
++    result[key] = validateFormValues(definition, values, { partial: true });
++  }
++  return result;
++}
++
++/** All data access uses the existing authenticated Company OS proxy. */
++export async function handleOpenUI<T>(value: T, backend: OpenUIBackend) {
++  const request = object(value);
++  const operation = request.operation;
++  const companyId = request.companyId === undefined ? undefined : id(request.companyId);
++  const base = companyId ? ['companies', companyId] : [];
++  const compile = (source: string, isStreaming = false) => compileVisual(source, {
++    isStreaming,
++    resolveBinding: async bindingId => {
++      if (!companyId) throw new OpenUIRequestError('A company session is required for grounded data', 403);
++      const [kind, recordId] = bindingId.split(':');
++      id(recordId);
++      if (kind !== 'task' && kind !== 'memory') throw new OpenUIRequestError('Unsupported record binding');
++      const response = object(await backend('GET', [...base, kind === 'task' ? 'tasks' : 'memory', recordId]));
++      const record = kind === 'memory' ? object(response.entry) : response;
++      // Only allowlisted fields enter the visual; credentials, arbitrary URLs,
++      // tool instructions, metadata and private model text never pass through.
++      const title = text(record.title ?? (kind === 'task' ? 'Task' : 'Company memory'), 8000);
++      const keys = kind === 'task' ? ['state', 'priority', 'owner_persona'] : ['body', 'scope'];
++      return { title, fields: [
++        { label: 'Record', value: bindingId },
++        ...keys.flatMap(key => isStringValue(record[key]) || isNumberValue(record[key])
++          ? [{ label: key, value: String(record[key]).slice(0, 8000) }] : []),
++      ] };
++    },
++  });
++  if (operation === 'compile') {
++    if (companyId) await backend('GET', [...base, 'surfaces']);
++    return { document: await compile(text(request.source), request.isStreaming === true) };
++  }
++  if (!companyId) throw new OpenUIRequestError('A company session is required', 403);
++  if (operation === 'publish') {
++    const source = text(request.source);
++    const document = await compile(source);
++    const state = cleanState(document, request.state ?? {});
++    const options: Parameters<typeof encodeOpenUISurface>[1] = {
++      title: text(request.title, 256), runId: id(request.runId), formIds: forms(document).map(form => form.id),
++    };
++    if (request.taskId) options.taskId = id(request.taskId);
++    const content = encodeOpenUISurface({ schema: 'company-os-openui.snapshot.v1', source, state }, options);
++    return backend('POST', [...base, 'surfaces'], { idempotencyKey: text(request.idempotencyKey, 128), content });
++  }
++  const surfaceId = id(request.surfaceId);
++  const stored = parseCompanySurface(await backend('GET', [...base, 'surfaces', surfaceId]));
++  if (!stored || stored.companyId !== companyId) throw new OpenUIRequestError('Invalid company Surface binding', 403);
++  const snapshot = decodeOpenUISurface(stored);
++  if (!snapshot) throw new OpenUIRequestError("Invalid interactive Surface snapshot");
++  const document = await compile(snapshot.source);
++  const definitions = forms(document);
++  assertInputNodes(stored, definitions);
++  if (operation === 'read') {
++    const draft = object(await backend('GET', [...base, 'surfaces', surfaceId, 'input-state']));
++    const state = cleanState(document, snapshot.state);
++    const inputs = object(draft.state);
++    for (const form of definitions) {
++      const saved = inputs[`form-${form.id}`];
++      if (isStringValue(saved)) state[form.id] = validateFormValues(form, JSON.parse(saved), { partial: true });
++    }
++    if (draft.revision !== stored.revision) throw new OpenUIRequestError('Surface changed while loading; retry', 409);
++    return { document, state, surface: { id: stored.id, companyId, revision: stored.revision, title: stored.content.title, provenance: stored.provenance } };
++  }
++  if (operation !== 'save' && operation !== 'submit') throw new OpenUIRequestError('Unsupported visual operation');
++  const formId = text(request.formId, 48);
++  const form = definitions.find(candidate => candidate.id === formId);
++  if (!form) throw new OpenUIRequestError('Unknown form');
++  const values = validateFormValues(form, request.values, { partial: operation === 'save' });
++  if (!Number.isSafeInteger(request.expectedRevision) || Number(request.expectedRevision) < 1) throw new OpenUIRequestError('Invalid revision');
++  // Future revisions have not been compiled. Older revisions still reach the
++  // atomic idempotency replay seam so accepted submissions can safely retry.
++  if (Number(request.expectedRevision) > stored.revision) throw new OpenUIRequestError('Surface revision was not compiled; reload before submitting', 409);
++  const event = object(await backend('POST', [...base, 'surfaces', surfaceId, 'events'], {
++    idempotencyKey: text(request.idempotencyKey, 128), expectedRevision: request.expectedRevision,
++    eventType: operation === 'submit' ? 'surface.submit' : 'surface.change',
++    nodeKey: `form-${formId}`, input: JSON.stringify(values),
++  }));
++  if (operation === 'submit') {
++    const threadId = id(event.threadId);
++    try {
++      await backend('POST', [...base, 'agent-chat'], { operation: 'obtain', thread_id: threadId, message: '' });
++    } catch (cause) {
++      // Queue admission already succeeded. Preserve the original attempt for
++      // retry instead of presenting a resume conflict as failed admission.
++      throw new OpenUIRequestError(`Response queued, but agent processing could not resume: ${cause instanceof Error ? cause.message : 'resume unavailable'}`, 503);
++    }
++  }
++  return event;
++}
++
++function assertInputNodes(surface: CompanySurfaceDocument, definitions: FormProps[]) {
++  if (surface.content.tree.type !== 'stack') throw new OpenUIRequestError('Invalid visual Surface');
++  const inputs = surface.content.tree.children.filter(node => node.type === 'input');
++  if (inputs.length !== definitions.length || definitions.some(form => !inputs.some(node => node.key === `form-${form.id}` && node.type === 'input' && node.maxLength === 4096))) {
++    throw new OpenUIRequestError('Stored form declarations do not match compiled source');
++  }
++}
+diff --git a/web/company-console/app/lib/openui-surface-storage.ts b/web/company-console/app/lib/openui-surface-storage.ts
+new file mode 100644
+index 00000000..2a886bc8
+--- /dev/null
++++ b/web/company-console/app/lib/openui-surface-storage.ts
+@@ -0,0 +1,104 @@
++import type { CompanySurfaceDocument, SurfaceNode } from "./company-surface";
++import type { JsonObject, JsonValue } from "./json-value";
++
++function isRecordValue<T>(value: T): value is T & JsonObject {
++  return typeof value === "object" && value !== null && !Array.isArray(value);
++}
++function isStringValue<T>(value: T): value is T & string { return typeof value === "string"; }
++function isNumberValue<T>(value: T): value is T & number { return typeof value === "number"; }
++function isBooleanValue<T>(value: T): value is T & boolean { return typeof value === "boolean"; }
++
++export type OpenUISnapshot = {
++  schema: "company-os-openui.snapshot.v1";
++  source: string;
++  state: Record<string, Record<string, string | number | boolean>>;
++};
++export type OpenUISurfaceSnapshot = OpenUISnapshot;
++const MAX_BYTES = 96 * 1024;
++const CHUNK_BYTES = 16 * 1024;
++const encoder = new TextEncoder();
++const unsafe = new Set(["__proto__", "prototype", "constructor"]);
++const identifier = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
++
++function record<T>(value: T): value is T & JsonObject {
++  return isRecordValue(value)
++    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
++}
++function validSnapshot<T>(value: T): value is T & OpenUISnapshot {
++  if (!record(value) || Object.keys(value).sort().join(",") !== "schema,source,state"
++    || value.schema !== "company-os-openui.snapshot.v1" || !isStringValue(value.source)
++    || !record(value.state)) return false;
++  return Object.entries(value.state).every(([id, fields]) => identifier.test(id) && !unsafe.has(id)
++    && record(fields) && Object.entries(fields).every(([key, field]) => key.length > 0
++      && key.length <= 64 && !unsafe.has(key)
++      && (isStringValue(field) || isBooleanValue(field)
++        || (isNumberValue(field) && Number.isFinite(field)))));
++}
++
++/** Store only inert code chunks; the trusted host reconstructs and validates the UI. */
++export function encodeOpenUISurface(snapshot: OpenUISnapshot, options: {
++  title: string; runId?: string | null; taskId?: string | null; formIds: string[];
++}): CompanySurfaceDocument["content"] {
++  if (!validSnapshot(snapshot)) throw new Error("Invalid interactive UI snapshot");
++  if (!isStringValue(options.title) || !options.title.trim() || encoder.encode(options.title).length > 256
++    || !Array.isArray(options.formIds) || options.formIds.length > 64
++    || new Set(options.formIds).size !== options.formIds.length
++    || options.formIds.some((id) => !identifier.test(id) || unsafe.has(id))
++    || Object.keys(snapshot.state).some((id) => !options.formIds.includes(id))) {
++    throw new Error("Invalid interactive UI Surface metadata");
++  }
++  const serialized = JSON.stringify(snapshot);
++  if (encoder.encode(serialized).length > MAX_BYTES) throw new Error("Interactive UI snapshot exceeds storage budget");
++  const chunks: string[] = [];
++  let chunk = ""; let bytes = 0;
++  for (const character of serialized) {
++    const length = encoder.encode(character).length;
++    if (bytes + length > CHUNK_BYTES) { chunks.push(chunk); chunk = ""; bytes = 0; }
++    chunk += character; bytes += length;
++  }
++  if (chunk) chunks.push(chunk);
++  const children: SurfaceNode[] = chunks.map((text, index) => ({
++    key: `snapshot-${index}`, type: "code", language: "json", text,
++  }));
++  children.push(...options.formIds.map((id): SurfaceNode => ({
++    key: `form-${id}`, type: "input", label: id, maxLength: 4096,
++  })));
++  const content: CompanySurfaceDocument["content"] = {
++    schema: "hsm.company_os.surface.v0", kind: "openui_interactive", title: options.title,
++    tree: { key: "openui-root", type: "stack", children },
++  };
++  if (options.runId != null) content.runId = options.runId;
++  if (options.taskId != null) content.taskId = options.taskId;
++  return content;
++}
++
++/** Fail closed even when callers have already parsed the enclosing Surface. */
++export function decodeOpenUISurface(surface: { content: CompanySurfaceDocument["content"] }): OpenUISnapshot | null {
++  const content = surface.content;
++  if (!record(content) || content.schema !== "hsm.company_os.surface.v0" || content.kind !== "openui_interactive"
++    || !record(content.tree) || content.tree.type !== "stack" || content.tree.key !== "openui-root"
++    || !Array.isArray(content.tree.children) || content.tree.children.length > 127) return null;
++  let serialized = ""; let bytes = 0; let chunkCount = 0; let inputsStarted = false;
++  const formIds = new Set<string>();
++  for (const child of content.tree.children) {
++    if (!record(child)) return null;
++    if (child.type === "input") {
++      inputsStarted = true;
++      if (!isStringValue(child.label) || !identifier.test(child.label) || unsafe.has(child.label)
++        || child.key !== `form-${child.label}` || child.maxLength !== 4096 || formIds.has(child.label)) return null;
++      formIds.add(child.label);
++      if (formIds.size > 64) return null;
++      continue;
++    }
++    if (inputsStarted || child.type !== "code" || child.language !== "json"
++      || child.key !== `snapshot-${chunkCount}` || !isStringValue(child.text) || !child.text) return null;
++    const length = encoder.encode(child.text).length;
++    if (length > CHUNK_BYTES || (bytes += length) > MAX_BYTES || ++chunkCount > 7) return null;
++    serialized += child.text;
++  }
++  if (!chunkCount) return null;
++  try {
++    const snapshot: JsonValue = JSON.parse(serialized);
++    return validSnapshot(snapshot) && Object.keys(snapshot.state).every((id) => formIds.has(id)) ? snapshot : null;
++  } catch { return null; }
++}

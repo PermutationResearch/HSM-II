@@ -1,0 +1,32 @@
+{
+  "schema": "hsm.private_candidate_C9_reboot_recovery.v1",
+  "candidate_manifest_sha256": "6c0b3f243f40072645cc8f2de1a83f65b2a22495ba57781a51868232ef6834f2",
+  "source_authority": "surviving exact8882846e C9 object treeb108 + stagedb108 + intentional C1HEAD/base + canonical migration checks",
+  "candidate_integrity": "passed493/494",
+  "literal_target_inode": 443363007,
+  "top5_regular_internal_nlink1": true,
+  "previous_launcher_lost_TMP_source_red": "proved isolated predecessor failure",
+  "new_authority_refusals": "five passed",
+  "new_actual_check_only": "passed",
+  "PG_hold_refusal": "passed",
+  "eight_fixture_check_argv_unchanged": true,
+  "main_fixture_sha256": "123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb",
+  "helper_sha256": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+  "checks_sha256": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d",
+  "build_driver_sha256": "f47973f93d6fcb855259baed784e1e6853435edd5f4fcf773bd1c81cadbf2cb1",
+  "guard_sha256": "12a6f733fd72021da292f82fb6097e14c5186dfc6eae122a39edc064006526c9",
+  "verify_driver_sha256": "57df34d4e2c21bd8370c32cace2284047ff57a9121573c0ab8c3ebea2b79ac16",
+  "prelude_failed_closed_then_exact_approved_small_cache_scope_added": true,
+  "five_old_C7_binaries_recoverable_before_build": "fresh saved+actual SHA passed",
+  "build_status": "running, not passed",
+  "full_API_gates": "not run",
+  "operating_mutations": false,
+  "health_trace": {
+    "genuine_MCP": "read_only authorize risk0 -> bound GET /api/company/health -> settle",
+    "default_grant_health_tool": true,
+    "C9_required_scope": "company_os:tasks",
+    "tools_scope_required": false,
+    "actual_stdio_native_coverage": "not yet executed",
+    "current_public_fixture_signed_health_coverage": false
+  }
+}

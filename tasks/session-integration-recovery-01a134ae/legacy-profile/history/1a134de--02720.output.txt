@@ -1,0 +1,269 @@
+1://! Company OS Postgres ledger bootstrap.
+32:/// Callers that record ledger state but do not bootstrap the runtime use this
+42:/// Connect the Company OS ledger and run migrations when configured.
+44:    let run_migrations = !matches!(
+52:    Ok(connect_optional_pools_with_migrations(run_migrations)
+58:/// applies ledger migrations.
+59:pub async fn connect_optional_with_migrations(
+60:    run_migrations: bool,
+62:    Ok(connect_optional_pools_with_migrations(run_migrations)
+69:    let run_migrations = !matches!(
+77:    connect_optional_pools_with_migrations(run_migrations).await
+80:/// Connect with the two connections SQLx migration locking/execution requires.
+81:pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> {
+82:    let migration_url = configured_url(MIGRATION_URL);
+84:    if migration_url.is_none() && runtime_url.is_none() {
+87:    let url = migration_url.ok_or_else(|| {
+89:            "migration requires {MIGRATION_URL}; runtime credentials are never a fallback"
+92:    ensure_migration_target_matches_runtime(runtime_url.as_deref(), &url)?;
+93:    let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+95:        connect_role_url(MIGRATION_URL, &url, 2, "hsm_company_migration_owner", true).await?;
+97:        .verify_or_apply(&pool, crate::migration_history::MigrationIntent::Upgrade)
+106:async fn connect_optional_pools_with_migrations(
+107:    run_migrations: bool,
+113:    let migration_url = configured_url(MIGRATION_URL);
+119:        migration_url.is_some(),
+120:        "exact history preflight requires {MIGRATION_URL} even when auto-migration is disabled; runtime credentials are never a fallback"
+133:    if let Some(url) = migration_url.as_ref() {
+150:    if let Some(url) = migration_url.as_deref() {
+151:        ensure_migration_target_matches_runtime(Some(&runtime_url), url)?;
+152:        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+153:        let migration_pool = connect_role_url(
+157:            "hsm_company_migration_owner",
+158:            run_migrations,
+161:        let intent = if run_migrations {
+162:            crate::migration_history::MigrationIntent::Upgrade
+164:            crate::migration_history::MigrationIntent::Serve
+166:        let result = profile.verify_or_apply(&migration_pool, intent).await;
+167:        migration_pool.close().await;
+280:fn ensure_migration_target_matches_runtime(
+282:    migration_url: &str,
+284:    let migration_target = database_target(MIGRATION_URL, migration_url)?;
+288:            migration_target == runtime_target,
+289:            "refusing migration: {MIGRATION_URL} resolves to a different database target than {RUNTIME_URL} (migration={migration_target:?}, runtime={runtime_target:?})"
+303:async fn connect_role_url(
+308:    prepare_migration_owner: bool,
+311:    if prepare_migration_owner {
+314:        // its migration lock + execution protocol and starve the pool.
+315:        let mut bootstrap = PgConnection::connect(url).await?;
+316:        validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
+317:        bootstrap.close().await?;
+335:/// Why here and not a migration: role-level settings apply at CONNECTION time
+338:/// `ALTER ROLE hsm_company_<capability> SET ...` is silently inert at runtime.
+339:/// The migration owner also deliberately lacks the privilege to ALTER the
+351:/// migration owner disables both because a migration is one long
+352:/// actively-working transaction that may also wait on the sqlx migration lock.
+363:async fn apply_session_timeouts(
+370:    sqlx::query(&format!("SET statement_timeout = '{statement_timeout}'"))
+374:        "SET idle_in_transaction_session_timeout = '{idle_in_transaction}'"
+398:    prepare_migration_owner: bool,
+404:        create_role,
+405:        create_db,
+412:                  role.rolcreaterole,role.rolcreatedb,role.rolreplication,
+421:        || create_role
+422:        || create_db
+428:            "unsafe database LOGIN principal {session_user}: before SET ROLE current_user must equal session_user and LOGIN must be NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+459:    let expected_memberships: Vec<String> = if capability_role == "hsm_company_migration_owner" {
+461:            "{session_user}->hsm_company_migration_owner|admin=f|inherit=f|set=t"
+465:                "hsm_company_migration_owner->hsm_review_ledger_owner|admin=t|inherit=t|set=t",
+466:                "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
+467:                "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
+    let (
+        session_user,
+        current_user,
+        superuser,
+        create_role,
+        create_db,
+        replication,
+        bypass_rls,
+        inherit,
+        login,
+    ): (String, String, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+        r#"SELECT session_user::text,current_user::text,role.rolsuper,
+                  role.rolcreaterole,role.rolcreatedb,role.rolreplication,
+                  role.rolbypassrls,role.rolinherit,role.rolcanlogin
+             FROM pg_roles role WHERE role.rolname=session_user"#,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if session_user != current_user
+        || !login
+        || superuser
+        || create_role
+        || create_db
+        || replication
+        || bypass_rls
+        || inherit
+    {
+        return Err(sqlx::Error::Protocol(format!(
+            "unsafe database LOGIN principal {session_user}: before SET ROLE current_user must equal session_user and LOGIN must be NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+        )));
+    }
+    let memberships: Vec<String> = sqlx::query_scalar(
+        r#"WITH RECURSIVE membership_edges(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,
+                      bool_or(membership.admin_option),
+                      bool_or(membership.inherit_option),
+                      bool_or(membership.set_option)
+                 FROM pg_auth_members membership
+                GROUP BY membership.member,membership.roleid
+           ), effective(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM membership_edges membership
+                WHERE membership.member=(SELECT oid FROM pg_roles WHERE rolname=session_user)
+               UNION
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM membership_edges membership
+                JOIN effective inherited ON membership.member=inherited.roleid
+           )
+           SELECT format('%s->%s|admin=%s|inherit=%s|set=%s',member_role.rolname,role.rolname,
+                         effective.admin_option,effective.inherit_option,effective.set_option)
+             FROM effective
+           JOIN pg_roles member_role ON member_role.oid=effective.member
+           JOIN pg_roles role ON role.oid=effective.roleid
+           ORDER BY 1"#,
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let expected_memberships: Vec<String> = if capability_role == "hsm_company_migration_owner" {
+        let mut expected = vec![format!(
+            "{session_user}->hsm_company_migration_owner|admin=f|inherit=f|set=t"
+        )];
+        expected.extend(
+            [
+                "hsm_company_migration_owner->hsm_review_ledger_owner|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_owner|admin=t|inherit=t|set=t",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+        expected.sort();
+        expected
+    } else {
+        vec![format!(
+            "{session_user}->{capability_role}|admin=f|inherit=f|set=t"
+        )]
+    };
+    if memberships != expected_memberships {
+        return Err(sqlx::Error::Protocol(format!(
+            "database LOGIN {session_user} has unexpected recursive authority for {capability_role}; found {memberships:?}"
+        )));
+    }
+    let safe_capability: bool = sqlx::query_scalar(
+        r#"SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole
+                  AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls
+             FROM pg_roles WHERE rolname=$1"#,
+    )
+    .bind(capability_role)
+    .fetch_optional(&mut *connection)
+    .await?
+    .unwrap_or(false);
+    if !safe_capability {
+        return Err(sqlx::Error::Protocol(format!(
+            "capability role {capability_role} is missing or unsafe"
+        )));
+    }
+    let capability_memberships: Vec<String> = sqlx::query_scalar(
+        r#"WITH RECURSIVE membership_edges(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,
+                      bool_or(membership.admin_option),
+                      bool_or(membership.inherit_option),
+                      bool_or(membership.set_option)
+                 FROM pg_auth_members membership
+                GROUP BY membership.member,membership.roleid
+           ), effective(member,roleid,admin_option,inherit_option,set_option) AS (
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM membership_edges membership
+                WHERE membership.member=(SELECT oid FROM pg_roles WHERE rolname=$1)
+               UNION
+               SELECT membership.member,membership.roleid,membership.admin_option,
+                      membership.inherit_option,membership.set_option
+                 FROM membership_edges membership
+                JOIN effective inherited ON membership.member=inherited.roleid
+           )
+           SELECT format('%s->%s|admin=%s|inherit=%s|set=%s',member_role.rolname,role.rolname,
+                         effective.admin_option,effective.inherit_option,effective.set_option)
+             FROM effective
+           JOIN pg_roles member_role ON member_role.oid=effective.member
+           JOIN pg_roles role ON role.oid=effective.roleid
+           ORDER BY 1"#,
+    )
+    .bind(capability_role)
+    .fetch_all(&mut *connection)
+    .await?;
+    let expected_capability_memberships: Vec<String> =
+        if capability_role == "hsm_company_migration_owner" {
+            [
+                "hsm_company_migration_owner->hsm_review_ledger_owner|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_broker|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_client|admin=t|inherit=t|set=t",
+                "hsm_company_migration_owner->hsm_vcs_ledger_owner|admin=t|inherit=t|set=t",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+        } else {
+            Vec::new()
+//! Company OS domain and ledger services.
+//!
+//! This crate sits above the reusable agent runtime. It deliberately owns
+//! product concepts such as tenancy, canonical operator identity, Postgres
+//! ledger bootstrap, and operator policy while remaining independent of HTTP,
+//! concrete worker transports, and the root `hyper-stigmergy` composition
+//! crate.
+
+pub mod ack;
+pub mod acp_session;
+pub mod application_functions;
+pub mod application_models;
+pub mod cluster_roles;
+pub mod command_ledger;
+pub mod command_registry;
+pub mod company_op;
+pub mod contract_regeneration;
+pub mod credential_boundary;
+pub mod database;
+pub mod decision_episode;
+pub mod decision_episode_store;
+pub mod decision_learning_consumer;
+pub mod deployment_profile;
+pub mod dialogue_receipts;
+pub mod escalation;
+pub mod execution_state;
+pub mod execution_state_eval;
+pub mod governed_analytics;
+pub mod governed_intelligence;
+pub mod guardrail_contract;
+pub mod identity;
+pub mod improvement_episode;
+pub mod improvement_episode_store;
+pub mod inventory_pilot_episode;
+pub mod memory_consolidation;
+pub mod migration_history;
+pub mod migration_profile;
+mod migration_profile_provenance;
+pub mod migration_provenance;
+pub mod pack;
+pub mod run_advisor;
+pub mod run_launch;
+pub mod runtime_policy;
+pub mod step_policy;
+pub mod subagent_close;
+pub mod task_admission;
+pub mod task_type;
+pub mod tenant;
+pub mod thin_status;
+pub mod trigger_check;
+pub mod wait_condition;
+pub mod workflow_definition;
+pub mod workflow_frame;
+     312 /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile.rs
+     152 /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs
+     330 /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history/tests.rs
+     136 /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile_provenance.rs
+     930 total

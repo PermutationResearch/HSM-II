@@ -6,11 +6,11 @@ catch real defects and stay fast enough that no one bypasses them.
 
 ## What runs when
 
-| When | Entry point | Checks | Typical time |
-| --- | --- | --- | --- |
-| `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint | ~1–2 s warm |
-| `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh`, once per pushed commit | the same hooks over every file the pushed branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
-| opt-in | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust` | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free | minutes |
+| When         | Entry point                                                                                           | Checks                                                                                                                                                                                                                                                                       | Typical time                        |
+| ------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint                                                                                               | ~1–2 s warm                         |
+| `git push`   | `.githooks/pre-push` → `scripts/check-before-push.sh`, once per pushed commit                         | the same hooks over every file the pushed branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
+| opt-in       | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust`                                       | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free                                                                                                                                                                                           | minutes                             |
 
 Nothing at commit time compiles Rust or rewrites files. The Clippy complexity
 signal is opt-in (`HSM_RUST_COMPLEXITY_SIGNAL=1`). In a worktree it cold-built
@@ -106,6 +106,30 @@ The gitleaks hook scans the staged diff, not the files you name, so its
 ```bash
 gitleaks dir scripts/check-before-push.sh --redact --no-banner
 ```
+
+## Research and executor tests
+
+The research package has a separate dependency lockfile. Restore it before
+running its full suite from the repository root:
+
+```bash
+npm ci --prefix web/research/core/json-runtime
+node --test --test-concurrency=4 'web/research/tests/*.test.mjs'
+```
+
+For the executor, install its dependencies and use its package test command:
+
+```bash
+npm ci --prefix services/executor
+npm --prefix services/executor test
+```
+
+Executor integration tests start their own kernel sandbox and local servers.
+On macOS, run them from a host terminal or an approved host test runner: an outer
+Codex sandbox can prevent `sandbox-exec` from starting, causing EOF or missing
+protocol frames before a cell runs. Keep the executor's kernel and Node
+permission controls enabled. On macOS the suite reports Linux-only cases as
+skipped; verify those separately on Linux.
 
 ## Fixing failures
 

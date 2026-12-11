@@ -1,0 +1,13 @@
+check for merge conflicts................................................Passed
+check for case conflicts.................................................Passed
+check for added large files..............................................Passed
+check yaml...........................................(no files to check)Skipped
+check toml...........................................(no files to check)Skipped
+check json...........................................(no files to check)Skipped
+ruff check...........................................(no files to check)Skipped
+shellcheck...........................................(no files to check)Skipped
+gitleaks (staged diff)...................................................Passed
+rustfmt (staged files only)..........................(no files to check)Skipped
+oxlint (web/company-console).........................(no files to check)Skipped
+[codex/zeron-C10-semantic-action-01a13466 84bcca7d] Attribute Refresh fixture HTTP to owned processes and join async work
+ 1 file changed, 40 insertions(+), 13 deletions(-)

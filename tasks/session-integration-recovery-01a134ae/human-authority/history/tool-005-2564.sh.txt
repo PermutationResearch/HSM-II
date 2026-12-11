@@ -1,0 +1,30 @@
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+out=Path('/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/one-shot-http-test');p=out/'source-manifest.json';m=json.loads(p.read_text());m['files']=[{'path':str(out/name),'sha256':hashlib.sha256((out/name).read_bytes()).hexdigest(),'lines':len((out/name).read_text().splitlines())} for name in ['probe.mjs','run-fixture.mjs','verify-one-shot.mjs']];m['runner_sha256']=m['files'][1]['sha256'];m['syntax_checks']='node --check probe, runtime runner and helper passed';m['actual_runtime_status']='not started; main Root session22635 must join and parent must release';p.write_text(json.dumps(m,indent=2)+'\n')
+(out/'README.md').write_text('''# Private HTTP one-shot fixture
+
+Wait for the parent to confirm main Root session22635 has joined and release this fixture. Preparation has not started PostgreSQL or runtime processes.
+
+From the frozen candidate root:
+
+```sh
+node .git/integration-artifacts/one-shot-http-test/probe.mjs \\
+  /absolute/path/to/already-built/hsm_console \\
+  /private/tmp/company-os-integration-verification-01a134ae/candidate.json
+```
+
+The wrapper takes an explicit executable and prepared integration manifest. It checks the staged tree, source files, migration checksums, binary hash and fixture hashes. It creates its own temporary PostgreSQL cluster, bootstraps the five application database roles, applies541migrations to a fresh database, then applies the539migration baseline and forward migrations to an upgrade database. It passes private generated URLs directly to the runtime; no database credentials are shared with this agent or copied into a command. It never runs a build orCargo.
+
+The runtime copy reuses the canonical production Console sign-in, privateKeychain device identity, owner membership fixture, actual worker exchange, public run admission, signed renewal and owned child cleanup. Its remaining checks target one-shot HTTP compatibility. The signed worker principal retains exactly task and assignment scopes. GeneralTools transport comes from a public world-request task with authoritative provenance; signed claims are not widened by the fixture.
+
+The operation is company_os_resolve_papercut, absent from the signed tool ceiling. Public authorization denies it, a separate owner approves its exact semantic action, and a fresh exact retry consumes that approval. The negative temporarily removes only this fixture's consumed_receipt_id link while keeping the authentic allowed receipt and one_shot JSON. The actual bound HTTP request must refuse403 and leave the record open. The link is restored in finally, then legitimate bound resolution must succeed200 and settle. A settled receipt must refuse reuse.
+
+The wrapper records old SHA74bd7fc2e84ea3043f6b7b9279bb418b2e840264ae5cff29f2bce96944fcea1f underred, and another explicitly supplied binary undergreen. Fresh/upgrade evidence is separate. Gate logs and cleanup receipts remain under this owned artifact directory. Overall integration_verified remainsfalse because this fixture proves only this compatibility contract.
+
+A meaningful oldRED requires the full public setup and consumption to complete before the forged-link request is unexpectedly accepted. The old binary's known task-projection problem could block the world-task setup first; such a failure is recorded as setup failure, never claimed as one-shotRED. The former strict-membership variant would reject the positive case, but that red is not claimed unless its corresponding binary actually runs.
+
+Both compiled binaries must be existing candidate artifacts. Operating/shared binaries are refused. The wrapper performs no production source or staging changes. Syntax checks have passed; actualRED/GREEN await the explicit parent release.
+''')
+print(json.dumps({'wrapper':str(out/'probe.mjs'),'source_manifest':str(p),'files':m['files'],'runtime_status':m['actual_runtime_status']}))
+PY

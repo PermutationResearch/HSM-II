@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Company OS product command implementation. The public source-checkout
+# command is ./company-os; this script stays a small, testable seam around the
+# process supervisors.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WEB_LAUNCHER="${HSM_COMPANY_OS_WEB_LAUNCHER:-$ROOT/scripts/company-os-agentchat.sh}"
+DESKTOP_LAUNCHER="${HSM_COMPANY_OS_DESKTOP_LAUNCHER:-$ROOT/scripts/company-os-desktop.sh}"
+LAUNCH_LOG="${HSM_AGENTCHAT_STACK_LOG:-/tmp/hsm-company-os-agentchat.log}"
+
+usage() {
+  cat <<'EOF'
+Company OS
+
+Usage:
+  company-os [up]                 Start or reuse the local workspace and open it.
+  company-os chat [options]       Open host-governed OMP TUI in this terminal.
+  company-os tui [options]        Open the Zeron terminal projection.
+  company-os login [options]      Authenticate this CLI with a local or remote Company OS host.
+  company-os logout               Revoke this CLI's Company OS session.
+  company-os mcp [command]        Check MCP health, connect clients, and inspect governed connectors.
+  company-os desktop              Start or reuse Company OS through the Zeron desktop app.
+  company-os status               Print the workspace URL when it is ready.
+  company-os down                 Stop local services started from this checkout.
+  company-os run <run_id>         Print everything recorded about one agent run as JSON.
+  company-os map [--summary]      Measure source lines, tests, and recent edits as JSON.
+
+The ready output is exactly one workspace URL. `company-os` daemonizes its
+local services; use `company-os down` to stop them. `company-os desktop`
+focuses the installed Zeron app, which owns its own service lifecycle.
+
+Advanced:
+  company-os up --no-open|--force-restart|--smoke
+  company-os install|upgrade|rollback|uninstall|purge [options]
+  company-os pack|registry|doctor|external-runner [options]
+EOF
+}
+
+run_web() {
+  exec bash "$WEB_LAUNCHER" "$@"
+}
+
+run_operator_cli() {
+  cli="$ROOT/services/company-os-mcp-server/dist/company-os-cli.js"
+  if [[ ! -f "$cli" ]]; then
+    printf 'Building the Company OS operator CLI...\n' >&2
+    npm --prefix "$ROOT/services/company-os-mcp-server" run build >&2
+  fi
+  if [[ ! -f "$cli" ]]; then
+    printf 'Company OS operator CLI build did not produce %s\n' "$cli" >&2
+    exit 1
+  fi
+  exec node "$cli" "$@"
+}
+
+# The checkout and published curl installer share these lifecycle verbs. The
+# public launch verbs stay separate from the lower-level stack script.
+case "${1:-up}" in
+  up|web)
+    if [[ $# -gt 0 ]]; then shift; fi
+    run_web "$@"
+    ;;
+  chat)
+    shift
+    if [[ ! -f "$ROOT/services/company-os-mcp-server/dist/client.js" ]]; then
+      npm --prefix "$ROOT/services/company-os-mcp-server" run build >&2
+    fi
+    exec node "$ROOT/scripts/company-os-chat.mjs" "$@"
+    ;;
+  tui)
+    shift
+    exec bash "$ROOT/scripts/company-os-terminal.sh" "$@"
+    ;;
+  login|logout|connect|mcp)
+    run_operator_cli "$@"
+    ;;
+  # The operator CLI's read and governed verbs. `doctor` and `status` stay with
+  # the launcher's own checks, and `run` below keeps its run dump.
+  action|company|completions|vocabulary|utilities|operator-status|usage|cost|stats|context|memory|task|events|approvals|approval|receipt|verify|ps|inspect|what|why|timeline|diff|preview|rewind|replay|steer|prepare-fork|select-winner)
+    run_operator_cli "$@"
+    ;;
+  desktop)
+    shift
+    exec bash "$DESKTOP_LAUNCHER" "$@"
+    ;;
+  down|stop)
+    shift
+    run_web --stop "$@"
+    ;;
+  status|--status)
+    if [[ "${1:-}" != "--status" ]]; then shift; fi
+    run_web --status "$@"
+    ;;
+  run)
+    if [[ "${2:-}" == "pause" || "${2:-}" == "resume" ]]; then
+      run_operator_cli "$@"
+    fi
+    shift
+    exec node "$ROOT/scripts/company-os-run-dump.mjs" "$@"
+    ;;
+  map)
+    shift
+    exec node "$ROOT/scripts/company-os-map.mjs" "$@"
+    ;;
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  install)
+    shift
+    exec bash "$ROOT/install.sh" "$@"
+    ;;
+  upgrade|rollback|uninstall|purge)
+    action="$1"
+    shift
+    exec bash "$ROOT/install.sh" "--$action" "$@"
+    ;;
+esac
+
+# `pack` is an offline, read/preview/export CLI surface. Keep the existing
+# no-argument and launcher flag contract unchanged for AgentChat.
+if [[ "${1:-}" == "pack" ]]; then
+  shift
+  exec bash "$ROOT/scripts/company-os-pack" "$@"
+fi
+
+# Registry policy and validation live in the typed Company OS core. This
+# branch is intentionally only a stable compatibility/launcher seam.
+if [[ "${1:-}" == "registry" ]]; then
+  shift
+  exec cargo run --quiet -p company-os-core --bin company-os-command-registry -- "$@"
+fi
+
+# Static host checks are intentionally available without building the Rust
+# runtime, so operators can diagnose a native vendor path before admitting work.
+if [[ "${1:-}" == "doctor" ]]; then
+  shift
+  if [[ " $* " == *" --execution-path codex "* ]] \
+    && type -P node >/dev/null 2>&1 \
+    && { [[ -n "${HSM_VENDOR_CLI_CODEX_BIN:-}" ]] || type -P codex >/dev/null 2>&1; } \
+    && { [[ -n "${HSM_VENDOR_CLI_CODEX_AUTH_FILE:-}" ]] || [[ -n "${CODEX_HOME:-${HOME:-}}" ]]; }; then
+    export HSM_EXECUTION_BACKEND=codex
+    # shellcheck source=scripts/company-os-native-codex-env.sh
+    source "$ROOT/scripts/company-os-native-codex-env.sh"
+  fi
+  exec node "$ROOT/scripts/company-os-native-doctor.mjs" "$@"
+fi
+
+if [[ "${1:-}" == "external-runner" ]]; then
+  shift
+  exec node "$ROOT/scripts/company-os-external-runner.mjs" "$@"
+fi
+
+case "${1:-}" in
+  --no-open|--force-restart|--smoke|--stop)
+    run_web "$@"
+    ;;
+  *)
+    printf 'company-os failed: unknown command %q\n' "${1:-}" >&2
+    printf 'log: %s\n' "$LAUNCH_LOG" >&2
+    exit 2
+    ;;
+esac

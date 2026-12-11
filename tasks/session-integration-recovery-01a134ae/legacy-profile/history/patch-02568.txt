@@ -1,0 +1,26 @@
+*** Begin Patch
+*** Update File: /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history/tests.rs
+@@
+ async fn public_legacy_apply_preserves_baseline_data_and_repeats_idempotently(pool: sqlx::PgPool) {
+@@
+ }
++
++#[sqlx::test(migrations = false)]
++async fn public_legacy_upgrade_resumes_a_real_committed_prefix(pool: sqlx::PgPool) {
++    let profile = MigrationProfile::Legacy493.resolve().expect("legacy");
++    let baseline: BTreeSet<_> = profile.baseline_versions().collect();
++    let first_pending: BTreeSet<_> = profile.migrations().filter(|m| !baseline.contains(&m.version))
++        .take(3).map(|m| m.version).collect();
++    let setup = sqlx::migrate::Migrator {
++        migrations: std::borrow::Cow::Owned(profile.migrations()
++            .filter(|m| baseline.contains(&m.version) || first_pending.contains(&m.version))
++            .cloned().collect()),
++        ..sqlx::migrate::Migrator::DEFAULT
++    };
++    setup.run(&pool).await.expect("execute baseline and three actual backfills");
++    profile.preflight_database(&pool, MigrationIntent::Upgrade).await.expect("approved prefix");
++    assert!(profile.preflight_database(&pool, MigrationIntent::Serve).await.is_err(), "partial prefix must not serve");
++    profile.verify_or_apply(&pool, MigrationIntent::Upgrade).await.expect("published profile resumes remaining work");
++    profile.preflight_database(&pool, MigrationIntent::Serve).await.expect("all 542 now present");
++}
+*** End Patch

@@ -1,0 +1,65 @@
+{
+  "schema": "hsm.private_candidate_api_acceptance_preparation.v1",
+  "status": "C5_superseded_before_compile_waiting_C6",
+  "fixture_sha256": "92645a4e26b99ec52a176faaddab839f41a688fdf4b7c7e39047d82bad8d6d13",
+  "fixture_source": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/private-candidate-api.mjs",
+  "target": "/private/tmp/zeron-candidate-api-target-01a13466",
+  "toolchain": "1.97.0",
+  "profile": {
+    "dev_debug": 0,
+    "incremental": false,
+    "jobs": 1,
+    "default_full": true,
+    "locked": true,
+    "offline": true
+  },
+  "disk_floor_bytes": 524288000,
+  "required_packages_and_binaries": {
+    "hyper-stigmergy": "hsm_console",
+    "company-os-command-runner": "company-os-command-runner",
+    "company-os-provider-broker-cli": "company-os-provider-broker-cli",
+    "company-os-credentials": "company-os-credentials",
+    "company-os-provider-evidence-cli": "company-os-provider-evidence"
+  },
+  "prebuild_seconds_max": 2700,
+  "framework_check_seconds_max": 600,
+  "framework": "scripts/company-os-integrate.mjs verify --candidate FINAL_CANDIDATE --checks GENERATED_CHECKS_JSON",
+  "runtime_databases": [
+    "integration_fresh",
+    "integration_upgrade"
+  ],
+  "changes_operating_runtime": false,
+  "build_started": false,
+  "fixture_syntax_check": "passed",
+  "fixture_plan_check": "passed",
+  "papercut_scope": "grant enumeration only; no invocation",
+  "provider_execution": false,
+  "native_ui": "owned by parent",
+  "candidate_output": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5",
+  "immutable_source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "ordered_base": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "ordered_picks_before_C5": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869"
+  ],
+  "candidate_tree": "4088d2c35dd054a00e21e1b7b0a96f7e015f5b17",
+  "ordered_picks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565"
+  ],
+  "migration_counts": {
+    "baseline": 493,
+    "candidate": 494
+  },
+  "added_migrations": [
+    "20261013110000__desktop_ui_state_recovery.sql"
+  ],
+  "candidate_manifest_sha256": "ccbfac4f63b11b27d076ef9f9feb62b73d7bd765a2011c2031c2e62322f79330",
+  "node_preparation_started": false,
+  "next_pick": "pending C6 explicit existing API state-home launcher seam",
+  "cache_clone_receipt": "cache-clone.json",
+  "pack_clone_receipt": "git-pack-clone.json"
+}

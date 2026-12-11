@@ -1,0 +1,89 @@
+{"id": "p000", "group": "dataviz", "kind": "should", "prompt": "chart these build times by day: mon 50s, tue 80s, wed 65s, thu 95s, fri 35s", "expect": ["dataviz"]}
+{"id": "p001", "group": "dataviz", "kind": "should", "prompt": "can you make a dashboard page showing weekly signups and churn", "expect": ["dataviz"]}
+{"id": "p002", "group": "dataviz", "kind": "should", "prompt": "plot p50 and p99 latency per model:\n| Model | p50 | p99 |\n|---|---|---|\n| A | 120 ms | 410 ms |\n| B | 95 ms | 380 ms |\n| C | 210 ms | 1.2 s |", "expect": ["dataviz"]}
+{"id": "p003", "group": "dataviz", "kind": "should", "prompt": "which colors should I use for an 8-series line chart so colorblind people can read it", "expect": ["dataviz"]}
+{"id": "p004", "group": "dataviz", "kind": "should", "prompt": "visualize token spend per agent over the last 30 days as a stacked area", "expect": ["dataviz"]}
+{"id": "p005", "group": "dataviz", "kind": "should", "prompt": "make a heatmap of turns by weekday and hour", "expect": ["dataviz"]}
+{"id": "p006", "group": "dataviz", "kind": "should", "prompt": "fais un graphique des ventes par mois: jan 12k, fév 15k, mar 9k, avr 20k", "expect": ["dataviz"]}
+{"id": "p007", "group": "dataviz", "kind": "should", "prompt": "build a KPI row with stat tiles for MRR, active users and churn", "expect": ["dataviz"]}
+{"id": "p008", "group": "dataviz", "kind": "should", "prompt": "the bar chart on the report page looks bad, redo it properly", "expect": ["dataviz"]}
+{"id": "p009", "group": "dataviz", "kind": "should", "prompt": "show a sparkline for each service's error rate", "expect": ["dataviz"]}
+{"id": "p010", "group": "dataviz", "kind": "should", "prompt": "draw a treemap of the repo by lines of code", "expect": ["dataviz"]}
+{"id": "p011", "group": "dataviz", "kind": "should", "prompt": "turn this into a scatter plot of cost vs latency: a 0.3$/120ms, b 0.2$/95ms, c 0.6$/210ms, d 0.1$/400ms", "expect": ["dataviz"]}
+{"id": "p012", "group": "dataviz", "kind": "near", "prompt": "draw an architecture diagram of how the control plane talks to the hosts", "expect": ["none", "artifact-diagramming"]}
+{"id": "p013", "group": "dataviz", "kind": "near", "prompt": "summarize these numbers in a markdown table: a=3, b=7, c=12", "expect": ["none"]}
+{"id": "p014", "group": "dataviz", "kind": "near", "prompt": "what's the average of 12, 15, 9 and 20", "expect": ["none"]}
+{"id": "p015", "group": "dataviz", "kind": "near", "prompt": "make me a slide deck about our Q3 results", "expect": ["slides"]}
+{"id": "p016", "group": "dataviz", "kind": "near", "prompt": "design a logo for Hearth", "expect": ["design", "none"]}
+{"id": "p017", "group": "dataviz", "kind": "near", "prompt": "write a SQL query that returns weekly signups", "expect": ["none"]}
+{"id": "p018", "group": "dataviz", "kind": "near", "prompt": "explain what p99 latency means", "expect": ["none"]}
+{"id": "p019", "group": "dataviz", "kind": "near", "prompt": "fix the typo in the chart page's title: 'Wekly signups'", "expect": ["none"]}
+{"id": "p020", "group": "dataviz", "kind": "near", "prompt": "write a mermaid flowchart of our release process", "expect": ["none", "artifact-diagramming"]}
+{"id": "p021", "group": "dataviz", "kind": "near", "prompt": "review the diff that adds the chart component", "expect": ["code-review"]}
+{"id": "p022", "group": "epicerie", "kind": "should", "prompt": "what could I cook this week? budget 120$", "expect": ["epicerie"]}
+{"id": "p023", "group": "epicerie", "kind": "should", "prompt": "fais-moi une liste d'épicerie avec les spéciaux de la semaine", "expect": ["epicerie"]}
+{"id": "p024", "group": "epicerie", "kind": "should", "prompt": "on est 3 cette semaine, budget 150$, qu'est-ce qu'on mange?", "expect": ["epicerie"]}
+{"id": "p025", "group": "epicerie", "kind": "should", "prompt": "update the panier de la semaine page with this week's flyers", "expect": ["epicerie"]}
+{"id": "p026", "group": "epicerie", "kind": "should", "prompt": "what's on sale at Maxi and IGA this week that I could make meals with", "expect": ["epicerie"]}
+{"id": "p027", "group": "epicerie", "kind": "should", "prompt": "plan my meals for the week from the circulaires, no pork", "expect": ["epicerie"]}
+{"id": "p028", "group": "epicerie", "kind": "should", "prompt": "refresh the grocery deals", "expect": ["epicerie"]}
+{"id": "p029", "group": "epicerie", "kind": "should", "prompt": "we're vegetarian now, change the household preferences for the meal plan", "expect": ["epicerie"]}
+{"id": "p030", "group": "epicerie", "kind": "should", "prompt": "100$ for groceries this week, what do I buy", "expect": ["epicerie"]}
+{"id": "p031", "group": "epicerie", "kind": "should", "prompt": "quoi faire pour souper cette semaine avec les rabais", "expect": ["epicerie"]}
+{"id": "p032", "group": "epicerie", "kind": "should", "prompt": "add Super C to the stores you check for the weekly plan", "expect": ["epicerie"]}
+{"id": "p034", "group": "epicerie", "kind": "near", "prompt": "give me a recipe for lasagna", "expect": ["none"]}
+{"id": "p035", "group": "epicerie", "kind": "near", "prompt": "how many calories in a cup of cooked rice", "expect": ["none"]}
+{"id": "p036", "group": "epicerie", "kind": "near", "prompt": "help me budget my monthly expenses", "expect": ["none"]}
+{"id": "p037", "group": "epicerie", "kind": "near", "prompt": "plan my week: meetings, gym and errands", "expect": ["none"]}
+{"id": "p038", "group": "epicerie", "kind": "near", "prompt": "convert this recipe from cups to grams: 2 cups flour, 1 cup sugar", "expect": ["none"]}
+{"id": "p039", "group": "epicerie", "kind": "near", "prompt": "write a scraper for the supermarches.ca flyer pages", "expect": ["none"]}
+{"id": "p040", "group": "epicerie", "kind": "near", "prompt": "is chicken thigh usually cheaper per kg than breast", "expect": ["none"]}
+{"id": "p041", "group": "epicerie", "kind": "near", "prompt": "make a packing and food list for a 3-day camping trip", "expect": ["none"]}
+{"id": "p042", "group": "epicerie", "kind": "near", "prompt": "translate 'panier de la semaine' to English", "expect": ["none"]}
+{"id": "p043", "group": "epicerie", "kind": "near", "prompt": "how long does cooked chicken keep in the fridge", "expect": ["none"]}
+{"id": "p044", "group": "br-coordinate", "kind": "should", "prompt": "what should I work on next?", "expect": ["br-coordinate"]}
+{"id": "p045", "group": "br-coordinate", "kind": "should", "prompt": "what's ready in beads right now", "expect": ["br-coordinate"]}
+{"id": "p046", "group": "br-coordinate", "kind": "should", "prompt": "what's blocked or stalled in the ledger?", "expect": ["br-coordinate"]}
+{"id": "p047", "group": "br-coordinate", "kind": "should", "prompt": "give me a standup brief before I claim something", "expect": ["br-coordinate"]}
+{"id": "p048", "group": "br-coordinate", "kind": "should", "prompt": "who is working on what? are codex and claude stepping on each other", "expect": ["br-coordinate"]}
+{"id": "p049", "group": "br-coordinate", "kind": "should", "prompt": "any beads stalled for more than a day?", "expect": ["br-coordinate"]}
+{"id": "p050", "group": "br-coordinate", "kind": "should", "prompt": "pick the next bead for me", "expect": ["br-coordinate"]}
+{"id": "p051", "group": "br-coordinate", "kind": "should", "prompt": "c'est quoi le prochain bead à prendre?", "expect": ["br-coordinate"]}
+{"id": "p052", "group": "br-coordinate", "kind": "should", "prompt": "status of the swarm: what's in progress and what's blocked", "expect": ["br-coordinate"]}
+{"id": "p053", "group": "br-coordinate", "kind": "should", "prompt": "what are the other agents doing right now in br?", "expect": ["br-coordinate"]}
+{"id": "p054", "group": "br-coordinate", "kind": "should", "prompt": "show me the ready queue", "expect": ["br-coordinate"]}
+{"id": "p055", "group": "br-coordinate", "kind": "should", "prompt": "I have 2 hours, what's the highest-value ready work?", "expect": ["br-coordinate"]}
+{"id": "p056", "group": "br-coordinate", "kind": "near", "prompt": "catch me up on what landed this week", "expect": ["flywheel-review"]}
+{"id": "p057", "group": "br-coordinate", "kind": "near", "prompt": "reality check epic hsm-th1: will closing its beads actually finish it?", "expect": ["flywheel-review"]}
+{"id": "p058", "group": "br-coordinate", "kind": "near", "prompt": "create a bead for the login bug", "expect": ["none"]}
+{"id": "p059", "group": "br-coordinate", "kind": "near", "prompt": "close hsm-4521 with the evidence from the PR", "expect": ["none"]}
+{"id": "p060", "group": "br-coordinate", "kind": "near", "prompt": "what's the status of PR #108?", "expect": ["none"]}
+{"id": "p061", "group": "br-coordinate", "kind": "near", "prompt": "review my branch against the spec", "expect": ["code-review"]}
+{"id": "p062", "group": "br-coordinate", "kind": "near", "prompt": "write the standup notes for the team meeting from my calendar", "expect": ["none"]}
+{"id": "p063", "group": "br-coordinate", "kind": "near", "prompt": "what's blocking the build on CI?", "expect": ["none"]}
+{"id": "p064", "group": "br-coordinate", "kind": "near", "prompt": "list the git branches I haven't pushed", "expect": ["none"]}
+{"id": "p065", "group": "br-coordinate", "kind": "near", "prompt": "explain how the beads ready ranking works in the code", "expect": ["none"]}
+{"id": "p066", "group": "general", "kind": "unrelated", "prompt": "fix the failing test in scripts/meta-harness", "expect": ["none"]}
+{"id": "p067", "group": "general", "kind": "unrelated", "prompt": "rename the variable foo to bar in utils.py", "expect": ["none"]}
+{"id": "p068", "group": "general", "kind": "unrelated", "prompt": "what's the capital of Australia", "expect": ["none"]}
+{"id": "p069", "group": "general", "kind": "unrelated", "prompt": "write a haiku about rust", "expect": ["none"]}
+{"id": "p070", "group": "general", "kind": "unrelated", "prompt": "explain the difference between TCP and UDP", "expect": ["none"]}
+{"id": "p071", "group": "general", "kind": "unrelated", "prompt": "write a commit message for my staged changes", "expect": ["none"]}
+{"id": "p072", "group": "general", "kind": "unrelated", "prompt": "why is my docker build slow", "expect": ["none"]}
+{"id": "p073", "group": "general", "kind": "unrelated", "prompt": "translate to French: the meeting moved to Thursday", "expect": ["none"]}
+{"id": "p074", "group": "general", "kind": "unrelated", "prompt": "draft an email to my landlord about the heating", "expect": ["none"]}
+{"id": "p075", "group": "general", "kind": "unrelated", "prompt": "how do I undo the last git commit", "expect": ["none"]}
+{"id": "p076", "group": "general", "kind": "unrelated", "prompt": "optimize this query: SELECT * FROM orders WHERE created_at > now() - interval '7 days'", "expect": ["none"]}
+{"id": "p077", "group": "general", "kind": "unrelated", "prompt": "what's 15% of 240", "expect": ["none"]}
+{"id": "p078", "group": "general", "kind": "unrelated", "prompt": "write a python function that dedupes a list while keeping order", "expect": ["none"]}
+{"id": "p079", "group": "general", "kind": "unrelated", "prompt": "debug this: TypeError: cannot read properties of undefined (reading 'map')", "expect": ["none", "diagnosing-bugs"]}
+{"id": "p080", "group": "general", "kind": "unrelated", "prompt": "add a dark mode toggle to the settings page", "expect": ["none"]}
+{"id": "p081", "group": "general", "kind": "unrelated", "prompt": "what time is it in Tokyo", "expect": ["none"]}
+{"id": "p082", "group": "general", "kind": "unrelated", "prompt": "recommend a book about distributed systems", "expect": ["none"]}
+{"id": "p083", "group": "general", "kind": "unrelated", "prompt": "write unit tests for parse_date", "expect": ["none"]}
+{"id": "p084", "group": "general", "kind": "unrelated", "prompt": "convert this JSON to YAML: {\"a\": 1, \"b\": [2, 3]}", "expect": ["none"]}
+{"id": "p085", "group": "general", "kind": "unrelated", "prompt": "how do I center a div", "expect": ["none"]}
+{"id": "p086", "group": "general", "kind": "unrelated", "prompt": "explain this regex: ^\\d{3}-\\d{4}$", "expect": ["none"]}
+{"id": "p087", "group": "general", "kind": "unrelated", "prompt": "write a bash script that backs up postgres to a file", "expect": ["none"]}
+{"id": "p088", "group": "general", "kind": "unrelated", "prompt": "summarize the pros and cons of SQLite vs Postgres for a small app", "expect": ["none"]}
+{"id": "p089", "group": "general", "kind": "unrelated", "prompt": "what does the --no-verify flag do in git", "expect": ["none"]}

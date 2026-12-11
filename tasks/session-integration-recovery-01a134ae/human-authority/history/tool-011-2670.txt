@@ -1,0 +1,1 @@
+text(await tools.exec_command({cmd:"cat .git/integration-artifacts/one-shot-http-test/probe.mjs; cat .git/integration-artifacts/external-pg/provenance.json; sed -n '1,210p' .git/integration-artifacts/one-shot-http-test/verify-one-shot.mjs","workdir":"/private/tmp/company-os-integration-active-01a134ae","max_output_tokens":7000}));

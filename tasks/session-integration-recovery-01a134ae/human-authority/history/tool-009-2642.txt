@@ -1,0 +1,1 @@
+text(await tools.exec_command({cmd:"sed -n '1,90p' .git/integration-artifacts/one-shot-http-test/run-fixture.mjs; tail -n 75 .git/integration-artifacts/one-shot-http-test/run-fixture.mjs; cat .git/integration-artifacts/one-shot-http-test/source-manifest.json","workdir":"/private/tmp/company-os-integration-active-01a134ae","max_output_tokens":5000}));

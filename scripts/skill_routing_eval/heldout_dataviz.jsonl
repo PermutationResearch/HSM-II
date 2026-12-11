@@ -1,0 +1,20 @@
+{"id": "h00", "group": "dataviz", "kind": "should", "prompt": "graph our monthly active users for 2026: jan 1.2k, feb 1.5k, mar 1.9k, apr 2.4k", "expect": ["dataviz"]}
+{"id": "h01", "group": "dataviz", "kind": "should", "prompt": "put together an analytics page with charts for revenue, orders and refunds", "expect": ["dataviz"]}
+{"id": "h02", "group": "dataviz", "kind": "should", "prompt": "can you visualize which files changed most often in the last 60 days", "expect": ["dataviz"]}
+{"id": "h03", "group": "dataviz", "kind": "should", "prompt": "make the y-axis labels on the latency chart readable and fix its legend", "expect": ["dataviz"]}
+{"id": "h04", "group": "dataviz", "kind": "should", "prompt": "I need a plot comparing Claude Code and Codex turn lengths on a log scale", "expect": ["dataviz"]}
+{"id": "h05", "group": "dataviz", "kind": "should", "prompt": "create a stacked bar of tokens by model for each day this week", "expect": ["dataviz"]}
+{"id": "h06", "group": "dataviz", "kind": "should", "prompt": "dessine un diagramme à barres des dépenses par catégorie: loyer 1400, épicerie 600, transport 200", "expect": ["dataviz"]}
+{"id": "h07", "group": "dataviz", "kind": "should", "prompt": "show the distribution of response times as a histogram", "expect": ["dataviz"]}
+{"id": "h08", "group": "dataviz", "kind": "should", "prompt": "pick a palette for a choropleth of sales by province", "expect": ["dataviz"]}
+{"id": "h09", "group": "dataviz", "kind": "should", "prompt": "add a small trend line next to each KPI number on the home page", "expect": ["dataviz"]}
+{"id": "h10", "group": "dataviz", "kind": "should", "prompt": "render the funnel from signup to paid as a chart", "expect": ["dataviz"]}
+{"id": "h11", "group": "dataviz", "kind": "should", "prompt": "compare these models' accuracy in a grouped bar chart: A 81/77, B 85/80, C 79/83 (val/test)", "expect": ["dataviz"]}
+{"id": "h20", "group": "dataviz", "kind": "near", "prompt": "export this table of signups to CSV", "expect": ["none"]}
+{"id": "h21", "group": "dataviz", "kind": "near", "prompt": "write the SQL that computes daily active users", "expect": ["none"]}
+{"id": "h22", "group": "dataviz", "kind": "near", "prompt": "draw a sequence diagram of the login flow", "expect": ["none", "artifact-diagramming"]}
+{"id": "h23", "group": "dataviz", "kind": "near", "prompt": "explain what a box plot shows", "expect": ["none"]}
+{"id": "h24", "group": "dataviz", "kind": "near", "prompt": "make the dashboard page's sidebar collapsible", "expect": ["none"]}
+{"id": "h25", "group": "dataviz", "kind": "near", "prompt": "add a tooltip component to the settings form", "expect": ["none"]}
+{"id": "h26", "group": "dataviz", "kind": "near", "prompt": "describe the trend in these numbers in one sentence: 10, 12, 15, 21", "expect": ["none"]}
+{"id": "h27", "group": "dataviz", "kind": "near", "prompt": "create a slide that lists our three goals for Q4", "expect": ["slides", "none"]}

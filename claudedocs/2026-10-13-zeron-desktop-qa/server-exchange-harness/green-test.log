@@ -1,0 +1,9 @@
+
+running 4 tests
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_rejects_replayed_device_proof ... ok
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_refuses_revoked_devices_and_non_admins ... ok
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_binds_empty_body_proof_to_exact_path ... ok
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_issues_task_worker_without_replacing_cli ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.32s
+

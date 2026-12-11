@@ -1,0 +1,5 @@
+assets/
+out/
+__pycache__/
+.voice-env/
+models/

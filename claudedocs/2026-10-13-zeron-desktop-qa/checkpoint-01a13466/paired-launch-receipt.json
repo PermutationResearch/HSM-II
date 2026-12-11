@@ -1,0 +1,19 @@
+{
+  "status": "launched_not_yet_verified",
+  "pid": 724,
+  "binary": "/Users/cno/Applications/Company OS.app/Contents/MacOS/company-os-desktop",
+  "settings": {
+    "HSMII_HOME": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+    "HSM_COMPANY_OS_AUTH_HOME": "/Users/cno/.hsmii",
+    "HSM_COMPANY_OS_STATE_HOME": "/Users/cno/.hsmii",
+    "HSM_COMPANY_API_BEARER_FILE": "/Users/cno/.hsmii/company-os-api.bearer",
+    "HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE": "/Users/cno/.hsmii/company-os-run-capability-signing.pub",
+    "HSM_COMPANY_API_BASE": "http://127.0.0.1:3847",
+    "HSM_COMPANY_OS_AUTO_MIGRATE": "0",
+    "HSM_COMPANY_OS_SKIP_BUILD": "1",
+    "HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS": "20261013010000,20261013110000",
+    "COMPANY_OS_DESKTOP_DATA_DIR": "/Users/cno/.company-os-desktop",
+    "ZERON_DATA_DIR": "/Users/cno/.company-os-desktop"
+  },
+  "ambient_inline_bearers_absent": true
+}

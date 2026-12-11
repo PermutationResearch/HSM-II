@@ -1,0 +1,367 @@
+//! Continuous scoring of live runs.
+//!
+//! Every finished run is scored against three deterministic signals that do
+//! not need a golden dataset, and the result is recorded as a quality verdict
+//! through the same instrument contract the eval packs use:
+//!
+//! - `run_error`: the run ended in `error` or `cancelled`.
+//! - `tokens_over_budget`: prompt+completion tokens above the per-run budget
+//!   ("right answer, double the tokens").
+//! - `chat_without_tool`: the agent talked to a model at least once and never
+//!   ran a tool ("confidently wrong" shape) → `needs_review`, not `fail`,
+//!   because some tasks legitimately need no tool.
+//!
+//! The verdict is bound to the company's *current* eval-pack dataset hash
+//! (`company_eval_dataset_content_hash`), exactly as a manually recorded
+//! verdict is, so a company without a quality pack gets no verdict and a
+//! pack change invalidates old ones. Verdicts are idempotent per run and
+//! scorer version. High-impact surfaces are never touched: this writes
+//! evidence, it promotes nothing.
+//!
+//! Enable with `HSM_LIVE_SCORING=1` on `hsm_console`.
+
+use chrono::{Duration as ChronoDuration, Utc};
+use serde_json::{json, Value};
+use sqlx::types::Json as SqlxJson;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::otel_projection::{
+    list_all_run_events, list_finished_runs_since, parse_turn_summary, ProjectedRun,
+};
+use super::run_execution_events::RunExecutionEventRow;
+
+pub const ENV_ENABLED: &str = "HSM_LIVE_SCORING";
+pub const ENV_INTERVAL_SECS: &str = "HSM_LIVE_SCORING_INTERVAL_SECS";
+pub const ENV_LOOKBACK_SECS: &str = "HSM_LIVE_SCORING_LOOKBACK_SECS";
+/// Per-run token budget. Defaults to the gateway's default completion cap so
+/// the two ceilings agree.
+pub const ENV_TOKEN_BUDGET: &str = "HSM_LIVE_SCORING_TOKEN_BUDGET";
+pub const SCORER_VERSION: &str = "live-signals-v1";
+pub const EVALUATOR: &str = "live_scoring";
+const DEFAULT_INTERVAL_SECS: u64 = 300;
+const DEFAULT_LOOKBACK_SECS: i64 = 3600;
+const DEFAULT_TOKEN_BUDGET: i64 = 200_000;
+const VERDICT_TTL_HOURS: i64 = 168;
+const RUN_BATCH: i64 = 100;
+
+/// What the ledger says about one finished run, reduced to the three signals.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveSignals {
+    pub status: String,
+    pub chat_calls: i64,
+    pub tool_calls: i64,
+    pub total_tokens: Option<i64>,
+    pub error_code: Option<String>,
+    pub refusals: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveVerdict {
+    pub state: &'static str,
+    pub failure_tags: Vec<&'static str>,
+}
+
+fn usage_total(row: &RunExecutionEventRow) -> Option<i64> {
+    let payload = &row.payload.0;
+    let from_payload = |key: &str| {
+        payload
+            .get("usage")
+            .and_then(|u| u.get(key))
+            .and_then(Value::as_i64)
+            .or_else(|| payload.get(key).and_then(Value::as_i64))
+    };
+    if let Some(total) = row.total_tokens.or_else(|| from_payload("total_tokens")) {
+        return Some(total);
+    }
+    let prompt = row.prompt_tokens.or_else(|| from_payload("prompt_tokens"));
+    let completion = row
+        .completion_tokens
+        .or_else(|| from_payload("completion_tokens"));
+    match (prompt, completion) {
+        (None, None) => {
+            let summary = parse_turn_summary(payload);
+            match (summary.input_tokens, summary.output_tokens) {
+                (None, None) => None,
+                (i, o) => Some(i.unwrap_or(0) + o.unwrap_or(0)),
+            }
+        }
+        (p, c) => Some(p.unwrap_or(0) + c.unwrap_or(0)),
+    }
+}
+
+/// Reduce a run's ledger events to the three signals. Pure.
+pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSignals {
+    let mut signals = LiveSignals {
+        status: run_status.to_string(),
+        ..Default::default()
+    };
+    let mut tokens_seen = false;
+    let mut tokens: i64 = 0;
+    let mut terminal_total: Option<i64> = None;
+    for row in events {
+        match row.event_type.as_str() {
+            "model_call_completed"
+            | "model_call_failed"
+            | "runtime_turn_completed"
+            | "runtime_turn_failed" => {
+                signals.chat_calls += 1;
+                if let Some(t) = usage_total(row) {
+                    tokens_seen = true;
+                    tokens += t;
+                }
+                if row.event_type.starts_with("runtime_turn") {
+                    signals.tool_calls += parse_turn_summary(&row.payload.0).mcp_tools.len() as i64;
+                }
+            }
+            "tool_start" => signals.tool_calls += 1,
+            "execution_complete" | "execution_error" | "run_failed" | "run_error" => {
+                if let Some(t) = usage_total(row) {
+                    terminal_total = Some(t);
+                }
+                if signals.error_code.is_none() {
+                    signals.error_code = row.error_code.clone();
+                }
+            }
+            "dispatch_refused" => signals.refusals += 1,
+            _ => {}
+        }
+    }
+    // A terminal receipt's usage is the run total when per-call usage is absent.
+    signals.total_tokens = if tokens_seen {
+        Some(tokens.max(terminal_total.unwrap_or(0)))
+    } else {
+        terminal_total
+    };
+    signals
+}
+
+/// Deterministic verdict. Pure.
+pub fn classify(signals: &LiveSignals, token_budget: i64) -> LiveVerdict {
+    let mut tags = Vec::new();
+    if matches!(signals.status.as_str(), "error" | "cancelled") {
+        tags.push("run_error");
+    }
+    if signals.total_tokens.is_some_and(|t| t > token_budget) {
+        tags.push("tokens_over_budget");
+    }
+    let chat_without_tool = signals.chat_calls >= 1 && signals.tool_calls == 0;
+    if !tags.is_empty() {
+        return LiveVerdict {
+            state: "fail",
+            failure_tags: tags,
+        };
+    }
+    if chat_without_tool {
+        return LiveVerdict {
+            state: "needs_review",
+            failure_tags: vec!["chat_without_tool"],
+        };
+    }
+    LiveVerdict {
+        state: "pass",
+        failure_tags: Vec::new(),
+    }
+}
+
+fn env_i64(key: &str, default: i64) -> i64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
+/// Record one verdict in a transaction: eval-run instrument row, verdict row,
+/// governed receipt. Returns `Ok(false)` when the company has no eval pack
+/// (no instrument, so no verdict) or the run already carries this verdict.
+pub async fn record_live_verdict(
+    pool: &PgPool,
+    run: &ProjectedRun,
+    signals: &LiveSignals,
+    verdict: &LiveVerdict,
+    token_budget: i64,
+) -> anyhow::Result<bool> {
+    let idempotency_key = SCORER_VERSION.to_string();
+    let already: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM company_run_quality_verdicts WHERE company_id=$1 AND run_id=$2 AND idempotency_key=$3 LIMIT 1",
+    )
+    .bind(run.company_id)
+    .bind(run.id)
+    .bind(&idempotency_key)
+    .fetch_optional(pool)
+    .await?;
+    if already.is_some() {
+        return Ok(false);
+    }
+    let dataset_hash: Option<String> =
+        sqlx::query_scalar("SELECT public.company_eval_dataset_content_hash($1)")
+            .bind(run.company_id)
+            .fetch_one(pool)
+            .await?;
+    let Some(dataset_hash) = dataset_hash else {
+        return Ok(false);
+    };
+    let now = Utc::now();
+    let expires_at = now + ChronoDuration::hours(VERDICT_TTL_HOURS);
+    let passed = verdict.state == "pass";
+    let summary = json!({
+        "scorer": SCORER_VERSION,
+        "state": verdict.state,
+        "failure_tags": verdict.failure_tags,
+        "signals": {
+            "status": signals.status,
+            "chat_calls": signals.chat_calls,
+            "tool_calls": signals.tool_calls,
+            "total_tokens": signals.total_tokens,
+            "error_code": signals.error_code,
+            "dispatch_refusals": signals.refusals,
+        },
+        "token_budget": token_budget,
+        "run_id": run.id,
+    });
+    let governance = json!({
+        "actor": EVALUATOR,
+        "principal_kind": "system",
+        "admission": "background_loop",
+        "scope": "policy",
+        "scorer_version": SCORER_VERSION,
+    });
+    let mut tx = pool.begin().await?;
+    let eval_run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_eval_runs
+               (company_id, candidate, scorer_version, n_tasks, mean_score, finalize_rate,
+                error_rate, pass_threshold, passed, summary, started_at, finished_at,
+                dataset_content_hash)
+           VALUES ($1, 'live-signals', $2, 1, $3, 1, $4, 1, $5, $6, $7, $7, $8)
+           RETURNING id"#,
+    )
+    .bind(run.company_id)
+    .bind(SCORER_VERSION)
+    .bind(if passed { 1.0_f64 } else { 0.0_f64 })
+    .bind(if verdict.failure_tags.contains(&"run_error") {
+        1.0_f64
+    } else {
+        0.0_f64
+    })
+    .bind(passed)
+    .bind(SqlxJson(summary.clone()))
+    .bind(now)
+    .bind(&dataset_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    let evidence_refs = json!([
+        {"kind": "eval_run", "id": eval_run_id.to_string()},
+        {"kind": "agent_run", "id": run.id.to_string()},
+    ]);
+    sqlx::query(
+        r#"INSERT INTO company_run_quality_verdicts(
+               company_id, run_id, eval_run_id, verdict_state, evaluator, evaluated_at,
+               expires_at, scorer_version, dataset_content_hash, evidence_refs, governance,
+               idempotency_key)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"#,
+    )
+    .bind(run.company_id)
+    .bind(run.id)
+    .bind(eval_run_id)
+    .bind(verdict.state)
+    .bind(EVALUATOR)
+    .bind(now)
+    .bind(expires_at)
+    .bind(SCORER_VERSION)
+    .bind(&dataset_hash)
+    .bind(SqlxJson(evidence_refs))
+    .bind(SqlxJson(governance.clone()))
+    .bind(&idempotency_key)
+    .execute(&mut *tx)
+    .await?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        run.company_id,
+        EVALUATOR,
+        "run_quality_verdict_recorded",
+        "agent_run",
+        &run.id.to_string(),
+        json!({
+            "eval_run_id": eval_run_id,
+            "state": verdict.state,
+            "failure_tags": verdict.failure_tags,
+            "expires_at": expires_at,
+            "scorer_version": SCORER_VERSION,
+        }),
+        &governance,
+    )
+    .await
+    .map_err(|(status, body)| anyhow::anyhow!("governed receipt refused ({status}): {}", body.0))?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// One page: score runs after the timestamp/id cursor and return its last key.
+pub async fn score_once(
+    pool: &PgPool,
+    cursor: super::otel_projection::RunProjectionCursor,
+    token_budget: i64,
+) -> anyhow::Result<(usize, usize, super::otel_projection::RunProjectionCursor)> {
+    let runs = list_finished_runs_since(pool, &cursor, RUN_BATCH).await?;
+    let (mut scored, mut skipped) = (0usize, 0usize);
+    for run in &runs {
+        let events = list_all_run_events(pool, run.id).await?;
+        let signals = live_signals(&run.status, &events);
+        let verdict = classify(&signals, token_budget);
+        match record_live_verdict(pool, run, &signals, &verdict, token_budget).await {
+            Ok(true) => scored += 1,
+            Ok(false) => skipped += 1,
+            Err(error) => {
+                skipped += 1;
+                tracing::warn!(run_id = %run.id, %error, "live scoring: verdict not recorded");
+            }
+        }
+    }
+    let cursor = runs
+        .last()
+        .map(super::otel_projection::RunProjectionCursor::after_run)
+        .unwrap_or(cursor);
+    Ok((scored, skipped, cursor))
+}
+
+pub async fn run_scoring_loop(pool: PgPool) {
+    let interval = std::time::Duration::from_secs(env_i64(
+        ENV_INTERVAL_SECS,
+        DEFAULT_INTERVAL_SECS as i64,
+    ) as u64);
+    let lookback = env_i64(ENV_LOOKBACK_SECS, DEFAULT_LOOKBACK_SECS);
+    let token_budget = env_i64(ENV_TOKEN_BUDGET, DEFAULT_TOKEN_BUDGET);
+    let mut cursor = super::otel_projection::RunProjectionCursor::from_timestamp(
+        Utc::now() - ChronoDuration::seconds(lookback),
+    );
+    tracing::info!(
+        interval_secs = interval.as_secs(),
+        lookback_secs = lookback,
+        token_budget,
+        "live scoring loop started"
+    );
+    loop {
+        match score_once(&pool, cursor.clone(), token_budget).await {
+            Ok((scored, skipped, next)) => {
+                if scored > 0 || skipped > 0 {
+                    tracing::info!(scored, skipped, "live scoring poll");
+                }
+                cursor = next;
+            }
+            Err(error) => tracing::warn!(%error, "live scoring poll failed; will retry"),
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+/// Spawn the loop when `HSM_LIVE_SCORING=1`.
+pub fn start_live_scoring(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
+    let enabled = std::env::var(ENV_ENABLED)
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    Some(tokio::spawn(run_scoring_loop(pool)))
+}

@@ -1,0 +1,168 @@
+{
+  "schema": "hsm.owned_candidate_git_pack_clone.v1",
+  "candidate_tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "source_read_only": "/Users/cno/hyper-stigmergic-morphogenesisII/.git/objects/pack",
+  "destination": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/.git/objects/pack",
+  "method": "SHA256 verified clonefile independent copy, no fallback",
+  "source_preserved": true,
+  "tree_unchanged": true,
+  "connectivity_check": "passed",
+  "rows": [
+    {
+      "name": "loose-0275eb9123f637081b4af28bf77d2b5c3d499dce.pack",
+      "status": "independent_clone",
+      "bytes": 3447623,
+      "sha256": "93147bbb8e267de11fc21baaa164065df41957da4a84184ade6f0b8757c15209"
+    },
+    {
+      "name": "loose-0391bdf3dccdfe86120367d7415f48dcf81333c0.pack",
+      "status": "independent_clone",
+      "bytes": 311893,
+      "sha256": "7e63a44b953bfe53b1d7c8ef9516b696780f777115367c984ea941ebc9d389de"
+    },
+    {
+      "name": "loose-07c678c6a60da58c135b3bd3c29a6add1472bd31.pack",
+      "status": "independent_clone",
+      "bytes": 5701346,
+      "sha256": "8216af717bc59ec925bb59cc9d03f963878b2152ed3f5f12e7f956fec5675f2b"
+    },
+    {
+      "name": "loose-08e20f030d56dc9ca1f0ab6bacfe4a95951832c7.pack",
+      "status": "independent_clone",
+      "bytes": 435642,
+      "sha256": "4ed93e23ee889e59f48b218f632eca9151e4997d41b0a0e4477b57e8038fa3d4"
+    },
+    {
+      "name": "loose-157c45112a1b17e9ea5ba796183c73cb3a59572f.pack",
+      "status": "independent_clone",
+      "bytes": 4325541,
+      "sha256": "71edc8c8d4cb57fc91564a9fea19e9d141c2a9fd70e28976ca00a269d46da5ce"
+    },
+    {
+      "name": "loose-1fccd79e687c0104d3cdaf695be61a1033230c6d.pack",
+      "status": "independent_clone",
+      "bytes": 530030,
+      "sha256": "b2d0eeef4d24e87f16167aa34285070c0bb1d84f0ee4495137e2f22128b01a4a"
+    },
+    {
+      "name": "loose-284c1200a988748b261cb0ad2b713d32e926a38b.pack",
+      "status": "independent_clone",
+      "bytes": 91281646,
+      "sha256": "a8a6bcf1bc5783e2d8f532e06e63f4af401ddff56d9c86354de0223f3cff59b5"
+    },
+    {
+      "name": "loose-3beb7a619869fb27bd21759d9d0027762aeee5a8.pack",
+      "status": "independent_clone",
+      "bytes": 1151728,
+      "sha256": "8336b0b7fd4d3d8f42527db8259a98d9f6e1f98c20ede33697e4db5450da3f1a"
+    },
+    {
+      "name": "loose-689d1492f96134073018667d28c9e946c0243f2d.pack",
+      "status": "independent_clone",
+      "bytes": 35964667,
+      "sha256": "3576cbc37de5739bce68faae46c49ac8f69c3c035e466e7f24d7629801ef6438"
+    },
+    {
+      "name": "loose-c26e316cfde1e10fb366fa5a24ba6314b3f0f441.pack",
+      "status": "independent_clone",
+      "bytes": 7948782,
+      "sha256": "19cf3a03fdea54d4ee87afcc5866259aad5ff6e2d560e4e99cf654c94dd3c7d5"
+    },
+    {
+      "name": "loose-f725f5aeaabda058f3f78132efee4d994f526258.pack",
+      "status": "independent_clone",
+      "bytes": 25951,
+      "sha256": "1c77b194b4dc06ae7f30cbcd8e10bb39bbbbb6d980eea428129c91ee62b11e73"
+    },
+    {
+      "name": "pack-00683858674924b3f6bfd492fb964119ca869341.pack",
+      "status": "independent_clone",
+      "bytes": 1945654,
+      "sha256": "7664b666f072a107c23d556334791b7b2c20f4bae22881343c622289816d542b"
+    },
+    {
+      "name": "pack-0c80aa8df0749db22741adab95ec689c13eac2c9.pack",
+      "status": "independent_clone",
+      "bytes": 10870409,
+      "sha256": "7af2429bf22fcd80c39883244fccab8be729a3ddabd4f094117c1e8d867df753"
+    },
+    {
+      "name": "pack-3f0bd88aa57443e1c7f5334fd5e310e999c0e08f.pack",
+      "status": "independent_clone",
+      "bytes": 31560715,
+      "sha256": "1b0f00ca0b876b24367519a53332c2c5b7c0bfca39499ab2b917875c1bb83e55"
+    },
+    {
+      "name": "pack-403a2901a293f2fc0197c91bea9105c254fa2fbd.pack",
+      "status": "independent_clone",
+      "bytes": 1420735,
+      "sha256": "fbc634acc005b5f7365eb4795b530c75afb57e245ee1296fb9647cda39287c6e"
+    },
+    {
+      "name": "pack-4b5917f2acc8dbfe5ea570e18500d8a7fe405573.pack",
+      "status": "independent_clone",
+      "bytes": 6647516,
+      "sha256": "2dd152f7a93a630f7083153b9d76c4446e69e19d53b03d84a4298f9163b69de3"
+    },
+    {
+      "name": "pack-4ea0403250f645f2746d010939597401dc6712d3.pack",
+      "status": "independent_clone",
+      "bytes": 72457242,
+      "sha256": "a08409d8cd9119427a66a6be20d0221f787ceb1dc5b02c0f00f385e6acdb53ca"
+    },
+    {
+      "name": "pack-60d97eeb2d84950645f51a4b36b206b6cc140d4d.pack",
+      "status": "independent_clone",
+      "bytes": 140762415,
+      "sha256": "9e05a2a72f4c0e1a43bc5b4ea58bfec21c7aaff53b5b0307f47c08c82c94d9e3"
+    },
+    {
+      "name": "pack-74cc5fd97f34b6ddcd8bb0e53d5a619a124b20a9.pack",
+      "status": "independent_clone",
+      "bytes": 4629821,
+      "sha256": "aa197e7ce99f990865994191f4ed7c3fa920804345aa534da7881a2fb9a6a46d"
+    },
+    {
+      "name": "pack-8410fb3dac5460cea8c4fb2c24f72822b52b1969.pack",
+      "status": "independent_clone",
+      "bytes": 95621991,
+      "sha256": "54c8ae57fcac5e55d10f2e712b28a27a9fc182e6fe022769454ab9df65b8fb03"
+    },
+    {
+      "name": "pack-a7b39319ff36d62ed209d1d374ddc32074727ad5.pack",
+      "status": "independent_clone",
+      "bytes": 13866058,
+      "sha256": "5cdd3e292e3aca7141770ac5cf87bb29bf7c76cc4daa86c359d56445c71d2064"
+    },
+    {
+      "name": "pack-af1d4689896c7ef16cb1766f939d35238ab10ebb.pack",
+      "status": "independent_clone",
+      "bytes": 4153327,
+      "sha256": "6eeb0e50be56152488d0359255fe12a39db04a8bbdbb8b2e363556f61226f50a"
+    },
+    {
+      "name": "pack-bf2ff32fdeff4a8687a9ab336660369070351cae.pack",
+      "status": "independent_clone",
+      "bytes": 6033479,
+      "sha256": "035d9ce63393114f8299cc50b1a845df3aa8c22c5ab5405f05550309d852f2b3"
+    },
+    {
+      "name": "pack-cff33df376be68715e8af33f66839424fc3ad159.pack",
+      "status": "independent_clone",
+      "bytes": 14533427,
+      "sha256": "464e5177a3a68f636e8781bc5b18bd5a91b88a05926fe220b99387ab7fec482d"
+    },
+    {
+      "name": "pack-e4f3429eac9f7a2bbffd3004c9b3130d5d8d3d06.pack",
+      "status": "independent_clone",
+      "bytes": 519781,
+      "sha256": "31598e50190b44d5761c38c768e74d7b3688048d87382f2d111878b43751a0d7"
+    },
+    {
+      "name": "pack-e784589278ef44e643bb6acc71205527d1adecc6.pack",
+      "status": "independent_clone",
+      "bytes": 5374861,
+      "sha256": "459b79d6c2654abd134d013b6c9fca1d506cf34dd3c2086ead58569464b1da92"
+    }
+  ]
+}

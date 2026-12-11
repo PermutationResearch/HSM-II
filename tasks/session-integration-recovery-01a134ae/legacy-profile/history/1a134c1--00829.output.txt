@@ -1,0 +1,209 @@
+    60	                    AND redelegable IS FALSE
+    61	                    AND (
+    62	                        (
+    63	                            coalesce(metadata->>'grant_source','')='human_cli_session'
+    64	                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+    65	                        )
+    66	                        OR (
+    67	                            coalesce(metadata->>'grant_source','')='human_desktop_agent'
+    68	                            AND coalesce(action_scope,'')='company_os:tasks'
+    69	                        )
+    70	                        OR (
+    71	                            coalesce(metadata->>'grant_source','')='human_crm_capture_agent'
+    72	                            AND coalesce(action_scope,'')='company_os:tasks'
+    73	                        )
+    74	                        OR (
+    75	                            coalesce(metadata->>'grant_source','')='human_agent_app_grant'
+    76	                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+    77	                            AND coalesce(metadata->>'client_id','') ~ '^https://'
+    78	                        )
+    79	                    )
+    80	                )
+    81	            )
+    82	        )
+    83	    );
+    84	
+    85	-- 2. Live authority: one predicate for both device worker families.
+    86	CREATE OR REPLACE FUNCTION public.company_human_desktop_delegation_root_is_live(
+    87	    p_company_id UUID,
+    88	    p_delegation_id UUID
+    89	) RETURNS BOOLEAN
+    90	LANGUAGE sql STABLE SECURITY DEFINER
+    91	SET search_path = pg_catalog, public
+    92	AS $$
+    93	    SELECT EXISTS (
+    94	        SELECT 1
+    95	          FROM public.company_delegations delegation
+    96	          JOIN public.company_agents worker
+    97	            ON worker.company_id=delegation.company_id
+    98	           AND worker.id=delegation.grantee_id
+    99	           AND worker.status='active'
+   100	           AND worker.role='worker'
+   101	           AND (
+   102	               (worker.adapter_type='zeron-desktop'
+   103	                AND worker.name ~ '^zeron-desktop-[0-9a-f]{20}$'
+   104	                AND delegation.metadata->>'grant_source'='human_desktop_agent')
+   105	               OR (worker.adapter_type='crm-email-capture'
+   106	                AND worker.name ~ '^crm-email-capture-[0-9a-f]{20}$'
+   107	                AND delegation.metadata->>'grant_source'='human_crm_capture_agent')
+   108	           )
+   109	           AND worker.adapter_config->>'device_authorization_id'
+   110	               =delegation.metadata->>'device_authorization_id'
+   111	          JOIN public.company_human_memberships membership
+   112	            ON membership.company_id=delegation.company_id
+   113	           AND membership.id=delegation.grantor_id
+   114	           AND membership.status='active'
+   115	           AND membership.role IN ('owner','admin')
+   116	          JOIN public.human_identities identity
+   117	            ON identity.id=membership.human_identity_id AND identity.status='active'
+   118	          JOIN public.company_device_authorizations device_auth
+   119	            ON device_auth.company_id=membership.company_id
+   120	           AND device_auth.membership_id=membership.id
+   121	           AND device_auth.id::text=delegation.metadata->>'device_authorization_id'
+   122	           AND device_auth.status='active'
+   123	           AND (device_auth.expires_at IS NULL OR device_auth.expires_at>clock_timestamp())
+   124	          JOIN public.human_devices device
+   125	            ON device.id=device_auth.device_id
+   126	           AND device.human_identity_id=membership.human_identity_id
+   127	           AND device.status='active'
+   128	         WHERE delegation.company_id=p_company_id
+   129	           AND delegation.id=p_delegation_id
+   130	           AND delegation.grantor_kind='human_membership'
+   131	           AND delegation.grantee_kind='company_agent'
+   132	           AND delegation.parent_delegation_id IS NULL
+   133	           AND delegation.redelegable=false
+   134	           AND delegation.action_scope='company_os:tasks'
+   135	           AND delegation.grantor='human-membership:'||membership.id::text
+   136	           AND delegation.grantee=worker.name
+   137	    )
+   138	$$;
+   139	
+   140	
+   141	-- 3. Lapse cascade for both device worker families.
+   142	CREATE OR REPLACE FUNCTION public.company_human_desktop_agents_lapse(
+   143	    p_company_id UUID,
+   144	    p_membership_id UUID,
+   145	    p_device_authorization_id UUID,
+   146	    p_reason TEXT
+   147	) RETURNS INTEGER
+   148	LANGUAGE plpgsql SECURITY DEFINER
+   149	SET search_path = pg_catalog, public AS $$
+   150	DECLARE
+   151	    workers UUID[];
+   152	    deactivated INTEGER;
+   153	BEGIN
+   154	    SELECT array_agg(DISTINCT worker.id ORDER BY worker.id)
+   155	      INTO workers
+   156	      FROM public.company_agents worker
+   157	     WHERE worker.company_id=p_company_id
+   158	       AND worker.role='worker'
+   159	       AND ((worker.adapter_type='zeron-desktop' AND worker.name ~ '^zeron-desktop-[0-9a-f]{20}$')
+   160	            OR (worker.adapter_type='crm-email-capture' AND worker.name ~ '^crm-email-capture-[0-9a-f]{20}$'))
+   161	       AND worker.adapter_config->>'granted_by'='human-membership:'||p_membership_id::text
+   162	       AND (p_device_authorization_id IS NULL
+   163	            OR worker.adapter_config->>'device_authorization_id'=p_device_authorization_id::text);
+   164	    IF workers IS NULL THEN
+   165	        RETURN 0;
+   166	    END IF;
+   167	
+   168	    PERFORM agent.id
+   169	      FROM public.company_agents agent
+   170	     WHERE agent.company_id=p_company_id AND agent.id=ANY(workers)
+   171	     ORDER BY agent.id
+   172	     FOR UPDATE;
+   173	
+   174	    PERFORM set_config('hsm.agent_event_actor', 'human-membership:'||p_membership_id::text, TRUE);
+   175	    UPDATE public.company_delegations delegation
+   176	       SET status='revoked', revoked_at=clock_timestamp(),
+   177	           revoked_by='human-membership:'||p_membership_id::text, revocation_reason=p_reason
+   178	     WHERE delegation.company_id=p_company_id
+   179	       AND delegation.status='active'
+   180	       AND delegation.grantee_kind='company_agent'
+   181	       AND delegation.grantee_id=ANY(workers);
+   182	    UPDATE public.company_principal_tokens token
+   183	       SET status='revoked', revoked_at=clock_timestamp(),
+   184	           revoked_by='human-membership:'||p_membership_id::text, revocation_reason=p_reason
+   185	     WHERE token.company_id=p_company_id
+   186	       AND token.status='active'
+   187	       AND token.principal_kind='company_agent'
+   188	       AND token.principal_id=ANY(workers);
+   189	    UPDATE public.company_agents agent
+   190	       SET status='inactive', updated_at=clock_timestamp()
+   191	     WHERE agent.company_id=p_company_id
+   192	       AND agent.id=ANY(workers)
+   193	       AND agent.status='active'
+   194	       AND agent.adapter_type IN ('zeron-desktop','crm-email-capture');
+   195	    GET DIAGNOSTICS deactivated = ROW_COUNT;
+   196	    RETURN deactivated;
+   197	END
+   198	$$;
+   199	
+   200	
+   201	-- 4. The capture worker issuer.
+   202	CREATE OR REPLACE FUNCTION public.company_human_crm_capture_agent_token_issue(
+    62	                    )
+    63	                )
+    64	            )
+    65	        )
+    66	    );
+    67	
+    68	CREATE OR REPLACE FUNCTION public.company_human_desktop_delegation_root_is_live(
+    69	    p_company_id UUID,
+    70	    p_delegation_id UUID
+    71	) RETURNS BOOLEAN
+    72	LANGUAGE sql STABLE SECURITY DEFINER
+    73	SET search_path = pg_catalog, public
+    74	AS $$
+    75	    SELECT EXISTS (
+    76	        SELECT 1
+    77	          FROM public.company_delegations delegation
+    78	          JOIN public.company_agents worker
+    79	            ON worker.company_id=delegation.company_id
+    80	           AND worker.id=delegation.grantee_id
+    81	           AND worker.status='active'
+    82	           AND worker.role='worker'
+    83	           AND worker.adapter_type='zeron-desktop'
+    84	           AND worker.name ~ '^zeron-desktop-[0-9a-f]{20}$'
+    85	           AND worker.adapter_config->>'device_authorization_id'
+    86	               =delegation.metadata->>'device_authorization_id'
+    87	          JOIN public.company_human_memberships membership
+    88	            ON membership.company_id=delegation.company_id
+    89	           AND membership.id=delegation.grantor_id
+    90	           AND membership.status='active'
+    91	           AND membership.role IN ('owner','admin')
+    92	          JOIN public.human_identities identity
+    93	            ON identity.id=membership.human_identity_id AND identity.status='active'
+    94	          JOIN public.company_device_authorizations device_auth
+    95	            ON device_auth.company_id=membership.company_id
+    96	           AND device_auth.membership_id=membership.id
+    97	           AND device_auth.id::text=delegation.metadata->>'device_authorization_id'
+    98	           AND device_auth.status='active'
+    99	           AND (device_auth.expires_at IS NULL OR device_auth.expires_at>clock_timestamp())
+   100	          JOIN public.human_devices device
+   101	            ON device.id=device_auth.device_id
+   102	           AND device.human_identity_id=membership.human_identity_id
+   103	           AND device.status='active'
+   104	         WHERE delegation.company_id=p_company_id
+   105	           AND delegation.id=p_delegation_id
+   106	           AND delegation.grantor_kind='human_membership'
+   107	           AND delegation.grantee_kind='company_agent'
+   108	           AND delegation.parent_delegation_id IS NULL
+   109	           AND delegation.redelegable=false
+   110	           AND delegation.action_scope IN ('company_os:tasks','company_os:assignments')
+   111	           AND delegation.grantor='human-membership:'||membership.id::text
+   112	           AND delegation.grantee=worker.name
+   113	           AND delegation.metadata->>'grant_source'='human_desktop_agent'
+   114	    )
+   115	$$;
+   116	
+   117	REVOKE ALL ON FUNCTION public.company_human_desktop_delegation_root_is_live(UUID,UUID) FROM PUBLIC;
+   118	
+   119	-- Same contract as 20261006210000, except it keeps one live delegation for
+   120	-- each desktop scope. The returned delegation_id stays the tasks delegation.
+   121	CREATE OR REPLACE FUNCTION public.company_human_desktop_agent_token_issue(
+   122	    p_company_id UUID,
+/private/tmp/company-os-integration-active-01a134ae/migrations/20260810470000__agent_snapshot_identity.sql:218:CREATE OR REPLACE FUNCTION public.company_agent_append_transition(
+/private/tmp/company-os-integration-active-01a134ae/migrations/20260809150000__agent_org_event_sourcing.sql:284:CREATE OR REPLACE FUNCTION public.company_agent_append_transition(
+/private/tmp/company-os-integration-active-01a134ae/migrations/20260809150000__agent_org_event_sourcing.sql:407:    PERFORM public.company_agent_append_transition(
+/private/tmp/company-os-integration-active-01a134ae/migrations/20260809150000__agent_org_event_sourcing.sql:455:    PERFORM public.company_agent_append_transition(
+/private/tmp/company-os-integration-active-01a134ae/migrations/20260809150000__agent_org_event_sourcing.sql:709:REVOKE ALL ON FUNCTION public.company_agent_append_transition(UUID, UUID, JSONB, JSONB) FROM PUBLIC;

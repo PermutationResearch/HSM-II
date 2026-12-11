@@ -1,0 +1,6 @@
+   Compiling zeron-proto v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/proto)
+   Compiling zeron-doc v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/doc)
+   Compiling zeron-sync v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/sync)
+   Compiling gpui v0.2.2 (https://github.com/zeronsh/zui?rev=361ff20b919fdfb80199ee6d9aed725300cb7d54#361ff20b)
+   Compiling http_client v0.1.0 (https://github.com/zeronsh/zui?rev=361ff20b919fdfb80199ee6d9aed725300cb7d54#361ff20b)
+   Compiling zeron-rpc v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/rpc)

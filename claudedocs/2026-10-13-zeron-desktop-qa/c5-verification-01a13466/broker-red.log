@@ -1,0 +1,30 @@
+✖ broker MCP uses the device task binding and refuses a contradictory origin hint (2270.897ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2320.169333
+
+✖ failing tests:
+
+test at scripts/company-os-desktop-task-binding.test.mjs:13:1
+✖ broker MCP uses the device task binding and refuses a contradictory origin hint (2270.897ms)
+  AssertionError [ERR_ASSERTION]: sidecar must use its admitted worker rather than selected human credential
+  + actual - expected
+  
+  + '/private/tmp/zeron-broker-binding-Y1netq/human.env'
+  - '/private/tmp/zeron-broker-binding-Y1netq/.hsmii/company-os-desktop-agents/94d1b34f-1847-4d9a-bef0-88bb020acb09.env'
+  
+      at TestContext.<anonymous> (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-desktop-task-binding.test.mjs:32:59)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '/private/tmp/zeron-broker-binding-Y1netq/human.env',
+    expected: '/private/tmp/zeron-broker-binding-Y1netq/.hsmii/company-os-desktop-agents/94d1b34f-1847-4d9a-bef0-88bb020acb09.env',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

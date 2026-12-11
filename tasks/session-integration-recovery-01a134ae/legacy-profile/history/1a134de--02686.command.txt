@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+sed -n '88,140p' /Users/cno/.cargo/registry/src/*/sqlx-core-0.8.6/src/migrate/source.rs; sed -n '1,75p' /Users/cno/.cargo/registry/src/*/sqlx-core-0.8.6/src/migrate/migration_type.rs; sed -n '100,180p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/required-data-gates.json

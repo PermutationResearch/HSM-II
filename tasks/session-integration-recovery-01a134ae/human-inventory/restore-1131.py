@@ -1,0 +1,3 @@
+from pathlib import Path
+p=Path('/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-inventory/fixture/scripts/company-os-mutation-auth-inventory.mjs');s=p.read_text();old='  && /role_is_owner_or_admin\\(&authority\\.role\\)/.test(standingHumanAuthority.body)';new='  && /role_is_owner_or_admin\\(&authority\\.role\\)/.test(maskRustTrivia(standingHumanAuthority.body))';assert old in s;s=s.replace(old,new,1)
+old="  test: (body) => humanAuthorityProof && /active_human_decider_authority_tx\\s*\\(/.test(body),";new="  test: (body) => humanAuthorityProof && freeFunctionCalls(body)\n    .some((call) => call.name === 'active_human_decider_authority_tx'),";assert old in s;s=s.replace(old,new,1);p.write_text(s)

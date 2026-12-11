@@ -1,0 +1,2 @@
+set -euo pipefail
+bash scripts/cargo-reliable.sh test --locked --offline -p company-os-run-capability --test properties issuing_enforces_the_lifetime_over_all_i64_timestamps -- --exact

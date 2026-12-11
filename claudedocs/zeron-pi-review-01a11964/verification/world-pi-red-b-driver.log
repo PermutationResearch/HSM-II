@@ -1,0 +1,21 @@
+{
+  "src/company_os/agent_oversight.rs": {
+    "original_sha256": "761dca6c3f9460fb49ed7a68e29a94176318e71e5124b50cc9152f0a417cba9c",
+    "mutated_sha256": "409603bb8e5599f96fce725be13b3a850efc9747286c1eaf394317b16924831c",
+    "restored_sha256": "761dca6c3f9460fb49ed7a68e29a94176318e71e5124b50cc9152f0a417cba9c",
+    "exact_restore": true
+  },
+  "src/company_os/run_capability_actions/identity.rs": {
+    "original_sha256": "2925283d9c811377747b609a2eb0bc65f4b668ae7ddf458cb2697015c02c8a34",
+    "mutated_sha256": "c9afd184537b95415e1818b54a0c39492823c6bff76003cd6bf114f868acb58e",
+    "restored_sha256": "2925283d9c811377747b609a2eb0bc65f4b668ae7ddf458cb2697015c02c8a34",
+    "exact_restore": true
+  },
+  "src/company_os/external_adapter.rs": {
+    "original_sha256": "bd84ad3124b2692d7a1a8347925d13080fd087193f3b13449bdbeb03775ebe44",
+    "mutated_sha256": "443117ccacf73072ce041606e9ed86711580ec7d7b5298f57aa132eb3c18fb07",
+    "restored_sha256": "bd84ad3124b2692d7a1a8347925d13080fd087193f3b13449bdbeb03775ebe44",
+    "exact_restore": true
+  },
+  "test_exit_code": 101
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "hsm.legacy493.actual_core_build.v1",
+  "exit_code": 0,
+  "test_target": "company_os_core",
+  "source_tree": "c4b9090e9a995b53f98a7e6fd8304e9f9750ed94",
+  "target": "company_os_core",
+  "executable": "/Volumes/HSMAuditBuildCache/hsm-console-chat-fix-1013/target/debug/deps/company_os_core-501d110390a024ca",
+  "executable_sha256": "88445a85da54bed20d13f104cd30697c4dbe71e69d034c2b168408575020631a",
+  "bytes": 62839904,
+  "mtime_ns": 1791923645221762999,
+  "command": [
+    "bash",
+    "scripts/cargo-reliable.sh",
+    "test",
+    "--locked",
+    "--offline",
+    "-p",
+    "company-os-core",
+    "--lib",
+    "--no-run",
+    "--message-format=json"
+  ],
+  "started_at": "2026-10-13T20:32:59.423505+00:00",
+  "completed_at": "2026-10-13T20:34:11.560289+00:00",
+  "actual_cargo_stdout": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build/lib.stdout.jsonl",
+  "actual_cargo_stderr": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build/lib.stderr.log",
+  "private_fixture_compile_inputs": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/compile-inputs.json",
+  "database_connected": false
+}

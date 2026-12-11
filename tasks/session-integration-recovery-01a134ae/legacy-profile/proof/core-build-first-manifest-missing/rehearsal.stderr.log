@@ -1,0 +1,10 @@
+   Compiling tokio v1.49.0
+   Compiling tokio-stream v0.1.18
+   Compiling sqlx-core v0.8.6
+   Compiling sqlx-postgres v0.8.6
+   Compiling hsm-core v0.1.0 (/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/crates/hsm-core)
+   Compiling company-os-core v0.1.0 (/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/crates/company-os-core)
+   Compiling hsm-api-contract v0.1.0 (/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/crates/hsm-api-contract)
+   Compiling sqlx v0.8.6
+   Compiling company-os-decision-engine v0.1.0 (/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/crates/company-os-decision-engine)
+error: could not compile `company-os-core` (lib) due to 1 previous error

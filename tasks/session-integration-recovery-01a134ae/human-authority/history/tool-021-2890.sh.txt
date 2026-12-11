@@ -1,0 +1,19 @@
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+out=Path('/private/tmp/company-os-human-approval-fix-01a134ae');p=out/'20261013020200__human_decider_authority_lock.sql';s=p.read_text();a=s.index('SELECT membership');b=s.index('\nEND',a);s=s[:a]+''.join('    '+line+'\n' for line in s[a:b].splitlines()).rstrip('\n')+s[b:];p.write_text(s)
+m=json.loads((out/'proof.json').read_text());m['sql_sha256']=hashlib.sha256(s.encode()).hexdigest();m['checks']={'rustfmt_owned_proposed_source':'passed','git_apply_check_only':'passed','cargo':'not run','sql_execution':'not run','new_binary_runtime':'not run'};(out/'proof.json').write_text(json.dumps(m,indent=2)+'\n')
+(out/'proposal.md').write_text('''# Human approval runtime permission failure
+
+Observed through the real production Console owner session with generated five-role PostgreSQL, device exchange, public world task, worker signed grant and public authorization. Owner POST native-action-approvals/:id/decision returned HTTP500. Log reports human approval mutation admission: permission denied for table company_principal_tokens. Owned backend, Next, browser, private Keychain and PG cleanup passed.
+
+The caller authenticates the human credential normally, rejects viewer writes, then invokes active_human_decider_authority_tx. Its direct SQL queries restricted token columns and takes FOR SHARE on five authority tables. Canonical migrations deliberately revoke runtime mutation privileges and bearer-hash table reads. PostgreSQL row locking requires mutation privilege; direct Rust SQL violates that boundary. authority.rs has no working/staged diff from cached main, so the new pre-fix binary has the same caller. This is a meaningful public RED for approval admission, not for the later one-shot consumption guard.
+
+The only production Rust change proposed replaces that inline query in src/company_os/tool_call_approvals/authority.rs with a tenant-bound SECURITY DEFINER lookup. New migration 20261013020200__human_decider_authority_lock.sql keeps the exact actor, kind, active/revocation, optional token expiry, version, membership/identity/device authorization/device status predicates and all five FOR SHARE locks. No runtime table GRANT changes; only EXECUTE on this read/lock function is added. PUBLIC execution is revoked. Standing grants still bypass only natural credential expiry through the existing Boolean argument. HTTP admission, role gates, governance and receipt checks are untouched.
+
+Existing outside-agent helper cannot substitute: owner/admin-only, mandatory nonnull future token expiry, epoch dependencies, no token lock and incompatible returned fields. Human admin actor needs a bearer hash absent from receipt replay, is owner/admin-only and lacks the standing-expiry mode. Agent principal locks exclude human_membership.
+
+Parent review must precede applying this patch to the frozen candidate. Rust caller patch applies cleanly; proposed Rust source passes rustfmt. No Cargo, SQL application or new runtime was run. Parent owns migration integration and new frozen source/build evidence. After rebuild, rerun the exact public fixture fresh+upgrade; owner approval must pass, forged/missing consumption link must refuse403, genuine consumed one-shot must resolve200, settled replay must refuse403. Add guarded negative authority probes via public approval endpoint for expired/revoked human tokens, wrong company, disabled membership/device or stale authorization version; preserve refusal receipt requirements. Direct runtime table write/read boundary must remain denied.
+''')
+print(json.dumps(m,indent=2))
+PY

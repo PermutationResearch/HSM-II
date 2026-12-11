@@ -1,0 +1,12 @@
+/bin/zsh
+-lc
+/usr/bin/python3 -c 'from pathlib import Path; p=Path("/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/build.rs"); s=p.read_text(); needle="    let output = std::path::PathBuf::from(std::env::var_os(\"OUT_DIR\").unwrap());"; s=s.replace(needle,"""    println!(\"cargo:rerun-if-changed=../../migration_profiles/legacy493\");
+    println!(\"cargo:rerun-if-env-changed=HSM_VERIFIED_LEGACY493_MANIFEST\");
+    let legacy = match std::env::var(\"HSM_VERIFIED_LEGACY493_MANIFEST\") {
+        Ok(path) => {
+            println!(\"cargo:rerun-if-changed={path}\");
+            std::fs::read(path).expect(\"verified legacy profile manifest must be readable\")
+        }
+        Err(_) => Vec::new(),
+    };
+"""+needle); s=s.replace("    std::fs::write(output.join(\"migration-release-manifest\"), manifest).unwrap();", "    std::fs::write(output.join(\"migration-release-manifest\"), manifest).unwrap();\n    std::fs::write(output.join(\"migration-release-legacy493-manifest\"), legacy).unwrap();"); p.write_text(s)'

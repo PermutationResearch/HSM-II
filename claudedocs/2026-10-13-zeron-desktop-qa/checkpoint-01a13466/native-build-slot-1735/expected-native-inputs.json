@@ -1,0 +1,16 @@
+{
+  "crates/harness/src/company_auth.rs": "f1ee8a5bfbd44bde39e7ad32ad4b421e87529abb8bf8a3fa59a3b13edc87397b",
+  "crates/harness/src/company_auth/device_refresh.rs": "bcaf79d23d7129c9ed52f945bfe74384594dd997e6178506ab93644e87cd7cef",
+  "crates/harness/src/acp/mod.rs": "03e37101daaa6c98622a9858d75fef9cff25322ab03183cc0aea81805b0e61f9",
+  "crates/harness/src/lib.rs": "0a3a70afd36582caafdfb369f20eba3d9a8b538529a97cbdc8f1b4d800b105bc",
+  "crates/harness/src/run_grant_file.rs": "2891c2167555888769debe20bf74cf4284d0ee809d4d5828e851fa58cbd14e75",
+  "crates/harness/src/run_renewal.rs": "912b105a17e84b91e42d8a925bada43ac59c4c3298663a5e539c028a1bfc515a",
+  "crates/harness/tests/acp_renewal.rs": "70d2ce7a96507cb542d6ae7c3affee3b757f9aa48c4e9bfc4e11fa95bcd7e4c6",
+  "crates/harness/tests/fixtures/fake-renewal-broker.py": "408b81acce0a6199e519df73a799822419fa356a51c194cebd434e8d0370d7a5",
+  "crates/ui/src/transcript.rs": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "crates/ui/src/composer.rs": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "crates/ui/assets/openui/renderer.js": "67b2b9bcb0b2fc635d60c875377ec5cd99e9f9ee02ad9678a3914a0b4add1a19",
+  "crates/ui/src/openui_visualization.rs": "910f888836bcec5cea4af1e9f3034cd6e83d378655a8505f8cebb5911e1b64ed",
+  "Cargo.lock": "0b2fb5741d65b1ba1217e0b50285a8d71e48d1bf2833e6f99643ab5c9a8aeb76",
+  "Cargo.toml": "1c1a7119013be650db427977e51c941d79d07de4562c66b044429ba01663addf"
+}

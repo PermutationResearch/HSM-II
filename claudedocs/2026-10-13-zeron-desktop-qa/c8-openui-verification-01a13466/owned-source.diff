@@ -1,0 +1,15 @@
+commit 1db769ddee1d1dccc07702bee44f9ba9cdcbdaff
+Author:     Arnaud Bellemare <arnaudbellemare@hotmail.com>
+AuthorDate: Tue Oct 13 12:06:07 2026 -0400
+Commit:     Arnaud Bellemare <arnaudbellemare@hotmail.com>
+CommitDate: Tue Oct 13 12:06:07 2026 -0400
+
+    fix: compare OpenUI backend transcripts structurally
+
+ .../company-os-openui/dist/server-compiler.js      | 162 ++++++++++-----------
+ integrations/company-os-openui/server-entry.mjs    |  17 ++-
+ .../company-os-openui/test/server-entry.test.mjs   |  47 ++++++
+ web/company-console/app/lib/company-surface.ts     |  61 +++++---
+ web/company-console/app/lib/openui-server.ts       | 141 ++++++++++++++++++
+ .../app/lib/openui-surface-storage.ts              | 104 +++++++++++++
+ 6 files changed, 427 insertions(+), 105 deletions(-)

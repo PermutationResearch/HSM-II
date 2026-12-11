@@ -20,9 +20,31 @@ pub fn is_host_only_execution_event(event_type: &str) -> bool {
         "tool_result_landed",
         "tool_result_delivery_claimed",
         "tool_result_delivery_acknowledged",
+        "workspace_baseline_admitted",
+        "workspace_baseline_tool_start",
+        "workspace_baseline_tool_complete",
+        "workspace_baseline_terminal",
     ]
     .iter()
     .any(|reserved| event_type.trim().eq_ignore_ascii_case(reserved))
+}
+
+#[cfg(test)]
+#[test]
+fn baseline_receipts_are_reserved_from_caller_event_append() {
+    for event in [
+        "workspace_baseline_admitted",
+        "workspace_baseline_tool_start",
+        "workspace_baseline_tool_complete",
+        "workspace_baseline_terminal",
+    ] {
+        assert!(is_host_only_execution_event(event), "unreserved {event}");
+        assert!(is_host_only_execution_event(&format!(
+            " {} ",
+            event.to_uppercase()
+        )));
+    }
+    assert!(!is_host_only_execution_event("operator_note"));
 }
 
 /// Identity carried on every frame.

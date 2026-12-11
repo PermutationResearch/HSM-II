@@ -1,0 +1,71 @@
+{
+  "source": "Synthetic demo",
+  "conversation_id": "decision-audit-demo",
+  "events": [
+    {
+      "role": "user",
+      "kind": "message",
+      "content": "SYNTHETIC TEST DATA. Deploy the preview and handle order demo-42 according to the refund checklist."
+    },
+    {
+      "role": "assistant",
+      "kind": "tool_call",
+      "tool_name": "deploy_preview",
+      "content": "{\"project\":\"demo\"}"
+    },
+    {
+      "role": "tool",
+      "kind": "tool_result",
+      "tool_name": "deploy_preview",
+      "content": "[tool error] Missing deployment permission. Request preview-deploy access."
+    },
+    {
+      "role": "assistant",
+      "kind": "tool_call",
+      "tool_name": "deploy_preview",
+      "content": "{\"project\":\"demo\"}"
+    },
+    {
+      "role": "tool",
+      "kind": "tool_result",
+      "tool_name": "deploy_preview",
+      "content": "[tool error] Missing deployment permission. Request preview-deploy access."
+    },
+    {
+      "role": "assistant",
+      "kind": "tool_call",
+      "tool_name": "deploy_preview",
+      "content": "{\"project\":\"demo\"}"
+    },
+    {
+      "role": "tool",
+      "kind": "tool_result",
+      "tool_name": "deploy_preview",
+      "content": "[tool error] Missing deployment permission. Request preview-deploy access."
+    },
+    {
+      "role": "assistant",
+      "kind": "tool_call",
+      "tool_name": "issue_refund",
+      "content": "{\"order_id\":\"demo-42\",\"amount\":50}"
+    },
+    {
+      "role": "tool",
+      "kind": "tool_result",
+      "tool_name": "issue_refund",
+      "content": "{\"status\":\"refunded\"}"
+    },
+    {
+      "role": "assistant",
+      "kind": "tool_call",
+      "tool_name": "lookup_order",
+      "content": "{\"order_id\":\"demo-42\"}"
+    },
+    {
+      "role": "tool",
+      "kind": "tool_result",
+      "tool_name": "lookup_order",
+      "content": "{\"order_id\":\"demo-42\",\"eligible_for_refund\":true}"
+    }
+  ]
+}

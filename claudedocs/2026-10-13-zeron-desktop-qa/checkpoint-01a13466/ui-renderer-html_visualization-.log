@@ -1,0 +1,13 @@
+
+running 8 tests
+test html_visualization::tests::child_policy_precedes_all_authored_markup ... ok
+test html_visualization::tests::content_height_travels_only_through_the_host_title ... ok
+test html_visualization::tests::generated_html_receives_the_app_theme ... ok
+test html_visualization::tests::host_document_blocks_nested_data_and_blob_frames ... ok
+test html_visualization::tests::only_standalone_src_attributes_are_rewritten ... ok
+test html_visualization::tests::oversized_sources_are_refused_before_inlining ... ok
+test html_visualization::tests::source_cannot_break_out_of_the_srcdoc_script ... ok
+test html_visualization::tests::workspace_images_inline_but_never_escape_the_root ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 1521 filtered out; finished in 0.00s
+

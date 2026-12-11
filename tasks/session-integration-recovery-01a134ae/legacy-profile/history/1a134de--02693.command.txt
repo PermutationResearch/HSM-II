@@ -1,0 +1,83 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+p=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile.rs')
+s=p.read_text().replace('const ERASURE_CHECKSUM:', 'const BACKFILLS_PIN: &str = "6b331748d0240225944675e27eeee7317b39c627a36f163b5b87541213bdedb768b21c6a2620a5514cd6f622fa9692a242";\nconst ERASURE_CHECKSUM:')
+# Correct exact pin from audited descriptor bytes.
+s=s.replace('6b331748d0240225944675e27eeee7317b39','6b331748d0240225944675e27ee7317b39')
+s=s.replace('''        ensure!(
+            backfills.len() == 48,
+            "legacy backfill manifest must contain 48 versions"
+        );''','''        ensure!(
+            hex(&Sha384::digest(BACKFILLS.as_bytes())) == BACKFILLS_PIN,
+            "reviewed legacy backfill manifest changed"
+        );''')
+a=s.index('        ensure!(\n            canonical.iter().count() == 541')
+b=s.index('        ensure!(\n            hex(&Sha384::digest(ERASURE',a)
+s=s[:a]+'''        let mut reviewed_seen = 0;
+        let mut additions = BTreeMap::new();
+        for migration in canonical.iter() {
+            if let Some(row) = expected.get(&migration.version) {
+                ensure!(
+                    row.checksum.as_slice() == migration.checksum.as_ref(),
+                    "canonical SQL differs from reviewed profile at {}",
+                    migration.version
+                );
+                reviewed_seen += 1;
+            } else {
+                // Existing history is immutable. Later, published append-only
+                // canonical additions join this profile after its reserved forward.
+                ensure!(
+                    migration.version > ERASURE_FORWARD
+                        && migration.migration_type == MigrationType::Simple,
+                    "new canonical migration requires a separately reviewed profile"
+                );
+                // SQLx 0.8 parses the first underscore, then maps underscores
+                // to spaces. Reconstruct only the repository's simple filenames.
+                let filename = format!(
+                    "{}_{}.sql",
+                    migration.version,
+                    migration.description.replace(' ', "_")
+                );
+                ensure!(
+                    filename.starts_with(&format!("{}__", migration.version))
+                        && filename.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'),
+                    "unsupported appended migration filename"
+                );
+                ensure!(
+                    additions.insert(migration.version, KnownMigration {
+                        version: migration.version,
+                        filename,
+                        checksum: migration.checksum.to_vec(),
+                    }).is_none(),
+                    "duplicate appended canonical version"
+                );
+            }
+        }
+        ensure!(
+            reviewed_seen == expected.len(),
+            "reviewed canonical migration is missing or duplicated"
+        );
+''' +s[b:]
+a=s.index('        ensure!(\n            ERASURE_FORWARD\n                > canonical')
+b=s.index('        migrations.push(Migration::new(',a)
+s=s[:a]+'''        ensure!(
+            expected.keys().all(|version| *version < ERASURE_FORWARD),
+            "reserved legacy forward must follow the reviewed history"
+        );
+''' +s[b:]
+s=s.replace('baseline.values().chain(backfills.values())', 'baseline.values().chain(backfills.values()).chain(additions.values())')
+p.write_text(s)
+p=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history/tests.rs')
+s=p.read_text().replace('    assert_eq!((initial.len(), pending.len(), all.len()), (493, 49, 542));','''    let canonical_count = MigrationProfile::Canonical.resolve().expect("canonical").migrations().count();
+    assert_eq!(initial.len(), 493);
+    assert_eq!(all.len(), canonical_count + 1);
+    assert_eq!(pending.len(), all.len() - initial.len());''').replace('assert_eq!(upgraded.len(), 542);','assert_eq!(upgraded.len(), profile.migrations().count());').replace('expect("all 542 now present")','expect("complete selected profile now present")')
+p.write_text(s)
+p=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.test.mjs')
+s=p.read_text().replace('cpSync, readFileSync','cpSync, readdirSync, readFileSync').replace('    cpSync(resolve(path), join(published, path), { recursive: true });','    mkdirSync(join(published, path), { recursive: true });\n    cpSync(resolve(path), join(published, path), { recursive: true });').replace("test('published exact profile emits all 545 SQL and descriptor source checksums'", "test('published exact profile emits every SQL and descriptor source checksum'").replace("length, 545);", "length, readdirSync(resolve('migrations')).filter(file => file.endsWith('.sql')).length + 4);")
+p.write_text(s)
+PY
+rustfmt --edition 2021 /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile.rs /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history/tests.rs
+node --check /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.test.mjs

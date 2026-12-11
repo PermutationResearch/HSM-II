@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+sed -n '1,240p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile_provenance.rs; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.sh; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.test.mjs; rg -n 'migration_profile|verify_or_apply|migrate_company|AUTO_MIGRATE|migration_url|migration_pool' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs; rg --files crates/company-os-core migration_profiles -g AGENTS.md

@@ -1,0 +1,21 @@
+{
+  "syntax": "passed",
+  "plans": "passed",
+  "cache_guard_temporary_filesystem": "passed",
+  "held_release_entrypoints": [
+    {
+      "driver": "build-driver.py",
+      "expected_refusal": true,
+      "exit_code": 1,
+      "compiler_or_PG_started": false
+    },
+    {
+      "driver": "verify-driver.py",
+      "expected_refusal": true,
+      "exit_code": 1,
+      "compiler_or_PG_started": false
+    }
+  ],
+  "candidate_cache_guard_executed": false,
+  "full_C9_runtime": "not run; hold and one-shot producer applicability decision pending"
+}

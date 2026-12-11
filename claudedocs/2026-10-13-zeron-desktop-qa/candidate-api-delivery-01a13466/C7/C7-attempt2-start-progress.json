@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.private_candidate_build_progress.v1",
+  "status": "running",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "owned_cargo_pid": 34930,
+  "stage": 1,
+  "abort": null,
+  "stages": [],
+  "elapsed_seconds": 0.0,
+  "available_bytes": 1210060800
+}

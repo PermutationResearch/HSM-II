@@ -1,0 +1,119 @@
+{
+  "schema": "papercut.root_followup.v1",
+  "date": "2026-10-13",
+  "scope": "Safe source and read-only follow-up of the remaining24 observations; no compile/restart/grant/cache mutation/stage/commit/push.",
+  "entries": [
+    {
+      "id": "global-181",
+      "disposition": "needs-investigation",
+      "verification_status": "live-transport-valid-saved-principal-rejected",
+      "evidence": "Read-only requests using the same selected worker credentials returned API health200 and company principal-session401. This separates usable saved transport from rejected principal. No credential was issued, printed or changed. Supervisor20existing tests passed, including all3PID-file-write failures and measured child restart behavior.",
+      "next_action": "Authorize a replacement company principal through the existing owner/admin flow, then validate and persist it using scoped binding maintenance. Do not repair transport keys or restart the healthy service to resolve principal401."
+    },
+    {
+      "id": "global-249",
+      "disposition": "needs-investigation",
+      "verification_status": "key-coherence-source-fix-verified-active-runtime-alignment-pending",
+      "evidence": "Keygen validates32-byte canonical Ed25519 material, derives the public key from the seed and refuses mismatched persisted/effective env pairs before dispatch without rotation. --check-only cannot create keys/change modes; unknown flags refuse.8public CLI tests passed; initial3coherence tests,2readonly tests and1unknownflag regression proved red.14existing local-auth tests passed. Actual saved pair passed readonlycheck with no output. This doesnot validate an already-running API process or stale desktop grant after historical rotation.",
+      "next_action": "Use documented readonlyauthoritycheck; obtain live signer/desktop binding receipts under supported authority before any coordinated rotation. No automatic rotation.",
+      "paths": [
+        "scripts/company-os-run-capability-keygen.mjs",
+        "scripts/company-os-run-capability-keygen.test.mjs"
+      ]
+    },
+    {
+      "id": "global-256",
+      "disposition": "addressed-in-current-source",
+      "verification_status": "known-borrow-source-corrected-compilation-pending",
+      "evidence": "Current attractor binding uses SqlxJson(payload.clone()) at the reported borrow/move seam, preserving borrowed string fields until query execution. No extra edit needed. Root Rust compilation explicitly notrun due otherbuilds and1.6GiBfree; shared-tree ownership preserved.",
+      "next_action": "Run scoped Rust check once an uncontended build/capacity window exists; source review isnot compile evidence.",
+      "paths": [
+        "src/company_os/company_resilience/attractor.rs"
+      ]
+    },
+    {
+      "id": "global-295",
+      "disposition": "needs-investigation",
+      "verification_status": "supported-authority-required-no-rebind-performed",
+      "evidence": "Current owner-device adoption authenticates an active owner/admin principal and signed device proof inside a tenant transaction; first-owner recovery cannot override usable existing owner authority. Current saved principal returns401. No device credentials, membership or permanentgrant were changed.",
+      "next_action": "Use a currently authorized owner/admin on an approved device to approve exactcompany/device scope and complete supported local CLI login; never infer authorization from a disk token or historical log."
+    },
+    {
+      "id": "global-327",
+      "disposition": "addressed-in-current-source",
+      "verification_status": "known-fixture-digest-source-corrected-ttsr-execution-pending",
+      "evidence": "Current TTSR digest helper hex-encodes fixture labels to64lowercasehex characters instead of repeating invalid h/i/m/t/u/v labels. Cancellation regression owns/joins spawned run and awaits destruction signal. No TTSR compile/runtime test run; original contradictory manual record retained.",
+      "next_action": "Run bounded abort_during_first_adaptation_reaps_the_session_scoped_lease once compilation is safe; do not claim cancellation runtimeproof from fixture source.",
+      "paths": [
+        "src/company_os/ttsr/tests.rs",
+        "src/company_os/ttsr.rs"
+      ]
+    },
+    {
+      "id": "global-405",
+      "disposition": "needs-investigation",
+      "verification_status": "supervisor-fixtures-and-current-health-pass-historical-flap-unreproduced",
+      "evidence": "Existing supervisor20tests passed, including exact verified binary relaunch, child exit status, transient sidecarstart failure, PID-file-write failures and atomiclauncher ownership. Tests use their own fixture processes, no sharedservice restarted. Current read-only health200; historical intermittent losscause remainsunreproduced.",
+      "next_action": "Correlate supervisor-owned child exit/journal at nextnormal recurrence without launching a second supervisor or killing the sharedservice."
+    },
+    {
+      "id": "global-419",
+      "disposition": "needs-investigation",
+      "verification_status": "current-stdio-scope-contract-passes-historical-server-parity-unverified",
+      "evidence": "Current source factory advertises84tools; neither company_update_task nor company_os_update_task exists, while canonical company_os_append_task_evidence and company_os_set_task_requires_human do.7existing stdio initialization/scope/audit tests passed from an isolated transpiled copy of currentsource+packagedqualityasset. This is not TypeScriptsemantic compilation or historicalmounted-server parity. Initial directsource test run failed3 Connectionclosed tests because spawned entrypoint.js was not emitted; correctedisolated artifact tests passed7.",
+      "next_action": "Use current advertised tools and explicit supported scope. Record launcher version/scope and mountedcatalog before comparinghistorical missingtool; do not grant broader scope to fabricate an unsupportedname."
+    },
+    {
+      "id": "global-676",
+      "disposition": "needs-investigation",
+      "verification_status": "device-signin-seam-verified-live-membership-recovery-authority-pending",
+      "evidence": "Current signin reconciliation3public fixture tests passed, preserving keys while accepting authoritative hostIDs, retaining identity on hostrefusal, and refusing sessioncookies after rejectedproof.7membership-interface tests and4deviceinstaller contract checks passed. Human-access source uses corrected device_authorization SQL alias and active owner/admin authority. No currentservice rebuild, permanentdevicegrant or membershipadoption performed; savedprincipal401 remains.",
+      "next_action": "Complete supported owner/admin authorization for exactcompany/device scope, then readmembership/session receipts. Firstowner recovery doesnot bypass existingowner authority."
+    },
+    {
+      "id": "global-677",
+      "disposition": "needs-investigation",
+      "verification_status": "device-signin-seam-verified-live-membership-recovery-authority-pending",
+      "evidence": "Current signin reconciliation3public fixture tests passed, preserving keys while accepting authoritative hostIDs, retaining identity on hostrefusal, and refusing sessioncookies after rejectedproof.7membership-interface tests and4deviceinstaller contract checks passed. Human-access source uses corrected device_authorization SQL alias and active owner/admin authority. No currentservice rebuild, permanentdevicegrant or membershipadoption performed; savedprincipal401 remains.",
+      "next_action": "Complete supported owner/admin authorization for exactcompany/device scope, then readmembership/session receipts. Firstowner recovery doesnot bypass existingowner authority."
+    }
+  ],
+  "checks": {
+    "keygen": {
+      "pass": 8,
+      "fail": 0
+    },
+    "local_auth": {
+      "pass": 14,
+      "fail": 0
+    },
+    "supervision": {
+      "pass": 20,
+      "fail": 0
+    },
+    "device_signin_and_interface": {
+      "pass": 10,
+      "fail": 0
+    },
+    "device_contract": {
+      "pass": 4,
+      "fail": 0
+    },
+    "mcp_isolated_stdio": {
+      "pass": 7,
+      "fail": 0
+    },
+    "live_readonly": {
+      "transport": 200,
+      "saved_principal": 401,
+      "saved_signing_pair": "exit0"
+    },
+    "not_run": [
+      "Rust compilation/tests",
+      "realdesktop/browser/providerdispatch",
+      "runtimecredentialissuance/devicegrant",
+      "sharedcachecleanup",
+      "commit/push"
+    ]
+  }
+}

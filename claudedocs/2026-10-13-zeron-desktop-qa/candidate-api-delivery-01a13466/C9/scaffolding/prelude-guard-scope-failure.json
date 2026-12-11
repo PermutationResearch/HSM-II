@@ -1,0 +1,10 @@
+{
+  "status": "failed closed before Cargo",
+  "reason": "approved typed-library small-cache prefix absent in recovered guard",
+  "Cargo_started": false,
+  "cache_links_detached": false,
+  "added_exact_scope": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/",
+  "old_guard_sha256": "c3a40fc26b3cf6aeeb5e62b0163d3e3d3815b65e7cd02480676abb7e9866dff1",
+  "new_guard_sha256": "12a6f733fd72021da292f82fb6097e14c5186dfc6eae122a39edc064006526c9",
+  "ordinary_owner_package_SHA_nsmtime_checks_preserved": true
+}

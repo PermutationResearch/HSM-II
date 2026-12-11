@@ -1,0 +1,132 @@
+{
+  "schema": "papercut-native-planning/v1",
+  "created_at": "2026-10-13T11:56:22.334857-04:00",
+  "scope": "Round 3 native read-only investigation; no Rust compilation/test execution, app restart, provider dispatch, grant issuance, key rotation, cache restore/deletion or source edits.",
+  "coordinator": "/root must authorize and serialize compiler work; current report does not provide semantic verification.",
+  "toolchain": {
+    "native": "rustc 1.97.0 (2d8144b78 2026-07-07), pinned rust-toolchain.toml",
+    "root": "stable-aarch64-apple-darwin; cargo 1.99.0",
+    "locked_offline_metadata": "passed full graph with RUSTC_WRAPPER=; 1288 packages,26 workspace members;1230 registry,31 git,27 local; all manifest paths present",
+    "metadata_initial_failure": "default sccache rustc -vV denied by sandbox (Operation not permitted); no compile attempted"
+  },
+  "cache": {
+    "effective_default_target": "/Users/cno/hyper-stigmergic-morphogenesisII/target",
+    "default_debug_deps": "absent; root debug contains integration cache archive provenance marker",
+    "root_debug_symlink": false,
+    "native_target_debug_symlink": false,
+    "old_volume_available": false,
+    "preserved_target": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/target/check",
+    "preserved_target_du_kib": 1674572,
+    "preserved_debug_deps_bytes": 1617597892,
+    "preserved_incremental_bytes": 0,
+    "library_fingerprints": 461,
+    "cached_harness_features": [
+      "installer-fixture"
+    ],
+    "cached_harness_rlib_bytes": 47555128,
+    "cached_harness_rmeta_bytes": 9271769,
+    "cached_engine_test_binary_bytes": 115907216,
+    "cache_mtime": "2026-10-13 02:16-02:49 local; current ACP source mtime08:03; stale binary cannot verify edits",
+    "ui_gpui_library_fingerprints": 0,
+    "free_bytes_at_report": 2130538496,
+    "growth_estimate": "Not measured by a build. Harness warm-cache typecheck likely tens-to-hundreds of MiB if profile/features match; an exact linked test adds roughly100-200MiB observed engine-scale binaries plus rebuilt libraries/dependencies. Feature/profile mismatch can exceed that. UI graph has no GPUI cache and may consume multiple GiB; unsafe to promise fit. Preserve all cache artifacts."
+  },
+  "process_snapshot": {
+    "pid26911": "sh elapsed2h29m with sleep child30709; no Cargo descendant in observed snapshot; original argv intentionally not printed",
+    "active_compiler_observation": "PID20928 native1.97 Cargo + child32528 rustc observed; notified parent immediately; no worker compiler/test started",
+    "limitation": "snapshot is not current liveness proof; root must re-audit before starting build"
+  },
+  "findings": [
+    {
+      "id": "global-128",
+      "status": "source partial fix awaiting semantic test; ignored-success behavior remains unresolved",
+      "evidence": [
+        "Governed ACP set_config_option error fail-closed guard remains present at crates/harness/src/acp/mod.rs around7210; concurrent edits preserved.",
+        "Direct Pi configure queries models and awaits set_model success, but does not compare returned/get_state model to selected provider/model before prompt.",
+        "Public Pi fixture tests/pi_rpc.rs::a_model_switch_applies_to_the_live_process checks reply model text before/after live switch; fake peer always applies set_model.",
+        "Public terminal_contract_handles_normal_errors_retries_compaction_and_consumed_prompts covers prompt rejection, not model-switch rejection.",
+        "No ignored-success or402 fixture behavior in tests/fixtures/pi_rpc.rs.",
+        "Public ACP acp_rejected_model_config_keeps_default_and_runs_prompt intentionally uses nongoverned Grok fallback; it does not prove governed selected-model fail-closed.",
+        "provider_error_class_tests::classifies_adapter_billing_wording includesHTTP402; classification alone does not prove UI terminal error visibility."
+      ],
+      "next": "After coordinator approval, run exact existing fake-peer Pi switch/ACP rejection/classification tests. Separate follow-up needs fixture ignored-success and billing modes plus public pre-prompt model identity assertions; any ACP edit requires renewed parent approval. No source changes this round."
+    },
+    {
+      "id": "global-249",
+      "status": "active API/desktop signer alignment unverified",
+      "evidence": [
+        "Desktop CompanyOsBinding verifying key precedence: inline HSM_RUN_CAPABILITY_VERIFYING_KEY then explicit file then auth-home then HOME; protected public-key file required mode600 and exactly32decodedbytes.",
+        "Native admission verify_signed_run_capability_grant verifies signature/time then company/principal/provider/model/run/workspace/scopes/mcp-tools exactly.",
+        "Shared company-os-run-capability tests include issue_and_verify_active_grant and tamper_wrong_secret_and_expiry_fail_closed.",
+        "Parent already reported keygen8/localAuth14 and saved diskpair checks; these do not prove running API signing key/desktop verifier alignment after restart."
+      ],
+      "next": "Read-only running authority fingerprint diagnostics must distinguish active API key from saved pair; existing public native admission mock fixtures can prove signed grant contract locally, without live issue/dispatch. No live authorization action performed."
+    },
+    {
+      "id": "global-633",
+      "status": "source fixture fields present; cfg(test) compile remains blocked pending coordinator approval/resources",
+      "evidence": [
+        "Current UI source fixtures contain Chat.source_context and MessagePart::Tool subagent fields from prior scoped fixes.",
+        "zeron-ui all-target resolved closure1169 packages vs harness375/engine586; all-target counts are not exact compiler build plan.",
+        "No cached UI/GPUI library fingerprints in preserved check cache."
+      ],
+      "next": "Smallest actual compile seam is cargo check --offline --locked -p zeron-ui --lib --tests using coordinated target. This avoids final linking but still compiles broad GUI dependencies; do not claim source scans prove compile."
+    },
+    {
+      "id": "global-678",
+      "status": "historical mount failure now reattributed; semantic check pending",
+      "evidence": [
+        "Native metadata resolves target to root target.",
+        "Current root/native debug are not stale symlinks; historical /Volumes/HSMMarketVerify20261008 absent.",
+        "Root default cache lacks debug/deps; preserved native target/check offers alternative without mount edits."
+      ],
+      "next": "Use explicit healthy preserved target only after root approves disk budget and serial compiler slot. No mount/symlink/cache mutation."
+    },
+    {
+      "id": "global-679",
+      "status": "same cache attribution; existing stale engine executable not current verification",
+      "evidence": [
+        "Preserved engine test executable116MB predates current harness/engine edits.",
+        "Full offline locked metadata succeeds; dependency source availability does not prove current engine code compiles."
+      ],
+      "next": "After harness checks and root approval, cargo check --offline --locked -p zeron-engine --lib --tests can cover cfg(test) without linked fullsuite. Exact engine test still needs fresh compile/link or coordinator proof artifact current."
+    }
+  ],
+  "proposed_commands": [
+    {
+      "priority": 1,
+      "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+      "command": "RUSTC_WRAPPER= CARGO_TARGET_DIR=target/check CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 cargo check --offline --locked -p zeron-harness --lib",
+      "purpose": "Smallest current harness source semantic check; pending parent authorization."
+    },
+    {
+      "priority": 2,
+      "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+      "command": "RUSTC_WRAPPER= CARGO_TARGET_DIR=target/check CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 cargo test --offline --locked -p zeron-harness --features native-fixture --test pi_rpc a_model_switch_applies_to_the_live_process -- --exact --test-threads=1",
+      "purpose": "Existing public fake Pi process model-switch behavior; no paid provider."
+    },
+    {
+      "priority": 3,
+      "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+      "command": "RUSTC_WRAPPER= CARGO_TARGET_DIR=target/check CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 cargo test --offline --locked -p zeron-harness --lib provider_error_class_tests::classifies_adapter_billing_wording -- --exact --test-threads=1",
+      "purpose": "Existing402classification only; does not prove UI delivery."
+    },
+    {
+      "priority": 4,
+      "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+      "command": "RUSTC_WRAPPER= CARGO_TARGET_DIR=target/check CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 cargo test --offline --locked -p zeron-harness --test acp antigravity_stops_before_prompt_when_the_model_is_rejected -- --exact --test-threads=1",
+      "purpose": "Existing fake ACP selected-model rejection through public seam; native governed guard specifically needs new approved fixture evidence."
+    }
+  ],
+  "not_run": [
+    "all Cargo check/build/test commands",
+    "existing test executables",
+    "live native IPC",
+    "live grant admission/provider dispatch",
+    "source edits"
+  ],
+  "owned_writes": [
+    "/private/tmp/papercut-round3-native-metadata.json",
+    "/private/tmp/papercut-round3-native.json"
+  ]
+}

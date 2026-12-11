@@ -1,0 +1,10 @@
+{
+  "status": "frozen_canonical_tree_materialized_before_profile_patch",
+  "source": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/checkout",
+  "candidate": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout",
+  "canonical_tree": "f85e704b2f95165bf747b39d954ee58efb8185b5",
+  "head": "8a0c4463f848b58e1d0f121b44aff34c54bdf73c",
+  "private_git_index": true,
+  "read_only_object_alternate": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/checkout/.git/objects",
+  "compiler_started": false
+}

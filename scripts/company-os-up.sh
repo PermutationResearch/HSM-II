@@ -170,6 +170,14 @@ if [[ "${HSM_COMPANY_OS_STATE_HOME+x}" == "x" ]]; then
   fi
 fi
 
+# Loading checkout env files above may restore a migration-owner URL that the
+# managed desktop intentionally excluded. Ordinary desktop startup uses the
+# existing schema and runtime lanes; only explicit migration mode acquires it.
+if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
+  && "${HSM_COMPANY_OS_AUTO_MIGRATE:-0}" == "0" ]]; then
+  export HSM_COMPANY_OS_MIGRATION_DATABASE_URL=""
+fi
+
 # Finite model-gateway ceilings for companies without a gateway policy row. The
 # developer path supplies the same defaults as the installer, Compose, and the
 # gateway's own platform fallback; set a larger value in .env to raise them.

@@ -1,0 +1,12 @@
+diff --git a/scripts/linux-workspace-pilot/dns_fixture.py b/scripts/linux-workspace-pilot/dns_fixture.py
+--- a/scripts/linux-workspace-pilot/dns_fixture.py
++++ b/scripts/linux-workspace-pilot/dns_fixture.py
+@@ -80,7 +80,7 @@
+                     answers = [PUBLIC, PRIVATE]
+                 elif name == "mixed-private-first" + SUFFIX:
+                     answers = [PRIVATE, PUBLIC]
+-                elif name == "rebind-race" + SUFFIX and index > 1:
++                elif name == "rebind-race" + SUFFIX and False:
+                     answers = [PRIVATE]
+                 elif name == "rebind-expiry" + SUFFIX and self.rebound:
+                     answers = [PRIVATE]

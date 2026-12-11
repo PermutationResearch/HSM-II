@@ -1,0 +1,10 @@
+
+running 1 test
+test generated_five_role_legacy_profile_rehearsal ... legacy_profile: runtime attestation ACL/direct SELECT denials; actual four-lane startup and checksum/dirty/unknown refusals verified
+legacy_profile: canceled locked preflight joined; independent session acquired lock promptly
+legacy_profile: canceled locked preflight joined; independent session acquired lock promptly
+legacy_profile: fresh545 complete;493/494 history/desktop IDs preserved; CRM Tasks-only; member/revoked/expired/read-only refusals verified
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.06s
+

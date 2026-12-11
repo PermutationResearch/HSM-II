@@ -1,0 +1,23 @@
+✔ env-cleared readiness uses the protected provider-config reference without executing config (321.100333ms)
+✔ explicit provider-config reference takes precedence over a malformed root pointer (148.159834ms)
+✔ refuse root-public provider config before readiness (25.452458ms)
+✔ refuse root-symlink provider config before readiness (34.530792ms)
+✔ refuse target-public provider config before readiness (34.558083ms)
+✔ refuse target-symlink provider config before readiness (28.670667ms)
+✔ refuse target-missing provider config before readiness (30.472ms)
+✔ refuse relative provider config before readiness (40.660458ms)
+✔ refuse dynamic provider config before readiness (29.420459ms)
+✔ refuse duplicate provider config before readiness (26.369ms)
+✔ refuse target-unowned provider config before readiness (27.348625ms)
+✔ refuse empty provider config before readiness (27.536375ms)
+✔ ordinary default provider values remain supported without a pointer (168.959375ms)
+✔ admitted provider receives provider key while file authority cannot change its immutable grant (488.68575ms)
+✔ MCP sidecar ignores the provider pointer and reconstructs no provider secrets (493.171708ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1997.108375

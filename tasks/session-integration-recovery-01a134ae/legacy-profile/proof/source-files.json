@@ -1,0 +1,7 @@
+{
+  "crates/company-os-core/src/database.rs": "7881210d6bec3a85849d3d24c65283beefb58b909b3b444af589dcbabe6323cd",
+  "crates/company-os-core/src/migration_provenance.rs": "b9a0ba155590b3f702d9c63cfd8363aac4ba9242cedc5a6d11ff628e896a0f17",
+  "crates/company-os-core/src/lib.rs": "64d76e05fe45fdf994d205df2676d38d39712ec80cb4e31b866779179c58f4dd",
+  "crates/company-os-core/build.rs": "57482d7f1aafb127643f37b0518a5a8c520e5a2dc002d033d68b99479e15d26f",
+  "infrastructure/docker/Dockerfile": "273c61d017fca8774ce2c8afd0e10d311fccce6830a243d5ee354c0ce8e8b4cd"
+}

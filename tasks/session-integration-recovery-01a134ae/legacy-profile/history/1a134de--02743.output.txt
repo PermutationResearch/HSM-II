@@ -1,0 +1,92 @@
+//! Company OS Postgres ledger bootstrap.
+
+use crate::runtime_policy::is_production_app_env;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{Connection, PgPool, Postgres, Transaction};
+use std::str::FromStr;
+use uuid::Uuid;
+
+const RUNTIME_URL: &str = "HSM_COMPANY_OS_DATABASE_URL";
+const MIGRATION_URL: &str = "HSM_COMPANY_OS_MIGRATION_DATABASE_URL";
+const EXECUTOR_URL: &str = "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL";
+const RECONCILIATION_URL: &str = "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL";
+const READ_ONLY_URL: &str = "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL";
+
+/// Least-privilege Company OS connection lanes.
+///
+/// Every live lane uses a distinct LOGIN with exactly one capability role.
+/// Missing lanes fail at startup in every environment: cloning the runtime
+/// pool would advertise executor/reconciler authority that connection cannot
+/// exercise and would make local behavior differ from deployment behavior.
+#[derive(Clone)]
+pub struct CompanyDatabasePools {
+    pub runtime: PgPool,
+    pub executor: PgPool,
+    pub reconciliation: PgPool,
+    pub read_only: PgPool,
+}
+    }
+
+    fn drop_database(url: &str) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            let (options, database) = parse_for_maintenance(url)?;
+            let mut conn = options.connect().await?;
+
+            let _ = conn
+                .execute(&*format!(
+                    "DROP DATABASE IF EXISTS \"{}\"",
+                    database.replace('"', "\"\"")
+                ))
+                .await?;
+
+            Ok(())
+        })
+    }
+
+    fn force_drop_database(url: &str) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            let (options, database) = parse_for_maintenance(url)?;
+            let mut conn = options.connect().await?;
+
+            let row: (String,) = query_as("SELECT current_setting('server_version_num')")
+                .fetch_one(&mut conn)
+                .await?;
+
+            let version = row.0.parse::<i32>().unwrap();
+
+            let pid_type = if version >= 90200 { "pid" } else { "procpid" };
+
+            conn.execute(&*format!(
+                "SELECT pg_terminate_backend(pg_stat_activity.{pid_type}) FROM pg_stat_activity \
+                 WHERE pg_stat_activity.datname = '{database}' AND {pid_type} <> pg_backend_pid()"
+            ))
+            .await?;
+
+            Self::drop_database(url).await
+        })
+    }
+}
+
+impl Migrate for PgConnection {
+    fn ensure_migrations_table(&mut self) -> BoxFuture<'_, Result<(), MigrateError>> {
+        Box::pin(async move {
+            // language=SQL
+            self.execute(
+                r#"
+CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+    version BIGINT PRIMARY KEY,
+    description TEXT NOT NULL,
+    installed_on TIMESTAMPTZ NOT NULL DEFAULT now(),
+    success BOOLEAN NOT NULL,
+    checksum BYTEA NOT NULL,
+    execution_time BIGINT NOT NULL
+);
+                "#,
+            )
+            .await?;
+
+170:    fn lock(&mut self) -> BoxFuture<'_, Result<(), MigrateError>> {
+182:            let _ = query("SELECT pg_advisory_lock($1)")
+191:    fn unlock(&mut self) -> BoxFuture<'_, Result<(), MigrateError>> {
+197:            let _ = query("SELECT pg_advisory_unlock($1)")

@@ -1,0 +1,7 @@
+
+thread 'main' (15888209) panicked at src/main.rs:191:17:
+unexpected synthetic Company OS request HEAD /
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (15888209) panicked at src/main.rs:238:26:
+called `Result::unwrap()` on an `Err` value: JoinError::Panic(Id(1), "unexpected synthetic Company OS request HEAD /", ...)

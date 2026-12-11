@@ -1,0 +1,23 @@
+{
+  "schema": "hsm.private_candidate_actual_build.v1",
+  "source_root": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/current/candidate",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "target": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/current/candidate/target/company-os-commands",
+  "mode": "cached",
+  "elapsed_seconds": 0,
+  "abort": "parent release revoked before Cargo launch",
+  "stages": [],
+  "ambient_operating_credentials_inherited": false,
+  "packages": {
+    "hyper-stigmergy": "hsm_console",
+    "company-os-command-runner": "company-os-command-runner",
+    "company-os-provider-broker-cli": "company-os-provider-broker-cli",
+    "company-os-credentials": "company-os-credentials",
+    "company-os-provider-evidence-cli": "company-os-provider-evidence"
+  },
+  "cargo_launch_utc": null,
+  "deadline_utc": null,
+  "deadline_seconds": 180,
+  "external_TMPDIR": "/Volumes/HSMAuditBuildCache/zeron-C9-api-tmp-01a13466",
+  "status": "failed"
+}

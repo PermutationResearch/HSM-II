@@ -1,0 +1,47 @@
+integration: initialize temporary cluster: passed
+integration: start temporary cluster: passed
+integration: create integration_fresh: passed
+integration: integration_fresh role bootstrap: passed
+integration: integration_fresh ownership: passed
+integration: fresh migrations: passed
+integration: integration_fresh build: actual frozen candidate API and typed wrappers build; verified private fixture binary: passed
+integration: integration_fresh runtime: signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health: failed
+integration: temporary cluster cleanup: passed
+integration: integration_fresh runtime: signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health failed: node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    database: 'integration_fresh',
+    login: 'company_migration_login',
+    port: 64557,
++   server: '127.0.0.1/32'
+-   server: '127.0.0.1'
+  }
+
+    at file:///private/tmp/zeron-candidate-api-acceptance-01a13466/private-candidate-api.mjs:85:8 {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: {
+    database: 'integration_fresh',
+    login: 'company_migration_login',
+    server: '127.0.0.1/32',
+    port: 64557
+  },
+  expected: {
+    database: 'integration_fresh',
+    login: 'company_migration_login',
+    server: '127.0.0.1',
+    port: 64557
+  },
+  operator: 'deepStrictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.21.0
+
+Log: /Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906247172-a28abb53/08.log
+Verification receipt: /Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/verification.json

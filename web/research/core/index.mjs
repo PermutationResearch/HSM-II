@@ -30,6 +30,8 @@ import { createThelma } from '../sources/thelma/thelma.mjs';
 
 export { researchHome } from './research-home.mjs';
 export { PROVIDER_INFO } from '../models/providers.mjs';
+export { compareModels } from '../comparison/model-comparison.mjs';
+export { createSentinelInspector, createSentinelReputation } from '../comparison/sentinel-inspection.mjs';
 
 /**
  * @param {object} [options]

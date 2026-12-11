@@ -1,0 +1,43 @@
+{
+  "schema": "hsm.private_candidate_reprepare_plan.v1",
+  "status": "reviewable_only_held",
+  "cwd": "/private/tmp/zeron-private-integration-source-01a13466",
+  "argv": [
+    "node",
+    "scripts/company-os-integrate.mjs",
+    "prepare",
+    "--base",
+    "9ac1990911670f8e085c0340a42c848ada35e134",
+    "--pick",
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "--pick",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "--pick",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "--pick",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+    "--pick",
+    "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+    "--pick",
+    "62541642a023b0ab099b4f03329f654b9353be52",
+    "--pick",
+    "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+    "--out",
+    "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5"
+  ],
+  "tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "requires_before_prepare": [
+    "parent release",
+    "archive C7 metadata/provenance",
+    "preserve exact literal cache independently outside output replacement",
+    "no unique untracked user data",
+    "no concurrent cache mutations"
+  ],
+  "requires_after_prepare": [
+    "restore exact literal cache location",
+    "SHA-identical source metadata preservation",
+    "locked local Node/MCP helper",
+    "candidate integrity validation",
+    "cache guard before Cargo"
+  ]
+}

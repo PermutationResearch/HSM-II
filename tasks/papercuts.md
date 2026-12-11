@@ -10,3 +10,27 @@
   - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
 - 2026-10-13T09:42:47Z [manual] Papercut audit: mutation-authorization inventory completed in 3.6s (no historical hang) but failed on 11 current classification errors across outside-agent routes, CLI grant evidence, OpenUI authority, and extension-application lock lifetime. Shared-tree doctor required; unrelated active source preserved. Rust compile check deferred because multiple other Cargo/rustc processes are active and disk is 4.8 GiB free.
   - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-04T08:51:12Z [manual] LaCie disk6s1 was visible to diskutil but unmounted after disconnect; diskutil mount readOnly hung and Disk Utility showed no external volume. The separate Hearth build VM cannot run until the volume is recovered; the prior regression build failed with a read-only filesystem.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-04T08:58:36Z [manual] A new Lima VZ VM using Ubuntu 26.04 repeatedly logged vsock forwarder accept failures (bad file descriptor, then operation not supported on socket) when SSH became available. Stopping the task-owned VM ended the loop; regression tests did not start.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-04T09:24:22Z [manual] After LaCie remounted and its nested APFS volume passed fsck_apfs -n, a sparse copy to that volume stalled at pwrite after roughly 267 MiB. The copy was interrupted; the stopped internal build VM disk was unchanged and was restarted.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T19:25:11Z [manual] 2026-11-13: Research Hearth MCP tests cannot bind 127.0.0.1 in the workspace sandbox (listen EPERM); rerunning with local-network escalation passed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T19:41:53Z [manual] 2026-11-13: Isolated Sentinel probe assumed /opt/homebrew/bin/node, but Node is installed elsewhere; resolve node with command -v before using env -i.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T19:58:17Z [manual] 2026-11-13: Codex create_worktree for the Hearth research-MCP candidate returned Git is unavailable; Git commands work in the shell. No worktree was created.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T20:07:18Z [manual] 2026-11-13: Full Sentinel inspector loaded both CPU models but its first concurrent inference exceeded 120 seconds with default threading on macOS; retrying with bounded OpenMP threads.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T20:13:03Z [manual] 2026-11-13: Sentinel DeBERTa inference stalled inside torch linear after both models were loaded, even sequentially with OMP_NUM_THREADS=1; interrupted test. Host had 16 GiB RAM under heavy memory pressure and about 1.7 GiB internal storage free, so cause remains unconfirmed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T20:34:28Z [manual] 2026-11-13: Sentinel directory /Users/cno/reputation-api is not a Git checkout; git status fails. Inspect and preserve its files directly before edits; do not assume repository history or clean state.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T21:56:25Z [manual] 2026-11-13: Re-running isolated Sentinel Codex end-to-end probe with a fixed synthetic email failed Email already registered because the temporary user store persists between runs; use a unique test address.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T21:59:07Z [manual] 2026-11-13: Copying a macOS Hearth worktree with tar to Linux emitted thousands of LIBARCHIVE.xattr warnings; use COPYFILE_DISABLE=1 and tar --no-xattrs --no-mac-metadata as scripts/lima-dev.sh does.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-11-13T22:04:53Z [manual] Hearth isolated VM: cargo test -p hearth-control --test research_tools failed while linking: collect2 reported ld terminated with signal 9. Retrying with cargo -j 1 to reduce peak memory; VM had 5.4 GiB disk free.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

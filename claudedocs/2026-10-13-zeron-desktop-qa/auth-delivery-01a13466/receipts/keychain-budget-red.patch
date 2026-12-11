@@ -1,0 +1,11 @@
+--- green-device-refresh.rs
++++ red-device-refresh.rs
+@@ -89,7 +89,7 @@
+         .stdout
+         .take()
+         .ok_or("Company OS device key is unavailable")?;
+-    let result = tokio::time::timeout(budget, async {
++    let result = tokio::time::timeout(Duration::from_secs(3600), async {
+         tokio::try_join!(
+             async {
+                 child
