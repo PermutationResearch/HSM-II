@@ -1,15 +1,9 @@
 name: Company OS onboarding docs
 
 on:
-  merge_group:
-  push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-    paths:
-      - ".github/workflows/company-os-onboarding-docs.yml"
-      - "docs/QUICKSTART.md"
-      - "install.sh"
-      - "scripts/company-os-onboarding-docs.test.mjs"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 permissions:

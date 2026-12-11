@@ -110,14 +110,8 @@ test("desktop-dependent suites fetch pinned private inputs before setup with an 
   }
 });
 
-test("main, merge queue and PR events reach the complete inventory without path selection", () => {
-  for (const event of ["pull_request", "push", "merge_group"]) {
-    assert.ok(Object.hasOwn(workflow.on, event), `${event} must start validation`);
-    const trigger = workflow.on[event] ?? {};
-    assert.equal(trigger.paths, undefined, `${event} cannot omit changed inputs`);
-    assert.equal(trigger["paths-ignore"], undefined);
-    if (event === "push") assert.ok(trigger.branches.includes("main"));
-  }
+test("a manual run reaches the complete inventory", () => {
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"], "the full suite runs by hand");
   assert.equal(inventory.if, undefined, "inventory must run on every workflow event");
   assert.equal(suites.if, undefined, "every inventory matrix entry must run");
   for (const job of Object.values(workflow.jobs)) {
@@ -362,9 +356,13 @@ test("dependency caches save complete prepared modules before tests and PRs only
     ["push", "refs/heads/main", "false", true],
     ["push", "refs/heads/main", "", true],
     ["push", "refs/heads/main", "true", false],
+    ["workflow_dispatch", "refs/heads/main", "false", true],
+    ["schedule", "refs/heads/main", "false", true],
     ["pull_request", "refs/pull/1/merge", "false", false],
+    ["pull_request_target", "refs/heads/main", "false", false],
     ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "false", false],
     ["push", "refs/heads/feature", "false", false],
+    ["workflow_dispatch", "refs/heads/feature", "false", false],
   ]) {
     const steps = {
       dependencies: { outputs: { "cache-hit": hit, "cache-primary-key": "restored-key" } },

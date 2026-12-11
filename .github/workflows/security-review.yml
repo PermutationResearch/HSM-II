@@ -19,7 +19,9 @@
 name: Security Review
 
 on:
+  # Once per pull request, not per push (docs/LOCAL_CHECKS_AND_CI.md).
   pull_request:
+    types: [opened, reopened, ready_for_review]
 
 permissions:
   pull-requests: write # leave findings as PR comments

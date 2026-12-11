@@ -1,10 +1,7 @@
 name: Full suite
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  merge_group:
+  # By hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
   workflow_dispatch:
 
 # Selection remains disabled until the repository can enforce the full gate.
@@ -140,7 +137,7 @@ jobs:
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
         run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.dependencies.outputs.cache-primary-key }}
           path: |

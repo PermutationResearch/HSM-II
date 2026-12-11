@@ -1,80 +1,9 @@
 name: Company OS
 
 on:
-  merge_group:
-  push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-    paths:
-      - "**/AGENTS.md"
-      - "**/CLAUDE.md"
-      - "**/SKILL.md"
-      - ".claude/skills/hermes-main/**"
-      - ".claude/skills/hermes-optional/**"
-      - "**/.cursorrules"
-      - ".github/workflows/company-os.yml"
-      - "compose/**"
-      - "deploy/company-os/**"
-      - "docker-compose.company-os.yml"
-      - "docker-compose.build.yml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/**"
-      - "native/**"
-      - "docs/company-os/**"
-      - "config/company-os-harness-constitution.json"
-      - "config/company-os-instruction-line-baseline.json"
-      # tbh.1.2.3: the mutation-auth gate reads this document, so a change that
-      # weakens a classification must itself trigger the gate. Without it the
-      # only file an attacker-or-a-hurry would edit is the one CI ignores.
-      - "config/company-os-mutation-auth-classifications.json"
-      - "config/company-os-mutation-receipt-baseline.json"
-      - "config/company-os-runtime-grant-classifications.json"
-      # Plugin ring: the family map and its contract test gate the composition
-      # files, so a change to either must run the gate.
-      - "config/company-os-plugin-ring.v1.json"
-      - "scripts/plugin-ring-contract.test.mjs"
-      - "src/tools/mod.rs"
-      - "config/company-os-imported-skill-functional-fixtures.v1.json"
-      - "infrastructure/docker/**"
-      - "migrations/**"
-      - "scripts/company-os*"
-      - "scripts/company-skill-functional-fixture-runner.mjs"
-      - "scripts/imported-hermes-skill-proof.mjs"
-      - "scripts/check-skill-catalog.mjs"
-      - "scripts/check-skill-catalog.test.mjs"
-      - "src/company_os/**"
-      - "src/bin/hsm_console.rs"
-      - "src/console/**"
-      - "src/harness/**"
-      - "src/personal/**"
-      - "src/rlm.rs"
-      - "src/rlm_v2/**"
-      - "src/tools/**"
-      - "services/**"
-      - "company-os-sdk"
-      - "scripts/company-os-typescript-safety.mjs"
-      - "web/company-console/**"
-      - "web/company-console-desktop/**"
-      - "web_interface/**"
-      - "**/Makefile"
-      - "**/Makefile.*"
-      - "**/*.mk"
-      - "**/CMakeLists.txt"
-      - "**/*.cmake"
-      - "**/*.tf"
-      - "**/.terraform.lock.hcl"
-      - "**/*.graphql"
-      - "**/*.graphqls"
-      - "**/*.gql"
-      - "**/*.yaml"
-      - "**/*.yml"
-      - "config/sensitive-dsl-validation.json"
-      - "scripts/install-sensitive-dsl-validators.sh"
-      - "scripts/validate-sensitive-dsls.mjs"
-      - "scripts/check-committed-tree-compiles.sh"
-      - "scripts/company-os-ci-coverage-contract.test.mjs"
-      - "scripts/ci-job-shape.test.mjs"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 # Main, merge-group and scheduled revisions each keep their own run.
@@ -410,7 +339,7 @@ jobs:
   docker-image:
     # The release Dockerfile requires a commit published on canonical main.
     # Feature branches and pull requests run the source gates above.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

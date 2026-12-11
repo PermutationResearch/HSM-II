@@ -50,8 +50,19 @@ test("every external GitHub Actions dependency is immutable", () => {
 });
 
 test("the immutable-action contract runs whenever workflow definitions change", () => {
+  // GitHub runs the pinning workflow weekly; the commit hook is the per-change gate.
   const workflow = readFileSync(join(workflowDirectory, "company-os-workflow-pinning.yml"), "utf8");
-
-  assert.match(workflow, /- "\.github\/workflows\/\*\*"/);
   assert.match(workflow, /node --test scripts\/company-os-workflow-pinning\.test\.mjs/);
+  const hooks = readFileSync(join(root, ".pre-commit-config.yaml"), "utf8");
+  const hook = hooks
+    .split("      - id: ")
+    .find((entry) => entry.startsWith("workflow-contracts\n"));
+  assert.ok(hook, "a commit hook must run the workflow contracts");
+  assert.match(hook, /entry: node --test scripts\/company-os-workflow-pinning\.test\.mjs/);
+  const files = new RegExp(hook.match(/^\s+files: (.+)$/m)[1]);
+  for (const path of [
+    ".github/workflows/full-suite.yml",
+    ".github/actions/node-dependencies/action.yml",
+  ])
+    assert.match(path, files, `editing ${path} must run the hook`);
 });

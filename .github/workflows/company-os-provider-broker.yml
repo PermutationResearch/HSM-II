@@ -6,15 +6,9 @@ name: Company OS provider broker
 # unverified outside developer machines.
 
 on:
-  merge_group:
-  push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-    paths:
-      - ".github/workflows/company-os-provider-broker.yml"
-      - "scripts/provider-broker-implementation"
-      - "scripts/company-os-provider-broker*"
-      - "crates/company-os-provider-broker-cli/**"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 # Main, merge-group and scheduled revisions each keep their own run.

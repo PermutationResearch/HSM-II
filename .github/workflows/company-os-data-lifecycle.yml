@@ -1,16 +1,9 @@
 name: Company OS data lifecycle contract
 
 on:
-  merge_group:
-  push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-  pull_request:
-    paths:
-      - ".github/workflows/company-os-data-lifecycle.yml"
-      - "config/company-os-data-lifecycle.v1.json"
-      - "schemas/company_os_data_lifecycle.v1.json"
-      - "docs/security/company-os-data-lifecycle.md"
-      - "scripts/company-os-data-lifecycle.test.mjs"
+  # Weekly and by hand only: see "What runs on GitHub" in docs/LOCAL_CHECKS_AND_CI.md.
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 permissions:
