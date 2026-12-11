@@ -313,8 +313,14 @@ test("live Research series remain inventoried separately from offline Research t
   const result = listing(repo.root);
   const offlineSuite = result.suites.find(({ id }) => id === "node:web/research/tests");
   assert.deepEqual(offlineSuite.inputs, [offline]);
+  assert.deepEqual(offlineSuite.args, ["--experimental-strip-types", "--test", offline]);
   assert.equal(offlineSuite.profile, "full");
   const liveSuite = result.suites.find(({ inputs }) => inputs.includes(live));
+  assert.ok(liveSuite, "the live Research test should have its own inventory entry");
+  assert.deepEqual(
+    { id: liveSuite.id, args: liveSuite.args },
+    { id: "node:web/research/tests/series-catalog-live", args: ["--test", live] },
+  );
   assert.deepEqual(liveSuite.inputs, [live]);
   assert.equal(liveSuite.profile, "scenario");
   assert.ok(liveSuite.requirements.notes.some((note) => note.includes("RESEARCH_LIVE_SERIES=1")));
