@@ -1,0 +1,36 @@
+{
+  "schema": "company_os.customer_field_outcome_pilot.v1",
+  "case": "Reopening a completed task returned HTTP 500",
+  "environment": {
+    "company_os": "temporary loopback Console",
+    "database": "isolated PostgreSQL",
+    "inputs": "operator-reported defect replayed with synthetic task and memory data",
+    "source_base": "c696d0d87",
+    "console_binary_sha256": "8f107f2c9c47f28aa5cb8dc8b32ce333efa0ba5bc44cb2b657c1da14e6ef3a84"
+  },
+  "ticket": {
+    "request_id": "655ecdcf-ceb2-4758-8431-2cf949ee2ef8",
+    "tracking_task_id": "58cf4928-de74-4d2c-b19a-50e4c94bc848",
+    "affected_task_id": "db4c1443-7b67-4738-95b7-9b7fd2c5cae3",
+    "field_outcome_receipt_id": "add59c31-4106-4faa-bd7f-b23c1e600e0f",
+    "evidence_sha256": "57a50326b816454638fd1b5b0d24e41989dc1c64d38750547319e86350db223c",
+    "customer_status": "attested",
+    "attested_at": "2026-12-11T18:44:30.359523Z"
+  },
+  "observations": {
+    "legacy_http_status_from_retained_run": 500,
+    "legacy_update_sqlstate_reproduced": "42501",
+    "fixed_reopen_http_status": 200,
+    "verified_memory_uses": {
+      "before": 0,
+      "after": 1,
+      "reopened": 0
+    },
+    "rule_v7_dropped_out_after_reopen": true,
+    "next_prompt_matched_baseline": true,
+    "model_read_from_dotenv": "gpt-6.1-terra",
+    "real_codex_calls": 4,
+    "each_decision_episode_retained_receipt_and_thread": true,
+    "checkpoint": null
+  }
+}

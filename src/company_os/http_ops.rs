@@ -2480,6 +2480,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/tools/seed-builtin"),
     MutationRoutePattern::template("/api/company/companies/*/customer-requests"),
     MutationRoutePattern::template("/api/company/companies/*/customer-requests/*/promote-task"),
+    MutationRoutePattern::template("/api/company/companies/*/customer-requests/*/field-outcome"),
     MutationRoutePattern::template("/api/company/companies/*/customers"),
     MutationRoutePattern::template("/api/company/companies/*/credentials"),
     MutationRoutePattern::template("/api/company/companies/*/email/operator-queue"),

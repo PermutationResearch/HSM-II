@@ -17,6 +17,7 @@ POST /api/company/companies/{company_id}/customers
 GET  /api/company/companies/{company_id}/customer-requests
 POST /api/company/companies/{company_id}/customer-requests
 POST /api/company/companies/{company_id}/customer-requests/{request_id}/promote-task
+POST /api/company/companies/{company_id}/customer-requests/{request_id}/field-outcome
 ```
 
 Implementation:
@@ -68,6 +69,26 @@ The promoted task carries a generated specification with:
 Agents should use the task as the execution unit and the customer request as
 the customer/product signal. Any customer-visible action still follows the
 production-readiness policy in `PRODUCTION_READINESS_POLICIES.md`.
+
+## Field outcome
+
+After checking the affected workflow, a device-authorized human owner or admin
+can attest its observed result. Send the linked task's current
+`terminal_receipt_id`, its `task_state_version` from `aggregate_versions.state`
+on the task verification API, a `check_ref` for the retained check, and the
+evidence artifact's lowercase hex `evidence_sha256`. Keep the artifact with the
+check runner or reviewer. Company OS returns a governance `receipt_id` linking the
+request's source reference, task result, and evidence digest. When the terminal
+receipt identifies a run, the attestation retains that identifier.
+
+The consent-scoped customer request API reports `fieldOutcome.status` as
+`attested` with the attestation time while the matching task result and
+attestation are current and retained. Reopening clears that projection. Task
+completion alone leaves `fieldOutcome` null.
+
+The [task reopening pilot](evidence/runs/customer_field_outcome_reopen_pilot_20261211.json)
+records the ticket, attestation receipt, and observed results from isolated
+staging.
 
 ## Next Plane-Parity Slices
 
