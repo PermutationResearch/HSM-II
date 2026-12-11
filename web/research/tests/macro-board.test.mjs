@@ -1,3 +1,4 @@
+import 'node:test'; // Declares the runner these top-level asserts run under, for scripts/ci-suite-inventory.mjs.
 import assert from 'node:assert/strict';import {createMacroBoard} from '../sources/macro-board/macro-board.mjs';
 import test from 'node:test';
 

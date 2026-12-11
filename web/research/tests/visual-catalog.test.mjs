@@ -1,3 +1,4 @@
+import 'node:test'; // Declares the runner these top-level asserts run under, for scripts/ci-suite-inventory.mjs.
 import assert from 'node:assert/strict';
 import {checkVisual,createVisualTool,visualSpecStream} from '../core/json-runtime/visual-catalog.mjs';
 import test from 'node:test';

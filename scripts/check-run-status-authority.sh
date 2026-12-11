@@ -17,6 +17,9 @@
 #      "finished", e.g. `status != "settlement_pending"`.
 #      Call `RunStatus::is_finished` instead.
 set -euo pipefail
+# Every check below is an rg search. Without rg, each search "finds nothing" and
+# the check passes without checking anything, so refuse to run instead.
+command -v rg >/dev/null 2>&1 || { echo "$(basename "$0"): ripgrep (rg) is required and was not found" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ALLOW="src/company_os/run_status.rs"
 VIOLATIONS=0

@@ -1,3 +1,4 @@
+import 'node:test'; // Declares the runner these top-level asserts run under, for scripts/ci-suite-inventory.mjs.
 import assert from 'node:assert/strict';
 import {runAgentTurn} from '../core/local-research-agent.mjs';
 import {createHtmlRenderTool} from '../core/html-render.mjs';
