@@ -50,10 +50,7 @@ pub(super) async fn current_worker_credentials() -> CredentialObservation {
     let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
         return observation("failed", "The running server has no OpenRouter worker API key; configure it and restart the worker service", "live_worker_provider_credential");
     };
-    if std::env::var("OPENROUTER_API_BASE")
-        .ok()
-        .is_some_and(|base| base.trim_end_matches('/') != "https://openrouter.ai/api/v1")
-    {
+    if crate::llm::client::openrouter_endpoint().as_deref() != Ok("https://openrouter.ai/api/v1") {
         return observation("unknown", "The worker uses a custom OpenRouter endpoint; verify that endpoint's credentials with a governed worker check", "live_worker_provider_credential");
     }
     probe_openrouter_key(&key, OPENROUTER_KEY_ENDPOINT).await

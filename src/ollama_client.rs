@@ -515,28 +515,13 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
             tracing::warn!(target: "hsm_llm_gateway", "{e}");
             return None;
         }
-        let base_url = std::env::var("OPENROUTER_API_BASE")
-            .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
-            .trim_end_matches('/')
-            .to_string();
-        if g.key_mode == "byo" {
-            let key = g.openrouter_api_key.as_deref()?.trim();
-            if key.is_empty() {
-                return None;
-            }
-            return Some(CloudConfig {
-                base_url,
-                api_key: key.to_string(),
-                model_id: default_model_id,
-            });
-        }
-        let api_key = std::env::var("OPENROUTER_API_KEY").ok()?.trim().to_string();
-        if api_key.is_empty() {
+        let key = g.openrouter_api_key.as_deref()?.trim();
+        if key.is_empty() {
             return None;
         }
         return Some(CloudConfig {
-            base_url,
-            api_key,
+            base_url: g.openrouter_base_url,
+            api_key: key.to_owned(),
             model_id: default_model_id,
         });
     }
@@ -544,8 +529,7 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
     // OpenRouter: preferred when OPENROUTER_API_KEY is set
     if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
         if !api_key.is_empty() {
-            let base_url = std::env::var("OPENROUTER_API_BASE")
-                .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
+            let base_url = crate::llm::client::openrouter_endpoint().ok()?;
             return Some(CloudConfig {
                 base_url: base_url.trim_end_matches('/').to_string(),
                 api_key,
@@ -818,10 +802,7 @@ pub async fn try_cloud_chat_env(
             if !api_key.trim().is_empty() {
                 let model_id = model_hint.clone();
                 return Some(CloudConfig {
-                    base_url: std::env::var("OPENROUTER_API_BASE")
-                        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
-                        .trim_end_matches('/')
-                        .to_string(),
+                    base_url: crate::llm::client::openrouter_endpoint().ok()?,
                     api_key: api_key.trim().to_string(),
                     model_id,
                 });

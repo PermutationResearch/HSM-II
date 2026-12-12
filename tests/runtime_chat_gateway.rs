@@ -6,11 +6,8 @@
 
 use axum::{routing::post, Json, Router};
 use hyper_stigmergy::{
-    company_os::{
-        host_model_binding::HostModelBinding,
-        work_package_governance::{
-            hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS, SCOPE_TOOLS,
-        },
+    company_os::work_package_governance::{
+        hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_TASKS, SCOPE_TOOLS,
     },
     console::{console_router, ConsoleState},
 };
@@ -29,6 +26,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use uuid::Uuid;
 
 const MODEL: &str = "ollama/runtime-chat-gateway-proof";
+const QUALIFIED_MODEL: &str = "Qwen/runtime-chat-gateway-proof";
 const REPLY: &str = "Gateway-governed reply.";
 const TRANSPORT_BEARER: &str = "runtime-chat-gateway-transport-bearer";
 /// Must match `prompt_receipts::RUNTIME_CHAT_EXTERNAL_SYSTEM`.
@@ -128,6 +126,7 @@ async fn seed_owner_authority(pool: &PgPool, company_id: Uuid) -> String {
 /// One company with an adopted Ollama model whose daemon is a local mock, and
 /// the console router serving the Company Runtime route in front of it.
 struct Fixture {
+    binding: Value,
     company_id: Uuid,
     owner_token: String,
     company_base: String,
@@ -146,9 +145,14 @@ async fn fixture(pool: &PgPool) -> Fixture {
         "HSM_COMPANY_CREDENTIALS_KEY",
         "HSM_COMPANY_CREDENTIALS_KEY_ID",
         "HSM_LLM_PROVIDER_ORDER",
+        "HSM_VLLM_BASE_URL",
+        "HSM_SGLANG_BASE_URL",
+        "HSM_VLLM_API_KEY",
+        "HSM_SGLANG_API_KEY",
         "OLLAMA_URL",
         "OPENROUTER_API_KEY",
         "OPENROUTER_BASE_URL",
+        "OPENROUTER_API_BASE",
     ]);
     env.set(
         "HSM_COMPANY_CREDENTIALS_KEY",
@@ -159,9 +163,10 @@ async fn fixture(pool: &PgPool) -> Fixture {
         "runtime-chat-gateway-test",
     );
     env.remove("HSM_COMPANY_API_ALLOW_NO_AUTH");
-    env.remove("HSM_LLM_PROVIDER_ORDER");
-    env.remove("OPENROUTER_API_KEY");
+    env.set("HSM_LLM_PROVIDER_ORDER", "ollama,vllm,sglang,openrouter");
+    env.set("OPENROUTER_API_KEY", "fixture-openrouter");
     env.remove("OPENROUTER_BASE_URL");
+    env.remove("OPENROUTER_API_BASE");
 
     let company_id: Uuid = sqlx::query_scalar(
         "INSERT INTO companies(slug,display_name) VALUES($1,'Runtime chat gateway proof') RETURNING id",
@@ -173,14 +178,6 @@ async fn fixture(pool: &PgPool) -> Fixture {
     let owner_token = seed_owner_authority(pool, company_id).await;
     env.set("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_BEARER);
     env.set("HSM_COMPANY_PRINCIPAL_TOKEN", &owner_token);
-    sqlx::query(
-        "INSERT INTO company_active_model(company_id,model_id,adopted_by) VALUES($1,$2,'route-test')",
-    )
-    .bind(company_id)
-    .bind(MODEL)
-    .execute(pool)
-    .await
-    .expect("adopt exact route model");
 
     // `LlmClient` drives the native Ollama transport (`/api/chat`) for an
     // `ollama/*` binding; the reported model must equal the bound one.
@@ -188,7 +185,8 @@ async fn fixture(pool: &PgPool) -> Fixture {
     let route_hits = Arc::clone(&provider_hits);
     let provider = Router::new().route(
         "/api/chat",
-        post(move |Json(_body): Json<Value>| {
+        post(move |Json(body): Json<Value>| {
+            assert_eq!(body["model"], MODEL);
             route_hits.fetch_add(1, Ordering::SeqCst);
             async move {
                 Json(json!({
@@ -199,8 +197,39 @@ async fn fixture(pool: &PgPool) -> Fixture {
             }
         }),
     );
+    let mut provider = provider;
+    for lane in ["vllm", "sglang", "openrouter"] {
+        let hits = provider_hits.clone();
+        provider = provider.route(
+            &format!("/{lane}/v1/chat/completions"),
+            post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                hits.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(body["model"], QUALIFIED_MODEL);
+                    assert!(headers["authorization"] == format!("Bearer fixture-{lane}"));
+                    Json(json!({
+                        "model": QUALIFIED_MODEL,
+                        "choices": [{"message": {"role": "assistant", "content": lane}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+                    }))
+                }
+            }),
+        );
+    }
     let (provider_base, provider_server) = serve(provider).await;
     env.set("OLLAMA_URL", &provider_base);
+    env.set(
+        "OPENROUTER_API_BASE",
+        format!("{provider_base}/openrouter/v1"),
+    );
+    for lane in ["vllm", "sglang"] {
+        let prefix = format!("HSM_{}", lane.to_ascii_uppercase());
+        env.set(
+            &format!("{prefix}_BASE_URL"),
+            format!("{provider_base}/{lane}"),
+        );
+        env.set(&format!("{prefix}_API_KEY"), format!("fixture-{lane}"));
+    }
 
     let state = ConsoleState::new(
         PathBuf::from("/tmp/hsm-runtime-chat-gateway-proof"),
@@ -209,7 +238,8 @@ async fn fixture(pool: &PgPool) -> Fixture {
     let (company_base, company_server) = serve(console_router(state)).await;
     env.set("HSM_COMPANY_API_BASE", &company_base);
 
-    Fixture {
+    let mut fixture = Fixture {
+        binding: Value::Null,
         company_id,
         owner_token,
         company_base,
@@ -217,22 +247,63 @@ async fn fixture(pool: &PgPool) -> Fixture {
         _env: env,
         _provider_server: provider_server,
         _company_server: company_server,
+    };
+    fixture.adopt(MODEL, "ollama").await;
+    fixture
+}
+
+impl Fixture {
+    async fn adopt(&mut self, model: &str, expected_provider: &str) {
+        let adopted = self
+            .request(reqwest::Method::POST, "models/adopt")
+            .json(&json!({"model_id": model, "force": true}))
+            .send()
+            .await
+            .unwrap();
+        let status = adopted.status();
+        let body: Value = adopted.json().await.unwrap();
+        assert!(status.is_success(), "adoption failed {status}: {body}");
+        assert_eq!(body["host_model_binding"]["provider"], expected_provider);
+        let current = self
+            .active()
+            .await
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(body["host_model_binding"], current["host_model_binding"]);
+        self.binding = current["host_model_binding"].clone();
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .request(
+                method,
+                format!(
+                    "{}/api/company/companies/{}/{path}",
+                    self.company_base, self.company_id
+                ),
+            )
+            .bearer_auth(TRANSPORT_BEARER)
+            .header(PRINCIPAL_TOKEN_HEADER, &self.owner_token)
+    }
+
+    async fn active(&self) -> reqwest::Response {
+        self.request(reqwest::Method::GET, "models/active")
+            .send()
+            .await
+            .unwrap()
     }
 }
 
 async fn post_runtime_chat(fixture: &Fixture) -> (reqwest::StatusCode, Value) {
-    let binding = HostModelBinding::company_adopted_fallback(MODEL).expect("adopted binding");
-    let response = reqwest::Client::new()
-        .post(format!(
-            "{}/api/company/companies/{}/runtime/v1/chat/completions",
-            fixture.company_base, fixture.company_id
-        ))
-        .bearer_auth(TRANSPORT_BEARER)
-        .header(PRINCIPAL_TOKEN_HEADER, &fixture.owner_token)
+    let response = fixture
+        .request(reqwest::Method::POST, "runtime/v1/chat/completions")
         .json(&json!({
-            "model": MODEL,
+            "model": fixture.binding["effective_model"],
             "messages": [{ "role": "user", "content": "Is this turn governed?" }],
-            "host_model_binding": serde_json::to_value(&binding).expect("binding json"),
+            "host_model_binding": fixture.binding,
             "stream": false,
         }))
         .send()
@@ -261,8 +332,37 @@ async fn latest_runtime_chat_run(pool: &PgPool, company_id: Uuid) -> (Uuid, Stri
     (run_id, status, finished, meta.0)
 }
 
+// These live HTTP fixtures own process-wide provider configuration.
+static ENVIRONMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[sqlx::test(migrations = "./migrations")]
+async fn qualified_model_follows_adoption_across_private_servers(pool: PgPool) {
+    let _guard = ENVIRONMENT.lock().await;
+    let mut fixture = fixture(&pool).await;
+    for (index, lane) in ["openrouter", "vllm", "sglang"].into_iter().enumerate() {
+        if index > 0 {
+            fixture._env.set("HSM_LLM_PROVIDER_ORDER", lane);
+            assert_eq!(
+                fixture.active().await.status(),
+                reqwest::StatusCode::CONFLICT
+            );
+        }
+        fixture.adopt(QUALIFIED_MODEL, lane).await;
+        let (status, body) = post_runtime_chat(&fixture).await;
+        assert!(status.is_success(), "{lane} refused: {body}");
+        assert_eq!(body["choices"][0]["message"]["content"], lane);
+        assert_eq!(fixture.provider_hits.load(Ordering::SeqCst), index + 1);
+        let (_, status, finished, meta) = latest_runtime_chat_run(&pool, fixture.company_id).await;
+        assert_eq!(status, "success");
+        assert!(finished);
+        assert_eq!(meta["provider"], lane);
+        assert_eq!(meta["effective_model"], QUALIFIED_MODEL);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn runtime_chat_completion_is_refused_by_the_company_kill_switch(pool: PgPool) {
+    let _guard = ENVIRONMENT.lock().await;
     let fixture = fixture(&pool).await;
     sqlx::query(
         r#"INSERT INTO company_llm_gateway_policy(company_id,llm_kill_switch)
@@ -309,6 +409,7 @@ async fn runtime_chat_completion_is_refused_by_the_company_kill_switch(pool: PgP
 
 #[sqlx::test(migrations = "./migrations")]
 async fn runtime_chat_completion_records_gateway_evidence_for_the_company(pool: PgPool) {
+    let _guard = ENVIRONMENT.lock().await;
     let fixture = fixture(&pool).await;
 
     let (status, body) = post_runtime_chat(&fixture).await;
@@ -376,4 +477,18 @@ async fn runtime_chat_completion_records_gateway_evidence_for_the_company(pool: 
     .await
     .expect("run budget usage charged under the gateway scope");
     assert_eq!(provider_attempts, 1);
+
+    // Keep the model and provider names fixed and change just the deployment.
+    // Neither a fresh active-model read nor an already-issued binding can send a turn.
+    fixture._env.set("OLLAMA_URL", "http://127.0.0.1:1");
+    let changed = fixture.active().await;
+    assert_eq!(changed.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        changed.json::<Value>().await.unwrap()["error"],
+        "model_transport_changed"
+    );
+    let (status, body) = post_runtime_chat(&fixture).await;
+    assert!(!status.is_success(), "stale binding dispatched: {body}");
+    assert!(body.to_string().contains("transport changed"), "{body}");
+    assert_eq!(fixture.provider_hits.load(Ordering::SeqCst), 1);
 }

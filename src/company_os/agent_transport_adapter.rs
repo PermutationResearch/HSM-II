@@ -820,8 +820,7 @@ impl ChatTransportConfig {
             company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
                 .map_err(anyhow::Error::msg)?;
         if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
-            let base_url = std::env::var("OPENROUTER_BASE_URL")
-                .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned());
+            let base_url = crate::llm::client::openrouter_endpoint().map_err(anyhow::Error::msg)?;
             let config = Self {
                 base_url,
                 api_key: Some(api_key),
@@ -871,39 +870,36 @@ impl ChatTransportConfig {
         binding.validate_for_event().map_err(anyhow::Error::msg)?;
         let provider = binding.provider.trim().to_ascii_lowercase();
         let model = binding.effective_model.clone();
-        if matches!(provider.as_str(), "ollama" | "local") {
-            let base_url = gateway.ollama_base_url.clone().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "admitted local model requires an OLLAMA_URL captured by the Company gateway"
-                )
-            })?;
-            let config = Self {
-                base_url,
-                api_key: None,
-                provider: "ollama".to_owned(),
-                model,
-                request_timeout: Duration::from_secs(120),
-            };
-            credential_boundary
-                .validate_provider(
-                    &config.provider,
-                    &config.base_url,
-                    config.api_key.as_deref(),
-                )
-                .map_err(anyhow::Error::msg)?;
-            return Ok(config);
-        }
-
-        let api_key = gateway
-            .openrouter_api_key
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!(
-                "admitted hosted model requires an OpenRouter credential owned by the Company gateway"
-            ))?;
+        let (base_url, api_key) = match provider.as_str() {
+            "ollama" | "local" => (
+                gateway.ollama_base_url.clone().ok_or_else(|| {
+                    anyhow::anyhow!("Company gateway has no admitted Ollama endpoint")
+                })?,
+                None,
+            ),
+            "vllm" | "sglang" => {
+                let server = if provider == "vllm" {
+                    &gateway.vllm
+                } else {
+                    &gateway.sglang
+                };
+                let server = server.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("Company gateway has no admitted {provider} endpoint")
+                })?;
+                (server.base_url.clone(), Some(server.api_key.clone()))
+            }
+            "openrouter" => (
+                gateway.openrouter_base_url.clone(),
+                Some(gateway.openrouter_api_key.clone().ok_or_else(|| {
+                    anyhow::anyhow!("Company gateway has no admitted OpenRouter credential")
+                })?),
+            ),
+            _ => anyhow::bail!("unsupported Company gateway transport: {provider}"),
+        };
         let config = Self {
-            base_url: gateway.openrouter_base_url.clone(),
-            api_key: Some(api_key),
-            provider: "openrouter".to_owned(),
+            base_url,
+            api_key,
+            provider,
             model,
             request_timeout: Duration::from_secs(120),
         };

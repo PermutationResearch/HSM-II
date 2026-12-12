@@ -78,6 +78,7 @@ import {
 } from "@/app/lib/agent-chat-server";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
 import {
+  adoptedModelBinding,
   bindingReceiptFields,
   validateHostModelBinding,
   type HostModelBinding,
@@ -733,13 +734,18 @@ export async function resolveAgentChatHostModelBinding(
     );
   }
   if (requested.source === "company_adopted_fallback") {
-    const active = await readActiveCompanyModel(companyId);
-    const activeModel = asObject(active)?.active_model;
-    if (!isStringValue(activeModel) || activeModel !== requested.effective_model) {
-      throw new Error(
-        "host_model_binding_contradiction: supplied Company-adopted fallback does not match the current adopted model",
-      );
+    const active = adoptedModelBinding(await readActiveCompanyModel(companyId));
+    if (
+      !active ||
+      active.model !== requested.model ||
+      active.effective_model !== requested.effective_model ||
+      active.provider !== requested.provider ||
+      active.attestation.reference !== requested.attestation.reference ||
+      requested.requested_model != null
+    ) {
+      throw new Error("host_model_binding_contradiction: the adopted model or transport changed");
     }
+    return active;
   }
   return requested;
 }

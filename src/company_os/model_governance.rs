@@ -34,6 +34,8 @@ use crate::console::ConsoleState;
 use super::quality_ratchet;
 use super::{bad_request, db_err, no_db, verify_company};
 
+pub(crate) mod transport;
+
 /// Default max eval-score regression a candidate may show vs the incumbent
 /// before adoption is blocked. Env-tunable per deploy.
 pub(crate) fn parity_tolerance() -> f64 {
@@ -595,6 +597,19 @@ async fn adopt_model(
     }
 
     let adopted_by = actor.as_str();
+    let binding = super::host_model_binding::HostModelBinding::company_adopted_fallback(candidate)
+        .map_err(|message| bad_request(&message))?;
+    let transport = transport::snapshot(&binding).map_err(|message| bad_request(&message))?;
+    sqlx::query_scalar::<_, Uuid>(
+        r#"UPDATE model_parity_verdicts SET adopted_transport=$3
+           WHERE company_id=$1 AND id=$2 AND adopted_transport IS NULL RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(verdict.verdict_id)
+    .bind(SqlxJson(&transport))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| db_err("model_governance.pin_transport", e))?;
     sqlx::query(
         r#"INSERT INTO company_active_model
            (company_id, model_id, adopted_by, parity_verdict_id, forced)
@@ -625,6 +640,7 @@ async fn adopt_model(
     .bind(candidate)
     .bind(SqlxJson(json!({
         "model_id": candidate,
+        "adopted_transport": transport,
         "baseline_model": baseline,
         "parity_verdict_id": verdict.verdict_id,
         "forced": force,
@@ -652,6 +668,7 @@ async fn adopt_model(
         "schema": "hsm.company_os.model_governance.adopt.v1",
         "company_id": company_id,
         "active_model": candidate,
+        "host_model_binding": binding,
         "baseline_model": baseline,
         "parity_verdict_id": verdict.verdict_id,
         "blocked": verdict.blocked,
@@ -669,18 +686,24 @@ async fn get_active_model(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let row: Option<(String, String, bool)> = sqlx::query_as(
-        r#"SELECT model_id, COALESCE(adopted_by,''), forced
-           FROM company_active_model WHERE company_id = $1"#,
-    )
-    .bind(company_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| db_err("model_governance.active", e))?;
+    let row = transport::load(pool, company_id)
+        .await
+        .map_err(|e| db_err("model_governance.active", e))?;
     Ok(Json(match row {
-        Some((model_id, adopted_by, forced)) => json!({
-            "active_model": model_id, "adopted_by": adopted_by, "forced": forced,
-        }),
+        Some(active) => {
+            let binding = active.binding().map_err(|message| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "model_transport_changed", "message": message,
+                    })),
+                )
+            })?;
+            json!({
+                "active_model": active.model_id, "adopted_by": active.adopted_by,
+                "forced": active.forced, "host_model_binding": binding,
+            })
+        }
         None => json!({ "active_model": Value::Null }),
     }))
 }
@@ -1642,7 +1665,7 @@ mod tests {
             .await
             .unwrap();
         let allowed = adopt_model(
-            State(state),
+            State(state.clone()),
             Path(company_id),
             headers,
             Extension(crate::company_os::http_api::VerifiedMutationAdmission {
@@ -1662,6 +1685,14 @@ mod tests {
         .0;
         assert_eq!(allowed["ok"], true);
         assert_eq!(allowed["forced"], true);
+        let read_active = || get_active_model(State(state.clone()), Path(company_id));
+        let Json(current) = read_active().await.unwrap();
+        assert_eq!(current["host_model_binding"]["provider"], "openrouter");
+        assert_eq!(current["host_model_binding"], allowed["host_model_binding"]);
+        assert_eq!(
+            current["host_model_binding"]["effective_model"],
+            allowed["active_model"]
+        );
         let active = resolve_runtime_model(&pool, company_id)
             .await
             .expect("resolve");
