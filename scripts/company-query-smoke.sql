@@ -16,8 +16,8 @@ VALUES(:'cid',:'episode','renewal',:'task','owner',jsonb_build_object('company_i
 INSERT INTO company_decision_episode_events(company_id,episode_id,sequence,event_kind,event_document,event_hash)
 VALUES(:'cid',:'episode',1,'outcome_observed','{"kind":"outcome_observed","body":{"summary":"renewed"}}','sha256:'||repeat('2',64));
 \set company_sql `cat src/company_os/schema_catalog/company_query.sql`
-PREPARE company_ask(uuid,text,bigint) AS :company_sql;
-EXECUTE company_ask(:'cid','What happened with Northwind?',5) \gset
+PREPARE company_ask(uuid,text,bigint,boolean) AS :company_sql;
+EXECUTE company_ask(:'cid','What happened with Northwind?',5,true) \gset
 SELECT 1 / ((
     :'jsonb_build_object'::jsonb #>> '{task,id}' = :'task'
     AND :'jsonb_build_object'::jsonb #>> '{entities,project}' = 'Northwind'
@@ -25,4 +25,14 @@ SELECT 1 / ((
     AND :'jsonb_build_object'::jsonb #>> '{decisions,0,id}' = :'episode'
     AND :'jsonb_build_object'::jsonb #>> '{decisions,0,events,0,body,summary}' = 'renewed'
 ) IS TRUE)::int AS company_query_passed;
+EXECUTE company_ask(:'cid','Northwind',5,false) \gset
+SELECT 1 / ((
+    :'jsonb_build_object'::jsonb #>> '{task,id}' = :'task'
+    AND :'jsonb_build_object'::jsonb #>> '{documents,0,title}' = 'Rate sheet'
+    AND :'jsonb_build_object'::jsonb -> 'decisions' = '[]'::jsonb
+) IS TRUE)::int AS shared_projection_passed;
+EXECUTE company_ask(:'cid','renewed',5,false);
+SELECT 1 / (:ROW_COUNT = 0)::int AS restricted_match_excluded;
+EXECUTE company_ask(:'cid','renewed',5,true) \gset
+SELECT 1 / ((:'jsonb_build_object'::jsonb #>> '{task,id}' = :'task') IS TRUE)::int AS owner_match_passed;
 ROLLBACK;
