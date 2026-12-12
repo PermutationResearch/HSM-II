@@ -6609,6 +6609,7 @@ async fn execute_worker_inner_for_surface_timed(
                 // from the agent's `agent_loop_stop` event.
                 let mut agent_loop_stop_reason: Option<String> = None;
                 let mut tool_calls: i32 = 0;
+                let mut durable_tool_messages = Vec::new();
                 let mut log_append = String::new();
                 let mut agent_reply: Option<String> = None;
                 let mut trace_turn: i16 = 0;
@@ -7315,6 +7316,9 @@ async fn execute_worker_inner_for_surface_timed(
                                                 .await
                                             {
                                                 tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record tool end trace step");
+                                            } else if high_risk_bg && evt.success && evt.message.chars().count() <= 2000 {
+                                                // Never treat the last fragment of a clipped record as evidence.
+                                                durable_tool_messages.push(evt.message.clone());
                                             }
                                         }
                                         trace_turn = trace_turn.saturating_add(1);
@@ -7696,8 +7700,9 @@ async fn execute_worker_inner_for_surface_timed(
                     if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
                         answer,
                         run_id,
-                        tool_calls.max(0) as usize,
+                        &durable_tool_messages,
                         &context_digest_bg,
+                        &context_prefix,
                     ) {
                         run_status = "error".to_string();
                         failure_reason.get_or_insert_with(|| {

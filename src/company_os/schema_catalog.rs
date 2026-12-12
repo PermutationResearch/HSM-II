@@ -39,6 +39,10 @@ pub fn router() -> Router<ConsoleState> {
             get(search_catalog),
         )
         .route(
+            "/api/company/companies/:company_id/schema-catalog/ask",
+            get(ask_company),
+        )
+        .route(
             "/api/company/companies/:company_id/schema-catalog/describe",
             get(describe_table),
         )
@@ -680,6 +684,50 @@ struct SearchQuery {
     limit: Option<i32>,
     #[serde(default)]
     source_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct CompanyQuestion {
+    q: String,
+    limit: Option<i64>,
+}
+
+async fn ask_company(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(question): Query<CompanyQuestion>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = st.company_db.as_ref().ok_or_else(no_db)?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(db_err)?;
+    super::http_ops::require_company_human_owner_admin_read_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "company query",
+    )
+    .await?;
+    let q = question.q.trim();
+    if q.is_empty() || q.chars().count() > 256 {
+        return Err(super::bad_request(
+            "question must contain 1 to 256 characters",
+        ));
+    }
+    set_local_query_timeout(&mut tx).await.map_err(db_err)?;
+    let records: Vec<SqlxJson<Value>> =
+        sqlx::query_scalar(include_str!("schema_catalog/company_query.sql"))
+            .bind(company_id)
+            .bind(q)
+            .bind(question.limit.unwrap_or(5).clamp(1, 20))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(Json(
+        json!({"company_id":company_id,"records":records,"per_relation_limit":10}),
+    ))
 }
 
 async fn search_catalog(
