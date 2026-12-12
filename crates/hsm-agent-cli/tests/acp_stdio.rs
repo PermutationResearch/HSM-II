@@ -126,12 +126,16 @@ impl ResumeStore for FailingRenewStore {
 }
 
 fn journal_path() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_JOURNAL: AtomicUsize = AtomicUsize::new(0);
+    let sequence = NEXT_JOURNAL.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "hsm-agent-acp-stdio-{}-{nanos}.jsonl",
+        "hsm-agent-acp-stdio-{}-{nanos}-{sequence}.jsonl",
         std::process::id()
     ))
 }
