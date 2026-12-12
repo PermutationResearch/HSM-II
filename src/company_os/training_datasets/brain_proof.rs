@@ -102,7 +102,7 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         &path,
         &case.agent,
         json!({
-        "decision_key":format!("maintenance-{task}"),"open":{
+        "decision_key":format!("dispatchpolicy-{task}"),"open":{
             "episode_id":episode,"company_id":company,"task_id":task,"goal_id":null,
             "dri_ref":"owner","opened_by":"owner","question":prompt,
             "objective":"Dispatch a scheduled maintenance order under the current rule.",
@@ -237,6 +237,8 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     let path = format!("/api/company/companies/{company}/schema-catalog/ask?q=Northwind");
     let (status, result) = call(&case.app, "GET", &path, &case.human, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "query: {result}");
+    assert_eq!(result["can_read_decisions"], true);
+    assert_search_access(&case).await;
     let rows = result["records"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     for row in rows {
@@ -332,4 +334,43 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
         assert_eq!(n, 0, "remaining rows in {table}");
     }
     tx.commit().await.unwrap();
+}
+
+async fn assert_search_access(case: &Workshop) {
+    let path = format!("/api/company/companies/{}/schema-catalog/ask", case.company);
+    let shared = format!("{path}?q=Northwind&can_read_decisions=true");
+    let restricted = format!("{path}?q=dispatchpolicy");
+    for role in ["member", "viewer", "admin"] {
+        let token = human_membership_token(&case.pool, case.company, case.agent_id, role).await;
+        let (status, shared_body) = call(&case.app, "GET", &shared, &token, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{role} search: {shared_body}");
+        let privileged = role == "admin";
+        assert_eq!(shared_body["can_read_decisions"], privileged);
+        let records = shared_body["records"].as_array().unwrap();
+        assert_eq!(records.len(), 2);
+        for row in records {
+            assert_eq!(row["entities"]["project"], "Northwind");
+            assert_eq!(row["documents"][0]["source"], "schedule");
+            assert_eq!(
+                row["decisions"].as_array().unwrap().len(),
+                usize::from(privileged)
+            );
+        }
+        let (status, matches) = call(&case.app, "GET", &restricted, &token, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{role} search: {matches}");
+        assert_eq!(
+            matches["records"].as_array().unwrap().len(),
+            if privileged { 2 } else { 0 }
+        );
+    }
+    let (other, _, owner) = seed_company(&case.pool, "foreign-search").await;
+    let foreign = human_membership_token(&case.pool, other, owner, "owner").await;
+    for token in [&case.agent, &foreign] {
+        let (status, body) = call(&case.app, "GET", &shared, token, Value::Null).await;
+        assert!(
+            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "{body}"
+        );
+        assert!(body.get("records").is_none());
+    }
 }

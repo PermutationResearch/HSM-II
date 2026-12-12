@@ -702,13 +702,19 @@ async fn ask_company(
     let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(db_err)?;
-    super::http_ops::require_company_human_owner_admin_read_tx(
-        &mut tx,
-        company_id,
-        &headers,
-        "company query",
-    )
-    .await?;
+    let (_, role) =
+        super::http_ops::company_human_read_role_tx(&mut tx, company_id, &headers, "company query")
+            .await?;
+    let can_read_decisions = match role.as_deref() {
+        Some("owner" | "admin") => true,
+        Some("member" | "viewer") => false,
+        _ => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"active human membership required"})),
+            ))
+        }
+    };
     let q = question.q.trim();
     if q.is_empty() || q.chars().count() > 256 {
         return Err(super::bad_request(
@@ -721,12 +727,13 @@ async fn ask_company(
             .bind(company_id)
             .bind(q)
             .bind(question.limit.unwrap_or(5).clamp(1, 20))
+            .bind(can_read_decisions)
             .fetch_all(&mut *tx)
             .await
             .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
     Ok(Json(
-        json!({"company_id":company_id,"records":records,"per_relation_limit":10}),
+        json!({"company_id":company_id,"records":records,"per_relation_limit":10,"can_read_decisions":can_read_decisions}),
     ))
 }
 

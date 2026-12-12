@@ -455,6 +455,28 @@ pub(super) async fn require_company_human_owner_admin_read_tx(
     headers: &HeaderMap,
     action: &str,
 ) -> Result<String, (StatusCode, Json<Value>)> {
+    let (actor, role) = company_human_read_role_tx(tx, company_id, headers, action).await?;
+    if matches!(role.as_deref(), Some("owner" | "admin")) {
+        Ok(actor)
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("{action} is reserved to the company's human owners and admins and the host operator"),
+                "code": "human_owner_or_admin_required",
+            })),
+        ))
+    }
+}
+
+/// Read the membership role from the same tenant snapshot as the requested data.
+/// An authenticated company agent has no human role.
+pub(super) async fn company_human_read_role_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<(String, Option<String>), (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -471,16 +493,15 @@ pub(super) async fn require_company_human_owner_admin_read_tx(
     let Some((token_id, actor)) =
         super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
             .await
-            .map_err(|error| db_err("owner read principal verification", error))?
+            .map_err(|error| db_err("human read principal verification", error))?
     else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
         ));
     };
-    let allowed: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
+    let role: Option<String> = sqlx::query_scalar(
+        r#"SELECT membership.role
                  FROM company_principal_tokens candidate
                  JOIN company_human_memberships membership
                    ON membership.company_id=candidate.company_id
@@ -489,26 +510,14 @@ pub(super) async fn require_company_human_owner_admin_read_tx(
                   AND candidate.id=$2
                   AND candidate.status='active'
                   AND candidate.principal_kind='human_membership'
-                  AND membership.status='active'
-                  AND membership.role IN ('owner','admin')
-           )"#,
+                  AND membership.status='active'"#,
     )
     .bind(company_id)
     .bind(token_id)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| db_err("owner read authority", error))?;
-    if allowed {
-        Ok(actor)
-    } else {
-        Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": format!("{action} is reserved to the company's human owners and admins and the host operator"),
-                "code": "human_owner_or_admin_required",
-            })),
-        ))
-    }
+    .map_err(|error| db_err("human read authority", error))?;
+    Ok((actor, role))
 }
 
 /// Which device-authorized human memberships a read admits besides company agents.
