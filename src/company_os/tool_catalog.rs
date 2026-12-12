@@ -1915,7 +1915,9 @@ async fn call_tool_inner(
             "authored_tool_executed",
             "tool_execution",
             &running_id.to_string(),
-            json!({"tool_key":tk,"status":terminal,"settlement_state":settlement_state}),
+            json!({"tool_key":tk,"status":terminal,"settlement_state":settlement_state,
+                "lineage":super::governed_effect::receipt_lineage(running_id,&exec.flow.0,
+                    &super::governed_effect::canonical_digest(exec.result.as_deref().unwrap_or(&Value::Null)))}),
             &prepared.governance,
         )
         .await?;
@@ -1957,6 +1959,9 @@ async fn call_tool_inner(
         .and_then(|output| output.error.as_deref())
         .map(super::work_package_governance::redact_secret_text);
     let mut tx = pool.begin().await.map_err(|e| db_err("tool pause", e))?;
+    if let Some(fields) = flow.as_object_mut() {
+        fields.remove("governed_effect");
+    }
     let exec = sqlx::query_as::<_, ToolExecRow>(
         r#"INSERT INTO company_tool_executions
            (id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from, encrypted_args)
@@ -2411,6 +2416,15 @@ async fn resume_execution_inner(
             Json(json!({"error": "resume lease was lost before terminal persistence"})),
         ));
     };
+    let mut lineage = super::governed_effect::receipt_lineage(
+        execution_id,
+        &final_row.flow.0,
+        &super::governed_effect::canonical_digest(
+            final_row.result.as_deref().unwrap_or(&Value::Null),
+        ),
+    );
+    lineage["approval"] = json!({"kind":if requires_approval {"owner_or_admin"} else {"authenticated_resume"},
+        "principal":principal,"claim_generation":claim_generation});
     let execution = serde_json::to_value(final_row)
         .map(public_tool_execution_projection)
         .unwrap_or_else(|_| json!({ "error": "could not serialize tool execution" }));
@@ -2421,7 +2435,7 @@ async fn resume_execution_inner(
         "authored_tool_execution_resumed",
         "tool_execution",
         &execution_id.to_string(),
-        json!({"status":final_status,"settlement_state":settlement_state}),
+        json!({"status":final_status,"settlement_state":settlement_state,"lineage":lineage}),
         &governance,
     )
     .await?;

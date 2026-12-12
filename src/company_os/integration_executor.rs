@@ -691,13 +691,20 @@ pub(crate) async fn settle_terminal(
         )
     })?;
 
-    let (receipt_action, receipt_evidence) = receipt_contract(
+    let (receipt_action, mut receipt_evidence) = receipt_contract(
         prepared,
         request,
         &outcome,
         error.as_deref(),
         settlement_state,
     );
+    let lineage = super::governed_effect::receipt_lineage(
+        prepared.execution_id,
+        &execution.flow.0,
+        &canonical_digest(result.as_ref().unwrap_or(&Value::Null)),
+    );
+    receipt_evidence["lineage"] = lineage.clone();
+    set_json_field(&mut outcome.response_evidence, "lineage", lineage);
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         prepared.company_id,
@@ -1529,8 +1536,12 @@ mod tests {
             ),
         ] {
             effect.execution_id = Uuid::new_v4();
-            let flow =
-                json!({"governed_effect":{"state":"prepared","effect_class":"external_mutation"}});
+            let approval = Uuid::new_v4();
+            let consumed = Uuid::new_v4();
+            let flow = json!({"approval_request_id":"spoofed","governed_effect":{
+                "state":"prepared","effect_class":"external_mutation","input_digest":effect.input_digest,
+                "human_approval":{"approval_request_id":approval,"consumed_receipt_id":consumed,"decided_by":"owner"}
+            }});
             let request =
                 build_request(&effect, &json!({"invoice":"inv-1"}), &flow, "openapi_http");
             sqlx::query("INSERT INTO company_tool_executions(id,company_id,tool_key,status,flow) VALUES($1,$2,$3,'running',$4)")
@@ -1541,6 +1552,18 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(wire["execution"]["status"], status);
+            let lineage = &wire["executor_response"]["evidence"]["lineage"];
+            assert_eq!(lineage["approval"]["approval_request_id"], json!(approval));
+            assert_eq!(lineage["approval"]["consumed_receipt_id"], json!(consumed));
+            assert_eq!(lineage["input_digest"], effect.input_digest);
+            assert_eq!(
+                lineage["evidence_digest"],
+                canonical_digest(&wire["execution"]["result"])
+            );
+            let stored: String = sqlx::query_scalar("SELECT (payload->'lineage')::text FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action=$3")
+                .bind(effect.company_id).bind(effect.execution_id.to_string()).bind(action)
+                .fetch_one(&pool).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), *lineage);
             assert_eq!(
                 wire["executor_response"]["evidence"]["settlement_state"],
                 state
