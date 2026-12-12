@@ -26,7 +26,14 @@ export CARGO_NET_OFFLINE=true NEXT_TELEMETRY_DISABLED=1 OLLAMA_NO_CLOUD=1
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 unset OPENROUTER_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY HSM_REPUTATION_API_KEY
 
+if [[ "${1:-}" == "--certify" ]]; then
+  [[ "$provider" == ollama ]] || { echo "Certification needs a local Ollama model" >&2; exit 1; }
+  set -- node "$root/scripts/company-os-offline-certify.mjs"
+else
+  set -- /bin/bash "$root/scripts/company-os-up.sh" "$@"
+fi
+
 exec /usr/bin/sandbox-exec -p '(version 1)
 (allow default)
 (deny network-outbound (remote ip "*:*"))
-(allow network-outbound (remote ip "localhost:*"))' /bin/bash "$root/scripts/company-os-up.sh" "$@"
+(allow network-outbound (remote ip "localhost:*"))' "$@"
