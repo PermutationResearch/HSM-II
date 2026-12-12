@@ -2838,6 +2838,11 @@ async fn get_task_llm_context(
     };
     let agent_memory_addon_bytes = agent_mem_addon.len();
     let mut task_addon = format!("## Current task\n\n- **Title:** {}\n", t.title);
+    task_addon.push_str(
+        &super::coaching_context::promoted_feedback(pool, t.company_id, task_id)
+            .await
+            .map_err(|e| super::db_err("load promoted feedback", e))?,
+    );
     if let Some(spec) = t
         .specification
         .as_deref()
