@@ -81,6 +81,13 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         .unwrap();
     let correction: Value =
         serde_json::from_str(ctx.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
+    let path = format!("/api/company/companies/{company}/schema-catalog/ask?q=scheduled");
+    let (status, response) = call(&case.app, "GET", &path, &case.human, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "shared evidence: {response}");
+    let source = &response["sources"][0];
+    assert_eq!(source["kind"], "memory");
+    assert_eq!(source["quote"], "Scheduled work is planned.");
+    let memory_ref = format!("memory:{}", source["id"].as_str().unwrap());
     let answer = company_os_world::World::load(vec![(RULE.into(), vec![])])
         .unwrap()
         .call(
@@ -126,7 +133,7 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         &case.agent,
         json!({"command":{"command":"record_recommendation","body":{"option_key":"dispatch",
             "rationale":"Scheduled maintenance matches the planned work rule.","confidence":0.9,
-            "evidence_refs":[format!("feedback:{event}")],"recommended_at":opened}}}),
+            "evidence_refs":[format!("feedback:{event}"),memory_ref],"recommended_at":opened}}}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "recommendation: {body}");
@@ -340,6 +347,7 @@ async fn assert_search_access(case: &Workshop) {
     let path = format!("/api/company/companies/{}/schema-catalog/ask", case.company);
     let shared = format!("{path}?q=Northwind&can_read_decisions=true");
     let restricted = format!("{path}?q=dispatchpolicy");
+    let documents = format!("{path}?q=schedule");
     for role in ["member", "viewer", "admin"] {
         let token = human_membership_token(&case.pool, case.company, case.agent_id, role).await;
         let (status, shared_body) = call(&case.app, "GET", &shared, &token, Value::Null).await;
@@ -356,7 +364,13 @@ async fn assert_search_access(case: &Workshop) {
                 usize::from(privileged)
             );
         }
+        let (status, docs) = call(&case.app, "GET", &documents, &token, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{role} documents: {docs}");
+        assert_eq!(docs["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(docs["sources"][0]["kind"], "document");
+        assert_eq!(docs["sources"][0]["quote"], "Maintenance schedule");
         let (status, matches) = call(&case.app, "GET", &restricted, &token, Value::Null).await;
+        assert_eq!(matches["sources"], json!([]));
         assert_eq!(status, StatusCode::OK, "{role} search: {matches}");
         assert_eq!(
             matches["records"].as_array().unwrap().len(),

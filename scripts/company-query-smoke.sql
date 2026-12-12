@@ -19,20 +19,54 @@ VALUES(:'cid',:'episode',1,'outcome_observed','{"kind":"outcome_observed","body"
 PREPARE company_ask(uuid,text,bigint,boolean) AS :company_sql;
 EXECUTE company_ask(:'cid','What happened with Northwind?',5,true) \gset
 SELECT 1 / ((
-    :'jsonb_build_object'::jsonb #>> '{task,id}' = :'task'
-    AND :'jsonb_build_object'::jsonb #>> '{entities,project}' = 'Northwind'
-    AND :'jsonb_build_object'::jsonb #>> '{documents,0,title}' = 'Rate sheet'
-    AND :'jsonb_build_object'::jsonb #>> '{decisions,0,id}' = :'episode'
-    AND :'jsonb_build_object'::jsonb #>> '{decisions,0,events,0,body,summary}' = 'renewed'
+    :'record'::jsonb #>> '{task,id}' = :'task'
+    AND :'record'::jsonb #>> '{entities,project}' = 'Northwind'
+    AND :'record'::jsonb #>> '{documents,0,title}' = 'Rate sheet'
+    AND :'record'::jsonb #>> '{decisions,0,id}' = :'episode'
+    AND :'record'::jsonb #>> '{decisions,0,events,0,body,summary}' = 'renewed'
 ) IS TRUE)::int AS company_query_passed;
 EXECUTE company_ask(:'cid','Northwind',5,false) \gset
 SELECT 1 / ((
-    :'jsonb_build_object'::jsonb #>> '{task,id}' = :'task'
-    AND :'jsonb_build_object'::jsonb #>> '{documents,0,title}' = 'Rate sheet'
-    AND :'jsonb_build_object'::jsonb -> 'decisions' = '[]'::jsonb
+    :'record'::jsonb #>> '{task,id}' = :'task'
+    AND :'record'::jsonb #>> '{documents,0,title}' = 'Rate sheet'
+    AND :'record'::jsonb -> 'decisions' = '[]'::jsonb
 ) IS TRUE)::int AS shared_projection_passed;
 EXECUTE company_ask(:'cid','renewed',5,false);
 SELECT 1 / (:ROW_COUNT = 0)::int AS restricted_match_excluded;
 EXECUTE company_ask(:'cid','renewed',5,true) \gset
-SELECT 1 / ((:'jsonb_build_object'::jsonb #>> '{task,id}' = :'task') IS TRUE)::int AS owner_match_passed;
+SELECT 1 / ((:'record'::jsonb #>> '{task,id}' = :'task') IS TRUE)::int AS owner_match_passed;
+INSERT INTO tasks(company_id,title,display_number) VALUES(:'cid','Unplanned',2);
+EXECUTE company_ask(:'cid','planned',5,false);
+SELECT 1 / (:ROW_COUNT = 0)::int AS partial_word_excluded;
+
+INSERT INTO company_memory_entries_stored(company_id,scope,title,body)
+VALUES(:'cid','shared','Operations','Frostline checks happen on Tuesday.') RETURNING id AS memory \gset
+INSERT INTO company_memory_entries_stored(company_id,scope,title,body,valid_to,valid_from,is_latest) VALUES
+(:'other','shared','Frostline','Other company',NULL,NULL,true),
+(:'cid','shared','Frostline','Expired',now()-interval '1 day',NULL,true),
+(:'cid','shared','Frostline','Future',NULL,now()+interval '1 day',true),
+(:'cid','shared','Frostline','Superseded',NULL,NULL,false);
+INSERT INTO company_agents(company_id,name,principal_kind) VALUES(:'cid','private-agent','model') RETURNING id AS agent \gset
+INSERT INTO company_memory_entries_stored(company_id,scope,title,body,company_agent_id)
+VALUES(:'cid','agent','Frostline','Agent private',:'agent');
+EXECUTE company_ask(:'cid','Frostline',5,false) \gset
+SELECT 1 / ((
+    :'record'::jsonb ->> 'id' = :'memory'
+    AND :'record'::jsonb ->> 'quote' = 'Frostline checks happen on Tuesday.'
+) IS TRUE)::int AS current_shared_memory_only;
+
+INSERT INTO company_surface_documents(company_id,run_id,owner,provenance_kind,source_id,content,content_sha256)
+VALUES(:'cid',:'run','owner','agent','instructions',
+    '{"schema":"hsm.company_os.surface.v0","kind":"note","title":"Guide","tree":{"type":"stack","key":"root","children":[{"type":"text","key":"field","text":"Kestrel needs inspection."}]}}',
+    repeat('b',64)) RETURNING id AS guide \gset
+SELECT company_set_tenant_context(:'cid');
+SET LOCAL ROLE hsm_company_runtime;
+EXECUTE company_ask(:'cid','Frostline',5,false) \gset
+SELECT 1 / ((:'record'::jsonb ->> 'id' = :'memory') IS TRUE)::int AS runtime_memory_passed;
+EXECUTE company_ask(:'cid','Kestrel',5,false) \gset
+SELECT 1 / ((
+    :'record'::jsonb ->> 'id' = :'guide'
+    AND :'record'::jsonb ->> 'quote' = 'Kestrel needs inspection.'
+    AND :'record'::jsonb ->> 'sha256' = repeat('b',64)
+) IS TRUE)::int AS standalone_document_passed;
 ROLLBACK;
