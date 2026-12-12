@@ -190,6 +190,8 @@ mod event_provenance;
 pub mod fleet_telemetry;
 mod improvement_episodes_http;
 #[cfg(feature = "self-improvement")]
+mod model_releases;
+#[cfg(feature = "self-improvement")]
 mod training_datasets;
 
 // One test per escalation-emitting site, calling the same named seams the

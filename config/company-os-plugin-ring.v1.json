@@ -7,6 +7,7 @@
   "module_gates": [
     { "module": "decision_curation", "feature": "self-improvement" },
     { "module": "training_datasets", "feature": "self-improvement" },
+    { "module": "model_releases", "feature": "self-improvement" },
     { "module": "decision_calibration", "feature": "decision-calibration" },
     { "module": "decision_action_bindings_http", "feature": "decision-calibration" },
     { "module": "decision_outcomes_http", "feature": "decision-calibration" }
@@ -112,6 +113,7 @@
         "self_improvement",
         "decision_curation",
         "training_datasets",
+        "model_releases",
         "trace_skill_promotion",
         "store_promotion",
         "promotion_registry",
