@@ -1,4 +1,4 @@
-import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
 export const HOST_MODEL_BINDING_SCHEMA_V1 = "hsm.company_os.host_model_binding.v1" as const;
 
@@ -105,7 +105,8 @@ export function validateHostModelBinding<T>(value: T): asserts value is T & Host
   const attestation = isRecordValue(value.attestation) ? value.attestation : null;
   const authority = token("attestation authority", attestation?.authority);
   token("attestation reference", attestation?.reference);
-  const requested = value.requested_model == null ? null : token("requested_model", value.requested_model);
+  const requested =
+    value.requested_model == null ? null : token("requested_model", value.requested_model);
   const fallbackReason = reason(value.fallback_reason);
 
   if (source === "codex_host" && (provider !== "codex" || authority !== "codex")) {
@@ -124,7 +125,9 @@ export function validateHostModelBinding<T>(value: T): asserts value is T & Host
     throw new Error("host model binding requested_model contradicts model");
   }
   if (model !== effective && (source !== "company_adopted_fallback" || requested !== model)) {
-    throw new Error("host model binding model/effective_model contradict without an explicit fallback request");
+    throw new Error(
+      "host model binding model/effective_model contradict without an explicit fallback request",
+    );
   }
   if (source === "company_adopted_fallback") {
     if (policy !== "company_adopted" || !fallbackReason) {
@@ -144,37 +147,17 @@ export function parseHostModelBinding<T>(value: T): HostModelBinding | null {
   }
 }
 
-/** Build the only fallback permitted for unattended Company OS work. */
-export function companyAdoptedFallback(modelValue: string): HostModelBinding {
-  const model = token("model", modelValue);
-  const lower = model.toLowerCase();
-  const provider =
-    model.includes("/")
-      ? model.slice(0, model.indexOf("/")).toLowerCase()
-      : lower.endsWith(":free") || lower.includes(":cloud") || lower.includes("-cloud")
-        ? "openrouter"
-        : lower.startsWith("gpt-") || lower.startsWith("o1") || lower.startsWith("o3")
-          ? "openai"
-          : lower.startsWith("claude-")
-            ? "anthropic"
-            : lower.startsWith("gemini-")
-              ? "google"
-              : "ollama";
-  const binding: HostModelBinding = {
-    schema: HOST_MODEL_BINDING_SCHEMA_V1,
-    provider,
-    model,
-    effective_model: model,
-    source: "company_adopted_fallback",
-    attestation: {
-      authority: "company_os",
-      reference: `company_active_model:${model}`,
-    },
-    fallback_policy: "company_adopted",
-    fallback_reason: "no attended host authority; parity-gated company fallback",
-    requested_model: null,
-  };
-  validateHostModelBinding(binding);
+/** The runtime owns transport selection, including private deployments with vendor-prefixed IDs. */
+export function adoptedModelBinding(value: JsonValue): HostModelBinding | null {
+  if (!isRecordValue(value)) return null;
+  const binding = parseHostModelBinding(value.host_model_binding);
+  if (
+    binding?.source !== "company_adopted_fallback" ||
+    binding.model !== value.active_model ||
+    binding.effective_model !== value.active_model ||
+    binding.requested_model != null
+  )
+    return null;
   return binding;
 }
 
