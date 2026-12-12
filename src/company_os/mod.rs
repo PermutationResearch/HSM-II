@@ -161,6 +161,8 @@ pub mod dead_star;
 mod decision_action_bindings_http;
 #[cfg(feature = "decision-calibration")]
 pub(crate) mod decision_calibration;
+#[cfg(feature = "self-improvement")]
+mod decision_curation;
 mod decision_episodes_http;
 pub(crate) mod decision_evidence;
 #[cfg(feature = "decision-calibration")]
@@ -186,6 +188,8 @@ mod eval_packs;
 mod event_provenance;
 pub mod fleet_telemetry;
 mod improvement_episodes_http;
+#[cfg(feature = "self-improvement")]
+mod training_datasets;
 
 // One test per escalation-emitting site, calling the same named seams the
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).
