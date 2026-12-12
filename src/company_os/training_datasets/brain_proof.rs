@@ -1,17 +1,29 @@
-//! One synthetic maintenance decision. Credentials and the field response are
-//! fixtures. All persisted links, dataset pins and settlements use PostgreSQL.
+//! Authenticated workflow with an isolated tenant and a loopback work-order service.
 use super::{model::Split, store};
 use crate::company_os::{
     coaching_context,
-    decision_curation::model as curation,
-    governed_effect::{canonical_digest, PreparedGovernedEffect},
-    integration_executor as field,
+    governed_effect::canonical_digest,
+    http_ops::centralized_mutation_admission_tests::{
+        human_membership_token, pinned_transport_env, seed_company,
+        training_dataset_http_tests::{call, request_with_lease, runtime_router},
+    },
 };
+use axum::{http::StatusCode, Router};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
 
+mod dispatch;
+
+struct Workshop {
+    pool: PgPool,
+    app: Router,
+    company: Uuid,
+    agent: String,
+    agent_id: Uuid,
+    human: String,
+}
 const RULE: &str = r#"(defn classify [scheduled] (if scheduled "Planned." "Unplanned."))"#;
 
 fn task_group(company: Uuid, held: bool) -> Uuid {
@@ -28,7 +40,9 @@ fn task_group(company: Uuid, held: bool) -> Uuid {
         .unwrap()
 }
 
-async fn record_case(pool: &PgPool, company: Uuid, project: Uuid, held: bool) -> Uuid {
+async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
+    let pool = &case.pool;
+    let company = case.company;
     let task = task_group(company, held);
     let prompt = if held {
         "Classify a scheduled maintenance window."
@@ -80,71 +94,52 @@ async fn record_case(pool: &PgPool, company: Uuid, project: Uuid, held: bool) ->
     assert_eq!(answer, correction["body"]);
     let episode = Uuid::new_v4();
     let input = json!({"task":task,"episode":episode,"classification":answer});
-    let effect = PreparedGovernedEffect {
-        execution_id: Uuid::new_v4(),
-        company_id: company,
-        actor: "worker".into(),
-        governance: json!({"identity":{"actor":"worker"}}),
-        tool_key: "record_classification".into(),
-        catalog_meta: json!({"source_kind":"openapi","provider_key":"fixture"}),
-        effect_class: "external_mutation".into(),
-        input_digest: canonical_digest(&input),
-        catalog_digest: canonical_digest(&json!("catalog")),
-        descriptor_digest: canonical_digest(&json!("classify")),
-    };
-    sqlx::query(
-            "INSERT INTO company_decision_episodes
-                (company_id,id,decision_key,task_id,dri_ref,open_document,open_digest,outcome_horizon_at,opened_at)
-             VALUES($1,$2,$2::uuid::text,$3,'owner',jsonb_build_object('company_id',$1::uuid,'episode_id',$2::uuid,'task_id',$3::uuid,
-        'goal_id',null,'dri_ref','owner','question',$4::text,'opened_at',now(),'outcome_horizon_at',now()),$5,now(),now())",
-        )
-        .bind(company).bind(episode).bind(task).bind(prompt).bind(&effect.input_digest).execute(pool).await.unwrap();
-    let approval = Uuid::new_v4();
-    let flow = json!({"governed_effect":{"state":"prepared","run_id":run,"input_digest":effect.input_digest,
-        "human_approval":{"approval_request_id":approval,"decided_by":"fixture-owner"}}});
-    let req = field::build_request(&effect, &input, &flow, "openapi_http");
-    sqlx::query(
-        "INSERT INTO company_tool_executions(id,company_id,tool_key,status,args,flow)
-        VALUES($1,$2,$3,'running',$4,$5)",
-    )
-    .bind(effect.execution_id)
-    .bind(company)
-    .bind(&effect.tool_key)
-    .bind(Json(&input))
-    .bind(Json(flow))
-    .execute(pool)
-    .await
-    .unwrap();
-    let outcome = field::TerminalOutcome::openapi_response(
-        json!({"status":"completed","classification":answer}),
-        201,
+    let path = format!("/api/company/companies/{company}/decision-episodes");
+    let opened = chrono::Utc::now() - chrono::Duration::days(3);
+    let (status, body) = call(
+        &case.app,
         "POST",
-        false,
-    );
-    let (_, axum::Json(receipt)) = field::settle_terminal(pool, &effect, &req, outcome)
-        .await
-        .unwrap();
-    let evidence = &receipt["executor_response"]["evidence"];
-    assert_eq!(evidence["settlement_state"], "committed");
-    assert_eq!(
-        evidence["lineage"]["approval"]["approval_request_id"],
-        approval.to_string()
-    );
-    let observed =
-        json!({"kind":"outcome_observed","body":{"summary":answer,"lineage":evidence["lineage"]}});
-    let hash = canonical_digest(&observed);
-    sqlx::query(
-        "INSERT INTO company_decision_episode_events
-                (company_id,episode_id,sequence,event_kind,event_document,event_hash)
-             VALUES($1,$2,1,'outcome_observed',$3,$4)",
+        &path,
+        &case.agent,
+        json!({
+        "decision_key":format!("maintenance-{task}"),"open":{
+            "episode_id":episode,"company_id":company,"task_id":task,"goal_id":null,
+            "dri_ref":"owner","opened_by":"owner","question":prompt,
+            "objective":"Dispatch a scheduled maintenance order under the current rule.",
+            "expected_outcomes":[{"metric":"resolved_count","direction":"at_least",
+                "target":{"canonical_value":"1","unit":"cases","currency":null},
+                "evaluation_note":"Confirm a single order with the contractor."}],
+            "alternatives":[{"key":"dispatch","label":"Dispatch"},{"key":"defer","label":"Defer"}],
+            "context_digest":canonical_digest(&input),"policy_version":"classify.v1",
+            "policy_digest":canonical_digest(&json!(RULE)),
+            "outcome_horizon_at":opened+chrono::Duration::days(1),"opened_at":opened,
+        }}),
     )
-    .bind(company)
-    .bind(episode)
-    .bind(Json(&observed))
-    .bind(&hash)
-    .execute(pool)
-    .await
-    .unwrap();
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "open episode: {body}");
+    let path = format!("{path}/{episode}");
+    let commands = format!("{path}/commands");
+    let (status, body) = call(
+        &case.app,
+        "POST",
+        &commands,
+        &case.agent,
+        json!({"command":{"command":"record_recommendation","body":{"option_key":"dispatch",
+            "rationale":"Scheduled maintenance matches the planned work rule.","confidence":0.9,
+            "evidence_refs":[format!("feedback:{event}")],"recommended_at":opened}}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "recommendation: {body}");
+    let lineage = dispatch::dispatch(case, task, input, &commands).await;
+    let evidence_ref = format!("execution:{}", lineage["execution_id"].as_str().unwrap());
+    let now = chrono::Utc::now();
+    let (status, body) = call(&case.app, "POST", &commands, &case.agent,
+        json!({"command":{"command":"observe_outcome","body":{"observation_id":Uuid::new_v4(),"status":"mature",
+            "summary":answer,"observed_at":now,"as_of":now,"comparison":{"kind":"not_established"},
+            "evidence_refs":[evidence_ref],"measures":[{"metric":"resolved_count","value":{"state":"known",
+                "canonical_value":"1","unit":"cases","currency":null,"provenance":"operator_supplied"}}]}}})).await;
+    assert_eq!(status, StatusCode::OK, "observation: {body}");
+    let head = &body["episode"]["head"];
     let content = json!({"schema":"hsm.company_os.surface.v0","title":"Maintenance schedule"});
     sqlx::query(
         "INSERT INTO company_surface_documents
@@ -160,55 +155,37 @@ async fn record_case(pool: &PgPool, company: Uuid, project: Uuid, held: bool) ->
     .await
     .unwrap();
     let label = format!("maintenance-{task}");
-    let request = json!({"expected_head_sequence":1,"expected_head_hash":hash,"rationale":"Reviewed maintenance correction.",
-        "curation":{"kind":"reusable_decision","summary":"Apply the scheduled maintenance rule.","evidence_refs":[format!("execution:{}",effect.execution_id)],
+    let request = json!({"expected_head_sequence":head["sequence"],"expected_head_hash":head["event_hash"],"rationale":"Reviewed maintenance correction.",
+        "curation":{"kind":"reusable_decision","summary":"Apply the scheduled maintenance rule.","evidence_refs":[evidence_ref],
         "eval_case":{"label":label,"persona":"ops","prompt":prompt,"conditions":["Scheduled work."],"expected_outcome":answer,
             "expected_tools":[],"scorer":"answer_keywords","kpis":{"answer_keywords":["planned"]},"threshold":1.0,"weight":1.0}}});
-    let validated =
-        curation::validate_and_digest(&serde_json::from_value(request.clone()).unwrap()).unwrap();
-    let case = validated.eval_case.unwrap();
-    let eval: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_eval_packs
-                (company_id,label,persona,prompt,scorer,kpis,threshold,weight,enabled)
-             VALUES($1,$2,$3,$4,$5,$6,1,1,true) RETURNING id",
+    let (status, body) = call(
+        &case.app,
+        "POST",
+        &format!("{path}/curations"),
+        &case.agent,
+        request,
     )
-    .bind(company)
-    .bind(case.label)
-    .bind(case.persona)
-    .bind(case.prompt)
-    .bind(case.scorer)
-    .bind(Json(case.kpis))
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query_scalar(
-        "INSERT INTO company_decision_curations
-                (company_id,episode_id,source_head_sequence,
-                 source_head_hash,kind,document,
-                 content_digest,curated_by,
-                 governance,eval_case_id)
-             VALUES($1,$2,1,$3,'reusable_decision',$4,$5,'owner','{}',$6) RETURNING id",
-    )
-    .bind(company)
-    .bind(episode)
-    .bind(hash)
-    .bind(Json(request))
-    .bind(validated.digest)
-    .bind(eval)
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "curation: {body}");
+    body["curation"]["id"].as_str().unwrap().parse().unwrap()
 }
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn company_brain_maintenance_workflow(pool: PgPool) {
-    let company = Uuid::new_v4();
-    sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Workshop')")
-        .bind(company)
-        .bind(company.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+    let _transport = pinned_transport_env().await;
+    let (company, agent, agent_id) = seed_company(&pool, "maintenance-workshop").await;
+    let human = human_membership_token(&pool, company, agent_id, "owner").await;
+    let root = tempfile::tempdir().unwrap();
+    let app = runtime_router(&pool, root.path().to_owned()).await;
+    let case = Workshop {
+        pool: pool.clone(),
+        app,
+        company,
+        agent,
+        agent_id,
+        human,
+    };
     let project = sqlx::query_scalar(
         "INSERT INTO projects(company_id,title) VALUES($1,'Northwind') RETURNING id",
     )
@@ -254,56 +231,56 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     .await
     .unwrap();
     let ids = [
-        record_case(&pool, company, project, false).await,
-        record_case(&pool, company, project, true).await,
+        record_case(&case, project, false).await,
+        record_case(&case, project, true).await,
     ];
-    let rows: Vec<Json<Value>> =
-        sqlx::query_scalar(include_str!("../schema_catalog/company_query.sql"))
-            .bind(company)
-            .bind("What happened at Northwind?")
-            .bind(5_i64)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let path = format!("/api/company/companies/{company}/schema-catalog/ask?q=Northwind");
+    let (status, result) = call(&case.app, "GET", &path, &case.human, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "query: {result}");
+    let rows = result["records"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     for row in rows {
         assert_eq!(row["entities"]["project"], "Northwind");
         assert_eq!(row["documents"][0]["source"], "schedule");
         let event = &row["decisions"][0]["events"][0];
         assert_eq!(event["body"]["summary"], "Planned.");
-        assert!(event["body"]["lineage"]["approval"]["approval_request_id"].is_string());
+        let id = event["body"]["evidence_refs"][0]
+            .as_str()
+            .unwrap()
+            .strip_prefix("execution:")
+            .unwrap();
+        let receipt: Json<Value> = sqlx::query_scalar(
+            "SELECT payload->'lineage' FROM governance_events
+            WHERE company_id=$1 AND action='authored_openapi_tool_executed' AND subject_id=$2",
+        )
+        .bind(company)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt["execution_id"], id);
+        assert!(receipt["approval"]["approval_request_id"].is_string());
+        assert!(receipt["approval"]["consumed_receipt_id"].is_string());
     }
+    let path = format!("/api/company/companies/{company}/model-training/datasets");
+    let (status, proposed) = call(
+        &case.app,
+        "POST",
+        &path,
+        &case.agent,
+        json!({"curation_ids":ids,"world_definition_names":["classify"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "dataset: {proposed}");
+    let dataset: Uuid = proposed["dataset_id"].as_str().unwrap().parse().unwrap();
+    let (status, review) = call(&case.app,"POST",&format!("{path}/{dataset}/review"),&case.human,
+        json!({"expected_dataset_digest":proposed["manifest"]["dataset_digest"],"decision":"approve",
+            "note":"Reviewed the scheduled maintenance examples and classification rule."})).await;
+    assert_eq!(status, StatusCode::OK, "dataset approval: {review}");
     let mut tx = pool.begin().await.unwrap();
     let data = store::assemble_tx(&mut tx, company, &ids, &["classify".into()])
         .await
         .unwrap();
-    let dataset: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_model_training_datasets
-                (company_id,dataset_digest,document,proposed_by)
-             VALUES($1,$2,$3,'worker') RETURNING id",
-    )
-    .bind(company)
-    .bind(data.digest())
-    .bind(Json(&data))
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    let member = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO company_model_training_dataset_reviews
-                (company_id,dataset_id,dataset_digest,decision,reviewed_by,
-                 reviewer_membership_id,reviewer_human_identity_id,note)
-             VALUES($1,$2,$3,'approve',$4,$5,$6,'Reviewed example split')",
-    )
-    .bind(company)
-    .bind(dataset)
-    .bind(data.digest())
-    .bind(format!("human-membership:{member}"))
-    .bind(member)
-    .bind(Uuid::new_v4())
-    .execute(&mut *tx)
-    .await
-    .unwrap();
     let approved = super::approved_training_input_tx(&mut tx, company, dataset)
         .await
         .unwrap();
@@ -333,6 +310,11 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
         .await
         .unwrap();
     for table in [
+        "company_worker_environment_lease_events",
+        "company_worker_environment_lease_tool_grants",
+        "company_worker_environment_leases",
+        "company_tool_executions",
+        "company_approval_requests",
         "company_memory_entries_stored",
         "company_world_projection",
         "company_model_training_datasets",

@@ -41,6 +41,7 @@ pub(crate) use super::company_tool_http::{
     apply_company_bearer, company_api_base, resolve_company_id_param,
 };
 
+mod catalog_call;
 mod control_v2;
 pub use control_v2::CompanyOperatingContextTool;
 
@@ -1528,6 +1529,7 @@ impl Tool for CompanyToolCallTool {
                 "company_id":{"type":"string","description":"Company UUID (or set HSM_COMPANY_ID)."},
                 "tool_key":{"type":"string","description":"Catalog tool_key to invoke."},
                 "args":{"type":"object","description":"Tool arguments payload."},
+                "idempotency_key":{"type":"string","description":"Stable identifier for one external action. Required for mutations. Reuse with the same arguments after human approval."},
                 "flow":{"type":"object","description":"Optional flow metadata; defaults to {}."},
                 "dry_run":{"type":"boolean","description":"Validate/record without real side-effect."},
                 "simulate_pause":{"type":"string","description":"Optional: auth|approval for checkpoint testing."}
@@ -1572,6 +1574,23 @@ impl Tool for CompanyToolCallTool {
             "flow": flow,
             "dry_run": dry_run
         });
+        if let Some(key) = params.get("idempotency_key") {
+            let Some(key) = key.as_str().map(str::trim).filter(|key| !key.is_empty()) else {
+                return ToolOutput::error(
+                    "company_tool_call: idempotency_key must be a nonempty string",
+                );
+            };
+            body["idempotency_key"] = json!(key);
+        }
+        if let Some(context) = crate::company_os::worker_environment_lease::current_context() {
+            if context.owner.company_id.to_string() != company_id {
+                return ToolOutput::error(
+                    "company_tool_call: company differs from the worker lease",
+                );
+            }
+            body["task_id"] = json!(context.owner.task_id);
+            body["run_id"] = json!(context.owner.run_id);
+        }
         if let Some(kind) = simulate_pause {
             body["simulate_pause"] = Value::String(kind.to_string());
         }
@@ -1590,17 +1609,12 @@ impl Tool for CompanyToolCallTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
-                    .await
-                    .unwrap_or_default();
-                if !status.is_success() {
-                    return ToolOutput::error(format!(
-                        "company_tool_call failed HTTP {}: {}",
-                        status.as_u16(),
-                        text.chars().take(600).collect::<String>()
-                    ));
+                match response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES).await {
+                    Ok(text) => catalog_call::output(&company_id, tool_key, status.as_u16(), text),
+                    Err(error) => ToolOutput::error(format!(
+                        "company_tool_call HTTP {status}: receipt unavailable ({error}). Verify the outcome before retrying."
+                    )),
                 }
-                ToolOutput::success("tool call submitted").with_metadata(json!({ "body": text }))
             }
             Err(e) => ToolOutput::error(format!("company_tool_call request failed: {e}")),
         }

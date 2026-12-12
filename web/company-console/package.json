@@ -31,7 +31,7 @@
     "test:workspace-diff-review": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/workspace-diff-review-model.test.mjs && node --test scripts/workspace-diff-review-contract.test.mjs",
     "test:workspace-diff-review:bundle": "node --test scripts/workspace-diff-review-bundle-budget.test.mjs",
     "test:workspace-diff-review:browser": "node --test scripts/workspace-diff-review-browser.test.mjs",
-    "test:durable-workspace-surfaces": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/durable-workspace-surfaces-model.test.mjs scripts/durable-workspace-surfaces-contract.test.mjs",
+    "test:durable-workspace-surfaces": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/durable-workspace-surfaces-model.test.mjs scripts/durable-workspace-surfaces-contract.test.mjs && node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsx.mjs --test scripts/tool-call-approvals.test.mjs",
     "test:admission": "node --test scripts/admission-surface-contract.test.mjs",
     "test:flywheel:browser": "node --test scripts/flywheel-claim-handoff-browser.test.mjs scripts/task-decision-recommendations-browser.test.mjs",
     "test:admission:browser": "node --test scripts/admission-surface-browser.test.mjs",

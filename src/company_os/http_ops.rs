@@ -8004,9 +8004,9 @@ mod goal_coverage_tests {
 }
 
 #[cfg(test)]
-mod centralized_mutation_admission_tests {
+pub(super) mod centralized_mutation_admission_tests {
     #[cfg(all(feature = "self-improvement", feature = "decision-calibration"))]
-    mod training_dataset_http_tests {
+    pub(in crate::company_os) mod training_dataset_http_tests {
         include!("training_datasets/http_test.rs");
     }
 
@@ -8018,7 +8018,10 @@ mod centralized_mutation_admission_tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    async fn seed_company(pool: &PgPool, slug: &str) -> (Uuid, String, Uuid) {
+    pub(in crate::company_os) async fn seed_company(
+        pool: &PgPool,
+        slug: &str,
+    ) -> (Uuid, String, Uuid) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
         )
@@ -8382,7 +8385,8 @@ mod centralized_mutation_admission_tests {
     /// concurrent test turns these mutations into 401 depending purely on ordering.
     const TEST_TRANSPORT_BEARER: &str = "bounded-pool-transport-bearer";
 
-    async fn pinned_transport_env() -> tokio::sync::MutexGuard<'static, ()> {
+    pub(in crate::company_os) async fn pinned_transport_env() -> tokio::sync::MutexGuard<'static, ()>
+    {
         let guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TEST_TRANSPORT_BEARER);
         std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
@@ -10223,7 +10227,7 @@ mod centralized_mutation_admission_tests {
 
     /// A device-authorized human membership token for `company_id` with `role`,
     /// approved by the company's bootstrap owner agent `owner_id`.
-    async fn human_membership_token(
+    pub(in crate::company_os) async fn human_membership_token(
         pool: &PgPool,
         company_id: Uuid,
         owner_id: Uuid,

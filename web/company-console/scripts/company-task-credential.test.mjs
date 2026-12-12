@@ -155,7 +155,8 @@ test("proxy chooses execution authority for tasks and human authority for reads 
       ["POST", `companies/${COMPANY}/companion-history`, "hsmp_task"],
       ["GET", `companies/${COMPANY}/tasks`, "hsmp_human"],
       ["POST", `tasks/${TASK}/decision`, "hsmp_human"],
-      ["POST", `companies/${COMPANY}/tool-call-approvals/${TASK}/decision`, "hsmp_human"],
+      ["GET", `companies/${COMPANY}/tool-call-approvals/pending`, "hsmp_human"],
+      ["POST", `companies/${COMPANY}/tool-call-approvals/decision`, "hsmp_human"],
       ["POST", `companies/${COMPANY}/policies/rules`, "hsmp_human"],
     ]) {
       const response = await route[method](request(path, method), {
