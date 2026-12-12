@@ -432,6 +432,7 @@ pub(super) async fn reconcile_execution(
     };
     let receipt_evidence = json!({
         "schema":"hsm.company_os.tool_reconciliation_receipt.v1",
+        "lineage":super::super::governed_effect::receipt_lineage(execution_id,&current.flow.0,&observation.digest),
         "tool_key":current.tool_key,
         "operation_id":operation_id,
         "provider_state":observation.provider_state,

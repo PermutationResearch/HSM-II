@@ -400,7 +400,6 @@ pub(crate) async fn require_company_surface_read_principal_tx(
 }
 
 /// Decision review is available to company agents and device-authorized owners and admins.
-#[cfg(any(feature = "decision-calibration", feature = "self-improvement"))]
 pub(crate) async fn require_company_decision_read_principal_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
