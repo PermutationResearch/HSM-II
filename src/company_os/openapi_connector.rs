@@ -81,9 +81,29 @@ pub(super) fn canonical_origin(url_str: &str) -> Option<String> {
     crate::tools::security::canonical_origin_with_port(url_str)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static WORK_ORDER_LISTENER: std::net::SocketAddr;
+}
+
 /// Resolve once, reject any non-public answer, and pin the request client to a
 /// vetted address. This closes DNS-rebinding between validation and dispatch.
 pub(super) async fn pinned_public_client(url_str: &str) -> Result<reqwest::Client, String> {
+    #[cfg(test)]
+    if let Ok(addr) = WORK_ORDER_LISTENER.try_with(|addr| *addr) {
+        if !addr.ip().is_loopback()
+            || url_str != format!("http://contractor.test:{}/work-orders", addr.port())
+        {
+            return Err("unexpected work order test destination".into());
+        }
+        return reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("contractor.test", addr)
+            .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .build()
+            .map_err(|error| error.to_string());
+    }
     crate::tools::security::public_internet_client(
         url_str,
         std::time::Duration::from_secs(HTTP_TIMEOUT_SECS),
@@ -2361,7 +2381,7 @@ pub(super) async fn read_response_capped(
     clippy::items_after_test_module,
     reason = "URL security tests stay beside response validation while connector execution follows"
 )]
-mod security_tests {
+pub(super) mod security_tests {
     use super::*;
 
     #[test]
@@ -2530,25 +2550,19 @@ mod security_tests {
         })
     }
 
-    struct NativeExecutorLeaseFixture {
-        context: super::super::worker_environment_lease::WorkerEnvironmentLeaseContext,
+    pub(in crate::company_os) struct ExecutorLeaseFixture {
+        pub(in crate::company_os) context:
+            super::super::worker_environment_lease::WorkerEnvironmentLeaseContext,
         _workspace: tempfile::TempDir,
     }
 
-    async fn native_executor_lease_fixture(
+    pub(in crate::company_os) async fn executor_lease_fixture(
         pool: &sqlx::PgPool,
         company_id: Uuid,
         company_agent_id: Uuid,
+        task_id: Uuid,
         tool_keys: &[String],
-    ) -> NativeExecutorLeaseFixture {
-        let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,display_number,owner_persona) \
-         VALUES($1,'native OAuth governed refusal fixture',1,'native-owner') RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .expect("seed native OAuth worker task");
+    ) -> ExecutorLeaseFixture {
         let dispatch_generation = Uuid::new_v4();
         let run_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO agent_runs(
@@ -2556,7 +2570,7 @@ mod security_tests {
                native_session_id,worker_lease_generation,
                worker_lease_expires_at,worker_lease_heartbeat_at,meta
            ) VALUES(
-               $1,$2,$3,'hsm','running','native-oauth-refusal-fixture',$4,
+               $1,$2,$3,'hsm','running',$2::uuid::text,$4,
                clock_timestamp()+interval '1 hour',clock_timestamp(),
                jsonb_build_object('dispatch_generation',$4::text)
            ) RETURNING id"#,
@@ -2622,7 +2636,7 @@ mod security_tests {
             .path()
             .canonicalize()
             .expect("canonical native OAuth worker workspace");
-        NativeExecutorLeaseFixture {
+        ExecutorLeaseFixture {
             context: super::super::worker_environment_lease::WorkerEnvironmentLeaseContext {
                 pool: pool.clone(),
                 owner,
@@ -2875,9 +2889,22 @@ mod security_tests {
             .iter()
             .map(|(name, _, _, _, _)| format!("native_oauth_refusal_{name}"))
             .collect::<Vec<_>>();
-        let worker_fixture =
-            native_executor_lease_fixture(&pool, company_id, principal_id, &admitted_tool_keys)
-                .await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,owner_persona) \
+         VALUES($1,'native OAuth governed refusal fixture',1,'native-owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed native OAuth worker task");
+        let worker_fixture = executor_lease_fixture(
+            &pool,
+            company_id,
+            principal_id,
+            task_id,
+            &admitted_tool_keys,
+        )
+        .await;
 
         for (name, mut args, account_patch, _meta_patch, expected_status) in cases {
             if name == "registry_disabled" {

@@ -3,14 +3,34 @@ use axum::Router;
 use hsm_api_contract::extension::canonical_input_digest;
 use sha2::{Digest, Sha256};
 
-async fn call(
+pub(in crate::company_os) async fn call(
     app: &Router,
     method: &str,
     uri: &str,
     token: &str,
     body: Value,
 ) -> (StatusCode, Value) {
-    let request = Request::builder()
+    request_with_lease(app, method, uri, token, body, None).await
+}
+
+pub(in crate::company_os) async fn request_with_lease(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Value,
+    lease: Option<&crate::company_os::worker_environment_lease::LeaseOwner>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder();
+    if let Some(owner) = lease {
+        let assertion = crate::company_os::run_capability_grant::issue_worker_lease_assertion(
+            owner,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        builder = builder.header("x-hsm-worker-lease", assertion);
+    }
+    let request = builder
         .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {TEST_TRANSPORT_BEARER}"))
@@ -134,9 +154,10 @@ struct TrainingFixture {
     version_id: Uuid,
 }
 
-async fn training_fixture(pool: &PgPool) -> TrainingFixture {
-    let (company_id, agent, owner_id) = seed_company(&pool, "training-dataset-fixture").await;
-    let owner = human_membership_token(&pool, company_id, owner_id, "owner").await;
+pub(in crate::company_os) async fn runtime_router(
+    pool: &PgPool,
+    root: std::path::PathBuf,
+) -> Router {
     let runtime = sqlx::postgres::PgPoolOptions::new()
         .after_connect(|conn, _| {
             Box::pin(async move {
@@ -149,10 +170,13 @@ async fn training_fixture(pool: &PgPool) -> TrainingFixture {
         .connect_with(pool.connect_options().as_ref().clone())
         .await
         .unwrap();
-    let app = crate::console::console_router(ConsoleState::new(
-        "/tmp/training-dataset-fixture".into(),
-        Some(runtime),
-    ));
+    crate::console::console_router(ConsoleState::new(root, Some(runtime)))
+}
+
+async fn training_fixture(pool: &PgPool) -> TrainingFixture {
+    let (company_id, agent, owner_id) = seed_company(&pool, "training-dataset-fixture").await;
+    let owner = human_membership_token(&pool, company_id, owner_id, "owner").await;
+    let app = runtime_router(pool, "/tmp/training-dataset-fixture".into()).await;
     let train = curate_training_case(
         &app,
         company_id,

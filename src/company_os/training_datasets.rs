@@ -1,6 +1,6 @@
 //! Tenant-approved, reproducible inputs for local model training.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decision-calibration"))]
 mod brain_proof;
 mod model;
 mod store;

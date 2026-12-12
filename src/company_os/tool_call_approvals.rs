@@ -18,7 +18,7 @@
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -788,6 +788,8 @@ pub(crate) async fn decide_tool_call_approval_tx(
 #[serde(deny_unknown_fields)]
 struct DecisionBody {
     approval_key: String,
+    #[serde(default)]
+    approval_request_id: Option<Uuid>,
     decision: String,
     #[serde(default)]
     reason: Option<String>,
@@ -875,10 +877,67 @@ async fn decide_tool_call_approval(
             return Err(refusal);
         }
     };
+    // A freshly proposed call can reuse an expired request's key. Compare the
+    // locked request before committing either the decision or its audit event.
+    if let Some(expected) = body.approval_request_id {
+        if receipt["approval_request_id"] != json!(expected) {
+            tx.rollback()
+                .await
+                .map_err(db_error("tool_call_approval_rollback_failed"))?;
+            return Err(error(
+                StatusCode::CONFLICT,
+                "tool_call_approval_changed",
+                "The pending request changed. Review the current proposal before deciding.",
+            ));
+        }
+    }
     tx.commit()
         .await
         .map_err(db_error("tool_call_approval_commit_failed"))?;
     Ok(Json(receipt))
+}
+
+async fn pending_tool_proposals(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(db_error("tool_call_approval_transaction_failed"))?;
+    super::http_ops::require_company_human_owner_admin_read_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "review tool proposals",
+    )
+    .await?;
+    // Project only the redacted catalog proposal. The rest of the request
+    // payload can contain internal policy and untrusted source information.
+    let requests: Vec<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+            'approval_request_id',id,'approval_key',subject_id,
+            'tool_key',request_payload#>>'{proposal,tool_key}',
+            'input_digest',request_payload#>>'{proposal,input_digest}',
+            'args',request_payload#>'{proposal,args}',
+            'task_id',request_payload->'task_id','run_id',request_payload->'run_id',
+            'summary',request_payload->>'summary','expires_at',expires_at,
+            'untrusted_input',COALESCE(request_payload->'untrusted_input','false'::jsonb))
+        FROM company_approval_requests
+        WHERE company_id=$1 AND action_type='tool_call' AND status='pending'
+          AND request_payload->'proposal' IS NOT NULL
+          AND (expires_at IS NULL OR expires_at>clock_timestamp())
+        ORDER BY created_at,id LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_error("tool_call_approval_lookup_failed"))?;
+    tx.commit()
+        .await
+        .map_err(db_error("tool_call_approval_commit_failed"))?;
+    Ok(Json(json!({"company_id":company_id,"requests":requests})))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1051,6 +1110,10 @@ async fn request_external_effect_approval(
 /// route; only people decide them.
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .route(
+            "/api/company/companies/:company_id/tool-call-approvals/pending",
+            get(pending_tool_proposals),
+        )
         .route(
             "/api/company/companies/:company_id/tool-call-approvals/decision",
             post(decide_tool_call_approval),
@@ -1345,6 +1408,7 @@ mod tests {
                 platform_authority: false,
             }),
             Json(DecisionBody {
+                approval_request_id: None,
                 approval_key: KEY.into(),
                 decision: "approve".into(),
                 reason: None,
@@ -1432,6 +1496,7 @@ mod tests {
                 platform_authority: false,
             }),
             Json(DecisionBody {
+                approval_request_id: None,
                 approval_key: KEY.into(),
                 decision: "approve".into(),
                 reason: None,
