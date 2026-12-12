@@ -126,12 +126,16 @@ impl ResumeStore for FailingRenewStore {
 }
 
 fn journal_path() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_JOURNAL: AtomicUsize = AtomicUsize::new(0);
+    let sequence = NEXT_JOURNAL.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "hsm-agent-acp-stdio-{}-{nanos}.jsonl",
+        "hsm-agent-acp-stdio-{}-{nanos}-{sequence}.jsonl",
         std::process::id()
     ))
 }
@@ -277,7 +281,7 @@ async fn unauthorized_stdio_methods_preserve_protocol_and_record_refusals() {
     assert_eq!(receive(&mut client_read).await["id"], 1);
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":std::env::temp_dir()}}),
     )
     .await;
     let refused = receive(&mut client_read).await;
@@ -396,7 +400,7 @@ async fn refusal_recorder_failure_cannot_change_the_stdio_refusal() {
     let _ = receive(&mut client_read).await;
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":std::env::temp_dir()}}),
     )
     .await;
     let refused = receive(&mut client_read).await;
@@ -419,7 +423,7 @@ async fn missing_resume_checkpoint_refuses_load_and_records_the_typed_reason() {
     };
     let authority = AcpResumeAuthority::new(
         Arc::new(InMemoryResumeStore::default()),
-        "/private/tmp",
+        std::env::temp_dir(),
         workspace,
         digest('b'),
     )
@@ -450,7 +454,7 @@ async fn missing_resume_checkpoint_refuses_load_and_records_the_typed_reason() {
         &mut client_write,
         json!({
             "jsonrpc":"2.0","id":2,"method":"session/load",
-            "params":{"sessionId":"missing-session","cwd":"/private/tmp"}
+            "params":{"sessionId":"missing-session","cwd":std::env::temp_dir()}
         }),
     )
     .await;
@@ -530,7 +534,7 @@ async fn authorized_prompt_emits_final_provider_message_before_terminal() {
 
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":std::env::temp_dir()}}),
     )
     .await;
     let new_session = receive(&mut client_read).await;
@@ -634,7 +638,7 @@ async fn provider_rejection_is_preserved_as_a_sanitized_acp_error() {
     assert_eq!(receive(&mut client_read).await["id"], 1);
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":std::env::temp_dir()}}),
     )
     .await;
     let new_session = receive(&mut client_read).await;
@@ -688,7 +692,7 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
     ));
     let authority = AcpResumeAuthority::new(
         store.clone(),
-        "/private/tmp",
+        std::env::temp_dir(),
         WorkspaceFingerprint {
             git_head: "test-head".into(),
             dirty_paths: Vec::new(),
@@ -720,7 +724,7 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
     );
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":std::env::temp_dir()}}),
     )
     .await;
     let created = receive(&mut client_read).await;
@@ -767,7 +771,7 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
         &mut client_write,
         json!({
             "jsonrpc":"2.0","id":2,"method":"session/load",
-            "params":{"sessionId":session_id,"cwd":"/private/tmp"}
+            "params":{"sessionId":session_id,"cwd":std::env::temp_dir()}
         }),
     )
     .await;
@@ -847,7 +851,8 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
     )
     .unwrap();
     store.save(checkpoint, None).await.unwrap();
-    let authority = AcpResumeAuthority::new(store, "/private/tmp", workspace, digest('b')).unwrap();
+    let authority =
+        AcpResumeAuthority::new(store, std::env::temp_dir(), workspace, digest('b')).unwrap();
     let recorder = Arc::new(CapturingRefusalRecorder::default());
     let mut config = authorized_config(base_url, journal_path.clone(), Some(authority));
     config.refusal_recorder = Some(recorder.clone());
@@ -871,7 +876,7 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
         &mut client_write,
         json!({
             "jsonrpc":"2.0","id":2,"method":"session/load",
-            "params":{"sessionId":"session-lease-loss","cwd":"/private/tmp"}
+            "params":{"sessionId":"session-lease-loss","cwd":std::env::temp_dir()}
         }),
     )
     .await;
