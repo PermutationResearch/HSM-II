@@ -1231,7 +1231,6 @@ pub(super) async fn execute_prepared_governed_http_tool(
     };
 
     let http_status = http_resp.status();
-    let succeeded = http_status.is_success();
     if http_status == reqwest::StatusCode::UNAUTHORIZED {
         if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
             // Never replay an admitted provider request. A stale 401 must also
@@ -1252,6 +1251,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
                         "error":"The provider rejected this account's credentials. Reconnect the account before trying again."
                     }),
                     http_status.as_u16(),
+                    &method,
                     false,
                 ),
             ).await;
@@ -1291,19 +1291,24 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     };
 
-    // Slack returns HTTP 200 for logical failures such as missing_scope.
-    // Those responses cannot settle a successful tool read or light up Connected.
-    let succeeded = succeeded
-        && !(native_account
+    let safe_response_text = super::credential_bindings::redact_bound_secrets(
+        &super::work_package_governance::redact_secret_text(&resp_text),
+        &resolved_secrets,
+    );
+    let result: Value = serde_json::from_str(&safe_response_text)
+        .unwrap_or_else(|_| json!({ "raw": safe_response_text }));
+    let outcome = super::integration_executor::TerminalOutcome::openapi_response(
+        result,
+        http_status.as_u16(),
+        &method,
+        native_account
             .as_ref()
-            .is_some_and(|a| a.provider == "slack")
-            && serde_json::from_str::<Value>(&resp_text)
-                .ok()
-                .is_none_or(|value| value["ok"] != true));
+            .is_some_and(|a| a.provider == "slack"),
+    );
 
     // A successful status alone does not prove usable data access: record a
     // successful native read only after the complete bounded body was received.
-    if succeeded && method == "GET" {
+    if outcome.confirmed() && method == "GET" {
         if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
             if let Err(error) = record_native_oauth_access_result(
                 pool,
@@ -1320,10 +1325,6 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     }
 
-    let safe_response_text = super::credential_bindings::redact_bound_secrets(
-        &super::work_package_governance::redact_secret_text(&resp_text),
-        &resolved_secrets,
-    );
     super::provider_cassette::record_best_effort(
         tool_key,
         &method,
@@ -1336,19 +1337,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
     )
     .await;
 
-    let result: Value = serde_json::from_str(&safe_response_text)
-        .unwrap_or_else(|_| json!({ "raw": safe_response_text }));
-    super::integration_executor::settle_terminal(
-        pool,
-        prepared,
-        request,
-        super::integration_executor::TerminalOutcome::openapi_response(
-            result,
-            http_status.as_u16(),
-            succeeded,
-        ),
-    )
-    .await
+    super::integration_executor::settle_terminal(pool, prepared, request, outcome).await
 }
 
 // ── OpenAPI spec parsing ──────────────────────────────────────────────────────
