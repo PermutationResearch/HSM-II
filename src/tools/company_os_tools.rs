@@ -1884,15 +1884,11 @@ impl Tool for CompanyTaskRequiresHumanTool {
     }
 }
 
-pub struct CompanyWebSearchTool {
-    client: Client,
-}
+pub struct CompanyWebSearchTool;
 
 impl CompanyWebSearchTool {
     pub fn new() -> Self {
-        Self {
-            client: searxng_client(),
-        }
+        Self
     }
 }
 
@@ -1900,29 +1896,6 @@ impl Default for CompanyWebSearchTool {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn resolve_searxng_url(params: &Value) -> Option<String> {
-    params
-        .get("searxng_url")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("SEARXNG_URL")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-}
-
-fn has_explicit_searxng_url_param(params: &Value) -> bool {
-    params
-        .get("searxng_url")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty())
 }
 
 #[async_trait::async_trait]
@@ -1934,9 +1907,8 @@ impl Tool for CompanyWebSearchTool {
     fn description(&self) -> &str {
         "Search the web for Company OS work. Uses the SearXNG JSON API when \
          `searxng_url` or SEARXNG_URL is configured, including category filters \
-         and bounded pagination. If SearXNG is missing, unreachable, returns bad \
-         JSON, or fails HTTP, falls back gracefully to the existing web_search \
-         provider. Search-only; use company_memory_ingest_web or web extraction \
+         and bounded pagination. A configured search service is exclusive. \
+         Search-only; use company_memory_ingest_web or web extraction \
          tools when page content is needed."
     }
 
@@ -1974,7 +1946,7 @@ impl Tool for CompanyWebSearchTool {
                 },
                 "searxng_url": {
                     "type": "string",
-                    "description": "Optional SearXNG base URL. If omitted, SEARXNG_URL is used."
+                    "description": "Optional SearXNG base URL when no service is configured on the server."
                 }
             },
             "required": ["query"]
@@ -2018,18 +1990,38 @@ impl Tool for CompanyWebSearchTool {
             .and_then(|v| v.as_u64())
             .map(|v| v.min(2) as u8);
 
-        if let Some(searxng_url) = resolve_searxng_url(&params) {
-            if has_explicit_searxng_url_param(&params) {
-                if let Err(e) = validate_outbound_url(&searxng_url) {
+        let configured = super::web_search::configured_searxng();
+        if configured.is_none() && std::env::var("HSM_COMPANY_OS_OFFLINE").as_deref() == Ok("1") {
+            return ToolOutput::error(
+                "company_web_search: offline mode requires a configured SEARXNG_URL",
+            );
+        }
+        let requested = params
+            .get("searxng_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty());
+        if configured.is_some() && requested.is_some() && requested != configured.as_deref() {
+            return ToolOutput::error(
+                "company_web_search: the configured search service cannot be overridden",
+            );
+        }
+        if let Some(searxng_url) = configured.as_deref().or(requested) {
+            if configured.is_none() {
+                if let Err(e) = validate_outbound_url(searxng_url) {
                     return ToolOutput::error(format!(
                         "company_web_search: refused searxng_url parameter: {e}. \
                          Configure trusted local/self-hosted SearXNG with SEARXNG_URL instead."
                     ));
                 }
             }
+            let client = match searxng_client() {
+                Ok(client) => client,
+                Err(e) => return ToolOutput::error(format!("company_web_search: {e}")),
+            };
             match search_searxng(
-                &self.client,
-                &searxng_url,
+                &client,
+                searxng_url,
                 query,
                 &categories,
                 pages,
@@ -2053,30 +2045,7 @@ impl Tool for CompanyWebSearchTool {
                     }));
                 }
                 Err(e) => {
-                    let fallback = WebSearchTool::new()
-                        .execute(json!({
-                            "query": query,
-                            "num_results": limit.min(10),
-                        }))
-                        .await;
-                    if fallback.success {
-                        return ToolOutput::success(format!(
-                            "SearXNG unavailable; fell back to web_search.\nReason: {e}\n\n{}",
-                            fallback.result
-                        ))
-                        .with_metadata(json!({
-                            "provider": "web_search",
-                            "fallback": true,
-                            "fallback_reason": e.to_string(),
-                            "searxng_url_configured": true,
-                        }));
-                    }
-                    return ToolOutput::error(format!(
-                        "company_web_search: SearXNG failed ({e}) and fallback web_search failed ({})",
-                        fallback
-                            .error
-                            .unwrap_or_else(|| "unknown error".to_string())
-                    ));
+                    return ToolOutput::error(format!("company_web_search: SearXNG failed: {e}"))
                 }
             }
         }

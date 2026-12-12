@@ -14,6 +14,13 @@ use tracing::{debug, error, info, warn};
 
 use super::{object_schema, Tool, ToolOutput};
 
+pub(super) fn configured_searxng() -> Option<String> {
+    std::env::var("SEARXNG_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
 /// Web search tool
 pub struct WebSearchTool {
     client: Client,
@@ -351,6 +358,36 @@ impl Tool for WebSearchTool {
             .unwrap_or(5)
             .clamp(1, 10) as usize;
 
+        // The generic tool is independently exposed to workers. Respect the
+        // same operator-selected destination as company_web_search.
+        if let Some(url) = configured_searxng() {
+            use crate::company_os::searxng::{
+                format_searxng_results, search_searxng, searxng_client,
+            };
+            let client = match searxng_client() {
+                Ok(client) => client,
+                Err(e) => return ToolOutput::error(format!("web_search: {e}")),
+            };
+            return match search_searxng(
+                &client,
+                &url,
+                query,
+                "general",
+                1,
+                num_results,
+                None,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(report) => ToolOutput::success(format_searxng_results(&report)),
+                Err(e) => ToolOutput::error(format!("web_search: SearXNG failed: {e}")),
+            };
+        }
+        if std::env::var("HSM_COMPANY_OS_OFFLINE").as_deref() == Ok("1") {
+            return ToolOutput::error("web_search: offline mode requires a configured SEARXNG_URL");
+        }
         debug!("Searching for: {} ({} results)", query, num_results);
 
         let results = match self.backend {
