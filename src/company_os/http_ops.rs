@@ -5167,6 +5167,19 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
 
     for task_meta in eligible {
         let task_id = task_meta.id;
+        let coaching = match super::coaching_context::promoted_feedback(
+            pool,
+            task_meta.company_id,
+            task_id,
+        )
+        .await
+        {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::error!(target: "hsm_company_automation", %task_id, %error, "cannot load promoted feedback before claiming task");
+                continue;
+            }
+        };
         let claim = match claim_auto_dispatch(pool, task_id, task_meta.company_id).await {
             Ok(Some(claim)) => claim,
             Ok(None) => continue,
@@ -5235,7 +5248,7 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
             }
         }
 
-        let context_prefix = build_worker_context_prefix(pool, &task_row, &actor).await;
+        let context_prefix = coaching + &build_worker_context_prefix(pool, &task_row, &actor).await;
         let context_digest = format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes()));
         let base_task = format!(
             "Execute this task with real tools and return what was done.\n\nTitle: {}\n\nSpecification:\n{}",
@@ -5407,8 +5420,9 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
                     agent_reply.as_deref().unwrap_or(""),
                     run_id,
-                    0,
+                    &[],
                     &context_digest_bg,
+                    &context_prefix,
                 ) {
                     run_status = "error".to_string();
                     if let Err(error) = sqlx::query(

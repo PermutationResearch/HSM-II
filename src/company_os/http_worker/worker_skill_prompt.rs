@@ -410,8 +410,11 @@ pub(super) fn company_worker_exec_identity_markdown_with_risk(
             .unwrap_or_else(|| "a runtime-provided context evidence marker".to_string());
         format!(
             "## Consequential-answer evidence gate\n\n\
-             This run is high risk. Your final answer must include at least one exact evidence marker: \
-             {context_marker} for the exact assembled context, or `[evidence:tool_trace:{run_id}]` after real tool calls. \
+             For this high-risk run, report evidence only. Each nonempty answer line must copy one complete \
+             source line verbatim, followed by a space and its exact marker. Use {context_marker} for the assembled \
+             context or `[evidence:tool_trace:{run_id}]` for a successful, complete, durably recorded tool message. \
+             Use no headings, added bullets, paraphrases or inferred conclusions. A quote establishes only what \
+             was recorded. If evidence is insufficient, report the limitation and leave the task unresolved. \
              Unknown, invented, or unrecorded references fail terminal success.\n\n"
         )
     } else {
