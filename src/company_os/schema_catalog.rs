@@ -722,7 +722,7 @@ async fn ask_company(
         ));
     }
     set_local_query_timeout(&mut tx).await.map_err(db_err)?;
-    let records: Vec<SqlxJson<Value>> =
+    let hits: Vec<SqlxJson<Value>> =
         sqlx::query_scalar(include_str!("schema_catalog/company_query.sql"))
             .bind(company_id)
             .bind(q)
@@ -732,9 +732,12 @@ async fn ask_company(
             .await
             .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
-    Ok(Json(
-        json!({"company_id":company_id,"records":records,"per_relation_limit":10,"can_read_decisions":can_read_decisions}),
-    ))
+    let (records, sources): (Vec<_>, Vec<_>) =
+        hits.into_iter().partition(|hit| hit.get("task").is_some());
+    Ok(Json(json!({
+        "company_id":company_id, "records":records, "sources":sources,
+        "per_relation_limit":10, "can_read_decisions":can_read_decisions,
+    })))
 }
 
 async fn search_catalog(

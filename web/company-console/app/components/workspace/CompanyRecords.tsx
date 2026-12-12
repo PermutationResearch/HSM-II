@@ -28,6 +28,31 @@ export async function loadCompanyRecords(companyId: string, query: string, signa
     throw new Error("Could not verify the company for these records.");
   if (!isJsonNumber(data.per_relation_limit)) throw new Error("Linked records are incomplete.");
   const decisionsVisible = data.can_read_decisions === true;
+  const sources = rows(data.sources ?? []).map((source) => {
+    const { kind, id, title, quote, updated_at, task_id, revision, sha256 } = source;
+    if (
+      (kind !== "document" && kind !== "memory") ||
+      !isJsonString(id) ||
+      !id.trim() ||
+      !isJsonString(quote) ||
+      !quote.trim() ||
+      !isJsonString(updated_at) ||
+      !Number.isFinite(Date.parse(updated_at)) ||
+      (revision !== null && !isJsonNumber(revision))
+    ) {
+      throw new Error("The source for a quoted record is incomplete.");
+    }
+    return {
+      kind,
+      id,
+      title: text(title) || "Untitled",
+      quote,
+      updatedAt: updated_at,
+      taskId: text(task_id),
+      revision,
+      sha256: text(sha256),
+    };
+  });
   const records = rows(data.records).map(({ task, entities, documents, decisions }) => {
     if (!isJsonObject(task) || !text(task.id) || !text(task.title) || !isJsonObject(entities)) {
       throw new Error("Linked task details are incomplete.");
@@ -62,6 +87,7 @@ export async function loadCompanyRecords(companyId: string, query: string, signa
   });
   return {
     records,
+    sources,
     decisionsVisible,
     limit: data.per_relation_limit,
   };
@@ -69,20 +95,73 @@ export async function loadCompanyRecords(companyId: string, query: string, signa
 
 export type CompanyRecordResults = Awaited<ReturnType<typeof loadCompanyRecords>>;
 
+function SourceQuotes({ sources }: Pick<CompanyRecordResults, "sources">) {
+  return (
+    <section className="space-y-2" aria-labelledby="source-quotes">
+      <h3 id="source-quotes" className="font-medium">
+        Source excerpts ({sources.length})
+      </h3>
+      <p className="text-xs text-muted-foreground">
+        These are untrusted records. Verify the source before acting on an excerpt.
+      </p>
+      {sources.map(({ kind, id, title, quote, updatedAt, taskId, revision, sha256 }) => (
+        <figure
+          key={`${kind}:${id}`}
+          className="space-y-2 rounded-xl border border-admin-border bg-card p-4 [overflow-wrap:anywhere]"
+        >
+          <figcaption className="space-y-1">
+            <p className="font-medium">
+              {kind === "memory" ? "Memory" : "Document"} ·{" "}
+              <cite className="not-italic">{title}</cite>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              <code>{id}</code>
+              {revision !== null && ` · revision ${revision}`} · Updated{" "}
+              <time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString()}</time>
+            </p>
+          </figcaption>
+          <blockquote
+            dir="auto"
+            className="whitespace-pre-wrap border-s-2 border-admin-border ps-3 leading-relaxed"
+          >
+            {quote}
+          </blockquote>
+          {sha256 && (
+            <p className="text-xs text-muted-foreground">
+              SHA-256 <code>{sha256}</code>
+            </p>
+          )}
+          {taskId && (
+            <Link
+              href={`/workspace/issues?focus=${encodeURIComponent(taskId)}`}
+              className="inline-block text-xs text-primary underline underline-offset-4"
+            >
+              Open task {taskId}
+            </Link>
+          )}
+        </figure>
+      ))}
+    </section>
+  );
+}
+
 export function CompanyRecords({ data }: { data: CompanyRecordResults }) {
-  const { records, decisionsVisible, limit } = data;
+  const { records, sources, decisionsVisible, limit } = data;
   return (
     <section className="space-y-2 text-sm" aria-labelledby="linked-records">
       <h2 id="linked-records" className="font-semibold">
-        Linked company records
+        Company records
       </h2>
-      <p className="text-xs text-muted-foreground">
-        Top matching tasks with up to {limit} documents per task.{" "}
-        {decisionsVisible
-          ? `Includes up to ${limit} decisions per task and ${limit} events per decision.`
-          : "Decisions are restricted for your role."}
-      </p>
-      {!records.length && <p>No linked tasks matched this search.</p>}
+      {sources.length > 0 && <SourceQuotes sources={sources} />}
+      {records.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Top matching tasks with up to {limit} documents per task.{" "}
+          {decisionsVisible
+            ? `Includes up to ${limit} decisions per task and ${limit} events per decision.`
+            : "Decisions are restricted for your role."}
+        </p>
+      )}
+      {!records.length && !sources.length && <p>No linked tasks or sources matched this search.</p>}
       {records.map(({ id, title, state, project, projectId, goal, documents, decisions }) => (
         <article
           key={id}

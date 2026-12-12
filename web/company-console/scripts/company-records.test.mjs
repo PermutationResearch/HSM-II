@@ -111,3 +111,65 @@ test("an empty result does not claim an answer", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ ...answer, records: [] }));
   assert.match(await search(), /No linked tasks/i);
 });
+
+const memory = {
+  kind: "memory",
+  id: "mem-17",
+  title: "Maintenance handoff",
+  quote: "Inspect the <roof> before winter.\nWork starts Tuesday.",
+  updated_at: "2026-11-29T13:15:00Z",
+  revision: null,
+  sha256: null,
+  task_id: null,
+};
+const documentSource = {
+  ...memory,
+  kind: "document",
+  id: "doc-18",
+  title: "Roof survey",
+  quote: "Inspection completed on Tuesday.",
+  revision: 4,
+  sha256: "sha256:survey-digest",
+  task_id: "19999999-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+};
+
+test("a memory without a task appears as attributed untrusted plain text", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ ...answer, records: [], sources: [memory], can_read_decisions: false }),
+  );
+  const html = await search();
+  assert.match(html, /untrusted/i);
+  assert.match(
+    html,
+    /<blockquote[^>]*>Inspect the &lt;roof&gt; before winter.\nWork starts Tuesday.<\/blockquote>/,
+  );
+  for (const value of [memory.title, memory.id, memory.updated_at, "Memory"]) {
+    assert.ok(html.includes(value), `missing ${value}`);
+  }
+  assert.doesNotMatch(html, /<roof>|revision null|\/workspace\/issues|No linked tasks/);
+});
+
+test("document quotes retain their revision, digest and linked task beside task results", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ ...answer, sources: [documentSource] }),
+  );
+  const html = await search();
+  for (const value of [
+    documentSource.title,
+    documentSource.id,
+    documentSource.quote,
+    "revision 4",
+    documentSource.sha256,
+    `/workspace/issues?focus=${documentSource.task_id}`,
+    record.task.title,
+  ]) {
+    assert.ok(html.includes(value), `missing ${value}`);
+  }
+});
+
+test("a quote without a source identifier fails validation", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ ...answer, sources: [{ ...memory, id: "" }] }),
+  );
+  await assert.rejects(search(), /source/i);
+});
