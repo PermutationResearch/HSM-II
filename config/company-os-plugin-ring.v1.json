@@ -5,6 +5,8 @@
   "gate_level": "surface",
   "gate_level_note": "surface = routers, tool registrations and boot hooks are gated; module_gates records any modules additionally excluded from core-only builds. module = every module in a family carries the cfg too. Promote a family to `module` only with a compile-backed pass over its inbound seams (claudedocs/LEANER_CORE_PLUGIN_AUDIT_2026-09-17.md \u00a73.7).",
   "module_gates": [
+    { "module": "decision_curation", "feature": "self-improvement" },
+    { "module": "training_datasets", "feature": "self-improvement" },
     { "module": "decision_calibration", "feature": "decision-calibration" },
     { "module": "decision_action_bindings_http", "feature": "decision-calibration" },
     { "module": "decision_outcomes_http", "feature": "decision-calibration" }
@@ -139,6 +141,8 @@
       "router_fn": "self_improvement_routes",
       "modules": [
         "self_improvement",
+        "decision_curation",
+        "training_datasets",
         "trace_skill_promotion",
         "store_promotion",
         "promotion_registry",

@@ -1212,6 +1212,9 @@ pub(crate) const HUMAN_APPROVAL_SCOPE: &str = "company_os:human_approval";
 /// the decision. `*` is exactly one non-empty path segment, so a caller-chosen
 /// identifier can never steer another route into this lane.
 const HUMAN_APPROVAL_ROUTES: &[&str] = &[
+    "api/company/companies/*/decision-curations/*/review",
+    "api/company/companies/*/decision-curations/*/promote",
+    "api/company/companies/*/model-training/datasets/*/review",
     "api/company/companies/*/tool-call-approvals/decision",
     "api/company/companies/*/native-action-approvals/*/decision",
     "api/company/companies/*/approval-requests/*/decision",
@@ -1351,6 +1354,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // admits catalog calls and batch dispatch admits registry operations. The
     // command ledger, not the scope, decides approval-gated operations.
     MutationScopeRule::contains("/commands/dispatch", SCOPE_TOOLS),
+    MutationScopeRule::template(
+        "api/company/companies/*/decision-episodes/*/curations",
+        SCOPE_VALIDATION,
+    ),
+    MutationScopeRule::contains("/decision-curations", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/model-training/datasets", SCOPE_VALIDATION),
     MutationScopeRule::contains("/decision-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/improvement-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/packs", SCOPE_POLICY),
@@ -2089,6 +2098,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // transaction-owned promotion guard. The rerun route is intentionally absent:
     // it crosses an external worker dispatch and later reconciliation transactions.
     MutationRoutePattern::template("/api/company/companies/*/traces/*/skill-proposals"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/curations"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/promote"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/datasets"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/datasets/*/review"),
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/verify"),
     // Each separated trace release transition locks and revalidates authenticated human authority in its own transaction.
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/review"),
@@ -2442,6 +2456,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/disable"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
     MutationRoutePattern::template("/api/company/companies/*/memory-candidates/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/memory-contradictions/resolve"),
     // Watched-source refresh/disable: each handler opens ONE transaction in which
     // `memory_source_watch::authorize_mutation_tx` takes the SCOPE_MEMORY authority
     // lock and revalidates the admission before the UPDATE, governed receipt, and
@@ -3294,6 +3309,17 @@ async fn admit_company_mutation(
     Ok(Some(admission))
 }
 
+#[cfg(feature = "self-improvement")]
+async fn record_learning_admission_refusal(
+    state: &ConsoleState,
+    path: &str,
+    status: StatusCode,
+    body: &Value,
+) {
+    super::decision_curation::record_admission_refusal(state, path, status, body).await;
+    super::training_datasets::record_admission_refusal(state, path, status, body).await;
+}
+
 pub(crate) async fn require_company_mutation_admission(
     State(state): State<ConsoleState>,
     mut request: Request,
@@ -3325,14 +3351,13 @@ pub(crate) async fn require_company_mutation_admission(
         }
     }
     if is_company_mutation(request.method(), request.uri().path()) {
-        require_company_api_transport(request.headers(), request.uri().path()).map_err(
-            |status| {
-                (
-                    status,
-                    Json(json!({ "error": "valid Company OS transport bearer required" })),
-                )
-            },
-        )?;
+        if let Err(status) = require_company_api_transport(request.headers(), request.uri().path())
+        {
+            let body = json!({ "error": "valid Company OS transport bearer required" });
+            #[cfg(feature = "self-improvement")]
+            record_learning_admission_refusal(&state, request.uri().path(), status, &body).await;
+            return Err((status, Json(body)));
+        }
     }
     if super::run_capability_actions::run_capability_transport_authorized(
         request.headers(),
@@ -3340,13 +3365,27 @@ pub(crate) async fn require_company_mutation_admission(
     ) {
         return Ok(next.run(request).await);
     }
-    let guarded_admission = admit_company_mutation_guard(
+    let guarded_admission = match admit_company_mutation_guard(
         &state,
         request.headers(),
         request.method(),
         request.uri().path(),
     )
-    .await?;
+    .await
+    {
+        Ok(admission) => admission,
+        Err(refusal) => {
+            #[cfg(feature = "self-improvement")]
+            record_learning_admission_refusal(
+                &state,
+                request.uri().path(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            return Err(refusal);
+        }
+    };
     let mut guard = None;
     if let Some((admission, mut admission_guard)) = guarded_admission {
         // A suspended model-driven principal takes no company action; humans
@@ -7940,6 +7979,11 @@ mod goal_coverage_tests {
 
 #[cfg(test)]
 mod centralized_mutation_admission_tests {
+    #[cfg(all(feature = "self-improvement", feature = "decision-calibration"))]
+    mod training_dataset_http_tests {
+        include!("training_datasets/http_test.rs");
+    }
+
     use super::super::work_package_governance::{
         hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_MEMORY,
     };
@@ -9397,6 +9441,22 @@ mod centralized_mutation_admission_tests {
         assert!(specialized_or_bootstrap_mutation(
             "/api/company/telemetry/v1/ingest"
         ));
+    }
+
+    #[test]
+    fn training_and_curation_proposals_require_validation_and_reviews_require_humans() {
+        for (suffix, scope) in [
+            ("decision-episodes/e/curations", SCOPE_VALIDATION),
+            ("model-training/datasets", SCOPE_VALIDATION),
+            ("decision-curations/c/review", HUMAN_APPROVAL_SCOPE),
+            ("decision-curations/c/promote", HUMAN_APPROVAL_SCOPE),
+            ("model-training/datasets/d/review", HUMAN_APPROVAL_SCOPE),
+        ] {
+            let path = format!("/api/company/companies/company/{suffix}");
+            assert_eq!(mutation_scope(&path), scope, "{path}");
+            assert!(handler_owns_admission("POST", &path), "{path}");
+            assert!(!member_may_decide(&path), "{path}");
+        }
     }
 
     #[test]

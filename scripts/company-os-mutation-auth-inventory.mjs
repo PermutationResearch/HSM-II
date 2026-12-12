@@ -1710,6 +1710,8 @@ const discoveredLockingHelpers = new Set(discoveredLockingHelperSites.keys());
 // authority model and lock lifetime are reviewed. Scope-selecting wrappers
 // are traced separately from the definition that actually acquires the lock.
 const REVIEWED_LOCKING_HELPER_SITES = new Map([
+  ["curation_tx", ["src/company_os/decision_curation/store.rs"]],
+  ["model_training_mutation_tx", ["src/company_os/training_datasets.rs"]],
   [
     "codex_recommendation_admission_tx",
     ["src/company_os/decision_episodes_http/codex_recommendation.rs"],
@@ -1844,6 +1846,38 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
   [
+    "curation_tx",
+    {
+      site: "src/company_os/decision_curation/store.rs",
+      params: [/&'a\s+PgPool/],
+      body: [
+        /admission\.require_company\s*\(\s*company_id\s*\)\?\s*;/,
+        /\bbegin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+        /\block_mutation_authority_tx\s*\(\s*&mut\s+tx\s*,\s*company_id\s*,\s*scope\s*\)/,
+        /\brevalidate_mutation_admission_tx\s*\(\s*&mut\s+tx\s*,\s*headers\s*,\s*admission\s*,\s*scope\s*,?\s*\)/,
+        /\bactive_human_decider_authority_tx\s*\(/,
+        /scope\s*==\s*crate::company_os::http_api::HUMAN_APPROVAL_SCOPE/,
+        /ok_or_else\(crate::company_os::tool_call_approvals::human_membership_required\)/,
+        /\brole_is_owner_or_admin\s*\(/,
+        /Ok\s*\(\s*\(\s*tx\s*,/,
+      ],
+    },
+  ],
+  [
+    "model_training_mutation_tx",
+    {
+      site: "src/company_os/training_datasets.rs",
+      params: [/&'a\s+PgPool/],
+      body: [
+        /admission\.require_company\s*\(\s*company_id\s*\)\?\s*;/,
+        /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+        /lock_mutation_authority_tx\s*\(\s*&mut\s+tx\s*,\s*company_id\s*,\s*scope\s*\)/,
+        /revalidate_mutation_admission_tx\s*\(\s*&mut\s+tx\s*,\s*headers\s*,\s*admission\s*,\s*scope\s*,?\s*\)/,
+        /Ok\s*\(\s*\(\s*tx\s*,/,
+      ],
+    },
+  ],
+  [
     "codex_recommendation_admission_tx",
     {
       site: "src/company_os/decision_episodes_http/codex_recommendation.rs",
@@ -1959,6 +1993,20 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
       body: [
         /let\s+mut\s+tx\s*=\s*company_os_core::database::begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
         /memory_mutation_guard_tx\s*\(\s*&mut\s+tx\s*,/,
+        /tx\s*\.\s*commit\s*\(/,
+      ],
+    },
+  ],
+  [
+    "resolve_contradiction_tx",
+    {
+      site: "src/company_os/memory_contradictions.rs",
+      params: [/&\s*PgPool/],
+      guard: "memory_mutation_guard_tx",
+      body: [
+        /let\s+mut\s+tx\s*=\s*company_os_core::database::begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+        /memory_mutation_guard_tx\s*\(\s*&mut\s+tx\s*,/,
+        /require_human_reviewer\s*\(\s*&mut\s+tx\s*,/,
         /tx\s*\.\s*commit\s*\(/,
       ],
     },
