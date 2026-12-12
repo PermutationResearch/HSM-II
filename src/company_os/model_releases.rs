@@ -1,6 +1,8 @@
 //! Company authority over evaluated local checkpoints and their serving history.
 
 mod artifacts;
+#[cfg(test)]
+pub(super) mod brain_proof;
 mod evidence;
 mod runtime;
 mod store;
