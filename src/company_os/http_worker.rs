@@ -4930,6 +4930,16 @@ async fn execute_worker_inner_for_surface_timed(
         effective_body.prepared_knowledge.is_some(),
         effective_body.trace_skill_candidate.is_some(),
     );
+    // The sealed envelope already includes feedback. Append new evidence
+    // after backend selection so a correction cannot change the provider.
+    let coaching = if resumed_envelope.is_none() {
+        super::coaching_context::promoted_feedback(pool, task.company_id, task_id)
+            .await
+            .map_err(|e| super::db_err("load promoted feedback", e))?
+    } else {
+        String::new()
+    };
+    let base_task = base_task + &coaching;
     let task_spec_for_ralph = resumed_envelope
         .as_ref()
         .map(|envelope| envelope.task_spec_for_ralph.clone())
@@ -4937,6 +4947,7 @@ async fn execute_worker_inner_for_surface_timed(
             task.specification
                 .clone()
                 .unwrap_or_else(|| task.title.clone())
+                + &coaching
         });
     // High-risk when explicitly flagged (high or critical, canonical normalization)
     // OR when Ralph is enabled (multi-iteration = consequential)

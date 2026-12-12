@@ -34,6 +34,7 @@ pub mod attended_session;
 pub mod chat_history;
 pub mod chat_memory;
 pub mod chat_memory_store;
+mod coaching_context;
 mod human_preferences;
 mod provider_conversation;
 mod run_capability_actions;
