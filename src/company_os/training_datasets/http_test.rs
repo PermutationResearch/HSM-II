@@ -194,6 +194,10 @@ async fn training_fixture(pool: &PgPool) -> TrainingFixture {
     }
 }
 
+mod release_http_tests {
+    include!("../model_releases/http_test.rs");
+}
+
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn approved_training_exports_bind_the_exact_current_tenant_dataset(pool: PgPool) {
     let _env = pinned_transport_env().await;

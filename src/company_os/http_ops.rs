@@ -1215,6 +1215,8 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/decision-curations/*/review",
     "api/company/companies/*/decision-curations/*/promote",
     "api/company/companies/*/model-training/datasets/*/review",
+    "api/company/companies/*/model-training/releases/*/activate",
+    "api/company/companies/*/model-training/releases/*/rollback",
     "api/company/companies/*/tool-call-approvals/decision",
     "api/company/companies/*/native-action-approvals/*/decision",
     "api/company/companies/*/approval-requests/*/decision",
@@ -1360,6 +1362,11 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     ),
     MutationScopeRule::contains("/decision-curations", SCOPE_VALIDATION),
     MutationScopeRule::contains("/model-training/datasets", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/model-training/releases", SCOPE_VALIDATION),
+    MutationScopeRule::template(
+        "api/company/companies/*/model-training/inference",
+        SCOPE_TASKS,
+    ),
     MutationScopeRule::contains("/decision-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/improvement-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/packs", SCOPE_POLICY),
@@ -2103,6 +2110,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/promote"),
     MutationRoutePattern::template("/api/company/companies/*/model-training/datasets"),
     MutationRoutePattern::template("/api/company/companies/*/model-training/datasets/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/releases"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/releases/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/releases/*/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/inference"),
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/verify"),
     // Each separated trace release transition locks and revalidates authenticated human authority in its own transaction.
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/review"),
@@ -3318,6 +3329,7 @@ async fn record_learning_admission_refusal(
 ) {
     super::decision_curation::record_admission_refusal(state, path, status, body).await;
     super::training_datasets::record_admission_refusal(state, path, status, body).await;
+    super::model_releases::record_admission_refusal(state, path, status, body).await;
 }
 
 pub(crate) async fn require_company_mutation_admission(
@@ -9465,6 +9477,10 @@ mod centralized_mutation_admission_tests {
             ("decision-curations/c/review", HUMAN_APPROVAL_SCOPE),
             ("decision-curations/c/promote", HUMAN_APPROVAL_SCOPE),
             ("model-training/datasets/d/review", HUMAN_APPROVAL_SCOPE),
+            ("model-training/releases", SCOPE_VALIDATION),
+            ("model-training/releases/r/activate", HUMAN_APPROVAL_SCOPE),
+            ("model-training/releases/r/rollback", HUMAN_APPROVAL_SCOPE),
+            ("model-training/inference", SCOPE_TASKS),
         ] {
             let path = format!("/api/company/companies/company/{suffix}");
             assert_eq!(mutation_scope(&path), scope, "{path}");
