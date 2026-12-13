@@ -154,7 +154,11 @@ admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;"
 admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_vcs_ledger_owner;"
 admdb "CREATE EXTENSION IF NOT EXISTS vector;"
 export HSM_COMPANY_OS_AUTO_MIGRATE=1
-export HSM_COMPANY_API_BEARER_TOKEN="startup-gate-$RANDOM$RANDOM"
+gate_token() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+HSM_COMPANY_API_BEARER_TOKEN="$(gate_token)"
+HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN="$(gate_token)"
+export HSM_COMPANY_API_BEARER_TOKEN HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN
+export HSM_COMPANY_OS_PLATFORM_PRINCIPAL="startup-gate"
 unset HSM_COMPANY_API_ALLOW_NO_AUTH   # the bypass fails OPEN; never let it decide this gate
 export HSMII_HOME="$WORK/.hsmii"
 
@@ -207,16 +211,22 @@ echo "    /health responded"
 # hsm-cjq0 shipped a correct fix that was inert in practice because the bypass was
 # on. Asserting only the happy path would have passed then too.
 code() { curl -s -o /dev/null -w '%{http_code}' -m 5 "$@"; }
-UNAUTH="$(code "http://127.0.0.1:$PORT/api/company/companies")"
-if [[ "$UNAUTH" == "200" ]]; then
-  echo; echo "FAIL: an unauthenticated read of /api/company/companies returned 200."
-  echo "      Transport auth is not enforcing. This is the hsm-8op1 condition."
-  exit 1
-fi
-echo "    unauthenticated read refused ($UNAUTH)"
-
-AUTHED="$(code -H "Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN" \
-               "http://127.0.0.1:$PORT/api/company/companies")"
+companies="http://127.0.0.1:$PORT/api/company/companies"
+transport="Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN"
+principal="x-hsm-principal-token: $HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN"
+expect_refusal() {
+  local label="$1" status
+  shift
+  status="$(code "$@" "$companies")"
+  case "$status" in
+    401|403) echo "    $label read refused ($status)" ;;
+    *) echo "FAIL: $label read returned $status, expected 401 or 403"; exit 1 ;;
+  esac
+}
+expect_refusal unauthenticated
+expect_refusal transport-only -H "$transport"
+expect_refusal principal-only -H "$principal"
+AUTHED="$(code -H "$transport" -H "$principal" "$companies")"
 if [[ "$AUTHED" != "200" ]]; then
   echo; echo "FAIL: an authenticated read of /api/company/companies returned $AUTHED, expected 200."
   tail -25 "$WORK/console.log" | sed 's/^/    /'
