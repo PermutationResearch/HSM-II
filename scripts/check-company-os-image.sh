@@ -11,7 +11,7 @@ test "$(id -u)" != 0
 test "$(id -un)" = hsm
 hsm_console --help >/tmp/help
 grep -F -- "--migrate-only" /tmp/help
-hsm_console --dump-composition >/tmp/composition
+RUST_LOG=off hsm_console --dump-composition >/tmp/composition
 node - <<'JS'
 const fs=require('node:fs'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const result=JSON.parse(fs.readFileSync('/tmp/composition','utf8'));
