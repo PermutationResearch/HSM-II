@@ -40,6 +40,8 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 
+pub(super) mod lookup;
+
 /// Max response body size from external APIs (4 MiB).
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -84,6 +86,20 @@ pub(super) fn canonical_origin(url_str: &str) -> Option<String> {
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static WORK_ORDER_LISTENER: std::net::SocketAddr;
+}
+
+pub(super) fn secure_connector_url(url: &str) -> bool {
+    #[cfg(test)]
+    if WORK_ORDER_LISTENER
+        .try_with(|addr| {
+            let base = format!("http://contractor.test:{}", addr.port());
+            addr.ip().is_loopback() && (url == base || url == format!("{base}/work-orders"))
+        })
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    url::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
 }
 
 /// Resolve once, reject any non-public answer, and pin the request client to a
@@ -249,26 +265,7 @@ async fn ingest_openapi_spec(
     }
     if auth_scheme == "api_key_header" {
         let header = body.api_key_header.as_deref().unwrap_or("X-API-Key");
-        let normalized = header.trim().to_ascii_lowercase();
-        if normalized.parse::<reqwest::header::HeaderName>().is_err()
-            || matches!(
-                normalized.as_str(),
-                "host"
-                    | "content-length"
-                    | "connection"
-                    | "transfer-encoding"
-                    | "proxy-authorization"
-                    | "cookie"
-                    | "set-cookie"
-            )
-        {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error":"api_key_header is invalid or security-sensitive"
-                })),
-            ));
-        }
+        lookup::api_key_header(header)?;
     }
 
     // Fetch the spec
@@ -329,12 +326,7 @@ async fn ingest_openapi_spec(
         Vec::new()
     };
     if !credential_keys.is_empty() {
-        if url::Url::parse(&base_url)
-            .ok()
-            .map(|url| url.scheme().to_string())
-            .as_deref()
-            != Some("https")
-        {
+        if !secure_connector_url(&base_url) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"credential-bearing OpenAPI sources require HTTPS"})),
@@ -400,7 +392,7 @@ async fn ingest_openapi_spec(
         let mut matching = operations
             .iter()
             .filter(|op| op.operation_id.as_ref() == Some(id));
-        if auth_scheme != "none"
+        if !lookup::supports(&auth_scheme)
             || id.is_empty()
             || !matching
                 .next()
@@ -410,7 +402,7 @@ async fn ingest_openapi_spec(
             return Err((
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(
-                    json!({"error":"reconciliation requires a unique credential-free mutation operationId"}),
+                    json!({"error":"reconciliation requires a unique mutation operationId with none, bearer, or api_key_header authentication"}),
                 ),
             ));
         }
@@ -889,13 +881,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
             .await?;
         return Err((StatusCode::FORBIDDEN, Json(json!({"error":message}))));
     }
-    if auth_scheme != "none"
-        && url::Url::parse(&url)
-            .ok()
-            .map(|url| url.scheme().to_string())
-            .as_deref()
-            != Some("https")
-    {
+    if auth_scheme != "none" && !secure_connector_url(&url) {
         super::integration_executor::reject_prepared_openapi_effect(
             pool,
             prepared,
