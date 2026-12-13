@@ -137,13 +137,16 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U hsm -d hsm_company_os <<'SQL'
-          CREATE ROLE hsm_company_migration_owner NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-          CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-          CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-          CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-          CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-          SQL
+          set -euo pipefail
+          export LC_ALL=C
+          # Let the migrations provision all cluster roles in one disposable
+          # SQLx fixture. Each parallel test still migrates its own fresh DB.
+          docker exec "$POSTGRES_CONTAINER" createdb -U hsm _sqlx_test_ci_bootstrap
+          for migration in migrations/*.sql; do
+            printf 'BEGIN;\n'
+            cat "$migration"
+            printf '\nCOMMIT;\n'
+          done | docker exec -i "$POSTGRES_CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U hsm -d _sqlx_test_ci_bootstrap
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
