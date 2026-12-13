@@ -148,10 +148,18 @@ grep -q 'trap cleanup_owned_stack EXIT INT TERM' scripts/company-os-harness.sh \
 [[ -f .github/workflows/company-os.yml ]] \
   || fail "canonical Company OS CI workflow is missing"
 
-grep -q 'scripts/company-os-sacred-loops.sh' .github/workflows/company-os.yml \
+grep -Eq '^[[:space:]]+run: cargo run --locked --example company_os_sacred_loops_ci$' .github/workflows/company-os.yml \
+  && grep -Fq '.arg("scripts/company-os-sacred-loops.sh")' examples/company_os_sacred_loops_ci.rs \
   || fail "canonical Company OS CI must exercise Postgres-backed sacred loops"
 
-grep -q 'web/company-console/tsconfig.json' .github/workflows/company-os.yml \
+# The service lanes also run typecheck. Require the Console step's own directory and command.
+awk '
+  /^  [^ ]/ { console_job = ($1 == "console-typecheck:") }
+  /^      - / { console_dir = 0 }
+  console_job && $1 == "working-directory:" && $2 == "web/company-console" { console_dir = 1 }
+  console_dir && $1 == "run:" && / -- bun run typecheck$/ { found = 1 }
+  END { exit !found }
+' .github/workflows/company-os.yml \
   || fail "canonical Company OS CI must typecheck the operator console"
 
 grep -q 'observability_router' src/bin/hsm_console.rs \

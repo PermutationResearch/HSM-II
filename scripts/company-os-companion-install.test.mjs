@@ -13,7 +13,8 @@ const httpWorker = join(root, "src", "company_os", "http_worker.rs");
 const firstRunCheck = join(root, "scripts", "company-os-first-run-check.sh");
 const rootReadme = join(root, "README.md");
 
-const immutableImage = "ghcr.io/permutationresearch/company-os@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const immutableImage =
+  "ghcr.io/permutationresearch/company-os@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 function installFakeRuntime(installDir) {
   const fakeBin = join(installDir, "fake-bin");
@@ -163,7 +164,7 @@ test("image release makes the package public and proves an anonymous install", (
   assert.ok(actionRefs.length > 0);
   for (const actionRef of actionRefs) {
     // A local reusable workflow is pinned to the caller's exact source commit.
-    if (actionRef === './.github/workflows/company-os-credential-boundary.yml') continue;
+    if (actionRef === "./.github/workflows/company-os-credential-boundary.yml") continue;
     assert.match(actionRef, /@[0-9a-f]{40}$/, `release action must be pinned: ${actionRef}`);
   }
   assert.match(workflow, /publish-mcp:[\s\S]*?permissions:[\s\S]*?id-token:\s*write/);
@@ -179,7 +180,10 @@ test("production no-start installs require an immutable image reference", () => 
 
   const immutable = runInstaller("companion", { COMPANY_OS_IMAGE: immutableImage });
   assert.equal(immutable.result.status, 0, immutable.result.stderr);
-  assert.match(readFileSync(join(immutable.installDir, ".env"), "utf8"), new RegExp(`^COMPANY_OS_IMAGE=${immutableImage}$`, "m"));
+  assert.match(
+    readFileSync(join(immutable.installDir, ".env"), "utf8"),
+    new RegExp(`^COMPANY_OS_IMAGE=${immutableImage}$`, "m"),
+  );
 });
 
 test("started production installs migrate a stored tag to its resolved digest", () => {
@@ -188,7 +192,10 @@ test("started production installs migrate a stored tag to its resolved digest", 
   const envPath = join(initial.installDir, ".env");
   writeFileSync(
     envPath,
-    readFileSync(envPath, "utf8").replace(immutableImage, "ghcr.io/permutationresearch/company-os:latest"),
+    readFileSync(envPath, "utf8").replace(
+      immutableImage,
+      "ghcr.io/permutationresearch/company-os:latest",
+    ),
     { encoding: "utf8", mode: 0o600 },
   );
   chmodSync(envPath, 0o600);
@@ -200,7 +207,10 @@ test("started production installs migrate a stored tag to its resolved digest", 
     env: { ...withoutImage, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(readFileSync(envPath, "utf8"), new RegExp(`^COMPANY_OS_IMAGE=${immutableImage}$`, "m"));
+  assert.match(
+    readFileSync(envPath, "utf8"),
+    new RegExp(`^COMPANY_OS_IMAGE=${immutableImage}$`, "m"),
+  );
 });
 
 test("development profile may use an explicit mutable local image", () => {
@@ -215,14 +225,39 @@ test("production Compose and Docker build inputs are digest pinned", () => {
   assert.match(compose, /COMPANY_OS_IMAGE:\?[^}]+/);
   assert.match(compose, /pgvector\/pgvector:pg16@sha256:[a-f0-9]{64}/);
   for (const fromLine of dockerfile.match(/^FROM\s+.+$/gm) ?? []) {
-    assert.match(fromLine, /@sha256:[a-f0-9]{64}(?:\s+AS\s+\S+)?$/i, `unpinned base image: ${fromLine}`);
+    assert.match(
+      fromLine,
+      /@sha256:[a-f0-9]{64}(?:\s+AS\s+\S+)?$/i,
+      `unpinned base image: ${fromLine}`,
+    );
   }
   assert.match(dockerfile, /cargo build --locked --release --bin hsm_console/);
   assert.match(dockerfile, /ARG DEBIAN_SNAPSHOT=\d{8}T\d{6}Z/);
   assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\%s/);
   assert.doesNotMatch(dockerfile, /^RUN apt-get update/m);
   assert.match(readFileSync(imageWorkflow, "utf8"), /git show -s --format=%ct/);
-  assert.doesNotMatch(readFileSync(imageWorkflow, "utf8"), /SOURCE_DATE_EPOCH=\$\{\{ github\.event\.repository\.pushed_at/);
+  assert.doesNotMatch(
+    readFileSync(imageWorkflow, "utf8"),
+    /SOURCE_DATE_EPOCH=\$\{\{ github\.event\.repository\.pushed_at/,
+  );
+});
+
+test("the console image installs the checked-in Bun lock with the project's package manager", () => {
+  const dockerfile = readFileSync(join(root, "infrastructure/docker/Dockerfile"), "utf8");
+  const consoleDir = join(root, "web/company-console");
+  const { packageManager } = JSON.parse(readFileSync(join(consoleDir, "package.json"), "utf8"));
+  const version = readFileSync(join(root, ".bun-version"), "utf8").trim();
+  assert.equal(packageManager, `bun@${version}`);
+  assert.ok(readFileSync(join(consoleDir, "bun.lock"), "utf8").length > 0);
+  assert.ok(
+    dockerfile.includes(`FROM oven/bun:${version}-slim@sha256:`),
+    "pin the console's Bun version",
+  );
+  assert.match(
+    dockerfile,
+    /^COPY web\/company-console\/package\.json web\/company-console\/bun\.lock \.\/\nRUN bun install --frozen-lockfile$/m,
+  );
+  assert.match(dockerfile, /^RUN bun run build$/m);
 });
 
 test("production API and Console containers enforce least-privilege resource boundaries", () => {
@@ -236,11 +271,31 @@ test("production API and Console containers enforce least-privilege resource bou
     const block = compose.slice(start, end);
     assert.match(block, /^\s{4}read_only: true$/m, `${service} root filesystem must be read-only`);
     assert.match(block, /^\s{4}cap_drop: \[ALL\]$/m, `${service} must drop every Linux capability`);
-    assert.match(block, /^\s{4}security_opt: \["no-new-privileges:true"\]$/m, `${service} must forbid privilege escalation`);
-    assert.match(block, /^\s{4}pids_limit: [1-9][0-9]*$/m, `${service} must have a finite PID ceiling`);
-    assert.match(block, /^\s{4}mem_limit: [1-9][0-9]*[mMgG]$/m, `${service} must have a finite memory ceiling`);
-    assert.match(block, /^\s{4}cpus: "[0-9]+(?:\.[0-9]+)?"$/m, `${service} must have a finite CPU ceiling`);
-    assert.match(block, /^\s{4}tmpfs:\n\s{6}- \/tmp:/m, `${service} must keep temporary writes off the image filesystem`);
+    assert.match(
+      block,
+      /^\s{4}security_opt: \["no-new-privileges:true"\]$/m,
+      `${service} must forbid privilege escalation`,
+    );
+    assert.match(
+      block,
+      /^\s{4}pids_limit: [1-9][0-9]*$/m,
+      `${service} must have a finite PID ceiling`,
+    );
+    assert.match(
+      block,
+      /^\s{4}mem_limit: [1-9][0-9]*[mMgG]$/m,
+      `${service} must have a finite memory ceiling`,
+    );
+    assert.match(
+      block,
+      /^\s{4}cpus: "[0-9]+(?:\.[0-9]+)?"$/m,
+      `${service} must have a finite CPU ceiling`,
+    );
+    assert.match(
+      block,
+      /^\s{4}tmpfs:\n\s{6}- \/tmp:/m,
+      `${service} must keep temporary writes off the image filesystem`,
+    );
   }
 });
 
@@ -268,7 +323,10 @@ function assertFiniteCeiling(text, name, label) {
   const match = text.match(new RegExp(`^${name}=(.*)$`, "m"));
   assert.ok(match, `${label}: ${name} must be written; an absent gateway ceiling is unbounded`);
   const value = Number(match[1]);
-  assert.ok(Number.isFinite(value) && value > 0, `${label}: ${name} must be a finite positive number, got ${JSON.stringify(match[1])}`);
+  assert.ok(
+    Number.isFinite(value) && value > 0,
+    `${label}: ${name} must be a finite positive number, got ${JSON.stringify(match[1])}`,
+  );
 }
 
 test("every install profile writes finite model-gateway ceilings and Compose defaults them too", () => {
@@ -278,16 +336,26 @@ test("every install profile writes finite model-gateway ceilings and Compose def
     const env = readFileSync(join(installDir, ".env"), "utf8");
     for (const name of gatewayCeilings) assertFiniteCeiling(env, name, `${profile} .env`);
     const price = env.match(/^HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD=(.*)$/m);
-    assert.ok(price && Number.isFinite(Number(price[1])) && Number(price[1]) >= 0, `${profile} .env must carry a finite output price; unset refuses paid work`);
+    assert.ok(
+      price && Number.isFinite(Number(price[1])) && Number(price[1]) >= 0,
+      `${profile} .env must carry a finite output price; unset refuses paid work`,
+    );
   }
 
   // The API service uses an explicit environment map, so a ceiling that is not
   // listed there never reaches the container no matter what .env says.
   const compose = readFileSync(join(root, "docker-compose.company-os.yml"), "utf8");
-  assert.match(compose, /^\s+HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD: \$\{HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD:-[0-9.]+\}$/m, "Compose must pass a finite output price into the api service");
+  assert.match(
+    compose,
+    /^\s+HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD: \$\{HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD:-[0-9.]+\}$/m,
+    "Compose must pass a finite output price into the api service",
+  );
   for (const name of gatewayCeilings) {
     const match = compose.match(new RegExp(`^\\s+${name}: \\$\\{${name}:-([0-9.]+)\\}$`, "m"));
-    assert.ok(match, `docker-compose.company-os.yml must pass ${name} into the api service with a finite default`);
+    assert.ok(
+      match,
+      `docker-compose.company-os.yml must pass ${name} into the api service with a finite default`,
+    );
     assert.ok(Number(match[1]) > 0, `${name} Compose default must be positive`);
   }
 });
