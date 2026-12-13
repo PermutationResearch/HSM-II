@@ -38,6 +38,7 @@ on:
       - "config/company-os-imported-skill-functional-fixtures.v1.json"
       - "infrastructure/docker/**"
       - "migrations/**"
+      - "examples/company_os_sacred_loops_ci.rs"
       - "scripts/company-os*"
       - "scripts/company-brain-proof.sh"
       - "scripts/meta-harness/company_os_local_lora.py"
@@ -402,7 +403,10 @@ jobs:
       - name: Maintenance workflow and release contracts (without MLX or browser)
         run: bash scripts/company-brain-proof.sh --contracts
       - name: Postgres-backed sacred loops and migrations
-        run: bash scripts/company-os-sacred-loops.sh
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGPASSWORD: hsm
+        run: cargo run --locked --example company_os_sacred_loops_ci
       - name: WebAuthn human approval integration test
         run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test webauthn_human_approval --locked
       # Bead hsm-hmd. Must run after migrations, and must be a LIVE assertion:
@@ -410,6 +414,8 @@ jobs:
       # sqlx::test owns the tables it creates. Fails closed on any public table
       # that has no hsm_company_runtime grant and no recorded reason.
       - name: Runtime grant coverage (live)
+        env:
+          DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/_sqlx_test_sacred_loops
         run: node scripts/company-os-runtime-grants-check.mjs
 
   docker-image:

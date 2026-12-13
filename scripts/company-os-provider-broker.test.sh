@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Broker credentials and referenced provider configuration must be private.
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REAL_BROKER="$ROOT/scripts/company-os-provider-broker"
@@ -697,6 +699,7 @@ env -i \
   "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$recovered_grant_fixture" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_PROVIDER=omp" \
   "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
   "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
@@ -736,6 +739,7 @@ env -i \
   "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5" \
   "$REAL_BROKER" --provider omp --protocol acp \
   >"$TEST_TMP/recovered-grant-output"
+grep -q '^omp_mcp=ok$' "$TEST_TMP/recovered-grant-output"
 grep -q '^adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 ' \
   "$TEST_TMP/recovered-grant-output"
 [[ -e "$TEST_TMP/bin/omp-launch.marker" ]]

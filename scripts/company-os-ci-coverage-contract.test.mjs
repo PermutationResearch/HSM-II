@@ -90,6 +90,32 @@ test("the maintenance workflow runs against the Company OS Postgres service", ()
   const job = topLevelWorkflowSection(workflow, "  postgres-sacred-loops", "  docker-image");
   assert.match(job, /image: pgvector\/pgvector:pg16/);
   assert.match(job, /^        run: bash scripts\/company-brain-proof\.sh --contracts$/m);
+  assert.match(job, /run: cargo run --locked --example company_os_sacred_loops_ci/);
+  assert.match(
+    job,
+    /DATABASE_URL: .*\/_sqlx_test_sacred_loops\n\s+run: node scripts\/company-os-runtime-grants-check\.mjs/,
+  );
+});
+
+test("the broker job prepares dependencies before entering the offline suite", () => {
+  const job = read(".github/workflows/company-os-provider-broker.yml");
+  assert.match(
+    job,
+    /run: cargo fetch --locked\b[\s\S]*run: bash scripts\/company-os-provider-broker\.test\.sh/,
+  );
+});
+
+test("the hosted-WASM graph checks have ripgrep on the Linux runner", () => {
+  const workflow = read(".github/workflows/ci-cognitive-infra.yml");
+  const job = topLevelWorkflowSection(
+    workflow,
+    "  minimal-native-agent",
+    "  cognitive-build-features",
+  );
+  assert.match(
+    job,
+    /apt-get install .*ripgrep\b[\s\S]*run: bash scripts\/hsm-agent-wasm-fetch-gate\.sh/,
+  );
 });
 
 test("the unfiltered library test job runs against Postgres", () => {

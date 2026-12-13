@@ -42,5 +42,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Fetch host dependencies before the offline broker suite
+        run: cargo fetch --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')"
       - name: Provider broker contract suite
         run: bash scripts/company-os-provider-broker.test.sh

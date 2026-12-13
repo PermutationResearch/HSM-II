@@ -192,8 +192,8 @@ jobs:
         uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
         with:
           version: "41.0.1"
-      - name: Install syscall tracer
-        run: sudo apt-get update && sudo apt-get install -y strace
+      - name: Install syscall tracer and dependency graph search
+        run: sudo apt-get update && sudo apt-get install -y strace ripgrep
       - name: Core runtime-neutral and provider adapter tests
         run: >-
           cargo test --locked

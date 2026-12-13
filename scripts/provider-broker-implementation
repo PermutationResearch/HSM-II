@@ -741,7 +741,10 @@ elif provider == "openai-codex":
     tokens = read_json(codex_path).get("tokens")
     available = (
         isinstance(tokens, dict)
-        and (usable(tokens.get("access_token")) or usable(tokens.get("refresh_token")))
+        and (
+            usable(tokens.get("access_token"))
+            or (credential_scope != "host-access" and usable(tokens.get("refresh_token")))
+        )
     ) or (credential_scope == "any" and pi_access("openai-codex"))
 elif provider == "anthropic":
     oauth = claude_document().get("claudeAiOauth")
@@ -921,7 +924,9 @@ exact_codex_usage_readiness() (
     omp_bin="$(find_path_executable omp || true)"
   fi
   [[ -n "$omp_bin" ]] || return 1
-  local_provider_access_available openai-codex host || return 1
+  # A renewable login is sufficient to launch the CLI. A readiness probe
+  # cannot refresh it and must not report exact quota on expired access.
+  local_provider_access_available openai-codex host-access || return 1
 
   original_model="$model"
   original_provider="$provider"
