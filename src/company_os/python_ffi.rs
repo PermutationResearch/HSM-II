@@ -5,12 +5,11 @@
 
 #[cfg(feature = "python-ffi")]
 pub fn python_ffi_status_json() -> serde_json::Value {
-    pyo3::Python::attach(|py| {
-        let version = py.version().to_string();
+    pyo3::Python::attach(|_| {
         serde_json::json!({
             "enabled": true,
             "provider": "pyo3",
-            "python_version": version,
+            "python_version": pyo3::Python::version_str(),
             "mode": "embedded",
         })
     })
