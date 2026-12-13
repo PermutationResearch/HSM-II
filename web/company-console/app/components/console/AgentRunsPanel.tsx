@@ -6,7 +6,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ArrowUpRight } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/app/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from "@/app/components/ui/card";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { Textarea } from "@/app/components/ui/textarea";
@@ -14,7 +20,13 @@ import { Input } from "@/app/components/ui/input";
 import { useSelfImprovementSummary } from "@/app/lib/hsm-queries";
 import { formatRunExecutionLabel, parseRunExecution } from "@/app/lib/runtime-contract";
 import { companyScopedAgentHref, companyScopedRunHref } from "@/app/lib/company-scoped-routes";
-import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+import {
+  isNumberValue,
+  isRecordValue,
+  isStringValue,
+  type JsonObject,
+  type JsonValue,
+} from "@/app/lib/json-value";
 
 // ── API types ────────────────────────────────────────────────────────────────
 
@@ -56,7 +68,7 @@ type RunArtifactFile = {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function statusVariant(
-  status: AgentRun["status"]
+  status: AgentRun["status"],
 ): "default" | "secondary" | "destructive" | "outline" {
   if (status === "success") return "default";
   if (status === "running") return "secondary";
@@ -65,7 +77,7 @@ function statusVariant(
 }
 
 function kindVariant(
-  kind: FeedbackEvent["kind"]
+  kind: FeedbackEvent["kind"],
 ): "default" | "secondary" | "destructive" | "outline" {
   if (kind === "praise") return "default";
   if (kind === "comment") return "secondary";
@@ -77,7 +89,10 @@ function fmtTs(ts: string | null): string {
   if (!ts) return "—";
   const millis = Date.parse(ts);
   if (!Number.isFinite(millis)) return ts;
-  return new Date(millis).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+  return new Date(millis)
+    .toISOString()
+    .replace("T", " ")
+    .replace(/\.\d{3}Z$/, " UTC");
 }
 
 function executionModeLabel(run: AgentRun): string {
@@ -109,12 +124,14 @@ function parseRunArtifacts(meta: JsonObject): RunArtifactFile[] {
     const o = item;
     const path = isStringValue(o.path) ? o.path.trim() : "";
     if (!path) continue;
-    const tools = Array.isArray(o.tools) ? o.tools.filter((x: JsonValue): x is string => isStringValue(x)) : [];
+    const tools = Array.isArray(o.tools)
+      ? o.tools.filter((x: JsonValue): x is string => isStringValue(x))
+      : [];
     out.push({
       path,
       call_count: isNumberValue(o.call_count) ? o.call_count : 1,
       tools,
-      last_tool: isStringValue(o.last_tool) ? o.last_tool : tools[tools.length - 1] ?? "tool",
+      last_tool: isStringValue(o.last_tool) ? o.last_tool : (tools[tools.length - 1] ?? "tool"),
       before_snapshot: isStringValue(o.before_snapshot) ? o.before_snapshot : null,
       after_snapshot: isStringValue(o.after_snapshot) ? o.after_snapshot : null,
       updated_at: isStringValue(o.updated_at) ? o.updated_at : null,
@@ -165,15 +182,20 @@ function nextOperatorDecision(run: AgentRun): string {
   const grade = contractField(meta, "artifact_grade");
   const gate = contractField(meta, "promotion_gate");
   if (run.status === "running") return "Wait for terminal outcome.";
-  if (run.status === "waiting") return "Waiting for operator input; review the blocked task and resume when ready.";
-  if (run.status === "error" || run.status === "cancelled") return "Review failure and decide retry, block, or human escalation.";
+  if (run.status === "waiting")
+    return "Waiting for operator input; review the blocked task and resume when ready.";
+  if (run.status === "error" || run.status === "cancelled")
+    return "Review failure and decide retry, block, or human escalation.";
   if (gate.promote_eligible === true) return "Review this trace for skill promotion.";
   if (grade.passed === true) return "Keep as successful evidence; repeat before promotion.";
-  if (Object.keys(grade).length > 0) return "Add feedback or rerun with stronger artifact evidence.";
+  if (Object.keys(grade).length > 0)
+    return "Add feedback or rerun with stronger artifact evidence.";
   return "Inspect run details before making a decision.";
 }
 
-function gradeVariant(passed: JsonValue | undefined): "default" | "secondary" | "destructive" | "outline" {
+function gradeVariant(
+  passed: JsonValue | undefined,
+): "default" | "secondary" | "destructive" | "outline" {
   if (passed === true) return "default";
   if (passed === false) return "destructive";
   return "outline";
@@ -200,12 +222,14 @@ function RunDetail({
   const { data, isLoading } = useQuery({
     queryKey: runKey,
     queryFn: async () => {
-      const r = await fetch(
-        `${apiBase}/api/company/companies/${companyId}/agent-runs/${run.id}`
-      );
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/agent-runs/${run.id}`);
       if (!r.ok) throw new Error(`${r.status}`);
       // SAFETY: the Company OS agent-run detail route owns this response contract.
-      return r.json() as Promise<{ run: AgentRun; feedback: FeedbackEvent[] }>;
+      return r.json() as Promise<{
+        run: AgentRun;
+        feedback: FeedbackEvent[];
+        project_id?: string | null;
+      }>;
     },
     refetchInterval: run.status === "running" ? 8000 : false,
   });
@@ -216,6 +240,15 @@ function RunDetail({
   const [promoteEventId, setPromoteEventId] = useState<string | null>(null);
   const [promoteTitle, setPromoteTitle] = useState("");
   const [promoteOwner, setPromoteOwner] = useState("");
+  const [coachProject, setCoachProject] = useState(false);
+  const feedback = data?.feedback ?? [];
+  const selectedFeedback = feedback.find((event) => event.id === promoteEventId);
+  const isCorrection = selectedFeedback?.kind === "correction";
+  const coachingDisabled = !data?.project_id
+    ? "Coaching requires a project on the original task."
+    : isCorrection && new TextEncoder().encode(selectedFeedback.body).length > 4096
+      ? "Coaching requires a correction of 4,096 bytes or less."
+      : null;
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: runKey });
 
@@ -232,7 +265,7 @@ function RunDetail({
             kind: feedKind,
             step_index: feedStep !== "" ? parseInt(feedStep, 10) : undefined,
           }),
-        }
+        },
       );
       // SAFETY: feedback mutation responses use the Company OS error envelope.
       const j = (await r.json().catch(() => ({}))) as { error?: string };
@@ -248,6 +281,12 @@ function RunDetail({
 
   const promoteTask = useMutation({
     mutationFn: async (eventId: string) => {
+      const owner = promoteOwner.trim();
+      if (coachProject && (!isCorrection || coachingDisabled || !owner)) {
+        throw new Error(
+          coachingDisabled ?? "Choose an owner persona to coach with this correction.",
+        );
+      }
       const r = await fetch(
         `${apiBase}/api/company/companies/${companyId}/agent-runs/${run.id}/feedback/${eventId}/promote-task`,
         {
@@ -255,25 +294,31 @@ function RunDetail({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             title: promoteTitle.trim() || "Task from run feedback",
-            owner_persona: promoteOwner.trim() || undefined,
+            owner_persona: owner || undefined,
+            coach_project: coachProject || undefined,
           }),
-        }
+        },
       );
-      // SAFETY: task-promotion mutation responses use the Company OS error envelope.
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? `${r.status}`);
-      return j;
+      const result = asRecord(await r.json().catch(() => ({})));
+      if (!r.ok)
+        throw new Error(metaString(result, "error") ?? `Task creation failed (${r.status}).`);
+      if (!metaString(asRecord(result.task), "id")) {
+        throw new Error("Task creation was not confirmed. Refresh the run before trying again.");
+      }
+      return { owner, requested: coachProject, saved: result.coach_project === true };
     },
+    retry: false,
+    networkMode: "always",
     onSuccess: () => {
       setPromoteEventId(null);
       setPromoteTitle("");
       setPromoteOwner("");
+      setCoachProject(false);
       invalidate();
       onPromoted();
     },
   });
 
-  const feedback = data?.feedback ?? [];
   const liveRun = data?.run ?? run;
   const artifacts = parseRunArtifacts(liveRun.meta ?? {});
   const meta = liveRun.meta ?? {};
@@ -286,15 +331,19 @@ function RunDetail({
     metaString(meta, "dri_key") ??
     metaString(meta, "owner_persona") ??
     (liveRun.company_agent_id ? `agent ${liveRun.company_agent_id.slice(0, 8)}…` : null);
-  const recursiveReqPath =
-    isStringValue(liveRun.meta?.recursive_requirements_path)
-      ? liveRun.meta.recursive_requirements_path
-      : null;
-  const recursiveRunPath =
-    isStringValue(liveRun.meta?.recursive_run_path) ? liveRun.meta.recursive_run_path : null;
+  const recursiveReqPath = isStringValue(liveRun.meta?.recursive_requirements_path)
+    ? liveRun.meta.recursive_requirements_path
+    : null;
+  const recursiveRunPath = isStringValue(liveRun.meta?.recursive_run_path)
+    ? liveRun.meta.recursive_run_path
+    : null;
   const recursiveHref =
     recursiveReqPath && liveRun.company_agent_id && companySlug
-      ? companyScopedAgentHref(companySlug, liveRun.company_agent_id, `tab=workspace&path=${encodeURIComponent(recursiveReqPath)}`)
+      ? companyScopedAgentHref(
+          companySlug,
+          liveRun.company_agent_id,
+          `tab=workspace&path=${encodeURIComponent(recursiveReqPath)}`,
+        )
       : null;
 
   return (
@@ -334,7 +383,10 @@ function RunDetail({
           <Badge variant={gradeVariant(grade.passed)} className="font-mono text-[9px]">
             grade {grade.passed === true ? "pass" : grade.passed === false ? "fail" : "pending"}
           </Badge>
-          <Badge variant={promotionGate.promote_eligible === true ? "default" : "outline"} className="font-mono text-[9px]">
+          <Badge
+            variant={promotionGate.promote_eligible === true ? "default" : "outline"}
+            className="font-mono text-[9px]"
+          >
             promotion {promotionGate.promote_eligible === true ? "eligible" : "gated"}
           </Badge>
         </div>
@@ -345,22 +397,37 @@ function RunDetail({
               {isStringValue(turnPlan.operator_intent) ? turnPlan.operator_intent : "unknown"}
             </p>
             <p className="mt-1 font-mono text-[9px] text-muted-foreground">
-              {isNumberValue(contextBudget.maxContextChars) ? `${contextBudget.maxContextChars} chars` : "budget n/a"} ·{" "}
-              {isNumberValue(contextBudget.maxToolCalls) ? `${contextBudget.maxToolCalls} tools` : "tools n/a"} ·{" "}
-              {isNumberValue(contextBudget.maxEvidenceItems) ? `${contextBudget.maxEvidenceItems} evidence` : "evidence n/a"}
+              {isNumberValue(contextBudget.maxContextChars)
+                ? `${contextBudget.maxContextChars} chars`
+                : "budget n/a"}{" "}
+              ·{" "}
+              {isNumberValue(contextBudget.maxToolCalls)
+                ? `${contextBudget.maxToolCalls} tools`
+                : "tools n/a"}{" "}
+              ·{" "}
+              {isNumberValue(contextBudget.maxEvidenceItems)
+                ? `${contextBudget.maxEvidenceItems} evidence`
+                : "evidence n/a"}
             </p>
           </div>
           <div className="rounded border border-admin-border/70 bg-black/20 p-2">
             <p className="text-[9px] uppercase text-muted-foreground">Evidence / outcome</p>
-            <p className="mt-1 font-mono text-[10px] text-foreground">{runEvidenceArtifactState(meta)}</p>
+            <p className="mt-1 font-mono text-[10px] text-foreground">
+              {runEvidenceArtifactState(meta)}
+            </p>
             <p className="mt-1 font-mono text-[9px] text-muted-foreground">
-              terminal {runTerminalOutcome(liveRun)} · {isNumberValue(grade.evidence_items) ? `${grade.evidence_items} items` : "ungraded"}
+              terminal {runTerminalOutcome(liveRun)} ·{" "}
+              {isNumberValue(grade.evidence_items) ? `${grade.evidence_items} items` : "ungraded"}
             </p>
           </div>
           <div className="rounded border border-admin-border/70 bg-black/20 p-2">
             <p className="text-[9px] uppercase text-muted-foreground">Owner / next decision</p>
-            <p className="mt-1 font-mono text-[10px] text-foreground">{ownerOrDri ?? "DRI unresolved"}</p>
-            <p className="mt-1 text-[10px] text-muted-foreground">{nextOperatorDecision(liveRun)}</p>
+            <p className="mt-1 font-mono text-[10px] text-foreground">
+              {ownerOrDri ?? "DRI unresolved"}
+            </p>
+            <p className="mt-1 text-[10px] text-muted-foreground">
+              {nextOperatorDecision(liveRun)}
+            </p>
           </div>
         </div>
         {Array.isArray(grade.reasons) && grade.reasons.length > 0 ? (
@@ -370,7 +437,8 @@ function RunDetail({
         ) : null}
         {isNumberValue(promotionGate.observed_successes) ? (
           <p className="mt-2 font-mono text-[9px] text-muted-foreground">
-            repeated successes: {promotionGate.observed_successes}/{isNumberValue(promotionGate.min_successes) ? promotionGate.min_successes : 3}
+            repeated successes: {promotionGate.observed_successes}/
+            {isNumberValue(promotionGate.min_successes) ? promotionGate.min_successes : 3}
           </p>
         ) : null}
       </div>
@@ -389,9 +457,14 @@ function RunDetail({
             {artifacts.map((a, idx) => {
               const openHref =
                 liveRun.company_agent_id != null && companySlug
-                  ? companyScopedAgentHref(companySlug, liveRun.company_agent_id, `tab=workspace&path=${encodeURIComponent(a.path)}`)
+                  ? companyScopedAgentHref(
+                      companySlug,
+                      liveRun.company_agent_id,
+                      `tab=workspace&path=${encodeURIComponent(a.path)}`,
+                    )
                   : null;
-              const hasDiff = (a.before_snapshot?.length ?? 0) > 0 || (a.after_snapshot?.length ?? 0) > 0;
+              const hasDiff =
+                (a.before_snapshot?.length ?? 0) > 0 || (a.after_snapshot?.length ?? 0) > 0;
               const diffHref =
                 openHref && hasDiff
                   ? `${openHref}&artifact_before=${encodeURIComponent(a.before_snapshot ?? "")}&artifact_after=${encodeURIComponent(a.after_snapshot ?? "")}`
@@ -403,7 +476,9 @@ function RunDetail({
                 >
                   <p className="truncate font-mono text-[10px] text-foreground/90">{a.path}</p>
                   <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[9px] text-muted-foreground">
-                    <span>{a.call_count} call{a.call_count === 1 ? "" : "s"}</span>
+                    <span>
+                      {a.call_count} call{a.call_count === 1 ? "" : "s"}
+                    </span>
                     <span>last: {a.last_tool}</span>
                     {a.tools.length > 0 ? <span>tools: {a.tools.join(", ")}</span> : null}
                     {a.updated_at ? <span>{fmtTs(a.updated_at)}</span> : null}
@@ -447,10 +522,7 @@ function RunDetail({
         ) : (
           <div className="space-y-2">
             {feedback.map((ev) => (
-              <div
-                key={ev.id}
-                className="rounded border border-admin-border bg-black/10 p-2"
-              >
+              <div key={ev.id} className="rounded border border-admin-border bg-black/10 p-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant={kindVariant(ev.kind)} className="text-[9px]">
                     {ev.kind}
@@ -471,12 +543,16 @@ function RunDetail({
                     <button
                       type="button"
                       className="ml-auto flex items-center gap-0.5 rounded border border-admin-border px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                      disabled={promoteTask.isPending}
                       onClick={() => {
+                        promoteTask.reset();
+                        setCoachProject(false);
+                        setPromoteOwner("");
                         setPromoteEventId(ev.id);
                         setPromoteTitle(
                           ev.kind === "blocker"
                             ? `Fix blocker: ${ev.body.slice(0, 60)}`
-                            : ev.body.slice(0, 80)
+                            : ev.body.slice(0, 80),
                         );
                       }}
                     >
@@ -493,27 +569,67 @@ function RunDetail({
       </div>
 
       {/* Promote form */}
-      {promoteEventId && (
+      {promoteTask.data?.requested &&
+        (promoteTask.data.saved ? (
+          <p role="status" className="text-xs">
+            Task created. Coaching saved for {promoteTask.data.owner} in this project.
+          </p>
+        ) : (
+          <p role="alert" className="text-xs text-destructive">
+            Task created. The server did not confirm coaching for this project.
+          </p>
+        ))}
+      {promoteEventId && selectedFeedback && (
         <div className="rounded border border-[#3b82f6]/30 bg-[#3b82f6]/5 p-3 space-y-2">
           <p className="text-[11px] font-medium text-[#79b8ff]">Promote to task</p>
           <Input
             className="h-8 border-admin-border bg-black/20 font-mono text-xs"
             placeholder="Task title…"
+            aria-label="Task title"
+            disabled={promoteTask.isPending}
             value={promoteTitle}
             onChange={(e) => setPromoteTitle(e.target.value)}
           />
           <Input
             className="h-8 border-admin-border bg-black/20 font-mono text-xs"
-            placeholder="Assign to (agent/persona, optional)…"
+            aria-label="Owner persona"
+            placeholder={
+              coachProject ? "Owner persona (required for coaching)" : "Owner persona (optional)"
+            }
+            required={coachProject}
+            disabled={promoteTask.isPending}
             value={promoteOwner}
             onChange={(e) => setPromoteOwner(e.target.value)}
           />
+          {isCorrection && (
+            <div className="space-y-1 text-xs">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={coachProject}
+                  disabled={!!coachingDisabled || promoteTask.isPending}
+                  onChange={(event) => setCoachProject(event.target.checked)}
+                />
+                Coach this persona on future tasks in this project
+              </label>
+              <p className="text-muted-foreground">
+                {coachingDisabled ??
+                  (coachProject && !promoteOwner.trim()
+                    ? "Enter the owner persona above to enable coaching."
+                    : "If selected, this correction becomes context for the named persona’s later tasks in this project.")}
+              </p>
+            </div>
+          )}
           <div className="flex gap-2">
             <Button
               size="sm"
               variant="outline"
               className="h-7 border-[#3b82f6]/40 text-[11px] text-[#79b8ff]"
-              disabled={!promoteTitle.trim() || promoteTask.isPending}
+              disabled={
+                !promoteTitle.trim() ||
+                promoteTask.isPending ||
+                (coachProject && (!promoteOwner.trim() || !!coachingDisabled))
+              }
               onClick={() => promoteTask.mutate(promoteEventId)}
             >
               {promoteTask.isPending ? "Creating…" : "Create task"}
@@ -522,16 +638,15 @@ function RunDetail({
               size="sm"
               variant="ghost"
               className="h-7 text-[11px]"
+              disabled={promoteTask.isPending}
               onClick={() => setPromoteEventId(null)}
             >
               Cancel
             </Button>
           </div>
           {promoteTask.error && (
-            <p className="text-[11px] text-destructive">
-              {promoteTask.error instanceof Error
-                ? promoteTask.error.message
-                : "Failed"}
+            <p role="alert" className="text-xs text-destructive">
+              {promoteTask.error instanceof Error ? promoteTask.error.message : "Failed"}
             </p>
           )}
         </div>
@@ -580,9 +695,7 @@ function RunDetail({
           </Button>
           {addFeedback.error && (
             <p className="text-[11px] text-destructive">
-              {addFeedback.error instanceof Error
-                ? addFeedback.error.message
-                : "Failed"}
+              {addFeedback.error instanceof Error ? addFeedback.error.message : "Failed"}
             </p>
           )}
         </div>
@@ -614,7 +727,7 @@ export function AgentRunsPanel({
     queryKey: runsKey,
     queryFn: async () => {
       const r = await fetch(
-        `${apiBase}/api/company/companies/${companyId}/agent-runs?company_agent_id=${agentId}&limit=50`
+        `${apiBase}/api/company/companies/${companyId}/agent-runs?company_agent_id=${agentId}&limit=50`,
       );
       if (!r.ok) throw new Error(`${r.status}`);
       // SAFETY: the Company OS agent-runs route owns this response contract.
@@ -628,9 +741,7 @@ export function AgentRunsPanel({
   const runs = data?.runs ?? [];
 
   if (!companyId) {
-    return (
-      <p className="text-sm text-muted-foreground">Select a company to view runs.</p>
-    );
+    return <p className="text-sm text-muted-foreground">Select a company to view runs.</p>;
   }
 
   return (
@@ -638,8 +749,8 @@ export function AgentRunsPanel({
       <CardHeader className="pb-2">
         <CardTitle className="text-base">Agent runs</CardTitle>
         <CardDescription>
-          Execution sessions for this agent. Expand a run to view the timeline, leave
-          structured feedback, and promote observations to tasks.
+          Execution sessions for this agent. Expand a run to view the timeline, leave structured
+          feedback, and promote observations to tasks.
         </CardDescription>
         <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
           <Badge variant="outline" className="text-[9px]">
@@ -679,8 +790,8 @@ export function AgentRunsPanel({
               </p>
             ) : runs.length === 0 ? (
               <p className="px-4 py-8 text-sm text-muted-foreground">
-                No runs recorded for this agent yet. Runs are created automatically when
-                the agent starts working on a task, or manually via the API.
+                No runs recorded for this agent yet. Runs are created automatically when the agent
+                starts working on a task, or manually via the API.
               </p>
             ) : (
               runs.map((run) => (
@@ -699,13 +810,9 @@ export function AgentRunsPanel({
                       )}
                     </span>
                     <span className="min-w-0">
-                      <p className="truncate text-xs text-foreground">
-                        {run.summary ?? run.id}
-                      </p>
+                      <p className="truncate text-xs text-foreground">{run.summary ?? run.id}</p>
                       {run.summary && (
-                        <p className="font-mono text-[9px] text-muted-foreground">
-                          {run.id}
-                        </p>
+                        <p className="font-mono text-[9px] text-muted-foreground">{run.id}</p>
                       )}
                     </span>
                     <span>
