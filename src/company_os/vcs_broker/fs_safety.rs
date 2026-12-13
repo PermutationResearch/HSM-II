@@ -53,7 +53,11 @@ pub(super) fn verify_opened_identity(
     let metadata = opened
         .metadata()
         .map_err(|error| format!("VCS broker repository {kind} identity failed: {error}"))?;
-    if metadata.dev() != observed.st_dev as u64 || metadata.ino() != observed.st_ino {
+    #[cfg(target_os = "linux")]
+    let observed_device = observed.st_dev;
+    #[cfg(not(target_os = "linux"))]
+    let observed_device = observed.st_dev as u64;
+    if metadata.dev() != observed_device || metadata.ino() != observed.st_ino {
         return Err(format!(
             "VCS broker repository {kind} changed before it was opened"
         ));

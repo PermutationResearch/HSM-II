@@ -85,8 +85,10 @@ const VCS_BROKER_PROTOCOL_VERSION: u16 = 2;
 const VCS_BROKER_MAX_FRAME_BYTES: usize = 16 * 1024;
 const VCS_BROKER_MAX_CONTENT_ENTRIES: usize = 100_000;
 const VCS_BROKER_MAX_CONTENT_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(target_os = "macos")]
 const VCS_BROKER_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const VCS_BROKER_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+#[cfg(target_os = "macos")]
 const VCS_BROKER_COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
 const VCS_BROKER_VAULT_CHILDREN: [&str; 5] = [
     "repositories",
@@ -2195,25 +2197,17 @@ impl VcsBrokerVault {
             direct_child_c_string(&prepared_root, &self.rewinds, "prepared rewind artifact")?;
         let artifact_name =
             direct_child_c_string(&artifact_root, &self.rewinds, "rewind artifact")?;
+        let publication = rename_broker_child(
+            &rewind_directory,
+            &prepared_name,
+            &artifact_name,
+            PublicationRename::Rewind,
+        );
         #[cfg(target_os = "macos")]
-        if unsafe {
-            libc::renameatx_np(
-                rewind_directory.as_raw_fd(),
-                prepared_name.as_ptr(),
-                rewind_directory.as_raw_fd(),
-                artifact_name.as_ptr(),
-                libc::RENAME_EXCL,
-            )
-        } != 0
-        {
+        if publication.is_err() {
             let _ = std::fs::remove_dir_all(&prepared_root);
-            return Err(format!(
-                "VCS broker rewind artifact publication failed: {}",
-                std::io::Error::last_os_error()
-            ));
         }
-        #[cfg(not(target_os = "macos"))]
-        return Err("VCS broker rewind publication requires macOS RENAME_EXCL".to_string());
+        publication?;
         sync_directory(&self.rewinds)?;
         validate_private_broker_directory(
             &artifact_root,
@@ -2571,24 +2565,12 @@ impl VcsBrokerVault {
         if successor.dev() != successor_device || successor.ino() != successor_inode {
             return Err("VCS broker initial successor identity changed before rename".to_string());
         }
-        #[cfg(target_os = "macos")]
-        if unsafe {
-            libc::renameatx_np(
-                publication_directory.as_raw_fd(),
-                prepared_name.as_ptr(),
-                publication_directory.as_raw_fd(),
-                published_name.as_ptr(),
-                libc::RENAME_EXCL,
-            )
-        } != 0
-        {
-            return Err(format!(
-                "VCS broker initial exclusive publication failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        #[cfg(not(target_os = "macos"))]
-        return Err("VCS broker initial publication requires macOS RENAME_EXCL".to_string());
+        rename_broker_child(
+            &publication_directory,
+            &prepared_name,
+            &published_name,
+            PublicationRename::Initial,
+        )?;
         sync_directory(&self.published)?;
         validate_private_broker_directory(
             &workspace.published_root,
@@ -2780,24 +2762,12 @@ impl VcsBrokerVault {
         {
             return Err("VCS broker publication identity changed before swap".to_string());
         }
-        #[cfg(target_os = "macos")]
-        if unsafe {
-            libc::renameatx_np(
-                publication_directory.as_raw_fd(),
-                published_name.as_ptr(),
-                publication_directory.as_raw_fd(),
-                prepared_name.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        } != 0
-        {
-            return Err(format!(
-                "VCS broker successor atomic swap failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        #[cfg(not(target_os = "macos"))]
-        return Err("VCS broker successor publication requires macOS RENAME_SWAP".to_string());
+        rename_broker_child(
+            &publication_directory,
+            &published_name,
+            &prepared_name,
+            PublicationRename::Successor,
+        )?;
         #[cfg(test)]
         if fault == VcsBrokerPublicationFault::AfterSwap {
             sync_directory(&self.published)?;
@@ -2901,26 +2871,12 @@ impl VcsBrokerVault {
                 && metadata.ino() == intent.predecessor_inode
         });
         if published_is_predecessor && prepared_is_successor {
-            #[cfg(target_os = "macos")]
-            if unsafe {
-                libc::renameatx_np(
-                    publication_directory.as_raw_fd(),
-                    published_name.as_ptr(),
-                    publication_directory.as_raw_fd(),
-                    prepared_name.as_ptr(),
-                    libc::RENAME_SWAP,
-                )
-            } != 0
-            {
-                return Err(format!(
-                    "VCS broker publication reconciliation swap failed: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            #[cfg(not(target_os = "macos"))]
-            return Err(
-                "VCS broker successor reconciliation requires macOS RENAME_SWAP".to_string(),
-            );
+            rename_broker_child(
+                &publication_directory,
+                &published_name,
+                &prepared_name,
+                PublicationRename::Reconciliation,
+            )?;
         } else if !published_is_successor {
             return Err(
                 "VCS broker publication reconciliation identities are ambiguous".to_string(),
@@ -3504,6 +3460,58 @@ fn open_broker_directory(path: &Path, label: &str) -> Result<std::fs::File, Stri
     Ok(directory)
 }
 
+enum PublicationRename {
+    Rewind,
+    Initial,
+    Successor,
+    Reconciliation,
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rename_broker_child(
+    _: &std::fs::File,
+    _: &std::ffi::CStr,
+    _: &std::ffi::CStr,
+    operation: PublicationRename,
+) -> Result<(), String> {
+    Err(match operation {
+        PublicationRename::Rewind => "VCS broker rewind publication requires macOS RENAME_EXCL",
+        PublicationRename::Initial => "VCS broker initial publication requires macOS RENAME_EXCL",
+        PublicationRename::Successor => {
+            "VCS broker successor publication requires macOS RENAME_SWAP"
+        }
+        PublicationRename::Reconciliation => {
+            "VCS broker successor reconciliation requires macOS RENAME_SWAP"
+        }
+    }
+    .to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn rename_broker_child(
+    directory: &std::fs::File,
+    source: &std::ffi::CStr,
+    target: &std::ffi::CStr,
+    operation: PublicationRename,
+) -> Result<(), String> {
+    let (flags, context) = match operation {
+        PublicationRename::Rewind => (libc::RENAME_EXCL, "rewind artifact publication"),
+        PublicationRename::Initial => (libc::RENAME_EXCL, "initial exclusive publication"),
+        PublicationRename::Successor => (libc::RENAME_SWAP, "successor atomic swap"),
+        PublicationRename::Reconciliation => (libc::RENAME_SWAP, "publication reconciliation swap"),
+    };
+    let fd = directory.as_raw_fd();
+    // SAFETY: the retained directory and both validated direct child names
+    // remain live until this single atomic rename completes.
+    if unsafe { libc::renameatx_np(fd, source.as_ptr(), fd, target.as_ptr(), flags) } != 0 {
+        return Err(format!(
+            "VCS broker {context} failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
 fn direct_child_c_string(
     path: &Path,
     parent: &Path,
@@ -3761,6 +3769,19 @@ pub async fn initialize_pinned_jj_workspace(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+async fn run_pinned_jj_command(
+    executable: &VcsBrokerPinnedExecutable,
+    _: &VcsBrokerPrivateWorkspace,
+    _: &Path,
+    _: &Path,
+    _: &[&str],
+) -> Result<String, String> {
+    executable.verify()?;
+    Err("VCS broker command execution requires the configured macOS native sandbox".to_string())
+}
+
+#[cfg(target_os = "macos")]
 async fn run_pinned_jj_command(
     executable: &VcsBrokerPinnedExecutable,
     workspace: &VcsBrokerPrivateWorkspace,
@@ -3769,7 +3790,6 @@ async fn run_pinned_jj_command(
     arguments: &[&str],
 ) -> Result<String, String> {
     executable.verify()?;
-    #[cfg(target_os = "macos")]
     let mut command = {
         let repository_root = git_snapshot_root.canonicalize().map_err(|error| {
             format!("VCS broker Git staging snapshot cannot be resolved: {error}")
@@ -3827,14 +3847,6 @@ async fn run_pinned_jj_command(
         command.arg("-p").arg(profile).arg(&executable_path);
         command
     };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        return Err(
-            "VCS broker command execution requires the configured macOS native sandbox".to_string(),
-        );
-        #[allow(unreachable_code)]
-        tokio::process::Command::new(&executable.path)
-    };
     crate::tools::subprocess_env::apply_sealed_env_tokio(&mut command);
     command
         .env("HOME", command_temp)
@@ -3860,6 +3872,20 @@ async fn run_pinned_jj_command(
     Ok(stdout)
 }
 
+#[cfg(not(target_os = "macos"))]
+async fn run_pinned_git_command(
+    executable: &VcsBrokerPinnedExecutable,
+    _: &VcsBrokerPrivateWorkspace,
+    _: &Path,
+    _: &Path,
+    _: &Path,
+    _: &[&str],
+) -> Result<String, String> {
+    executable.verify()?;
+    Err("VCS broker command execution requires the configured macOS native sandbox".to_string())
+}
+
+#[cfg(target_os = "macos")]
 async fn run_pinned_git_command(
     executable: &VcsBrokerPinnedExecutable,
     workspace: &VcsBrokerPrivateWorkspace,
@@ -3869,7 +3895,6 @@ async fn run_pinned_git_command(
     arguments: &[&str],
 ) -> Result<String, String> {
     executable.verify()?;
-    #[cfg(target_os = "macos")]
     let mut command = {
         let read_root = workspace
             .repository_root
@@ -3923,14 +3948,6 @@ async fn run_pinned_git_command(
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
         command.arg("-p").arg(profile).arg(&executable_path);
         command
-    };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        return Err(
-            "VCS broker command execution requires the configured macOS native sandbox".to_string(),
-        );
-        #[allow(unreachable_code)]
-        tokio::process::Command::new(&executable.path)
     };
     crate::tools::subprocess_env::apply_sealed_env_tokio(&mut command);
     command

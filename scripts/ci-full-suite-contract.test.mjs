@@ -453,3 +453,41 @@ test("Node suites report skips as failures and randomize order; each Rust matrix
   }
   assert.equal(postgres.env.POSTGRES_DB, new URL(suites.env.DATABASE_URL).pathname.slice(1));
 });
+
+test("the compressed-rollout suite runs with stdlib zstd and no Python lane downloads Bun", () => {
+  const python = suiteSteps.find((step) => step.uses?.startsWith("actions/setup-python@"));
+  const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  for (const [id, version] of [
+    ["python:tests:unittest", "3.14"],
+    ["python:scripts:unittest", "3.12"],
+  ]) {
+    const context = { matrix: { suite: { kind: "python", id } } };
+    assert.equal(evaluate(python.if, context), true);
+    assert.equal(template(python.with["python-version"], context), version);
+    assert.equal(evaluate(bun.if ?? "true", context), false);
+  }
+  assert.equal(
+    evaluate(bun.if ?? "true", { matrix: { suite: { kind: "package", runner: "bun" } } }),
+    true,
+  );
+});
+
+test("cache restore consumes the suite digest and never uploads an empty dependency tree", () => {
+  const restore = suiteSteps.find((step) => step.id === "dependencies");
+  const save = suiteSteps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  const matrix = {
+    suite: { id: "node:scripts", dependencyDigest: "scoped", cacheDependencies: true },
+  };
+  assert.equal(evaluate(restore.if ?? "true", { matrix }), true);
+  const key = template(restore.with.key, {
+    matrix,
+    runner: { os: "Linux", arch: "X64" },
+    hashFiles: () => "unrelated",
+  });
+  assert.ok(key.endsWith("-scoped"), key);
+  matrix.suite.cacheDependencies = false;
+  assert.equal(evaluate(restore.if ?? "true", { matrix }), false);
+  const github = { event_name: "push", ref: "refs/heads/main" };
+  const steps = { dependencies: { outputs: { "cache-primary-key": "", "cache-hit": "" } } };
+  assert.equal(evaluate(save.if, { github, steps }), false);
+});

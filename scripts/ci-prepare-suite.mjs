@@ -32,18 +32,15 @@ function preparation(root, selected) {
   if (!suite) throw new Error(`unknown suite: ${selected}`);
   const tracked = new Set(capture("git", ["ls-files", "-z"], root).split("\0").filter(Boolean));
   const commands = [];
-  const installed = new Set();
   const requiredDependencyRoots = [];
   const requiredArtifacts = [];
   const add = (label, runner, args, cwd = ".", phase = "setup") =>
     commands.push({ phase, label, runner, args, cwd });
   const installPackage = (directory) => {
-    if (installed.has(directory)) return;
     const manifest = posix.join(directory, "package.json");
     if (!tracked.has(manifest))
       throw new Error(`required tracked package manifest is missing: ${manifest}`);
     const pkg = JSON.parse(readFileSync(join(root, manifest), "utf8"));
-    installed.add(directory);
     if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length === 0) return;
     if (pkg.packageManager && !/^(?:bun|npm)@/.test(pkg.packageManager)) {
       throw new Error(
@@ -85,21 +82,10 @@ function preparation(root, selected) {
         ...packages,
       ]);
   } else {
-    if (suite.id === "node:web/research/tests") {
-      // Research imports the JSON runtime directly, independent of the parent dashboard package.
-      installPackage("web/research/core/json-runtime");
-    } else if (suite.kind === "package") installPackage(suite.cwd);
-    else if (suite.requirements?.manifest)
-      installPackage(posix.dirname(suite.requirements.manifest));
-    const console = "web/company-console";
-    if (["node:scripts", "node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
-      installPackage(console);
-    if (suite.id === "node:console-orphans") {
-      installPackage("integrations/company-os-openui");
+    for (const directory of suite.installDirectories) installPackage(directory);
+    if (suite.id === "node:console-orphans")
       requiredArtifacts.push("web/company-console/.next/BUILD_ID");
-    }
     if (suite.id === "package:integrations/company-os-chatgpt") {
-      installPackage("services/company-os-mcp-server");
       add(
         "build ChatGPT integration",
         "bun",
@@ -117,7 +103,7 @@ function preparation(root, selected) {
         "node:skills/anatomy/scripts",
       ].includes(suite.id)
     )
-      browserPackage = console;
+      browserPackage = "web/company-console";
     else if (suite.id === "package:web/market-desk") browserPackage = "web/market-desk";
     if (browserPackage) {
       add(

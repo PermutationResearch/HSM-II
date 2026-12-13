@@ -605,6 +605,7 @@ fn worker_child_env(get: impl Fn(&str) -> Option<String>, vars: LaneVars) -> Vec
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn escape_macos_sandbox_path(path: &Path) -> Result<String, String> {
     path.to_str()
         .ok_or_else(|| "coding-worker sandbox path is not valid UTF-8".to_string())

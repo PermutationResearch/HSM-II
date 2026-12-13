@@ -1502,7 +1502,7 @@ impl OllamaClient {
                         response
                             .final_data
                             .as_ref()
-                            .and_then(|d| d.prompt_eval_count.map(|value| value as usize)),
+                            .map(|d| usize::from(d.prompt_eval_count)),
                         response
                             .final_data
                             .as_ref()
@@ -1522,7 +1522,7 @@ impl OllamaClient {
                         prompt_tokens: response
                             .final_data
                             .as_ref()
-                            .and_then(|d| d.prompt_eval_count.map(|value| value as usize)),
+                            .map(|d| usize::from(d.prompt_eval_count)),
                         completion_tokens: response
                             .final_data
                             .as_ref()
@@ -1546,14 +1546,12 @@ impl OllamaClient {
                     eprintln!("Ollama chat error: {}", err_msg);
                     // Fall back to cloud API if model is cloud-named and configured
                     if let Some(cloud) = get_cloud_config(&self.config.model) {
-                        let mut api_messages =
-                            vec![json!({"role": "system", "content": system_prompt})];
-                        for (user_msg, assistant_msg) in history {
-                            api_messages.push(json!({"role": "user", "content": user_msg}));
-                            api_messages
-                                .push(json!({"role": "assistant", "content": assistant_msg}));
-                        }
-                        api_messages.push(json!({"role": "user", "content": user_message}));
+                        let api_messages = cloud_chat_messages(
+                            system_prompt,
+                            history,
+                            user_message,
+                            reasoning_passback_enabled(),
+                        );
                         if let Ok(r) = call_cloud_chat(
                             &cloud,
                             api_messages,

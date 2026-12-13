@@ -110,6 +110,7 @@ jobs:
         with:
           node-version: "24.22.1"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: matrix.suite.kind != 'python' && matrix.suite.runner != 'npm'
         with:
           bun-version-file: .bun-version
       - name: Fetch pinned public desktop contract inputs
@@ -120,7 +121,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         if: matrix.suite.kind == 'python'
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.suite.id == 'python:tests:unittest' && '3.14' || '3.12' }}
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -131,8 +132,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: dependencies
+        if: matrix.suite.cacheDependencies
         with:
-          key: dependencies-v1-${{ runner.os }}-${{ runner.arch }}-node24.22.1-bun1.4.4-${{ matrix.suite.id }}-${{ hashFiles('**/package.json', '**/package-lock.json', '**/bun.lock', '**/requirements*.txt') }}
+          key: dependencies-v2-${{ runner.os }}-${{ runner.arch }}-node24.22.1-bun1.4.4-${{ matrix.suite.id }}-${{ matrix.suite.dependencyDigest || hashFiles('**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/bun.lock', '**/bun.lockb', '**/requirements*.txt', '**/.npmrc', '**/bunfig.toml') }}
           path: |
             **/node_modules
             .ci/playwright
@@ -141,7 +143,7 @@ jobs:
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
         run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-primary-key != '' && steps.dependencies.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.dependencies.outputs.cache-primary-key }}
           path: |

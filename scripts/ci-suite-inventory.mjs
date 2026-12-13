@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tracked entrypoints, not an assertion-coverage claim. No install, retry,
 // selection fallback or allowlist exclusion occurs when a suite is run.
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +42,60 @@ function git(root, args) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim() || "git discovery failed");
   return result.stdout;
+}
+
+// Preparation and the matrix cache must agree on every installed package,
+// including the companions imported by a suite outside its own directory.
+function dependencyInputs(root, tracked, suite) {
+  const directories = new Set();
+  if (suite.id === "node:web/research/tests") directories.add("web/research/core/json-runtime");
+  else if (suite.kind === "package") directories.add(suite.cwd);
+  else if (suite.requirements?.manifest)
+    directories.add(posix.dirname(suite.requirements.manifest));
+  if (["node:scripts", "node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
+    directories.add("web/company-console");
+  if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
+  if (suite.id === "package:web/research/core") directories.add("web/research/core/json-runtime");
+  if (suite.id === "package:integrations/company-os-chatgpt")
+    directories.add("services/company-os-mcp-server");
+
+  const inputs = new Set();
+  let workspace = tracked.has("package.json");
+  for (const directory of directories) {
+    const manifest = posix.join(directory, "package.json");
+    // A missing manifest or lock still fails in ci-prepare-suite, even on a cache hit.
+    if (!tracked.has(manifest)) continue;
+    const pkg = JSON.parse(readFileSync(join(root, manifest), "utf8"));
+    const deps = Object.values({ ...pkg.dependencies, ...pkg.devDependencies });
+    if (deps.length === 0) continue;
+    workspace ||=
+      !!pkg.workspaces || deps.some((spec) => /^(workspace:|link:|file:|\.\.?\/)/.test(spec));
+    for (const name of [
+      "package.json",
+      "bun.lock",
+      "bun.lockb",
+      "package-lock.json",
+      "npm-shrinkwrap.json",
+      ".npmrc",
+      "bunfig.toml",
+    ]) {
+      const file = posix.join(directory, name);
+      if (tracked.has(file)) inputs.add(file);
+    }
+  }
+  const setup = { installDirectories: [...directories], cacheDependencies: inputs.size > 0 };
+  // Workspace links may resolve outside the package. Keep the repository-wide
+  // cache key for those instead of guessing the transitive install boundary.
+  if (setup.cacheDependencies && !workspace) {
+    for (const file of [".npmrc", "bunfig.toml"]) if (tracked.has(file)) inputs.add(file);
+    const hash = createHash("sha256");
+    for (const path of [...inputs].sort()) {
+      const contents = readFileSync(join(root, path));
+      hash.update(path).update("\0").update(String(contents.length)).update("\0").update(contents);
+    }
+    setup.dependencyDigest = hash.digest("hex");
+  }
+  return setup;
 }
 
 function inventory(root) {
@@ -313,7 +368,10 @@ function inventory(root) {
     });
   }
   suites.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-  for (const suite of suites) suite.profile ??= "full";
+  for (const suite of suites) {
+    suite.profile ??= "full";
+    Object.assign(suite, dependencyInputs(root, trackedSet, suite));
+  }
   if (unassignedJavaScriptTests.length)
     gaps.push(
       "Authored JavaScript tests outside detected suite entrypoints need an explicit runner; see unassignedJavaScriptTests.",

@@ -1,38 +1,41 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
-  <title>HSM-II Studio retired</title>
-  <link rel="stylesheet" href="./retired.css">
-</head>
-<body>
-  <main>
-    <p class="eyebrow">HSM-II · retired surface</p>
-    <h1>Studio has been retired.</h1>
-    <p>
-      This simulation-era developer cockpit is no longer a supported product or
-      operator surface. Company Console is the canonical interface for Company OS.
-    </p>
-    <a class="primary" href="http://127.0.0.1:3050/workspace/dashboard">Open Company Console</a>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'none'; style-src 'self'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <title>HSM-II Studio retired</title>
+    <link rel="stylesheet" href="./retired.css" />
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">HSM-II · retired surface</p>
+      <h1>Studio has been retired.</h1>
+      <p>
+        This simulation-era developer cockpit is no longer a supported product or operator surface.
+        Company Console is the canonical interface for Company OS.
+      </p>
+      <a class="primary" href="http://127.0.0.1:3050/workspace/dashboard">Open Company Console</a>
 
-    <section aria-labelledby="replacement-heading">
-      <h2 id="replacement-heading">Where the useful views moved</h2>
-      <ul>
-        <li><a href="http://127.0.0.1:3050/workspace/graph">Task and workspace graph</a></li>
-        <li><a href="http://127.0.0.1:3050/workspace/council">Council</a></li>
-        <li><a href="http://127.0.0.1:3050/workspace/context-canvas">Context canvas</a></li>
-        <li><a href="http://127.0.0.1:3050/workspace/runtime">Runtime status</a></li>
-        <li><a href="http://127.0.0.1:3050/workspace/quality">Evidence and quality</a></li>
-        <li><a href="http://127.0.0.1:3050/workspace/runs">Verified runs</a></li>
-      </ul>
-    </section>
+      <section aria-labelledby="replacement-heading">
+        <h2 id="replacement-heading">Where the useful views moved</h2>
+        <ul>
+          <li><a href="http://127.0.0.1:3050/workspace/graph">Task and workspace graph</a></li>
+          <li><a href="http://127.0.0.1:3050/workspace/council">Council</a></li>
+          <li><a href="http://127.0.0.1:3050/workspace/context-canvas">Context canvas</a></li>
+          <li><a href="http://127.0.0.1:3050/workspace/runtime">Runtime status</a></li>
+          <li><a href="http://127.0.0.1:3050/workspace/quality">Evidence and quality</a></li>
+          <li><a href="http://127.0.0.1:3050/workspace/runs">Verified runs</a></li>
+        </ul>
+      </section>
 
-    <p class="note">
-      If Company Console is not running, start it with
-      <code>bash scripts/company-os-up.sh</code> from the repository root.
-    </p>
-  </main>
-</body>
+      <p class="note">
+        If Company Console is not running, start it with
+        <code>bash scripts/company-os-up.sh</code> from the repository root.
+      </p>
+    </main>
+  </body>
 </html>

@@ -67,8 +67,17 @@ fn available_bytes(publication_directory: &std::fs::File) -> Result<u64, String>
     } else {
         statistics.f_frsize
     };
-    u64::from(statistics.f_bavail)
-        .checked_mul(fragment_size)
+    available_block_bytes(statistics.f_bavail, fragment_size)
+}
+
+// The widths of statvfs block counters and sizes depend on the host ABI.
+fn available_block_bytes(
+    blocks: impl Into<u64>,
+    block_size: impl Into<u64>,
+) -> Result<u64, String> {
+    blocks
+        .into()
+        .checked_mul(block_size.into())
         .ok_or_else(|| "VCS broker workspace clone available-byte count overflowed".to_string())
 }
 

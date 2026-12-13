@@ -26,7 +26,7 @@ test("the legacy Studio is an inert retirement page", async () => {
 
 test("the retirement page denies executable and network content", async () => {
   const html = await text(htmlPath);
-  const policy = html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/i)?.[1] ?? "";
+  const policy = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i)?.[1] ?? "";
   assert.match(policy, /default-src 'none'/);
   assert.match(policy, /connect-src 'none'/);
   assert.match(policy, /object-src 'none'/);
@@ -35,10 +35,11 @@ test("the retirement page denies executable and network content", async () => {
   assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval|https?:/);
 });
 
-test("the legacy diagnostics server keeps a strict executable-content policy", async () => {
-  const server = await text(serverPath);
-  const csp = server.match(/"default-src 'self'; script-src[^"\n]+"/)?.[0] ?? "";
-  assert.match(csp, /script-src 'self'/);
+test("the old diagnostics binary stays retired and its landing page forbids scripts", async () => {
+  await assert.rejects(text(serverPath), { code: "ENOENT" });
+  const html = await text(htmlPath);
+  const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i)?.[1] ?? "";
+  assert.match(csp, /(?:^|;\s*)script-src 'none'(?:;|$)/);
   assert.doesNotMatch(csp, /script-src[^;]*(?:'unsafe-inline'|'unsafe-eval'|https?:)/);
   assert.match(csp, /object-src 'none'/);
   assert.match(csp, /base-uri 'none'/);

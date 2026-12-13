@@ -554,3 +554,31 @@ test("ChatGPT build failure remains its original exit and is never retried", (t)
     false,
   );
 });
+
+test("the Research core package prepares both its own imports and the shared JSON runtime", (t) => {
+  const pkg = "web/research/core";
+  const runtime = pkg + "/json-runtime";
+  const root = fixture(t, {
+    [pkg + "/package.json"]: packageWithDependencies,
+    [pkg + "/package-lock.json"]: "{}",
+    [runtime + "/package.json"]: JSON.stringify({ dependencies: { react: "fixture" } }),
+    [runtime + "/package-lock.json"]: "{}",
+  });
+  const id = "package:" + pkg;
+  assert.deepEqual(
+    plan(root, id).phases.setup.map(({ runner, args, cwd }) => [runner, args, cwd]),
+    [
+      ["npm", ["ci"], pkg],
+      ["npm", ["ci"], runtime],
+    ],
+  );
+  const cached = { CI_DEPENDENCIES_CACHED: "true" };
+  assert.deepEqual(plan(root, id, cached).requiredDependencyRoots, [
+    pkg + "/node_modules",
+    runtime + "/node_modules",
+  ]);
+  mkdirSync(join(root, pkg, "node_modules"));
+  const missing = invoke(root, ["--suite", id, "--phase", "verify"], cached);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /json-runtime\/node_modules/);
+});
