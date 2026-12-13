@@ -146,12 +146,17 @@ export HSM_COMPANY_API_BEARER_TOKEN="startup-gate-$RANDOM$RANDOM"
 unset HSM_COMPANY_API_ALLOW_NO_AUTH   # the bypass fails OPEN; never let it decide this gate
 export HSMII_HOME="$WORK/.hsmii"
 
+# The archive has no .git. Give only the two console invocations the checkout's
+# refs and the archived working tree so both can verify SQL against origin/main.
+SOURCE_GIT_DIR="$(git rev-parse --absolute-git-dir)"
+unset HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS
+
 # ── 1. Migrations apply to an empty database, and the role validator accepts ──
 # This is the half that a compile gate can never reach. It fails on a migration
 # the database has but the binary lacks, on a duplicate version, and on the
 # fail-closed role-membership check whose expectation list lives in Rust.
 echo "==> applying migrations from empty (--migrate-only)"
-if ! MIGRATE_LOG="$( "$CONSOLE" --migrate-only 2>&1 )"; then
+if ! MIGRATE_LOG="$( GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK" "$CONSOLE" --migrate-only 2>&1 )"; then
   echo; echo "FAIL: $LABEL cannot migrate a fresh database."
   echo "$MIGRATE_LOG" | tail -20 | sed 's/^/    /'
   exit 1
@@ -168,7 +173,7 @@ done
 [[ -n "$PORT" ]] || { echo "FAIL: no free port found"; exit 2; }
 
 echo "==> booting hsm_console on 127.0.0.1:$PORT"
-"$CONSOLE" --port "$PORT" >"$WORK/console.log" 2>&1 &
+GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK" "$CONSOLE" --port "$PORT" >"$WORK/console.log" 2>&1 &
 CONSOLE_PID=$!
 
 READY=0

@@ -1,4 +1,5 @@
 //! Durable coordination for failures; model output is never settlement authority.
+use super::super::task_state::{apply_change_tx, TaskChange};
 use super::*;
 use hsm_api_contract::world_repair::*;
 mod claim;
@@ -497,7 +498,16 @@ async fn retry(
         review_repair_reproduction_tx(&mut tx, c, id, &d.actor, &note, &d.governance).await?;
     }
     if let Some(task) = task {
-        sqlx::query("UPDATE tasks SET state='open',requires_human=false,checked_out_by=NULL,checked_out_until=NULL,updated_at=now() WHERE company_id=$1 AND id=$2 AND state IN ('open','blocked','in_progress')").bind(c).bind(task).execute(&mut *tx).await.map_err(db)?;
+        apply_change_tx(
+            &mut tx,
+            task,
+            c,
+            TaskChange::RetryRepair,
+            &d.actor,
+            "world_repair_retry_reviewed",
+        )
+        .await
+        .map_err(db)?;
     }
     let ep = episode_tx(&mut tx, c, id).await?;
     lifecycle_tx(
