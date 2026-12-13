@@ -5,15 +5,33 @@ use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
 const TOOL: &str = "maintenance_post_dispatch";
+const DISPATCH_TOKEN: &str = "dispatch-fixture-value";
+const LOOKUP_TOKEN: &str = "rotated-lookup-fixture-value";
 
 #[derive(Clone, Default)]
 struct Orders(Arc<Mutex<Vec<Value>>>, bool, Arc<Mutex<u32>>);
+
+fn contractor_auth(headers: &HeaderMap, order: &Value, token: &str) -> Result<(), StatusCode> {
+    let (header, expected) = if order["classification"] == "Planned." {
+        ("authorization", format!("Bearer {token}"))
+    } else {
+        ("x-contractor-key", token.to_owned())
+    };
+    if headers.get(header).and_then(|v| v.to_str().ok()) == Some(expected.as_str()) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
 
 async fn submit(
     axum::extract::State(orders): axum::extract::State<Orders>,
     headers: HeaderMap,
     HttpJson(order): HttpJson<Value>,
 ) -> Result<(StatusCode, HttpJson<Value>), StatusCode> {
+    if orders.1 {
+        contractor_auth(&headers, &order, DISPATCH_TOKEN)?;
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|k| k.to_str().ok())
@@ -37,12 +55,14 @@ async fn submit(
 async fn lookup(
     axum::extract::State(orders): axum::extract::State<Orders>,
     axum::extract::Path(task): axum::extract::Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<(StatusCode, HttpJson<Value>), StatusCode> {
     let saved = orders.0.lock().unwrap();
     let order = saved
         .iter()
         .find(|o| o["order"]["task"] == task.to_string())
         .ok_or(StatusCode::NOT_FOUND)?;
+    contractor_auth(&headers, &order["order"], LOOKUP_TOKEN)?;
     let mut reads = orders.2.lock().unwrap();
     *reads += 1;
     let (status, state) = match *reads {
@@ -52,7 +72,7 @@ async fn lookup(
     };
     Ok((
         status,
-        HttpJson(json!({"state":state,"work_order_id":order["id"]})),
+        HttpJson(json!({"state":state,"work_order_id":order["id"],"echo":LOOKUP_TOKEN})),
     ))
 }
 
@@ -126,6 +146,22 @@ pub(super) async fn dispatch(
             "connector_name":"maintenance","auth_scheme":"none",
             "reconciliation":{"dispatch":{"mode":"operation_lookup_v1","method":"GET","path":"/work-orders/{operation_id}",
             "operation_id_arg":"task","state_pointer":"/state","accepted_values":["completed","accepted"],"failed_values":["failed"]}}});
+        if deferred {
+            let origin = openapi_connector::canonical_origin(&base).unwrap();
+            sqlx::query("INSERT INTO connector_accounts(id,company_id,provider,account_ref,auth_state,config_meta)
+                         VALUES($1,$2,'maintenance',$3,$4,$5)")
+                .bind(task).bind(case.company).bind(task.to_string())
+                .bind(json!({"access_token":DISPATCH_TOKEN}))
+                .bind(json!({"allowed_origins":[origin]}))
+                .execute(&case.pool).await.unwrap();
+            source["credential_key"] = json!("maintenance");
+            source["auth_scheme"] = json!(if order["classification"] == "Planned." {
+                "bearer"
+            } else {
+                "api_key_header"
+            });
+            source["api_key_header"] = json!("X-Contractor-Key");
+        }
         source["reconciliation"]["dispatch"]["base_url"] = json!("https://different.example");
         let (code, body) = call(&case.app, "POST", &ingest, &case.human, source.clone()).await;
         assert_eq!(
@@ -282,6 +318,21 @@ pub(super) async fn dispatch(
                 "/api/company/companies/{}/tools/executions/{id}/reconcile",
                 case.company
             );
+            sqlx::query("UPDATE connector_accounts SET config_meta='{}' WHERE id=$1")
+                .bind(task)
+                .execute(&case.pool)
+                .await
+                .unwrap();
+            let (code, _) = call(&case.app, "POST", &path, &case.human, json!({})).await;
+            assert_eq!(
+                code,
+                StatusCode::FORBIDDEN,
+                "revoked origin must block lookup"
+            );
+            sqlx::query("UPDATE connector_accounts SET config_meta=$2,auth_state=$3 WHERE id=$1")
+                .bind(task).bind(json!({"allowed_origins":[openapi_connector::canonical_origin(&base).unwrap()]}))
+                .bind(json!({"access_token":LOOKUP_TOKEN}))
+                .execute(&case.pool).await.unwrap();
             for expected in [
                 StatusCode::BAD_GATEWAY,
                 StatusCode::BAD_GATEWAY,
@@ -290,6 +341,7 @@ pub(super) async fn dispatch(
             ] {
                 let (code, body) = call(&case.app, "POST", &path, &case.human, json!({})).await;
                 assert_eq!(code, expected, "reconcile: {body}");
+                assert!(!body.to_string().contains(LOOKUP_TOKEN));
                 if code == StatusCode::OK {
                     assert_eq!(body["reconciliation"]["settlement_state"], "committed");
                     assert_eq!(body["reconciliation"]["mutation_redispatched"], false);
@@ -298,6 +350,20 @@ pub(super) async fn dispatch(
                     assert_eq!(proof["lineage"]["approval"], lineage["approval"]);
                     assert_eq!(proof["lineage"]["input_digest"], lineage["input_digest"]);
                     assert_eq!(proof["operation_id"], task.to_string());
+                    assert!(!proof.to_string().contains(LOOKUP_TOKEN));
+                    let persisted: Value = sqlx::query_scalar(
+                        "SELECT to_jsonb(e) FROM company_tool_executions e WHERE id=$1",
+                    )
+                    .bind(id.parse::<Uuid>().unwrap())
+                    .fetch_one(&case.pool)
+                    .await
+                    .unwrap();
+                    for token in [LOOKUP_TOKEN, DISPATCH_TOKEN] {
+                        assert!(
+                            !persisted.to_string().contains(token),
+                            "credential leaked into execution"
+                        );
+                    }
                 }
             }
             assert_eq!(*orders.2.lock().unwrap(), 3);

@@ -90,13 +90,7 @@ fn validate_reconciliation_descriptor(
         }
         openapi_connector::is_safe_url(base_url)
             .map_err(|_| invalid_descriptor("requires a public connector origin"))?;
-        let secure = parsed.scheme() == "https";
-        #[cfg(test)]
-        let secure = secure
-            || openapi_connector::WORK_ORDER_LISTENER
-                .try_with(|addr| base_url == format!("http://contractor.test:{}", addr.port()))
-                .unwrap_or(false);
-        if !secure {
+        if !openapi_connector::secure_connector_url(base_url) {
             return Err(invalid_descriptor("requires HTTPS"));
         }
     } else {
@@ -190,13 +184,17 @@ fn validate_pending_row(
 ) -> Result<(ReconciliationDescriptor, String), (StatusCode, Json<Value>)> {
     let public_base = match row.meta.0.get("source_kind").and_then(Value::as_str) {
         Some("qualification_loopback_http") => None,
-        Some("openapi" | "openapi_http") if row.meta.0["auth_scheme"] == "none" => {
+        Some("openapi" | "openapi_http")
+            if row.meta.0["auth_scheme"]
+                .as_str()
+                .is_some_and(openapi_connector::lookup::supports) =>
+        {
             Some(row.meta.0["base_url"].as_str().unwrap_or_default())
         }
         _ => {
             return Err((
                 StatusCode::CONFLICT,
-                Json(json!({"error":"tool does not support credential-free operation lookup"})),
+                Json(json!({"error":"tool does not support operation lookup"})),
             ))
         }
     };
@@ -280,6 +278,10 @@ fn validate_pending_row(
 }
 
 async fn observe_provider(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    execution_id: Uuid,
+    meta: &Value,
     descriptor: &ReconciliationDescriptor,
     operation_id: &str,
 ) -> Result<ProviderObservation, (StatusCode, Json<Value>)> {
@@ -297,15 +299,8 @@ async fn observe_provider(
                 Json(json!({"error":"provider lookup origin changed"})),
             ));
         }
-        openapi_connector::pinned_public_client(&url)
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({"error":"provider lookup destination unavailable"})),
-                )
-            })?
-            .get(url)
+        openapi_connector::lookup::authenticated_get(pool, company_id, execution_id, meta, &url)
+            .await?
     } else {
         let profile = crate::tools::security::OutboundTrustProfile::TrustedInfrastructure;
         let vetted = crate::tools::security::vet_endpoint(&url, &profile)
@@ -412,6 +407,13 @@ async fn observe_provider(
             Json(json!({"error":"provider state is not definitive; execution remains uncertain"})),
         ));
     };
+    // Authenticated providers may echo headers in arbitrary fields. Persist
+    // only the catalog-approved state, never their free-form response.
+    let body = if descriptor.public && meta["auth_scheme"] != "none" {
+        json!({"state":provider_state,"operation_id":operation_id})
+    } else {
+        body
+    };
     Ok(ProviderObservation {
         disposition,
         provider_state,
@@ -457,7 +459,15 @@ pub(super) async fn reconcile_execution(
         .await
         .map_err(|error| db_err("tool reconciliation admission commit", error))?;
 
-    let observation = observe_provider(&descriptor, &operation_id).await?;
+    let observation = observe_provider(
+        pool,
+        company_id,
+        execution_id,
+        &row.meta.0,
+        &descriptor,
+        &operation_id,
+    )
+    .await?;
 
     let mut tx = pool
         .begin()
