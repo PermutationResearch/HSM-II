@@ -2031,15 +2031,6 @@ mod tests {
     }
 }
 
-/// Pinned verification for the canonical deterministic repair executor.
-pub(crate) async fn verify_repair_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    episode_id: Uuid,
-) -> Result<Value, ApiError> {
-    repairs::verification::verify_tx(tx, company_id, episode_id).await
-}
-
 /// Successful builders hand off to human review; they never become repair completion.
 pub(crate) async fn park_repair_builder_tx(
     tx: &mut Transaction<'_, Postgres>,

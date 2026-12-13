@@ -1018,7 +1018,7 @@ async fn evaluate_candidate_effect_with_client(
             )
             .await)
         }
-        Some(candidate_effect::PreparedCandidateEffect::Unavailable(report)) => Ok(report),
+        Some(candidate_effect::PreparedCandidateEffect::Unavailable(report)) => Ok(*report),
         None => Err(SiError::http(
             StatusCode::NOT_FOUND,
             json!({"error":"proposal not found"}),
@@ -1054,7 +1054,7 @@ async fn evaluate_candidate_effect(
                 )),
             }
         }
-        Some(candidate_effect::PreparedCandidateEffect::Unavailable(report)) => Ok(report),
+        Some(candidate_effect::PreparedCandidateEffect::Unavailable(report)) => Ok(*report),
         None => Err(SiError::http(
             StatusCode::NOT_FOUND,
             json!({"error":"proposal not found"}),

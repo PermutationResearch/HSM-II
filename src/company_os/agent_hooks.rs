@@ -1113,7 +1113,7 @@ async fn post_state_readback(
             "state readback requires the caller's live task lease",
         ));
     }
-    let brief = super::handoff_brief::build_handoff_brief(&mut *tx, body.task_id)
+    let brief = super::handoff_brief::build_handoff_brief(&mut tx, body.task_id)
         .await
         .map_err(|error| internal("build agent state readback brief", error))?
         .ok_or_else(|| {

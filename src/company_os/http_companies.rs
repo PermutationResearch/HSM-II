@@ -242,7 +242,7 @@ pub(crate) async fn company_host_proof(
             no_store,
             Json(json!({ "error": error, "code": "host_proof_nonce_invalid" })),
         ),
-        Err(super::run_capability_grant::HostProofError::Unconfigured(_)) => (
+        Err(super::run_capability_grant::HostProofError::Unconfigured) => (
             StatusCode::SERVICE_UNAVAILABLE,
             no_store,
             Json(json!({
@@ -6379,7 +6379,7 @@ async fn run_admitted_agent_chat_inner(
     let mut skill_routing = super::agent_chat_skill_routing::prepare(
         pool,
         company_id,
-        &message,
+        message,
         &agent_history,
         body.skill_selection_mode,
         body.explicit_skills,
@@ -6462,7 +6462,7 @@ async fn run_admitted_agent_chat_inner(
         }
     };
     let trace_route =
-        trace_router::route_worker_path(Some(pool), Some(company_id), &message, None, None).await;
+        trace_router::route_worker_path(Some(pool), Some(company_id), message, None, None).await;
     trace_router::log_decision(
         pool,
         company_id,

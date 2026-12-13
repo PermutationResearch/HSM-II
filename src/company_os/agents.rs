@@ -590,7 +590,7 @@ fn temperature_restricted_context_mode() -> bool {
         .rsplit('/')
         .next()
         .unwrap_or_default()
-        .split(|ch| ch == '-' || ch == ':')
+        .split(['-', ':'])
         .next()
         .unwrap_or_default();
     matches!(model_family, "o1" | "o3" | "o4")
@@ -815,7 +815,7 @@ async fn create_agent(
         && body
             .adapter_type
             .as_deref()
-            .map_or(true, |adapter| adapter.trim().is_empty())
+            .is_none_or(|adapter| adapter.trim().is_empty())
     {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -2184,7 +2184,7 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
         .filter(|agent| {
             agent
                 .reports_to
-                .map_or(true, |manager_id| !by_id.contains_key(&manager_id))
+                .is_none_or(|manager_id| !by_id.contains_key(&manager_id))
         })
         .map(|agent| agent.id)
         .collect::<Vec<_>>();
@@ -2368,7 +2368,7 @@ fn run_profile_from_row(row: &CompanyAgentRow, matched_as: &str) -> AgentRunProf
 }
 
 enum ActiveAgentResolution {
-    Resolved(CompanyAgentRow),
+    Resolved(Box<CompanyAgentRow>),
     Ambiguous,
     Missing,
 }
@@ -2443,7 +2443,9 @@ async fn resolve_active_agent_snapshot(
         (None, None) => None,
     };
     Ok(match resolved_index {
-        Some(index) => ActiveAgentResolution::Resolved(candidates.swap_remove(index).agent),
+        Some(index) => {
+            ActiveAgentResolution::Resolved(Box::new(candidates.swap_remove(index).agent))
+        }
         None => ActiveAgentResolution::Missing,
     })
 }
@@ -2457,7 +2459,7 @@ pub async fn load_active_agent_by_name_ci(
 ) -> Result<Option<CompanyAgentRow>, sqlx::Error> {
     Ok(
         match resolve_active_agent_snapshot(pool, company_id, name).await? {
-            ActiveAgentResolution::Resolved(agent) => Some(agent),
+            ActiveAgentResolution::Resolved(agent) => Some(*agent),
             ActiveAgentResolution::Ambiguous | ActiveAgentResolution::Missing => None,
         },
     )

@@ -213,8 +213,9 @@ fn key_name(value: &Value) -> Result<String, WorldError> {
 }
 
 fn int_value(n: Option<i64>, what: &str) -> Result<Value, WorldError> {
-    n.map(Value::Int)
-        .ok_or_else(|| WorldError::new(ErrorKind::Arithmetic, format!("integer overflow in {what}")))
+    n.map(Value::Int).ok_or_else(|| {
+        WorldError::new(ErrorKind::Arithmetic, format!("integer overflow in {what}"))
+    })
 }
 
 fn arith(name: &str, args: &[Value]) -> Result<Value, WorldError> {
@@ -228,7 +229,11 @@ fn arith(name: &str, args: &[Value]) -> Result<Value, WorldError> {
                 let mut acc: i64 = if name == "+" { 0 } else { 1 };
                 for a in args {
                     let n = a.as_int()?;
-                    let next = if name == "+" { acc.checked_add(n) } else { acc.checked_mul(n) };
+                    let next = if name == "+" {
+                        acc.checked_add(n)
+                    } else {
+                        acc.checked_mul(n)
+                    };
                     acc = match next {
                         Some(v) => v,
                         None => return int_value(None, name),
@@ -272,7 +277,7 @@ fn arith(name: &str, args: &[Value]) -> Result<Value, WorldError> {
         "/" => {
             arity(name, args, 1, None)?;
             let (mut acc, rest) = if args.len() == 1 {
-                (Value::Int(1), &args[..])
+                (Value::Int(1), args)
             } else {
                 (args[0].clone(), &args[1..])
             };
@@ -281,7 +286,9 @@ fn arith(name: &str, args: &[Value]) -> Result<Value, WorldError> {
                     return Err(WorldError::new(ErrorKind::Arithmetic, "division by zero"));
                 }
                 acc = match (&acc, d) {
-                    (Value::Int(a), Value::Int(b)) if a % b == 0 => int_value(a.checked_div(*b), "/")?,
+                    (Value::Int(a), Value::Int(b)) if a % b == 0 => {
+                        int_value(a.checked_div(*b), "/")?
+                    }
                     _ => Value::Float(acc.as_number()? / d.as_number()?),
                 };
             }
@@ -300,7 +307,9 @@ fn int_div(name: &str, args: &[Value]) -> Result<Value, WorldError> {
     let r = match name {
         "quot" => a.checked_div(b),
         "rem" => a.checked_rem(b),
-        _ => a.checked_rem_euclid(b).map(|r| if b < 0 && r != 0 { r + b } else { r }),
+        _ => a
+            .checked_rem_euclid(b)
+            .map(|r| if b < 0 && r != 0 { r + b } else { r }),
     };
     int_value(r, name)
 }
@@ -363,7 +372,10 @@ fn get(coll: &Value, key: &Value) -> Result<Option<Value>, WorldError> {
             _ => None,
         },
         Value::Str(s) => match key {
-            Value::Int(i) if *i >= 0 => s.chars().nth(*i as usize).map(|c| Value::str(&c.to_string())),
+            Value::Int(i) if *i >= 0 => s
+                .chars()
+                .nth(*i as usize)
+                .map(|c| Value::str(&c.to_string())),
             _ => None,
         },
         _ => None,
@@ -382,7 +394,10 @@ fn assoc(coll: &Value, key: &Value, value: Value) -> Result<Value, WorldError> {
             let i = key.as_int()?;
             let mut out = items.as_ref().clone();
             if i < 0 || i as usize > out.len() {
-                return Err(WorldError::new(ErrorKind::Index, format!("index {i} is out of bounds")));
+                return Err(WorldError::new(
+                    ErrorKind::Index,
+                    format!("index {i} is out of bounds"),
+                ));
             }
             if i as usize == out.len() {
                 out.push(value);
@@ -391,7 +406,10 @@ fn assoc(coll: &Value, key: &Value, value: Value) -> Result<Value, WorldError> {
             }
             vec_out(out)
         }
-        other => Err(WorldError::type_error(format!("cannot assoc into {}", other.type_name()))),
+        other => Err(WorldError::type_error(format!(
+            "cannot assoc into {}",
+            other.type_name()
+        ))),
     }
 }
 
@@ -413,7 +431,11 @@ fn assoc_in(coll: &Value, path: &[Value], value: Value) -> Result<Value, WorldEr
     assoc(coll, first, updated)
 }
 
-fn sort_values(interp: &mut Interp, items: Vec<Value>, keys: Option<Vec<Value>>) -> Result<Vec<Value>, WorldError> {
+fn sort_values(
+    interp: &mut Interp,
+    items: Vec<Value>,
+    keys: Option<Vec<Value>>,
+) -> Result<Vec<Value>, WorldError> {
     let n = items.len() as u64;
     interp.tick(n.saturating_mul(64 - n.leading_zeros() as u64).max(1))?;
     let keys = keys.unwrap_or_else(|| items.clone());
@@ -443,7 +465,11 @@ fn require_writes(interp: &Interp, name: &str) -> Result<(), WorldError> {
 }
 
 fn state_value(interp: &Interp, key: &str) -> Value {
-    interp.state.get(key).map(Value::from_json).unwrap_or(Value::Nil)
+    interp
+        .state
+        .get(key)
+        .map(Value::from_json)
+        .unwrap_or(Value::Nil)
 }
 
 /// Calls the builtin `name`.
@@ -469,7 +495,9 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
             best.as_number()?;
             for a in &args[1..] {
                 let ord = compare(a, &best)?;
-                if (name == "min" && ord == Ordering::Less) || (name == "max" && ord == Ordering::Greater) {
+                if (name == "min" && ord == Ordering::Less)
+                    || (name == "max" && ord == Ordering::Greater)
+                {
                     best = a.clone();
                 }
             }
@@ -484,7 +512,10 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
                     if r.abs() < 9.0e15 {
                         Ok(Value::Int(r as i64))
                     } else {
-                        Err(WorldError::new(ErrorKind::Arithmetic, "round result is too large"))
+                        Err(WorldError::new(
+                            ErrorKind::Arithmetic,
+                            "round result is too large",
+                        ))
                     }
                 }
                 Some(places) => Ok(Value::Float(round_to(x, places.as_int()?))),
@@ -497,7 +528,10 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
             if r.abs() < 9.0e15 {
                 Ok(Value::Int(r as i64))
             } else {
-                Err(WorldError::new(ErrorKind::Arithmetic, format!("{name} result is too large")))
+                Err(WorldError::new(
+                    ErrorKind::Arithmetic,
+                    format!("{name} result is too large"),
+                ))
             }
         }
         "=" => {
@@ -521,8 +555,8 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
             arity(name, &args, 1, Some(1))?;
             Ok(Value::Bool(!args[0].truthy()))
         }
-        "nil?" | "some?" | "number?" | "integer?" | "string?" | "keyword?" | "map?" | "vector?" | "fn?"
-        | "boolean?" => {
+        "nil?" | "some?" | "number?" | "integer?" | "string?" | "keyword?" | "map?" | "vector?"
+        | "fn?" | "boolean?" => {
             arity(name, &args, 1, Some(1))?;
             let v = &args[0];
             Ok(Value::Bool(match name {
@@ -535,7 +569,10 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
                 "map?" => matches!(v, Value::Map(_)),
                 "vector?" => matches!(v, Value::Vector(_) | Value::List(_)),
                 "boolean?" => matches!(v, Value::Bool(_)),
-                _ => matches!(v, Value::Lambda(_) | Value::Builtin(_) | Value::Definition(_)),
+                _ => matches!(
+                    v,
+                    Value::Lambda(_) | Value::Builtin(_) | Value::Definition(_)
+                ),
             }))
         }
         "empty?" => {
@@ -562,7 +599,9 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
         "contains?" => {
             arity(name, &args, 2, Some(2))?;
             Ok(Value::Bool(match &args[0] {
-                Value::Map(m) => MapKey::from_value(&args[1]).map(|k| m.contains_key(&k)).unwrap_or(false),
+                Value::Map(m) => MapKey::from_value(&args[1])
+                    .map(|k| m.contains_key(&k))
+                    .unwrap_or(false),
                 Value::Nil => false,
                 coll => get(coll, &args[1])?.is_some(),
             }))
@@ -596,7 +635,10 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
             if start < 0 || end < start || end as usize > s.len() {
                 return Err(WorldError::new(
                     ErrorKind::Index,
-                    format!("subs range {start}..{end} is outside a string of length {}", s.len()),
+                    format!(
+                        "subs range {start}..{end} is outside a string of length {}",
+                        s.len()
+                    ),
                 ));
             }
             string_out(s[start as usize..end as usize].iter().collect())
@@ -650,7 +692,12 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "parse-int" => {
             arity(name, &args, 1, Some(1))?;
-            Ok(args[0].as_str()?.trim().parse::<i64>().map(Value::Int).unwrap_or(Value::Nil))
+            Ok(args[0]
+                .as_str()?
+                .trim()
+                .parse::<i64>()
+                .map(Value::Int)
+                .unwrap_or(Value::Nil))
         }
         "parse-float" => {
             arity(name, &args, 1, Some(1))?;
@@ -714,7 +761,8 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "get" => {
             arity(name, &args, 2, Some(3))?;
-            Ok(get(&args[0], &args[1])?.unwrap_or_else(|| args.get(2).cloned().unwrap_or(Value::Nil)))
+            Ok(get(&args[0], &args[1])?
+                .unwrap_or_else(|| args.get(2).cloned().unwrap_or(Value::Nil)))
         }
         "get-in" => {
             arity(name, &args, 2, Some(3))?;
@@ -781,7 +829,9 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
                     for pair in &args[1..] {
                         let kv = pair.as_seq()?;
                         if kv.len() != 2 {
-                            return Err(WorldError::type_error("conj onto a map takes [key value] pairs"));
+                            return Err(WorldError::type_error(
+                                "conj onto a map takes [key value] pairs",
+                            ));
                         }
                         m.insert(MapKey::from_value(&kv[0])?, kv[1].clone());
                     }
@@ -868,13 +918,18 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
                 return Err(WorldError::type_error("range step cannot be zero"));
             }
             let len = if (step > 0 && end > start) || (step < 0 && end < start) {
-                ((end as i128 - start as i128).abs() + step.unsigned_abs() as i128 - 1) / step.unsigned_abs() as i128
+                ((end as i128 - start as i128).abs() + step.unsigned_abs() as i128 - 1)
+                    / step.unsigned_abs() as i128
             } else {
                 0
             };
             check_len(len as usize)?;
             interp.tick(len as u64)?;
-            vec_out((0..len as i64).map(|i| Value::Int(start + i * step)).collect())
+            vec_out(
+                (0..len as i64)
+                    .map(|i| Value::Int(start + i * step))
+                    .collect(),
+            )
         }
         "take" | "drop" => {
             arity(name, &args, 2, Some(2))?;
@@ -937,11 +992,19 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
                 let k = MapKey::from_value(&interp.apply(&args[0], vec![item.clone()])?)?;
                 groups.entry(k).or_default().push(item);
             }
-            Ok(Value::map(groups.into_iter().map(|(k, v)| (k, Value::vector(v))).collect()))
+            Ok(Value::map(
+                groups
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::vector(v)))
+                    .collect(),
+            ))
         }
         "map" => {
             arity(name, &args, 2, None)?;
-            let colls: Vec<Vec<Value>> = args[1..].iter().map(Value::as_seq).collect::<Result<_, _>>()?;
+            let colls: Vec<Vec<Value>> = args[1..]
+                .iter()
+                .map(Value::as_seq)
+                .collect::<Result<_, _>>()?;
             let len = colls.iter().map(Vec::len).min().unwrap_or(0);
             let mut out = Vec::with_capacity(len);
             for i in 0..len {
@@ -1041,7 +1104,9 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
         }
         "state-has?" => {
             arity(name, &args, 1, Some(1))?;
-            Ok(Value::Bool(interp.state.get(&key_name(&args[0])?).is_some()))
+            Ok(Value::Bool(
+                interp.state.get(&key_name(&args[0])?).is_some(),
+            ))
         }
         "state-keys" => {
             arity(name, &args, 0, Some(1))?;
@@ -1076,6 +1141,9 @@ pub fn call(interp: &mut Interp, name: &str, args: Vec<Value>) -> Result<Value, 
             interp.state.delete(&key_name(&args[0])?)?;
             Ok(Value::Nil)
         }
-        other => Err(WorldError::new(ErrorKind::Unbound, format!("unknown builtin '{other}'"))),
+        other => Err(WorldError::new(
+            ErrorKind::Unbound,
+            format!("unknown builtin '{other}'"),
+        )),
     }
 }

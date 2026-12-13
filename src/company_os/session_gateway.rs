@@ -85,15 +85,22 @@ impl Upstream {
 
     /// The only method/path pairs a session may call.
     fn allows(self, method: &Method, path: &str) -> bool {
-        match (self, method.as_str(), path) {
-            (Self::Anthropic, "POST", "/v1/messages" | "/v1/messages/count_tokens") => true,
-            (Self::Anthropic, "GET", "/v1/models") => true,
-            (Self::OpenAi | Self::OpenRouter, "POST", "/v1/chat/completions" | "/v1/responses") => {
-                true
-            }
-            (Self::OpenAi | Self::OpenRouter, "GET", "/v1/models") => true,
-            _ => false,
-        }
+        matches!(
+            (self, method.as_str(), path),
+            (
+                Self::Anthropic,
+                "POST",
+                "/v1/messages" | "/v1/messages/count_tokens"
+            ) | (
+                Self::OpenAi | Self::OpenRouter,
+                "POST",
+                "/v1/chat/completions" | "/v1/responses"
+            ) | (
+                Self::Anthropic | Self::OpenAi | Self::OpenRouter,
+                "GET",
+                "/v1/models"
+            )
+        )
     }
 
     /// The session token, as the provider's own client would send it.

@@ -221,7 +221,7 @@ pub async fn append_revision_event_tx(
     )
     .bind(event.company_id)
     .bind(&event.subject_type)
-    .bind(&event.revision_id.to_string())
+    .bind(event.revision_id.to_string())
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| format!("governance revision previous lookup: {error}"))?;

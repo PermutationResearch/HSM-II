@@ -629,7 +629,7 @@ async fn triage(
         if published {
             return Err(refuse(StatusCode::CONFLICT,"repair_publication_immutable","review work prerequisites before publication; published dependency changes require explicit reconciliation"));
         }
-        if dependencies.len() > 20 || dependencies.iter().any(|dep| *dep == id) {
+        if dependencies.len() > 20 || dependencies.contains(&id) {
             return Err(refuse(
                 StatusCode::BAD_REQUEST,
                 "repair_dependencies_invalid",

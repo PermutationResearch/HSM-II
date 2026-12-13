@@ -6541,7 +6541,7 @@ async fn execute_worker_inner_for_surface_timed(
                         if let Some(ref injection) = learned_evidence_arm_bg {
                             obj.insert("learned_evidence".into(), injection.to_snapshot_json());
                         }
-                        if let Some(ref skill) = skill_snapshot.as_ref().filter(|skill| !skill.skill_id.is_nil()) {
+                        if let Some(skill) = skill_snapshot.as_ref().filter(|skill| !skill.skill_id.is_nil()) {
                             obj.insert(
                                 "canonical_skill".into(),
                                 json!({
@@ -7492,14 +7492,14 @@ async fn execute_worker_inner_for_surface_timed(
                                 target: "hsm_ralph",
                                 task_id = %task_id,
                                 iteration = ralph_iter + 1,
-                                feedback = %crate::text_boundary::prefix(&feedback, 120),
+                                feedback = %crate::text_boundary::prefix(feedback, 120),
                                 "Ralph reviewer: REVISE"
                             );
                             log_append.push_str(&format!(
                                 "[ralph {}/{}] reviewer: REVISE — {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                crate::text_boundary::prefix(&feedback, 200)
+                                crate::text_boundary::prefix(feedback, 200)
                             ));
 
                             // Persist feedback to context_notes so the next worker iteration
@@ -7545,7 +7545,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 "[ralph {}/{}] reviewer: REVISE — revision budget exhausted: {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                crate::text_boundary::prefix(&feedback, 200)
+                                crate::text_boundary::prefix(feedback, 200)
                             ));
                             break 'ralph;
                         }

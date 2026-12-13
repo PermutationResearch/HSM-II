@@ -306,7 +306,7 @@ impl KuramotoEngine {
         let phase_field_on = self.config.enable_phase_field;
         self.last_preflight_warnings = self.preflight_warnings(adjacency);
         if !self.last_preflight_warnings.is_empty()
-            && (self.step_count == 0 || self.step_count % 100 == 0)
+            && (self.step_count == 0 || self.step_count.is_multiple_of(100))
         {
             eprintln!(
                 "[kuramoto] preflight warnings: {}",

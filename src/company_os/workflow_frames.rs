@@ -993,7 +993,7 @@ async fn decide_approval(
         &row.authority,
         &actor,
         row.dri_actor.as_deref(),
-        active_role.as_deref(),
+        active_role,
         model_backed || decider_is_model_driven,
     );
     if !authority_allowed {

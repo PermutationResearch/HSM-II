@@ -3475,15 +3475,14 @@ async fn execute_coding_worker_in_workspace(
                 let _ = child.start_kill();
                 // Bounded fallback reap: a live, wedged descendant must never
                 // let this block cancellation indefinitely.
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(DIRECT_CHILD_FORCE_KILL_REAP_SECS),
-                    child.wait(),
-                )
-                .await
-                {
-                    Ok(Ok(_)) => direct_reaped = true,
-                    Ok(Err(_)) | Err(_) => {}
-                }
+                direct_reaped = matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(DIRECT_CHILD_FORCE_KILL_REAP_SECS),
+                        child.wait(),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
             }
         }
     }

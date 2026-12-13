@@ -335,18 +335,17 @@ fn validate_event(body: &NewEvent) -> Result<(), ApiError> {
     ) {
         return Err(bad_input("invalid preference action"));
     }
-    if matches!(body.action.as_str(), "propose" | "correct") {
-        if body
+    if matches!(body.action.as_str(), "propose" | "correct")
+        && (body
             .value
             .as_deref()
             .is_none_or(|s| s.trim().is_empty() || s.len() > 2048)
             || body
                 .evidence_ref
                 .as_deref()
-                .is_none_or(|s| s.trim().is_empty() || s.len() > 512)
-        {
-            return Err(bad_input("bounded value and evidence_ref required"));
-        }
+                .is_none_or(|s| s.trim().is_empty() || s.len() > 512))
+    {
+        return Err(bad_input("bounded value and evidence_ref required"));
     }
     if matches!(body.action.as_str(), "approve" | "reject" | "retract")
         && (body.value.is_some() || body.evidence_ref.is_some() || body.evidence_excerpt.is_some())

@@ -179,7 +179,7 @@ pub(crate) fn apply_binding_value(
                 .map_err(|_| "credential header name is invalid".to_string())?;
             let header_value = reqwest::header::HeaderValue::from_str(&value)
                 .map_err(|_| "credential header value is invalid".to_string())?;
-            if headers.iter().any(|(existing, _)| existing == &header_name) {
+            if headers.iter().any(|(existing, _)| existing == header_name) {
                 return Err("credential header conflicts with another request header".to_string());
             }
             headers.push((header_name, header_value));

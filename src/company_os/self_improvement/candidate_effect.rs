@@ -95,7 +95,7 @@ pub(super) struct ShadowPlan {
 
 pub(super) enum PreparedCandidateEffect {
     Plan(ShadowPlan),
-    Unavailable(CandidateEffectReport),
+    Unavailable(Box<CandidateEffectReport>),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -290,8 +290,8 @@ pub(super) fn unavailable_report(
     model: String,
     reason: &str,
     minimum_delta: f64,
-) -> CandidateEffectReport {
-    CandidateEffectReport {
+) -> Box<CandidateEffectReport> {
+    Box::new(CandidateEffectReport {
         schema: "hsm.si.candidate-effect-report/v1",
         evaluator_version: EVALUATOR_VERSION,
         execution_scope: "inert_raw_completion_answer_keywords",
@@ -313,7 +313,7 @@ pub(super) fn unavailable_report(
         replay_evidence: None,
         baseline_observations: Vec::new(),
         candidate_observations: Vec::new(),
-    }
+    })
 }
 
 pub(super) fn invalidate_report(report: &mut CandidateEffectReport, reason: &str) {
