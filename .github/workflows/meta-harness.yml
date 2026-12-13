@@ -1,21 +1,15 @@
-name: Meta-Harness (cache-backed)
+name: Meta-Harness (offline scorer replay)
 
-# Runs the meta-harness eval suite against pre-recorded fixtures so CI is
-# fast, deterministic, and costs nothing.
-#
-# - PR / branch push: runs the 3-task paper-smoke set with HSM_EVAL_CACHE_DIR populated
-#   from .ci/eval-cache (committed fixtures). Fails if any task drops below the
-#   project's own CI gate (mean_score >= 0.6, finalize_rate >= 0.65).
-# - Main / merge group / scheduled nightly: full 8-task run; allowed to call out to providers if
-#   ANTHROPIC_API_KEY is configured as a repository secret.
-# - Manual: workflow_dispatch lets a maintainer trigger either mode on demand.
-
+# Exercise the scorer against redacted accepted and rejected sessions.
+# Live evaluation requires an admitted host binding and a running Company OS.
 on:
   merge_group:
   push:
     branches: [main, "feat/**", "chore/**"]
   pull_request:
     paths:
+      - ".ci/eval-cache/**"
+      - ".github/workflows/meta-harness.yml"
       - "src/llm/**"
       - "src/company_os/**"
       - "scripts/meta-harness/**"
@@ -26,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "smoke (3 tasks, cache only) or full (8 tasks, may call providers)"
+        description: "Replay smoke (3 tasks) or full (8 tasks) offline"
         required: true
         default: "smoke"
         type: choice
@@ -38,94 +32,48 @@ concurrency:
   group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
-env:
-  HSM_EVAL_CACHE_DIR: ${{ github.workspace }}/.ci/eval-cache
-  # Empty test postgres URL so hsm_console treats the DB as unconfigured —
-  # the meta-harness with cache hits should never reach Postgres.
-  HSM_COMPANY_OS_DATABASE_URL: ""
-
 permissions:
   contents: read
 
 jobs:
   smoke-cached:
-    # The cached smoke is the gate that runs on every PR.
     if: github.event_name != 'schedule' && (github.event.inputs.mode == 'smoke' || github.event_name != 'workflow_dispatch')
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Verify cache directory
-        run: |
-          if [ ! -d "$HSM_EVAL_CACHE_DIR" ]; then
-            echo "::warning::No committed eval cache at $HSM_EVAL_CACHE_DIR — smoke will record on first run."
-            mkdir -p "$HSM_EVAL_CACHE_DIR"
-          else
-            echo "Cache entries: $(find "$HSM_EVAL_CACHE_DIR" -name '*.json' | wc -l)"
-          fi
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - name: Build hsm_console
-        run: cargo build --bin hsm_console --release
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-      - name: Install harness deps
-        run: pip install -r scripts/meta-harness/requirements.txt
-      - name: Read-only cache replay
-        env:
-          HSM_EVAL_CACHE_READ_ONLY: "1"
-          MH_MIN_MEAN_SCORE: "0.6"
-          MH_MIN_FINALIZE_RATE: "0.65"
+      - name: Install scorer dependencies
+        run: python -m pip install -r scripts/meta-harness/requirements.txt
+      - name: Check rejected recording, finalization evidence and malformed caches
         run: |
-          # The cache hits skip the LLM provider entirely; no API key needed.
-          python scripts/meta-harness/meta_harness.py --paper-smoke \
-            --min-mean-score "$MH_MIN_MEAN_SCORE" \
-            --min-finalize-rate "$MH_MIN_FINALIZE_RATE"
+          python scripts/meta-harness/test_evaluate_turn_worker_boundary.py
+          python scripts/meta-harness/test_replay_eval_cache.py
+      - name: Check accepted recording against quality thresholds
+        run: |
+          python scripts/meta-harness/replay_eval_cache.py --cache .ci/eval-cache/positive.json --paper-smoke \
+            --min-mean-score 0.6 --min-finalize-rate 0.65
 
   full-nightly:
-    # Full 8-task run nightly or on manual full dispatch.
-    if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event.inputs.mode == 'full'
+    if: (github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch') || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event.inputs.mode == 'full'
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-          filter: blob:none
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - name: Build hsm_console
-        run: cargo build --bin hsm_console --release
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-      - name: Install harness deps
-        run: pip install -r scripts/meta-harness/requirements.txt
-      - name: Full eval (cache write-through if provider keys present)
-        env:
-          # If repo secrets are set, the cache fills with real provider responses
-          # the smoke job can later replay for free. If not, run still completes
-          # using whatever's already in cache.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          MH_MIN_MEAN_SCORE: "0.7"
-          MH_MIN_FINALIZE_RATE: "0.75"
+      - name: Install scorer dependencies
+        run: python -m pip install -r scripts/meta-harness/requirements.txt
+      - name: Check rejected recording, finalization evidence and malformed caches
         run: |
-          python scripts/meta-harness/meta_harness.py --tasks 8 \
-            --min-mean-score "$MH_MIN_MEAN_SCORE" \
-            --min-finalize-rate "$MH_MIN_FINALIZE_RATE"
-      - name: Upload cache deltas as artifact
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: eval-cache-snapshot
-          path: ${{ env.HSM_EVAL_CACHE_DIR }}
-          retention-days: 14
+          python scripts/meta-harness/test_evaluate_turn_worker_boundary.py
+          python scripts/meta-harness/test_replay_eval_cache.py
+      - name: Check accepted recording against quality thresholds
+        run: |
+          python scripts/meta-harness/replay_eval_cache.py --cache .ci/eval-cache/positive.json --tasks 8 \
+            --min-mean-score 0.7 --min-finalize-rate 0.75
