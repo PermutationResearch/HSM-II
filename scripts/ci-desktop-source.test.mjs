@@ -67,7 +67,7 @@ function fixture(t) {
   return { root, directory, git, sha: git("rev-parse", "HEAD") };
 }
 
-test("the action pins private source and rejects missing authentication before checkout", () => {
+test("the action pins desktop source and rejects missing authentication before checkout", () => {
   assert.equal(action.inputs.token.required, true);
   assert.equal(action.inputs.token.default, undefined);
   assert.deepEqual(
@@ -107,7 +107,7 @@ test("the real authentication guard fails closed without revealing a provided to
     const env = token === undefined ? {} : { DESKTOP_READ_TOKEN: token };
     const child = shell("require-token", undefined, env);
     assert.equal(child.status, 1, child.stdout + child.stderr);
-    assert.match(child.stdout + child.stderr, /CI_DESKTOP_READ_TOKEN is required/);
+    assert.match(child.stdout + child.stderr, /Desktop checkout token is required/);
   }
   const token = "read-only-token-fixture";
   const child = shell("require-token", undefined, { DESKTOP_READ_TOKEN: token });

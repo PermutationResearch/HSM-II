@@ -17,6 +17,7 @@
 #      "finished", e.g. `status != "settlement_pending"`.
 #      Call `RunStatus::is_finished` instead.
 set -euo pipefail
+command -v rg >/dev/null || { echo "Run-status check requires ripgrep (rg)" >&2; exit 127; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ALLOW="src/company_os/run_status.rs"
 VIOLATIONS=0
