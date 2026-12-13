@@ -4,6 +4,7 @@
 #
 #   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + typechecks + touched tests
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
+#   bash scripts/check-before-push.sh --company-brain   # macOS release verification
 #
 # HSM_PUSH_BASE overrides the comparison base (default origin/main).
 # HSM_PUSH_COMMIT checks another commit than HEAD (the pre-push hook sets it to
@@ -11,9 +12,11 @@
 # worktree of it, because every check below reads the working tree.
 
 run_rust=0
+run_brain=0
 for argument do
   case "$argument" in
     --rust) run_rust=1 ;;
+    --company-brain) run_brain=1 ;;
     *) printf 'check-before-push: unknown argument %s\n' "$argument" >&2; exit 2 ;;
   esac
 done
@@ -231,6 +234,11 @@ if [ "$run_rust" = 1 ]; then
   else
     CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} bash scripts/cargo-reliable.sh check --lib || status=1
   fi
+fi
+
+if [ "$run_brain" = 1 ]; then
+  step "Company OS maintenance workflow, local releases and offline browser"
+  bash scripts/company-brain-proof.sh --certify || status=1
 fi
 
 if [ "$status" -ne 0 ]; then

@@ -31,6 +31,9 @@ test("Company OS runs unfiltered on main and preserves PR boundary filters", () 
       "config/company-os-imported-skill-functional-fixtures.v1.json",
       "config/company-os-runtime-grant-classifications.json",
       "scripts/company-skill-functional-fixture-runner.mjs",
+      "scripts/company-brain-proof.sh",
+      "scripts/meta-harness/company_os_local_lora.py",
+      "scripts/meta-harness/test_company_os_local_lora.py",
       "scripts/imported-hermes-skill-proof.mjs",
       "scripts/check-skill-catalog.mjs",
       "scripts/check-skill-catalog.test.mjs",
@@ -80,6 +83,13 @@ test("future DSL files trigger fail-closed validators", () => {
   assert.match(installer, /checkmake-0\.2\.2\.linux\.amd64/);
   assert.match(installer, /graphql@16\.11\.0/);
   assert.match(installer, /sha256sum -c/);
+});
+
+test("the maintenance workflow runs against the Company OS Postgres service", () => {
+  const workflow = read(".github/workflows/company-os.yml");
+  const job = topLevelWorkflowSection(workflow, "  postgres-sacred-loops", "  docker-image");
+  assert.match(job, /image: pgvector\/pgvector:pg16/);
+  assert.match(job, /^        run: bash scripts\/company-brain-proof\.sh --contracts$/m);
 });
 
 test("the unfiltered library test job runs against Postgres", () => {

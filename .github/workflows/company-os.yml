@@ -39,6 +39,9 @@ on:
       - "infrastructure/docker/**"
       - "migrations/**"
       - "scripts/company-os*"
+      - "scripts/company-brain-proof.sh"
+      - "scripts/meta-harness/company_os_local_lora.py"
+      - "scripts/meta-harness/test_company_os_local_lora.py"
       - "scripts/company-skill-functional-fixture-runner.mjs"
       - "scripts/imported-hermes-skill-proof.mjs"
       - "scripts/check-skill-catalog.mjs"
@@ -396,6 +399,8 @@ jobs:
           cache-on-failure: true
       - name: Harness constitution behavior
         run: bash scripts/cargo-reliable.sh test --lib harness_constitution
+      - name: Maintenance workflow and release contracts (without MLX or browser)
+        run: bash scripts/company-brain-proof.sh --contracts
       - name: Postgres-backed sacred loops and migrations
         run: bash scripts/company-os-sacred-loops.sh
       - name: WebAuthn human approval integration test

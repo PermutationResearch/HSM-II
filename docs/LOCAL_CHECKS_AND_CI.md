@@ -11,10 +11,27 @@ catch real defects and stay fast enough that no one bypasses them.
 | `git commit` | `.githooks/pre-commit` → `scripts/check-before-commit.sh` → `.pre-commit-config.yaml` on staged files | merge markers, case conflicts, files over 2 MB, YAML/TOML/JSON syntax, gitleaks on the staged diff, rustfmt (per file), ruff pyflakes rules, shellcheck errors, console oxlint | ~1–2 s warm |
 | `git push` | `.githooks/pre-push` → `scripts/check-before-push.sh`, once per pushed commit | the same hooks over every file the pushed branch changed vs `origin/main`, gitleaks over the branch's commits, an offline replay of recorded tool trajectories against `eval-packs/golden/`, `tsc --noEmit` for the console and each `services/*` package the branch touched | ~1–2 s, up to ~25 s with typechecks |
 | opt-in | `HSM_PRE_PUSH_RUST=1 git push` or `check-before-push.sh --rust` | `cargo check --lib`, only if no other Rust build is running and `/` has 4 GiB free | minutes |
+| opt-in | `bash scripts/check-before-push.sh --company-brain` | Rebuild the Rust API, verify an offline browser turn, then run the maintenance workflow with two MLX checkpoints and rollback | minutes |
 
 Nothing at commit time compiles Rust or rewrites files. The Clippy complexity
 signal is opt-in (`HSM_RUST_COMPLEXITY_SIGNAL=1`). In a worktree it cold-built
 every dependency and filled the disk.
+
+### Company OS release verification
+
+Run the opt-in command on a Mac with `sandbox-exec`, PostgreSQL 16 and pgvector,
+cached Rust dependencies, the installed console dependencies, Chromium and
+Ollama. Put PostgreSQL tools on `PATH`. Set `HSM_AGENT_CHAT_MODEL` to an
+installed local Ollama model, `HSM_BRAIN_PROOF_BASE` to a local Qwen2 directory,
+and `HSM_COMPANY_MODEL_RELEASE_PYTHON` to an absolute Python executable with
+MLX and mlx-lm 0.29.1. The check creates private PostgreSQL instances and
+ignores the configured company database. The browser and MLX tests use
+separate fixtures. Neither sends an order to a live contractor.
+
+The Company OS PostgreSQL CI job runs `bash scripts/company-brain-proof.sh --contracts`
+with its disposable service. This covers the linked workflow through
+dataset review and tenant erasure, plus release admission tests. Linux CI
+does not certify local model execution or the offline browser turn.
 
 Hooks check only the files you stage. Existing debt elsewhere (12 committed
 Rust files are not rustfmt-clean, and some console files fail oxlint) blocks a
