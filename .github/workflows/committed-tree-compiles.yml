@@ -23,7 +23,7 @@ name: Committed tree compiles
 on:
   merge_group:
   push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
+    branches: [main, "feat/**", "chore/**"]
   pull_request:
     paths:
       - "**/*.rs"

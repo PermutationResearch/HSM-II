@@ -5,7 +5,7 @@ on:
   push:
     # Agent sessions commit directly to shared feature branches with no PRs,
     # so a main-only trigger means no gate ever fires on real work (hsm-nqcv).
-    branches: [main, "feat/**", "fix/**", "chore/**"]
+    branches: [main, "feat/**", "chore/**"]
   pull_request:
   workflow_dispatch:
   schedule:

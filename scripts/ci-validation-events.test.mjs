@@ -104,6 +104,28 @@ test("every workflow has an explicit validation or publishing/review classificat
   );
 });
 
+// Fix branches ship via PR. A second, unfiltered branch push can launch
+// dozens of duplicate jobs before the PR revision even reaches a runner.
+for (const [file, input] of Object.entries({
+  "ci-cognitive-infra.yml": "README.md",
+  "committed-tree-compiles.yml": "src/lib.rs",
+  "company-os-data-lifecycle.yml": "config/company-os-data-lifecycle.v1.json",
+  "company-os-onboarding-docs.yml": "docs/QUICKSTART.md",
+  "company-os-provider-broker.yml": "scripts/company-os-provider-broker.mjs",
+  "company-os-sdk.yml": ".gitmodules",
+  "company-os-supply-chain.yml": "Cargo.lock",
+  "company-os-workflow-pinning.yml": ".github/workflows/company-os.yml",
+  "company-os.yml": "Cargo.toml",
+  "meta-harness.yml": "scripts/meta-harness/meta_harness.py",
+})) {
+  test(`${file} validates fix branches on PR and allows manual checks before opening`, () => {
+    const source = read(file);
+    assert.equal(startsFor(source, "pull_request", "refs/heads/main", [input]), true);
+    assert.equal(startsFor(source, "workflow_dispatch", "refs/heads/fix/example", [input]), true);
+    assert.equal(startsFor(source, "push", "refs/heads/fix/example", [input]), false);
+  });
+}
+
 for (const file of validation) {
   test(`${file} runs every main and merge-group revision`, () => {
     const source = read(file);

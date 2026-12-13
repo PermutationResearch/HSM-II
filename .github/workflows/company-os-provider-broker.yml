@@ -8,7 +8,7 @@ name: Company OS provider broker
 on:
   merge_group:
   push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
+    branches: [main, "feat/**", "chore/**"]
   pull_request:
     paths:
       - ".github/workflows/company-os-provider-broker.yml"

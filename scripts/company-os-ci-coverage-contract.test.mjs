@@ -93,7 +93,7 @@ test("the maintenance workflow runs against the Company OS Postgres service", ()
   assert.match(job, /run: cargo run --locked --example company_os_sacred_loops_ci/);
   assert.match(
     job,
-    /DATABASE_URL: .*\/_sqlx_test_sacred_loops\n\s+run: node scripts\/company-os-runtime-grants-check\.mjs/,
+    /DATABASE_URL: .*\/_sqlx_test_sacred_loops\n +run: \|\n +node --test scripts\/company-os-runtime-grants-check\.test\.mjs\n +node scripts\/company-os-runtime-grants-check\.mjs\n +psql -Xq -v ON_ERROR_STOP=1 "\$DATABASE_URL" -f tests\/runtime_grants_tenant_isolation\.sql$/m,
   );
 });
 
