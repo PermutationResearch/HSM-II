@@ -235,7 +235,7 @@ fn line_has_section_label(line: &str, labels: &[&str]) -> bool {
     let trimmed = line.trim_start();
     let is_heading = trimmed.starts_with('#');
     let rest = trimmed
-        .trim_start_matches(|c: char| c == '#' || c == '-' || c == '*' || c == '>' || c == '(')
+        .trim_start_matches(['#', '-', '*', '>', '('])
         .trim_start()
         .to_ascii_lowercase();
     labels.iter().any(|label| {

@@ -2129,9 +2129,7 @@ fn extract_network_hosts(command: &str) -> Vec<String> {
             });
         }
     }
-    for segment in
-        command.split(|c: char| matches!(c, ';' | '&' | '|' | '\n' | '(' | ')' | '`' | '{' | '}'))
-    {
+    for segment in command.split([';', '&', '|', '\n', '(', ')', '`', '{', '}']) {
         let tokens: Vec<String> = segment
             .split_whitespace()
             .map(|token| token.replace(['"', '\'', '\\'], ""))

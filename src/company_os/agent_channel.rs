@@ -1592,10 +1592,7 @@ async fn append_channel_pairwise_summaries_tx(
                         })
                         .collect::<Vec<_>>(),
                 );
-                let source_oldest_at = messages[0]
-                    .created_at
-                    .clone()
-                    .min(messages[1].created_at.clone());
+                let source_oldest_at = messages[0].created_at.min(messages[1].created_at);
                 (summary, digest, source_oldest_at, None, None)
             } else {
                 let half = span / 2;
@@ -1650,10 +1647,7 @@ async fn append_channel_pairwise_summaries_tx(
                         right.end_sequence,
                     ),
                 );
-                let source_oldest_at = left
-                    .source_oldest_at
-                    .clone()
-                    .min(right.source_oldest_at.clone());
+                let source_oldest_at = left.source_oldest_at.min(right.source_oldest_at);
                 (
                     summary,
                     digest,
@@ -1890,21 +1884,16 @@ async fn load_group_history_context_tx(
             let mut block = String::from("\n\nExact older room messages matching this turn:\n");
             let mut used = block.len();
             for message in recalled {
+                let body = message
+                    .body
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let line = format!(
-                    "\n- Message {}: {}",
+                    "\n- Message {}: {}: {}",
                     message.sequence,
-                    format!(
-                        "{}: {}",
-                        message.sender,
-                        truncate_utf8(
-                            &message
-                                .body
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                            700
-                        )
-                    )
+                    message.sender,
+                    truncate_utf8(&body, 700)
                 );
                 if used + line.len() > 2 * 1024 {
                     break;

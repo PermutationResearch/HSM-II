@@ -116,7 +116,7 @@ pub(super) fn bounded_context_map(
             entries.push(candidate);
         }
     }
-    entries.sort_by(|a, b| b.priority.cmp(&a.priority));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.priority));
     entries.truncate(256);
     loop {
         let body = format!(

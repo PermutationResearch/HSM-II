@@ -184,7 +184,7 @@ enum CheckStep {
     /// check, or state unavailable).
     Handled,
     /// Wake as before; `Some` carries the escalating check for the receipt.
-    Wake(Option<CheckEvaluation>),
+    Wake(Option<Box<CheckEvaluation>>),
 }
 
 async fn advance_quiet_watermark(
@@ -237,7 +237,7 @@ async fn run_check(
         }
     };
     match eval.decision.outcome {
-        CheckOutcome::Escalate => CheckStep::Wake(Some(eval)),
+        CheckOutcome::Escalate => CheckStep::Wake(Some(Box::new(eval))),
         CheckOutcome::Quiet(_) => {
             if let Err(error) = advance_quiet_watermark(pool, sub, Some(&eval)).await {
                 tracing::warn!(
@@ -279,7 +279,7 @@ async fn run_check(
                         %error,
                         "operator notice failed; waking the daemon instead"
                     );
-                    CheckStep::Wake(Some(eval))
+                    CheckStep::Wake(Some(Box::new(eval)))
                 }
             }
         }
@@ -407,7 +407,7 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
         .await;
         return;
     };
-    let check = match run_check(pool, sub, spec, &content).await {
+    let check = match run_check(pool, sub, spec, content).await {
         CheckStep::Handled => return,
         CheckStep::Wake(check) => check,
     };
@@ -424,7 +424,7 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
         "cron": expr,
         "scheduled_for": scheduled_for.to_rfc3339(),
     });
-    if let Some(check) = check.as_ref() {
+    if let Some(check) = check.as_deref() {
         event["check"] = json!({
             "query": check.spec.query.name(),
             "outcome": "escalate",
@@ -476,7 +476,7 @@ async fn fire_subscription_if_due(pool: &PgPool, sub: &ScheduledSubRow, now: Dat
                 );
                 return;
             }
-            if let Some(check) = check.as_ref() {
+            if let Some(check) = check.as_deref() {
                 if let Err(e) = trigger_check::record_attempt_tx(
                     &mut tx,
                     sub.company_id,

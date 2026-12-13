@@ -205,7 +205,11 @@ impl<A: DspySessionAdapter> DspySession<A> {
         if self.config.snapshot_every_turns == 0 {
             return;
         }
-        if self.turns.len() % self.config.snapshot_every_turns == 0 {
+        if self
+            .turns
+            .len()
+            .is_multiple_of(self.config.snapshot_every_turns)
+        {
             self.snapshot_now();
         }
     }

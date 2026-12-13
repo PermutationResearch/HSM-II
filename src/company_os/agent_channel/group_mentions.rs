@@ -59,9 +59,9 @@ pub(crate) fn agent_handle(name: &str) -> String {
 pub(crate) fn mentioned_handles(text: &str) -> Vec<String> {
     let mut handles = Vec::new();
     let mut previous: Option<char> = None;
-    let mut chars = text.char_indices();
-    while let Some((at, c)) = chars.next() {
-        let starts_token = previous.map_or(true, char::is_whitespace);
+    let chars = text.char_indices();
+    for (at, c) in chars {
+        let starts_token = previous.is_none_or(char::is_whitespace);
         previous = Some(c);
         if c != '@' || !starts_token {
             continue;
@@ -91,7 +91,7 @@ pub(crate) fn select_group_recipients(
         .enumerate()
         .filter(|(_, name)| {
             let handle = agent_handle(name);
-            !handle.is_empty() && mentions.iter().any(|mention| *mention == handle)
+            !handle.is_empty() && mentions.contains(&handle)
         })
         .map(|(index, _)| index)
         .collect();

@@ -148,7 +148,7 @@ impl RunProjectionCursor {
 
     pub fn after_run(run: &ProjectedRun) -> Self {
         Self {
-            updated_at: run.projection_updated_at.clone(),
+            updated_at: run.projection_updated_at,
             after_run_id: Some(run.id),
         }
     }
@@ -575,12 +575,15 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
                     .clone()
                     .or_else(|| payload_str(payload, "tool_name").map(str::to_string))
                     .unwrap_or_else(|| "unknown-tool".to_string());
-                pending_tools.entry(tool_key(row)).or_default().push_back(PendingTool {
-                    seq: row.event_seq,
-                    start: row.ts,
-                    tool_name,
-                    call_id: payload_str(payload, "call_id").map(str::to_string),
-                });
+                pending_tools
+                    .entry(tool_key(row))
+                    .or_default()
+                    .push_back(PendingTool {
+                        seq: row.event_seq,
+                        start: row.ts,
+                        tool_name,
+                        call_id: payload_str(payload, "call_id").map(str::to_string),
+                    });
             }
             "tool_complete" | "tool_error" => {
                 let key = tool_key(row);
@@ -935,7 +938,7 @@ pub async fn list_finished_runs_since(
            ORDER BY projection_updated_at ASC, r.id ASC
            LIMIT $3"#,
     )
-    .bind(cursor.updated_at.clone())
+    .bind(cursor.updated_at)
     .bind(cursor.after_run_id)
     .bind(limit.clamp(1, 1000))
     .fetch_all(pool)

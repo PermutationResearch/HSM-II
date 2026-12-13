@@ -1359,7 +1359,7 @@ async fn issue_cli_grant(
             .bind(super::cli_auth::BROWSER_CODE_TTL_MINUTES)
             .execute(&mut *tx)
             .await
-            .map_err(|db| cli_grant_issue_error(db))?;
+            .map_err(cli_grant_issue_error)?;
         }
         _ => {
             return Err(cli_grant_failed(

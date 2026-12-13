@@ -126,7 +126,7 @@ pub fn receive_one_shot_broker_stream(control: &UnixStream) -> Result<UnixStream
                 ancillary_error = Some("VCS broker control handoff descriptor frame is malformed");
             } else {
                 let bytes = current_len - header_len;
-                if bytes % std::mem::size_of::<libc::c_int>() != 0 {
+                if !bytes.is_multiple_of(std::mem::size_of::<libc::c_int>()) {
                     ancillary_error =
                         Some("VCS broker control handoff descriptor frame is malformed");
                 }

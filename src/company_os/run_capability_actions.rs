@@ -761,7 +761,7 @@ async fn consume_one_shot_grant(
             )
         })?;
     if let Some(tainted_at) = super::run_untrusted_ingest::earliest_seen(&sources) {
-        let stale_reason = if decided_at.map_or(true, |decided_at| decided_at < tainted_at) {
+        let stale_reason = if decided_at.is_none_or(|decided_at| decided_at < tainted_at) {
             Some("grant_decided_before_untrusted_input")
         } else if !taint_shown {
             Some("grant_decided_without_untrusted_input_shown")

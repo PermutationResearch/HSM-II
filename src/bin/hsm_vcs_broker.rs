@@ -28,32 +28,19 @@ fn config_path() -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-/// Verify SIGTERM/SIGINT handlers can be installed before serving starts.
-///
-/// `shutdown_signal()` runs inside the future `serve_until` treats as its
-/// shutdown trigger, which must resolve to `()`; it cannot itself propagate
-/// an installation failure to `main`. Without this preflight, that failure
-/// would only surface as a single `eprintln!` followed by the shutdown
-/// future resolving immediately, so the broker would stop serving right
-/// after startup while the process still exits 0 as if it had served
-/// normally and received a real shutdown signal.
-fn ensure_signal_handling_available() -> anyhow::Result<()> {
-    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("VCS broker cannot install SIGTERM handling")?;
-    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .context("VCS broker cannot install SIGINT handling")?;
-    Ok(())
-}
-
-async fn shutdown_signal() -> anyhow::Result<()> {
+/// Install both handlers before startup and retain them until the broker stops.
+/// A registration error must propagate through main, not end a successful serve.
+fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = ()>> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("VCS broker cannot install SIGTERM handling")?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .context("VCS broker cannot install SIGINT handling")?;
-    tokio::select! {
-        _ = terminate.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
-    }
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => (),
+            _ = interrupt.recv() => (),
+        }
+    })
 }
 
 #[tokio::main]
@@ -77,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let path = config_path()?;
-    ensure_signal_handling_available()?;
+    let shutdown = shutdown_signal()?;
     let broker_uid = unsafe { libc::geteuid() };
     let broker_gid = unsafe { libc::getegid() };
     let database_url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
@@ -100,11 +87,7 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|error| anyhow!(error))?;
 
     let report = runtime
-        .serve_until(&pool, async {
-            if let Err(error) = shutdown_signal().await {
-                eprintln!("{error:#}");
-            }
-        })
+        .serve_until(&pool, shutdown)
         .await
         .map_err(|error| anyhow!(error))?;
     eprintln!(

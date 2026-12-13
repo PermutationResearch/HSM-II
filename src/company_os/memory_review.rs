@@ -250,7 +250,7 @@ async fn review_candidate(
     headers: &HeaderMap,
     body: ReviewBody,
 ) -> Result<Json<Value>, ApiError> {
-    let result = review_candidate_tx(pool, company_id, candidate_id, &headers, body).await;
+    let result = review_candidate_tx(pool, company_id, candidate_id, headers, body).await;
     // Refusal evidence is outside the rolled-back publication transaction.
     if let Err((status, Json(payload))) = &result {
         let insert_result = sqlx::query(

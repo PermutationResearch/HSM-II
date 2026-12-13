@@ -646,7 +646,7 @@ fn read_context_repo_text(path: &Path) -> Result<String, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let mut file = options
+    let file = options
         .open(path)
         .map_err(|e| format!("open {}: {e}", path.display()))?;
     let meta = file

@@ -167,14 +167,15 @@ pub struct InvestigationConfig {
 
 impl Default for InvestigationConfig {
     fn default() -> Self {
-        let mut llm_config = ModelConfig::default();
-        llm_config.max_tokens = 2000;
         Self {
             max_subtask_depth: 3,
             max_concurrent_subtasks: 5,
             enable_recursive_delegation: true,
             auto_save_interval_secs: 60,
-            llm_config,
+            llm_config: ModelConfig {
+                max_tokens: 2000,
+                ..ModelConfig::default()
+            },
         }
     }
 }

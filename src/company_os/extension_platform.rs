@@ -177,26 +177,6 @@ fn validate_sha256(value: &str, field: &str) -> Result<String, (StatusCode, Json
     Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
 }
 
-/// The trust signature covers the canonical manifest, not the package bytes.
-/// Admission is only bound to the code that will run when the signed manifest
-/// names the exact package digest being admitted.
-fn require_signed_package_binding(
-    manifest: &Value,
-    artifact_digest: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let Some(declared) = manifest.pointer("/metadata/digest").and_then(Value::as_str) else {
-        return Err(invalid(
-            "signed manifest must declare metadata.digest for the package it signs",
-        ));
-    };
-    if validate_sha256(declared, "metadata.digest")? != artifact_digest {
-        return Err(conflict(
-            "artifact digest does not match the signed manifest metadata.digest",
-        ));
-    }
-    Ok(())
-}
-
 fn validate_text(field: &str, value: &str, max: usize) -> Result<(), (StatusCode, Json<Value>)> {
     if value.trim().is_empty()
         || value.len() > max
@@ -1746,6 +1726,10 @@ mod tests {
 
     #[test]
     fn signed_manifest_must_name_the_admitted_package_digest() {
+        use crate::company_os::extension_trust::{
+            verify_signed_package_binding, PackageBindingRefusal,
+        };
+
         let package = format!("sha256:{}", "a".repeat(64));
         let other = format!("sha256:{}", "b".repeat(64));
         let manifest = |digest: Option<&str>| {
@@ -1756,17 +1740,17 @@ mod tests {
             json!({"metadata": metadata})
         };
 
-        let unbound = require_signed_package_binding(&manifest(None), &package)
+        let unbound = verify_signed_package_binding(&manifest(None), &package)
             .expect_err("a manifest without metadata.digest must not admit any package");
-        assert_eq!(unbound.0, StatusCode::BAD_REQUEST);
+        assert_eq!(unbound, PackageBindingRefusal::DIGEST_MISSING);
 
-        let swapped = require_signed_package_binding(&manifest(Some(&other)), &package)
+        let swapped = verify_signed_package_binding(&manifest(Some(&other)), &package)
             .expect_err("a signed manifest must not admit a different package digest");
-        assert_eq!(swapped.0, StatusCode::CONFLICT);
+        assert_eq!(swapped, PackageBindingRefusal::DIGEST_MISMATCH);
 
         let upper = format!("sha256:{}", "A".repeat(64));
         assert!(
-            require_signed_package_binding(&manifest(Some(&upper)), &package).is_ok(),
+            verify_signed_package_binding(&manifest(Some(&upper)), &package).is_ok(),
             "the declared digest binds the package regardless of hex case"
         );
     }

@@ -1827,7 +1827,7 @@ pub enum MemoryWriteDisposition {
     },
     Candidate {
         candidate_id: Uuid,
-        receipt: AdmissionReceipt,
+        receipt: Box<AdmissionReceipt>,
     },
 }
 
@@ -1870,7 +1870,7 @@ pub async fn write_memory_disposition(
                 Some(candidate_id) if denial.receipt.action == AdmissionAction::Quarantine => {
                     Ok(MemoryWriteDisposition::Candidate {
                         candidate_id,
-                        receipt: denial.receipt.clone(),
+                        receipt: Box::new(denial.receipt),
                     })
                 }
                 _ => Err(denial.error()),

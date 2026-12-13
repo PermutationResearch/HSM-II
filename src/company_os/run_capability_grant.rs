@@ -6,7 +6,7 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use company_os_run_capability::{
-    decode_base64_key_material, issue, issue_child, verify_encoded, verifying_key_from_signing_key,
+    decode_base64_key_material, issue_child, verify_encoded, verifying_key_from_signing_key,
     VerificationTime,
 };
 pub(crate) use company_os_run_capability::{
@@ -70,7 +70,7 @@ fn read_signing_key_file_no_follow(_path: &str) -> Result<String, String> {
 
 pub(crate) enum HostProofError {
     Nonce(String),
-    Unconfigured(String),
+    Unconfigured,
 }
 
 /// Sign a client's host-proof nonce with this host's run capability key.
@@ -80,9 +80,9 @@ pub(crate) fn sign_host_proof(
 ) -> Result<company_os_run_capability::host_proof::HostProof, HostProofError> {
     company_os_run_capability::host_proof::decode_nonce(encoded_nonce)
         .map_err(HostProofError::Nonce)?;
-    let material = signing_key_from_environment().map_err(HostProofError::Unconfigured)?;
+    let material = signing_key_from_environment().map_err(|_| HostProofError::Unconfigured)?;
     company_os_run_capability::host_proof::sign(&material, encoded_nonce, now_unix)
-        .map_err(HostProofError::Unconfigured)
+        .map_err(|_| HostProofError::Unconfigured)
 }
 
 const WORKER_LEASE_ASSERTION_SCHEMA: &str = "hsm.company_os.worker_lease_assertion.v1";
@@ -241,13 +241,6 @@ mod worker_lease_assertion_tests {
             Uuid::from_u128(99)
         ));
     }
-}
-
-pub(crate) fn issue_run_capability_grant_from_environment(
-    request: RunCapabilityGrantRequest,
-) -> Result<SignedRunCapabilityGrant, String> {
-    let signing_key = signing_key_from_environment()?;
-    issue(&signing_key, request)
 }
 
 pub(crate) fn issue_task_capability_grant_from_environment(

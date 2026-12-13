@@ -428,7 +428,7 @@ impl KitesurfClient {
         let request = serde_json::json!({ "id": id, "method": method, "params": params });
         tokio::time::timeout(
             Duration::from_secs(15),
-            socket.send(Message::Text(request.to_string().into())),
+            socket.send(Message::Text(request.to_string())),
         )
         .await
         .map_err(|_| anyhow!("Kitesurf CDP send timed out"))?

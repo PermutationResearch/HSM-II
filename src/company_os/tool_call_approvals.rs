@@ -348,7 +348,7 @@ pub(crate) async fn admit_approval_tx(
             .get("untrusted_input")
             .and_then(Value::as_bool)
             == Some(true);
-        if decided_at.map_or(true, |decided_at| decided_at < tainted_at) {
+        if decided_at.is_none_or(|decided_at| decided_at < tainted_at) {
             Some("grant_decided_before_untrusted_input")
         } else if !shown {
             Some("grant_decided_without_untrusted_input_shown")

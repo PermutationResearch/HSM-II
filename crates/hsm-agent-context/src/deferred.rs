@@ -399,9 +399,7 @@ impl DeferredCompactor {
         manager: &ContextManager,
         provider: &dyn SummaryProvider,
     ) -> Option<PendingCandidate> {
-        let Some(mut plan) = manager.plan_compaction() else {
-            return None;
-        };
+        let mut plan = manager.plan_compaction()?;
         let markers = provider.inventory(&plan);
         let rollback_pointer = provider.rollback_pointer(&plan);
         // Sinks are pinned before the summary is produced so an

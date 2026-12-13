@@ -2125,7 +2125,7 @@ impl EnhancedPersonalAgent {
         // Post-chat belief extraction: learn business facts from conversation
         // Runs every 3rd message to avoid excessive LLM calls
         if !self.tool_registry.private_tool_cycle_journal_scope_active()
-            && self.messages_since_reflection % 3 == 0
+            && self.messages_since_reflection.is_multiple_of(3)
         {
             let extracted_count = crate::onboard::post_chat_extract_and_store(
                 &self.llm,
@@ -2228,7 +2228,10 @@ impl EnhancedPersonalAgent {
             if autocontext_periodic_enabled
                 && !self.company_scoped
                 && self.agent_metrics.total_messages_processed > 0
-                && self.agent_metrics.total_messages_processed % 20 == 0
+                && self
+                    .agent_metrics
+                    .total_messages_processed
+                    .is_multiple_of(20)
             {
                 let scenario = crate::text_boundary::prefix(&msg.content, 100).to_string();
                 match self
@@ -2287,7 +2290,8 @@ impl EnhancedPersonalAgent {
             self.world.experiences.push(exp);
 
             // Attempt distillation every 10 experiences
-            if self.world.experiences.len() % 10 == 0 && self.world.experiences.len() >= 3 {
+            if self.world.experiences.len().is_multiple_of(10) && self.world.experiences.len() >= 3
+            {
                 let result = self.world.skill_bank.distill_from_experiences(
                     &self.world.experiences,
                     &self.world.improvement_history,
@@ -2386,7 +2390,7 @@ impl EnhancedPersonalAgent {
                 .unwrap_or(10);
 
             // Every N turns: fire-and-forget inference pass
-            if self.honcho_turn_count % interval == 0 {
+            if self.honcho_turn_count.is_multiple_of(interval) {
                 let worker = crate::plugins::memory::honcho::HonchoInferenceWorker::new(
                     &self.base_path,
                     std::sync::Arc::clone(&self.honcho_memory),
@@ -2609,7 +2613,7 @@ impl EnhancedPersonalAgent {
                 .unwrap_or(10)
         });
 
-        info!("Agent Loop: {}", crate::text_boundary::prefix(&task, 80));
+        info!("Agent Loop: {}", crate::text_boundary::prefix(task, 80));
         context.skills_accessed.push("hermes_agentic".to_string());
 
         // Build tool schema list for the system prompt
