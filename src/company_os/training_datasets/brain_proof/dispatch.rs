@@ -185,7 +185,7 @@ pub(super) async fn dispatch(
         assert_eq!(proposal["run_id"], request["run_id"]);
         assert_eq!(proposal["task_id"], request["task_id"]);
         let mut decision = json!({"approval_key":proposal["approval_key"],
-            "approval_request_id":Uuid::new_v4(),"decision":"approve","reason":"Confirm scheduled maintenance"});
+            "approval_request_id":Uuid::new_v4(),"decision":"approve","reason":"Confirm reviewed maintenance order"});
         let (status, stale) = call(&case.app, "POST", &decide, &case.human, decision.clone()).await;
         assert_eq!(status, StatusCode::CONFLICT, "stale review: {stale}");
         decision["approval_request_id"] = proposal["approval_request_id"].clone();
@@ -215,7 +215,11 @@ pub(super) async fn dispatch(
 
         // Changing the order cannot consume the approved request.
         let mut changed = request.clone();
-        changed["args"]["classification"] = json!("Unplanned.");
+        changed["args"]["classification"] = if order["classification"] == "Planned." {
+            json!("Unplanned.")
+        } else {
+            json!("Planned.")
+        };
         changed["idempotency_key"] = json!(format!("changed-{task}"));
         let (status, amended) = invoke(changed.clone()).await;
         assert_eq!(
@@ -229,7 +233,7 @@ pub(super) async fn dispatch(
         );
         let (status, rejected) = call(&case.app,"POST",&decide,&case.human,
             json!({"approval_key":amended["approval_key"], "approval_request_id":amended["approval_request_id"],
-                   "decision":"reject","reason":"Scheduled maintenance only"})).await;
+                   "decision":"reject","reason":"Only the reviewed classification is approved"})).await;
         assert_eq!(status, StatusCode::OK, "reject: {rejected}");
         assert_eq!(rejected["status"], "rejected");
         let (status, refused) = invoke(changed).await;

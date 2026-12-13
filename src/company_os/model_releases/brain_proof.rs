@@ -1,10 +1,31 @@
-//! Optional MLX portion of the maintenance workflow. All identities here
-//! are synthetic. HTTP permission tests exercise real principal admission.
-use super::{evidence, runtime, store};
+//! Train temporary local adapters and exercise the release API as real principals.
+use crate::company_os::http_ops::centralized_mutation_admission_tests::training_dataset_http_tests::call;
+use axum::{http::StatusCode,Router};
 use hsm_api_contract::extension::canonical_input_digest as digest;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+pub(in crate::company_os) struct ReleaseRootEnv(Option<std::ffi::OsString>);
+
+impl ReleaseRootEnv {
+    const KEY: &str = "HSM_COMPANY_MODEL_RELEASE_ROOT";
+
+    pub(in crate::company_os) fn set(path: &Path) -> Self {
+        let old = std::env::var_os(Self::KEY);
+        std::env::set_var(Self::KEY, path);
+        Self(old)
+    }
+}
+
+impl Drop for ReleaseRootEnv {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(value) => std::env::set_var(Self::KEY, value),
+            None => std::env::remove_var(Self::KEY),
+        }
+    }
+}
 
 fn run(base: &Path, root: &Path, mode: &str, args: &[&str]) -> String {
     let out = std::process::Command::new("/usr/bin/sandbox-exec")
@@ -28,12 +49,13 @@ fn run(base: &Path, root: &Path, mode: &str, args: &[&str]) -> String {
 }
 
 pub(in crate::company_os) async fn exercise(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    app: &Router,
+    agent: &str,
+    human: &str,
     ds: Uuid,
     manifest: Value,
     train: Value,
     held: Value,
-    rules: Value,
 ) {
     let base = PathBuf::from(std::env::var_os("HSM_BRAIN_PROOF_BASE").unwrap());
     let temp = tempfile::tempdir().unwrap();
@@ -51,8 +73,18 @@ pub(in crate::company_os) async fn exercise(
     let read = |path: &str| -> Value {
         serde_json::from_slice(&std::fs::read(root.join(path)).unwrap()).unwrap()
     };
-    let mut ids = Vec::<Uuid>::new();
-    for (name, steps) in [("a", "3"), ("b", "6")] {
+    let _env = ReleaseRootEnv::set(root);
+    let api = format!("/api/company/companies/{company}/model-training");
+    let staged = root.join("bases").join(bd.strip_prefix("sha256:").unwrap());
+    std::fs::create_dir_all(&staged).unwrap();
+    for entry in std::fs::read_dir(&base).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), staged.join(entry.file_name())).unwrap();
+        }
+    }
+    let mut releases = Vec::new();
+    for (name, steps) in [("a", "24"), ("b", "32")] {
         run(
             &base,
             root,
@@ -94,82 +126,67 @@ pub(in crate::company_os) async fn exercise(
         let train = read(&format!("{name}/training_receipt.json"));
         let eval = read(&format!("{name}/evaluation.json"));
         let cp = train["adapter"]["checkpoint_digest"].as_str().unwrap();
-        let ev = evidence::verify(&train, &eval, &manifest, company, cp).unwrap();
+        let dest = root
+            .join("tenants")
+            .join(company.to_string())
+            .join("checkpoints")
+            .join(cp.strip_prefix("sha256:").unwrap());
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::rename(root.join(name), dest).unwrap();
+        let (status, candidate) = call(
+            app,
+            "POST",
+            &format!("{api}/releases"),
+            agent,
+            json!({"dataset_id":ds,"checkpoint_digest":cp}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "release proposal: {candidate}");
+        assert_eq!(candidate["evidence"]["checkpoint_digest"], cp);
+        assert_eq!(candidate["evidence"]["held_out_examples"], 2);
         println!(
             "checkpoint {name}: held-out loss {} -> {}",
-            ev.base_loss, ev.adapter_loss
+            eval["base_loss"], eval["adapter_loss"]
         );
-        let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO company_model_releases
-                (company_id,dataset_id,checkpoint_digest,evidence_digest,evidence,proposed_by)
-             VALUES($1,$2,$3,$4,$5,'fixture') RETURNING id",
-        )
-        .bind(company)
-        .bind(ds)
-        .bind(cp)
-        .bind(digest(&json!(ev)))
-        .bind(sqlx::types::Json(&ev))
-        .fetch_one(&mut **tx)
-        .await
-        .unwrap();
-        ids.push(id);
+        releases.push(candidate);
     }
-    let mut expected = None;
-    let human = Uuid::new_v4();
-    for (kind, id) in [
-        ("activate", ids[0]),
-        ("activate", ids[1]),
-        ("rollback", ids[0]),
-    ] {
-        let head = store::head_tx(tx, company).await.unwrap();
-        let (seq, prev) = store::next_position(head.as_ref(), expected, id).unwrap();
-        if kind == "rollback" {
-            assert!(store::has_served_tx(tx, company, id).await.unwrap());
-        }
-        sqlx::query(
-            "INSERT INTO company_model_release_events
-                (company_id,sequence,kind,release_id,previous_release_id,
-                 decision_by,decision_membership_id,note)
-             VALUES($1,$2,$3,$4,$5,$6,$7,'fixture transition')",
-        )
-        .bind(company)
-        .bind(seq)
-        .bind(kind)
-        .bind(id)
-        .bind(prev)
-        .bind(format!("human-membership:{human}"))
-        .bind(human)
-        .execute(&mut **tx)
-        .await
-        .unwrap();
-        let next = store::head_tx(tx, company).await.unwrap().unwrap();
-        assert_eq!(next.release_id, id);
-        assert_eq!(next.sequence, seq);
-        expected = Some(id);
-    }
-    let rel = store::load_tx(tx, company, expected.unwrap())
-        .await
-        .unwrap();
 
-    let input = runtime::InferenceInput {
-        prompt: "Classify an announced maintenance window.",
-        conditions: &[],
-        rules: &rules,
-    };
-    let answer = runtime::generate(
-        &base,
-        &rel.evidence.base_digest,
-        &root.join("a"),
-        &rel.checkpoint_digest,
-        &input,
-        20,
-    )
-    .await
-    .unwrap();
-    assert_eq!(answer.checkpoint_digest, rel.checkpoint_digest);
-    assert!(!answer.answer.is_empty());
-    println!(
-        "Verified rollback inference with checkpoint {}",
-        answer.checkpoint_digest
-    );
+    let mut expected = Value::Null;
+    for (seq, kind, index) in [(1, "activate", 0), (2, "activate", 1), (3, "rollback", 0)] {
+        let candidate = &releases[index];
+        let id = candidate["release_id"].as_str().unwrap();
+        let path = format!("{api}/releases/{id}/{kind}");
+        let review = json!({"expected_active_release_id":expected,"expected_evidence_digest":candidate["evidence_digest"],"note":"Reviewed both maintenance classifications."});
+        if seq == 1 {
+            let (status, denied) = call(app, "POST", &path, agent, review.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "agent activation: {denied}");
+        }
+        let (status, result) = call(app, "POST", &path, human, review).await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {result}");
+        assert_eq!(result["sequence"], seq);
+        let checkpoint = &candidate["evidence"]["checkpoint_digest"];
+        assert_eq!(&result["checkpoint_digest"], checkpoint);
+        for case in held["content"]["examples"].as_array().unwrap() {
+            let (status, output) = call(
+                app,
+                "POST",
+                &format!("{api}/inference"),
+                agent,
+                json!({"prompt":case["prompt"],"conditions":case["conditions"],"max_tokens":20}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{kind} inference: {output}");
+            assert_eq!(output["release_id"], id);
+            assert_eq!(output["release_sequence"], seq);
+            assert_eq!(&output["checkpoint_digest"], checkpoint);
+            assert_eq!(
+                output["answer"].as_str().unwrap().trim(),
+                case["completion"].as_str().unwrap()
+            );
+        }
+        println!(
+            "Verified {kind} sequence {seq} with both held-out answers, checkpoint {checkpoint}"
+        );
+        expected = json!(id);
+    }
 }

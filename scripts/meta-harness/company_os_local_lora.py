@@ -20,7 +20,7 @@ MANIFEST_SCHEMA = "hsm.company_os.training_dataset_manifest.v1"
 DATASET_SCHEMA = "hsm.company_os.training_dataset.v1"
 SHARD_SCHEMA = "hsm.company_os.training_dataset_shard.v1"
 TRAINING_SCHEMA = "hsm.company_os.local_lora_training.v1"
-EVALUATION_SCHEMA = "hsm.company_os.local_lora_evaluation.v1"
+EVALUATION_SCHEMA = "hsm.company_os.local_lora_evaluation.v2"
 PURPOSE = "model_training"
 SPLIT_ALGORITHM = "sha256-task-or-episode-v1"
 MLX_LM_VERSION = "0.29.1"
@@ -278,16 +278,14 @@ def train_adapter(model, samples, step_count, seed):
     return dict(tree_flatten(model.trainable_parameters()))
 
 
-def mean_holdout_loss(model, samples):
+def holdout_losses(model, samples):
     model.eval()
-    total, token_count = 0.0, 0
+    losses = []
     for sample in samples:
-        count = len(sample[0]) - sample[1]
         loss = completion_loss(model, *make_batch(sample)).item()
         require(math.isfinite(loss), "held-out evaluation produced a non-finite loss")
-        total += loss * count
-        token_count += count
-    return total / token_count, token_count
+        losses.append(loss)
+    return losses
 
 
 def adapter_identity(path):
@@ -415,15 +413,22 @@ def evaluate_job(args):
         require(receipt.get("engine") == engine, "evaluation runtime differs from training runtime")
         model, tokenizer = load_qwen2(base)
         samples = tokenize_examples(tokenizer, shard, limit)
-        base_loss, token_count = mean_holdout_loss(model, samples)
+        base_losses = holdout_losses(model, samples)
         apply_receipted_adapter(model, args.adapter_dir)
-        fitted_loss, _ = mean_holdout_loss(model, samples)
+        fitted_losses = holdout_losses(model, samples)
+    cases = [
+        {"tokens": len(tokens) - offset, "base_loss": base_loss, "adapter_loss": fitted_loss}
+        for (tokens, offset), base_loss, fitted_loss in zip(samples, base_losses, fitted_losses, strict=True)
+    ]
+    token_count = sum(case["tokens"] for case in cases)
     return {
         "schema": EVALUATION_SCHEMA, "engine": engine, "binding": binding,
         "training_receipt_digest": canonical_digest(receipt), "adapter": adapter,
         "held_out_shard_digest": manifest["held_out"]["digest"],
         "scorer": "completion_token_mean_cross_entropy", "examples": len(samples), "tokens": token_count,
-        "base_loss": base_loss, "adapter_loss": fitted_loss,
+        "cases": cases,
+        "base_loss": sum(case["tokens"] * case["base_loss"] for case in cases) / token_count,
+        "adapter_loss": sum(case["tokens"] * case["adapter_loss"] for case in cases) / token_count,
     }
 
 

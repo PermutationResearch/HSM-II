@@ -1,26 +1,7 @@
 use super::*;
 use std::path::Path;
 
-struct ReleaseRootEnv(Option<std::ffi::OsString>);
-
-impl ReleaseRootEnv {
-    const KEY: &str = "HSM_COMPANY_MODEL_RELEASE_ROOT";
-
-    fn set(path: &Path) -> Self {
-        let old = std::env::var_os(Self::KEY);
-        std::env::set_var(Self::KEY, path);
-        Self(old)
-    }
-}
-
-impl Drop for ReleaseRootEnv {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => std::env::set_var(Self::KEY, value),
-            None => std::env::remove_var(Self::KEY),
-        }
-    }
-}
+use crate::company_os::model_releases::brain_proof::ReleaseRootEnv;
 
 fn stage_synthetic_receipts(root: &Path, company: Uuid, manifest: &Value, variant: u8) -> String {
     let config = b"{}";
@@ -39,10 +20,10 @@ fn stage_synthetic_receipts(root: &Path, company: Uuid, manifest: &Value, varian
     let training = json!({"schema":"hsm.company_os.local_lora_training.v1","engine":engine,"binding":binding,
         "settings":{"max_seq_length":128,"seed":42,"steps":2,"learning_rate":0.001},
         "examples":manifest["train"]["count"],"adapter":adapter});
-    let evaluation = json!({"schema":"hsm.company_os.local_lora_evaluation.v1","engine":engine,"binding":binding,
+    let evaluation = json!({"schema":"hsm.company_os.local_lora_evaluation.v2","engine":engine,"binding":binding,
         "training_receipt_digest":canonical_input_digest(&training),"adapter":adapter,
         "held_out_shard_digest":manifest["held_out"]["digest"],"scorer":"completion_token_mean_cross_entropy",
-        "examples":manifest["held_out"]["count"],"tokens":7,"base_loss":2.0,"adapter_loss":1.0});
+        "examples":manifest["held_out"]["count"],"tokens":8,"cases":vec![json!({"tokens":4,"base_loss":2.0,"adapter_loss":1.0});2],"base_loss":2.0,"adapter_loss":1.0});
     let staged = root
         .join("tenants")
         .join(company.to_string())
@@ -83,13 +64,21 @@ async fn release_head_requires_exact_human_approval_and_rolls_back_to_prior_chec
         ..
     } = training_fixture(&pool).await;
     let path = format!("/api/company/companies/{company_id}/model-training");
+    let another = curate_training_case(
+        &app,
+        company_id,
+        fixture_episode_at(company_id, true, 1),
+        &agent,
+        "additional",
+    )
+    .await;
     let datasets = format!("{path}/datasets");
     let (status, dataset) = call(
         &app,
         "POST",
         &datasets,
         &agent,
-        json!({"curation_ids":[train,held],"world_definition_names":[rule]}),
+        json!({"curation_ids":[train,held,another],"world_definition_names":[rule]}),
     )
     .await;
     assert_eq!(

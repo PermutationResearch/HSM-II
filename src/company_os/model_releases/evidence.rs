@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 const TRAINING_SCHEMA: &str = "hsm.company_os.local_lora_training.v1";
-const EVALUATION_SCHEMA: &str = "hsm.company_os.local_lora_evaluation.v1";
+const EVALUATION_SCHEMA: &str = "hsm.company_os.local_lora_evaluation.v2";
 const MANIFEST_SCHEMA: &str = "hsm.company_os.training_dataset_manifest.v1";
 const DATASET_SCHEMA: &str = "hsm.company_os.training_dataset.v1";
 const SCORER: &str = "completion_token_mean_cross_entropy";
@@ -111,6 +111,8 @@ struct TrainingReceipt {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EvaluationReceipt {
+    #[serde(default)]
+    cases: Vec<CaseLoss>,
     schema: String,
     engine: Engine,
     binding: Binding,
@@ -122,6 +124,47 @@ struct EvaluationReceipt {
     tokens: u64,
     base_loss: f64,
     adapter_loss: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseLoss {
+    tokens: u32,
+    base_loss: f64,
+    adapter_loss: f64,
+}
+
+fn verify_quality(eval: &EvaluationReceipt, limit: u32) -> Result<(), &'static str> {
+    if eval.examples < 2 || eval.cases.len() != eval.examples as usize {
+        return Err("model_release_needs_multiple_held_out_cases");
+    }
+    if eval.adapter_loss > 0.95 * eval.base_loss {
+        return Err("model_release_gain_below_five_percent");
+    }
+    let mut count = 0_u64;
+    let (mut base, mut adapter) = (0.0, 0.0);
+    for case in &eval.cases {
+        if !(1..limit).contains(&case.tokens)
+            || ![case.base_loss, case.adapter_loss]
+                .into_iter()
+                .all(|v| v.is_finite() && v >= 0.0)
+        {
+            return Err("invalid_model_evaluation_case");
+        }
+        if case.adapter_loss > case.base_loss {
+            return Err("model_release_held_out_case_regressed");
+        }
+        count += u64::from(case.tokens);
+        base += case.base_loss * f64::from(case.tokens);
+        adapter += case.adapter_loss * f64::from(case.tokens);
+    }
+    if count != eval.tokens
+        || (base / count as f64 - eval.base_loss).abs() > 1e-9
+        || (adapter / count as f64 - eval.adapter_loss).abs() > 1e-9
+    {
+        return Err("model_release_case_totals_mismatch");
+    }
+    Ok(())
 }
 
 fn valid_digest(value: &str) -> bool {
@@ -148,13 +191,20 @@ pub(super) fn verify(
     manifest: &Value,
     company_id: Uuid,
     expected_checkpoint_digest: &str,
+    transition: Option<super::Transition>,
 ) -> Result<ReleaseEvidence, &'static str> {
     let train = TrainingReceipt::deserialize(training).map_err(|_| "invalid_training_receipt")?;
     let eval =
         EvaluationReceipt::deserialize(evaluation).map_err(|_| "invalid_evaluation_receipt")?;
     let dataset = Manifest::deserialize(manifest).map_err(|_| "invalid_training_manifest")?;
 
-    if train.schema != TRAINING_SCHEMA || eval.schema != EVALUATION_SCHEMA || eval.scorer != SCORER
+    // A human may recover an already served v1 checkpoint with its original,
+    // immutable evidence. New proposals and activations always require v2.
+    let legacy_rollback = matches!(transition, Some(super::Transition::Rollback))
+        && eval.schema == "hsm.company_os.local_lora_evaluation.v1";
+    if train.schema != TRAINING_SCHEMA
+        || (!legacy_rollback && eval.schema != EVALUATION_SCHEMA)
+        || eval.scorer != SCORER
     {
         return Err("unsupported_model_receipt_contract");
     }
@@ -241,6 +291,9 @@ pub(super) fn verify(
     if eval.adapter_loss >= eval.base_loss {
         return Err("model_release_no_held_out_improvement");
     }
+    if !legacy_rollback {
+        verify_quality(&eval, train.settings.max_seq_length)?;
+    }
 
     Ok(ReleaseEvidence {
         company_id,
@@ -324,6 +377,7 @@ mod tests {
                 "scorer": SCORER,
                 "examples": 3,
                 "tokens": 15,
+                "cases":vec![json!({"tokens":5,"base_loss":2.36,"adapter_loss":0.38});3],
                 "base_loss": 2.36,
                 "adapter_loss": 0.38,
             });
@@ -343,8 +397,65 @@ mod tests {
                 &self.manifest,
                 self.company_id,
                 &self.checkpoint_digest,
+                None,
             )
         }
+    }
+
+    #[test]
+    fn rejects_aggregate_gains_hiding_one_regression() {
+        let mut fixture = Fixture::new();
+        fixture.evaluation["cases"][0]["adapter_loss"] = json!(2.6);
+        fixture.evaluation["adapter_loss"] = json!(1.12);
+        assert_eq!(
+            fixture.verify().unwrap_err(),
+            "model_release_held_out_case_regressed"
+        );
+    }
+
+    #[test]
+    fn refuses_missing_cases_or_inconsistent_means() {
+        let mut fixture = Fixture::new();
+        fixture.evaluation["adapter_loss"] = json!(0.1);
+        assert_eq!(
+            fixture.verify().unwrap_err(),
+            "model_release_case_totals_mismatch"
+        );
+        fixture.evaluation["cases"] = json!([]);
+        assert_eq!(
+            fixture.verify().unwrap_err(),
+            "model_release_needs_multiple_held_out_cases"
+        );
+    }
+
+    #[test]
+    fn old_receipts_only_support_recovery() {
+        let mut f = Fixture::new();
+        f.evaluation["schema"] = json!("hsm.company_os.local_lora_evaluation.v1");
+        f.evaluation.as_object_mut().unwrap().remove("cases");
+        assert_eq!(
+            f.verify().unwrap_err(),
+            "unsupported_model_receipt_contract"
+        );
+        assert!(verify(
+            &f.training,
+            &f.evaluation,
+            &f.manifest,
+            f.company_id,
+            &f.checkpoint_digest,
+            Some(super::super::Transition::Rollback)
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_a_negligible_gain() {
+        let mut fixture = Fixture::new();
+        fixture.evaluation["adapter_loss"] = json!(2.359);
+        assert_eq!(
+            fixture.verify().unwrap_err(),
+            "model_release_gain_below_five_percent"
+        );
     }
 
     #[test]
