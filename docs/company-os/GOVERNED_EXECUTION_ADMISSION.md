@@ -49,3 +49,36 @@ prepare/commit/reconcile receipts and are not falsely represented as native
 worker admissions. Extending the same cross-domain receipt interface to those
 adapters requires adapter-owned evidence for cost reservation, external
 finality, and enterprise-data purpose.
+
+## Confirming a deferred OpenAPI order
+
+For a credential-free HTTPS connector, include a `reconciliation` map in
+`POST /api/company/companies/{company_id}/openapi/ingest`. Each key names
+one mutation's OpenAPI `operationId`. Use this only if the provider can look
+up the exact order by an immutable, non-secret identifier supplied with the
+original request. In this example the provider uses the task UUID as that key.
+
+```json
+{
+  "reconciliation": {
+    "dispatch": {
+      "mode": "operation_lookup_v1",
+      "method": "GET",
+      "path": "/work-orders/{operation_id}",
+      "operation_id_arg": "task",
+      "state_pointer": "/state",
+      "accepted_values": ["completed"],
+      "failed_values": ["failed"]
+    }
+  }
+}
+```
+
+When a dispatch reports `reconcile_required`, keep its execution ID. Send
+`POST /api/company/companies/{company_id}/tools/executions/{execution_id}/reconcile`
+with the tools permission and an empty JSON object. Company OS reads the
+provider on the connector's original origin. HTTP 202, missing records,
+pending states and unavailable providers leave the order unresolved.
+Check the settlement state and receipt ID before recording an outcome.
+Never resubmit the mutation to check its status. A catalog change or an
+already settled execution returns a conflict.

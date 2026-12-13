@@ -117,6 +117,14 @@ enum OpenApiDisposition {
     Unconfirmed,
 }
 
+pub(super) fn lookup_can_confirm(body: &Value, state: &str) -> bool {
+    // A catalog can map provider-specific terminal states. Explicit rejection
+    // or pending signals still take precedence over that mapping.
+    [body, &json!({"state":state})].iter().all(|value| {
+        OpenApiDisposition::classify(value, 200, "GET", false) == OpenApiDisposition::Confirmed
+    })
+}
+
 impl OpenApiDisposition {
     fn classify(body: &Value, code: u16, method: &str, slack: bool) -> Self {
         if !(200..300).contains(&code) {
@@ -869,9 +877,12 @@ fn public_terminal_response(
             "executor_response":executor_response,
         }),
         PublicResponseShape::ErrorOnly { error } => {
-            json!({"error":super::work_package_governance::redact_secret_text(error)})
+            json!({"error":super::work_package_governance::redact_secret_text(error),
+                "execution": execution, "executor_response":executor_response})
         }
         PublicResponseShape::ResultTooLarge { error, code } => json!({
+            "execution":execution,
+            "executor_response":executor_response,
             "error":super::work_package_governance::redact_secret_text(error),
             "code":code,
         }),

@@ -91,8 +91,13 @@ tokio::task_local! {
 pub(super) async fn pinned_public_client(url_str: &str) -> Result<reqwest::Client, String> {
     #[cfg(test)]
     if let Ok(addr) = WORK_ORDER_LISTENER.try_with(|addr| *addr) {
+        let base = format!("http://contractor.test:{}", addr.port());
+        let route = url_str.strip_prefix(&base).unwrap_or_default();
         if !addr.ip().is_loopback()
-            || url_str != format!("http://contractor.test:{}/work-orders", addr.port())
+            || (!matches!(route, "/work-orders" | "/openapi.json")
+                && !route
+                    .strip_prefix("/work-orders/")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
         {
             return Err("unexpected work order test destination".into());
         }
@@ -142,6 +147,9 @@ struct IngestBody {
     /// Only ingest operations with these tags (empty = ingest all)
     #[serde(default)]
     filter_tags: Vec<String>,
+    /// Operator-selected GET contracts keyed by the mutation's operationId.
+    #[serde(default)]
+    reconciliation: std::collections::BTreeMap<String, Value>,
     /// Max operations to ingest (0 = unlimited)
     #[serde(default)]
     limit: Option<usize>,
@@ -388,6 +396,32 @@ async fn ingest_openapi_spec(
         operations
     };
 
+    for (id, lookup) in &body.reconciliation {
+        let mut matching = operations
+            .iter()
+            .filter(|op| op.operation_id.as_ref() == Some(id));
+        if auth_scheme != "none"
+            || id.is_empty()
+            || !matching
+                .next()
+                .is_some_and(|op| matches!(op.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))
+            || matching.next().is_some()
+        {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(
+                    json!({"error":"reconciliation requires a unique credential-free mutation operationId"}),
+                ),
+            ));
+        }
+        super::tool_catalog::validate_lookup(lookup, &base_url).map_err(|error| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":error})),
+            )
+        })?;
+    }
+
     // Source refresh is all-or-nothing. Removed operations are deactivated,
     // and another source can never silently steal this source's tool key.
     let mut tx = pool.begin().await.map_err(|e| {
@@ -489,7 +523,7 @@ async fn ingest_openapi_spec(
                 .unwrap_or(&sanitize_tool_key(&op.path))
         ));
 
-        let meta = json!({
+        let mut meta = json!({
             "source_kind": "openapi_http",
             "connector_name": connector_name,
             "credential_key": credential_key,
@@ -507,6 +541,13 @@ async fn ingest_openapi_spec(
             "capabilities": op.capabilities,
             "cost": op.cost,
         });
+        if let Some(lookup) = op
+            .operation_id
+            .as_ref()
+            .and_then(|id| body.reconciliation.get(id))
+        {
+            meta["reconciliation"] = lookup.clone();
+        }
 
         let result = sqlx::query(
             r#"INSERT INTO company_tool_catalog
@@ -627,7 +668,7 @@ async fn execute_openapi_tool(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
     Json(body): Json<ExecuteBody>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -655,23 +696,30 @@ async fn execute_openapi_tool(
         .map_err(|error| super::db_err("OpenAPI handler admission commit", error))?;
     let tk = sanitize_tool_key(&body.tool_key);
     let args = body.args.unwrap_or_else(|| json!({}));
-    let (_, Json(response)) = execute_governed_http_tool(
+    let lease =
+        super::tool_catalog::verified_worker_lease_assertion(pool, &headers, company_id).await?;
+    let mut flow = json!({"idempotency_key":body.idempotency_key});
+    if let Some(claims) = lease.as_ref() {
+        super::tool_catalog::bind_executor_lease(pool, claims, &tk, &mut flow).await?;
+        flow["task_id"] = json!(claims.task_id);
+        flow["run_id"] = json!(claims.run_id);
+    }
+    execute_governed_http_tool(
         pool,
         &headers,
         &admission,
         company_id,
         &tk,
         args,
-        json!({"idempotency_key":body.idempotency_key}),
+        flow,
         super::governed_effect::AuthenticatedRunEvidence::from_request(
             company_id,
             bound.as_ref().map(|Extension(bound)| bound),
-            None,
+            lease.as_ref(),
         )?
         .run_capability_grant,
     )
-    .await?;
-    Ok(Json(response))
+    .await
 }
 
 /// Compatibility entrypoint for the dedicated OpenAPI route. The catalog call

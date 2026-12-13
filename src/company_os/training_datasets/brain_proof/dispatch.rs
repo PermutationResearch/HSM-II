@@ -4,10 +4,10 @@ use axum::{http::HeaderMap, routing::post, Json as HttpJson};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
-const TOOL: &str = "maintenance.dispatch";
+const TOOL: &str = "maintenance_post_dispatch";
 
 #[derive(Clone, Default)]
-struct Orders(Arc<Mutex<Vec<Value>>>);
+struct Orders(Arc<Mutex<Vec<Value>>>, bool, Arc<Mutex<u32>>);
 
 async fn submit(
     axum::extract::State(orders): axum::extract::State<Orders>,
@@ -25,8 +25,34 @@ async fn submit(
     let id = Uuid::new_v4();
     saved.push(json!({"key":key, "order":order, "id":id}));
     Ok((
-        StatusCode::CREATED,
-        HttpJson(json!({"work_order_id":id, "confirmed":true})),
+        if orders.1 {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::CREATED
+        },
+        HttpJson(json!({"work_order_id":id, "confirmed":!orders.1})),
+    ))
+}
+
+async fn lookup(
+    axum::extract::State(orders): axum::extract::State<Orders>,
+    axum::extract::Path(task): axum::extract::Path<Uuid>,
+) -> Result<(StatusCode, HttpJson<Value>), StatusCode> {
+    let saved = orders.0.lock().unwrap();
+    let order = saved
+        .iter()
+        .find(|o| o["order"]["task"] == task.to_string())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut reads = orders.2.lock().unwrap();
+    *reads += 1;
+    let (status, state) = match *reads {
+        1 => (StatusCode::ACCEPTED, "completed"),
+        2 => (StatusCode::OK, "accepted"),
+        _ => (StatusCode::OK, "completed"),
+    };
+    Ok((
+        status,
+        HttpJson(json!({"state":state,"work_order_id":order["id"]})),
     ))
 }
 
@@ -59,27 +85,23 @@ impl Drop for TestSigningKey {
     }
 }
 
-pub(super) async fn dispatch(case: &Workshop, task: Uuid, order: Value, commands: &str) -> Value {
+pub(super) async fn dispatch(
+    case: &Workshop,
+    task: Uuid,
+    order: Value,
+    commands: &str,
+    deferred: bool,
+) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let orders = Orders::default();
+    let orders = Orders(Default::default(), deferred, Default::default());
     let contractor = Router::new()
+        .route("/openapi.json", axum::routing::get(|| async {
+            HttpJson(json!({"openapi":"3.0.0","paths":{"/work-orders":{"post":{"operationId":"dispatch"}}}}))
+        }))
         .route("/work-orders", post(submit).get(read_orders))
+        .route("/work-orders/:task", axum::routing::get(lookup))
         .with_state(orders.clone());
-    let meta = json!({"source_kind":"openapi","provider_key":"maintenance",
-        "base_url":format!("http://contractor.test:{}",addr.port()),
-        "path":"/work-orders","method":"POST","auth_scheme":"none"});
-    sqlx::query(
-        "INSERT INTO company_tool_catalog(company_id,tool_key,display_name,schema,meta,active)
-        VALUES($1,$2,'Dispatch maintenance','{}',$3,true)
-        ON CONFLICT(company_id,tool_key) DO UPDATE SET meta=EXCLUDED.meta",
-    )
-    .bind(case.company)
-    .bind(TOOL)
-    .bind(Json(meta))
-    .execute(&case.pool)
-    .await
-    .unwrap();
     let lease = openapi_connector::security_tests::executor_lease_fixture(
         &case.pool,
         case.company,
@@ -98,6 +120,26 @@ pub(super) async fn dispatch(case: &Workshop, task: Uuid, order: Value, commands
             .unwrap();
     };
     let workflow = async {
+        let base = format!("http://contractor.test:{}", addr.port());
+        let ingest = format!("/api/company/companies/{}/openapi/ingest", case.company);
+        let mut source = json!({"spec_url":format!("{base}/openapi.json"),"base_url_override":base,
+            "connector_name":"maintenance","auth_scheme":"none",
+            "reconciliation":{"dispatch":{"mode":"operation_lookup_v1","method":"GET","path":"/work-orders/{operation_id}",
+            "operation_id_arg":"task","state_pointer":"/state","accepted_values":["completed","accepted"],"failed_values":["failed"]}}});
+        source["reconciliation"]["dispatch"]["base_url"] = json!("https://different.example");
+        let (code, body) = call(&case.app, "POST", &ingest, &case.human, source.clone()).await;
+        assert_eq!(
+            code,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "origin override: {body}"
+        );
+        source["reconciliation"]["dispatch"]
+            .as_object_mut()
+            .unwrap()
+            .remove("base_url");
+        let (code, body) = call(&case.app, "POST", &ingest, &case.human, source).await;
+        assert_eq!(code, StatusCode::OK, "ingest: {body}");
+        assert_eq!(body["ingested"], 1);
         let key = format!("dispatch-{task}");
         let request = json!({"args":order,"task_id":task,"run_id":lease.context.owner.run_id,
             "idempotency_key":key});
@@ -195,11 +237,67 @@ pub(super) async fn dispatch(case: &Workshop, task: Uuid, order: Value, commands
         assert_eq!(refused["executed"], false);
         assert!(orders.0.lock().unwrap().is_empty());
 
-        let (status, response) = invoke(request.clone()).await;
-        assert_eq!(status, StatusCode::CREATED, "dispatch: {response}");
+        let (status, response) = if deferred {
+            let path = format!("/api/company/companies/{}/openapi/execute", case.company);
+            let mut alternate = request.clone();
+            alternate["tool_key"] = json!(TOOL);
+            request_with_lease(
+                &case.app,
+                "POST",
+                &path,
+                &case.agent,
+                alternate,
+                Some(&lease.context.owner),
+            )
+            .await
+        } else {
+            invoke(request.clone()).await
+        };
+        assert_eq!(
+            status,
+            if deferred {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::CREATED
+            },
+            "dispatch: {response}"
+        );
         let evidence = &response["executor_response"]["evidence"];
-        assert_eq!(evidence["settlement_state"], "committed");
+        assert_eq!(
+            evidence["settlement_state"],
+            if deferred {
+                "reconcile_required"
+            } else {
+                "committed"
+            }
+        );
         let lineage = evidence["lineage"].clone();
+        if deferred {
+            let id = lineage["execution_id"].as_str().unwrap();
+            let path = format!(
+                "/api/company/companies/{}/tools/executions/{id}/reconcile",
+                case.company
+            );
+            for expected in [
+                StatusCode::BAD_GATEWAY,
+                StatusCode::BAD_GATEWAY,
+                StatusCode::OK,
+                StatusCode::CONFLICT,
+            ] {
+                let (code, body) = call(&case.app, "POST", &path, &case.human, json!({})).await;
+                assert_eq!(code, expected, "reconcile: {body}");
+                if code == StatusCode::OK {
+                    assert_eq!(body["reconciliation"]["settlement_state"], "committed");
+                    assert_eq!(body["reconciliation"]["mutation_redispatched"], false);
+                    let proof: Json<Value> = sqlx::query_scalar("SELECT payload FROM governance_events WHERE company_id=$1 AND id=$2 AND subject_id=$3 AND action='authored_tool_effect_reconciled'")
+                      .bind(case.company).bind(body["reconciliation"]["receipt_id"].as_str().unwrap().parse::<Uuid>().unwrap()).bind(id).fetch_one(&case.pool).await.unwrap();
+                    assert_eq!(proof["lineage"]["approval"], lineage["approval"]);
+                    assert_eq!(proof["lineage"]["input_digest"], lineage["input_digest"]);
+                    assert_eq!(proof["operation_id"], task.to_string());
+                }
+            }
+            assert_eq!(*orders.2.lock().unwrap(), 3);
+        }
         assert_eq!(
             lineage["approval"]["approval_request_id"],
             approved["approval_request_id"]

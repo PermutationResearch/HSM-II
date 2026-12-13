@@ -137,7 +137,7 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "recommendation: {body}");
-    let lineage = dispatch::dispatch(case, task, input, &commands).await;
+    let lineage = dispatch::dispatch(case, task, input, &commands, held).await;
     let evidence_ref = format!("execution:{}", lineage["execution_id"].as_str().unwrap());
     let now = chrono::Utc::now();
     let (status, body) = call(&case.app, "POST", &commands, &case.agent,
@@ -260,7 +260,7 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
             .unwrap();
         let receipt: Json<Value> = sqlx::query_scalar(
             "SELECT payload->'lineage' FROM governance_events
-            WHERE company_id=$1 AND action='authored_openapi_tool_executed' AND subject_id=$2",
+            WHERE company_id=$1 AND action IN ('authored_openapi_tool_executed','authored_tool_effect_reconciled') AND subject_id=$2",
         )
         .bind(company)
         .bind(id)

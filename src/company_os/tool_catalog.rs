@@ -16,8 +16,9 @@ use super::no_db;
 
 mod reconciliation;
 use super::verify_company;
+pub(super) use reconciliation::validate_lookup;
 
-async fn verified_worker_lease_assertion(
+pub(super) async fn verified_worker_lease_assertion(
     pool: &sqlx::PgPool,
     headers: &HeaderMap,
     company_id: Uuid,
@@ -92,6 +93,29 @@ async fn verified_worker_lease_assertion(
         ));
     }
     Ok(Some(claims))
+}
+
+pub(super) async fn bind_executor_lease(
+    pool: &sqlx::PgPool,
+    claims: &super::run_capability_grant::WorkerLeaseAssertion,
+    tool_key: &str,
+    flow: &mut Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if !worker_lease_tool_granted(pool, claims, tool_key).await? {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error":"Executor tool is not admitted by this bot's active run lease","code":"executor_lease_grant_required"}),
+            ),
+        ));
+    }
+    flow["_verified_worker_lease"] = serde_json::to_value(claims).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":error.to_string()})),
+        )
+    })?;
+    Ok(())
 }
 
 async fn worker_lease_tool_granted(
@@ -1774,20 +1798,7 @@ async fn call_tool_inner(
 
     if super::integration_executor::is_executor_source_kind(source_kind) && !dry_run {
         if let Some(claims) = worker_lease.as_ref() {
-            if !worker_lease_tool_granted(pool, claims, &tk).await? {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(
-                        json!({"error":"Executor tool is not admitted by this bot's active run lease","code":"executor_lease_grant_required"}),
-                    ),
-                ));
-            }
-            flow["_verified_worker_lease"] = serde_json::to_value(claims).map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":error.to_string()})),
-                )
-            })?;
+            bind_executor_lease(pool, claims, &tk, &mut flow).await?;
         }
         flow["tool_governance"] = governance.clone();
         return super::integration_executor::execute_catalog_tool(
