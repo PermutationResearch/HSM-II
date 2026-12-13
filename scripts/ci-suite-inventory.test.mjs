@@ -338,3 +338,55 @@ test("external Harbor verifiers remain declared scenario profiles with their pre
   assert.deepEqual(result.profiles.scenario, [suite.id]);
   assert.ok(suite.requirements.notes.some((note) => note.includes("/app")));
 });
+
+test("the dependency key follows both installed packages without unrelated invalidations", (t) => {
+  const manifest = JSON.stringify({
+    scripts: { test: "node --test" },
+    packageManager: "bun@1.4.4",
+    dependencies: { dep: "1" },
+  });
+  const app = "integrations/company-os-chatgpt";
+  const peer = "services/company-os-mcp-server";
+  const repo = fixture(t, {
+    [app + "/package.json"]: manifest,
+    [app + "/bun.lock"]: "one",
+    [peer + "/package.json"]: manifest,
+    [peer + "/bun.lock"]: "two",
+    "tools/other/package.json": manifest,
+    "tools/other/bun.lock": "three",
+  });
+  const current = () => listing(repo.root).suites.find(({ id }) => id === "package:" + app);
+  const original = current();
+  assert.match(original.dependencyDigest, /^[a-f0-9]{64}$/);
+  repo.add({ "tools/other/bun.lock": "unrelated" });
+  assert.equal(current().dependencyDigest, original.dependencyDigest);
+  let previous = original.dependencyDigest;
+  for (const path of [
+    app + "/bun.lock",
+    peer + "/bun.lock",
+    peer + "/package.json",
+    app + "/package.json",
+  ]) {
+    repo.add({ [path]: path.endsWith(".json") ? manifest + "\n" : "updated" });
+    const digest = current().dependencyDigest;
+    assert.notEqual(digest, previous, path);
+    previous = digest;
+  }
+});
+
+test("an empty package setup cannot schedule an empty module cache", (t) => {
+  const repo = fixture(t, {
+    "services/plain/package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+    "scripts/test_one.py": "import unittest\n",
+    "services/deps/package.json": JSON.stringify({
+      scripts: { test: "node --test" },
+      dependencies: { dep: "1" },
+    }),
+    "services/deps/package-lock.json": "{}",
+  });
+  const suites = listing(repo.root).suites;
+  const byId = (id) => suites.find((s) => s.id === id);
+  assert.equal(byId("package:services/plain").cacheDependencies, false);
+  assert.equal(byId("python:scripts:unittest").cacheDependencies, false);
+  assert.equal(byId("package:services/deps").cacheDependencies, true);
+});
