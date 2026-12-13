@@ -411,6 +411,9 @@ jobs:
         run: cargo run --locked --example company_os_sacred_loops_ci
       - name: WebAuthn human approval integration test
         run: bash scripts/cargo-reliable.sh test -p hyper-stigmergy --test webauthn_human_approval --locked
+      - name: Verify world repair admission and task settlement over HTTP
+        run: |
+          bash scripts/cargo-reliable.sh test -p hyper-stigmergy --locked --test world_grants_http world_repairs:: -- --test-threads=1
       # Bead hsm-hmd. Must run after migrations, and must be a LIVE assertion:
       # a missing runtime grant is invisible to the Rust suite because
       # sqlx::test owns the tables it creates. Fails closed on any public table
