@@ -416,7 +416,10 @@ jobs:
       - name: Runtime grant coverage (live)
         env:
           DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/_sqlx_test_sacred_loops
-        run: node scripts/company-os-runtime-grants-check.mjs
+        run: |
+          node --test scripts/company-os-runtime-grants-check.test.mjs
+          node scripts/company-os-runtime-grants-check.mjs
+          psql -Xq -v ON_ERROR_STOP=1 "$DATABASE_URL" -f tests/runtime_grants_tenant_isolation.sql
 
   docker-image:
     # The release Dockerfile requires a commit published on canonical main.

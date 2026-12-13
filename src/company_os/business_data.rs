@@ -292,11 +292,10 @@ async fn record_sync_run(
     let sample_payload = body.sample_payload.unwrap_or_else(|| json!({}));
     let records = body.records.unwrap_or_else(|| json!({}));
 
-    let mut tx = pool
-        .begin()
+    admission.require_company(company_id)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|e| db_err("business_data.record_sync.begin", e))?;
-    admission.require_company(company_id)?;
     super::http_api::lock_mutation_authority_tx(
         &mut tx,
         company_id,

@@ -444,7 +444,7 @@ const CLIENT_COLUMNS: &str = "id, name, email, organization, status, external_re
      external_id, source_id, updated_at::text AS updated_at, \
      (SELECT COALESCE(jsonb_agg(DISTINCT s.external_id), '[]'::jsonb) \
         FROM company_customer_source_records s \
-       WHERE s.customer_id = company_customers.id) AS source_external_ids";
+       WHERE s.company_id = company_customers.company_id AND s.customer_id = company_customers.id) AS source_external_ids";
 const REQUEST_COLUMNS: &str = "id, customer_id, task_id, source, source_ref, title, request_type, status, priority, updated_at::text AS updated_at";
 const TASK_COLUMNS: &str = "id, title, state, owner_persona, priority, display_number, requires_human, capability_refs, created_at::text AS created_at";
 const MESSAGE_COLUMNS: &str = "id, thread_id, message_id, mailbox, from_address, subject, status, created_at::text AS created_at";
@@ -480,22 +480,28 @@ async fn lookup_clients(
            OR ($3='email' AND lower(email)=lower($4))
            OR ($3='external' AND (external_id=$4 OR external_ref=$4
                 OR EXISTS (SELECT 1 FROM company_customer_source_records s
-                            WHERE s.customer_id=company_customers.id AND s.external_id=$4)))
+                            WHERE s.company_id=company_customers.company_id AND s.customer_id=company_customers.id AND s.external_id=$4)))
            OR ($3='any' AND (external_id=$4 OR external_ref=$4 OR lower(email)=lower($4)
                 OR EXISTS (SELECT 1 FROM company_customer_source_records s
-                            WHERE s.customer_id=company_customers.id AND s.external_id=$4)))
+                            WHERE s.company_id=company_customers.company_id AND s.customer_id=company_customers.id AND s.external_id=$4)))
          )
          ORDER BY updated_at DESC LIMIT $5"
     );
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let rows = sqlx::query(&sql)
         .bind(company_id)
         .bind(id)
         .bind(mode)
         .bind(value)
         .bind(SEARCH_LIMIT)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| db("navigator context clients", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     Ok(rows.iter().map(client_json).collect())
 }
 
@@ -766,12 +772,18 @@ async fn client_by_id(
 ) -> Result<Option<Value>, ApiError> {
     let sql =
         format!("SELECT {CLIENT_COLUMNS} FROM company_customers WHERE company_id=$1 AND id=$2");
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let row = sqlx::query(&sql)
         .bind(company_id)
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|error| db("navigator context client by id", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     Ok(row.as_ref().map(client_json))
 }
 
@@ -784,16 +796,22 @@ async fn clients_by_external(
         "SELECT {CLIENT_COLUMNS} FROM company_customers
          WHERE company_id=$1 AND (external_id=$2 OR external_ref=$2
            OR EXISTS (SELECT 1 FROM company_customer_source_records s
-                       WHERE s.customer_id=company_customers.id AND s.external_id=$2))
+                       WHERE s.company_id=company_customers.company_id AND s.customer_id=company_customers.id AND s.external_id=$2))
          ORDER BY updated_at DESC LIMIT $3"
     );
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let rows = sqlx::query(&sql)
         .bind(company_id)
         .bind(external)
         .bind(SEARCH_LIMIT)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| db("navigator context client by external id", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let mut clients: Vec<Value> = rows.iter().map(client_json).collect();
     if clients.len() > 1 {
         // One external string resolving to several canonical clients is a genuine
@@ -819,13 +837,19 @@ async fn clients_by_emails(
         "SELECT {CLIENT_COLUMNS} FROM company_customers
          WHERE company_id=$1 AND lower(email) = ANY($2) ORDER BY updated_at DESC LIMIT $3"
     );
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let rows = sqlx::query(&sql)
         .bind(company_id)
         .bind(&lowered)
         .bind(RELATED_LIMIT)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| db("navigator context clients by email", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     Ok(rows.iter().map(client_json).collect())
 }
 
@@ -1265,13 +1289,19 @@ pub(crate) async fn search_context(
             OR strpos(lower(coalesce(organization,'')), lower($2)) > 0)
          ORDER BY updated_at DESC LIMIT $3"
     );
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let clients = sqlx::query(&clients_sql)
         .bind(company_id)
         .bind(q)
         .bind(SEARCH_LIMIT)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| db("navigator search clients", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db("navigator client scope", error))?;
     let tasks_sql = format!(
         "SELECT {TASK_COLUMNS} FROM tasks
          WHERE company_id=$1 AND strpos(lower(title), lower($2)) > 0
