@@ -810,51 +810,18 @@ pub struct ChatTransportConfig {
 }
 
 impl ChatTransportConfig {
-    /// Resolves from the same environment contract `LlmClient` uses:
-    /// OpenRouter when `OPENROUTER_API_KEY` is set, else Ollama via
-    /// `OLLAMA_URL`. Fail-closed: no provider configured is an error, not a
-    /// silent default.
+    /// Compatibility entry point for callers inside a Company run. Ambient
+    /// credentials and endpoints cannot establish model authority.
+    #[deprecated(note = "Use ChatTransportConfig::from_company_gateway with the admitted binding")]
     pub fn from_env(model: impl Into<String>) -> anyhow::Result<Self> {
-        let model = model.into();
-        let credential_boundary =
-            company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
-                .map_err(anyhow::Error::msg)?;
-        if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
-            let base_url = crate::llm::client::openrouter_endpoint().map_err(anyhow::Error::msg)?;
-            let config = Self {
-                base_url,
-                api_key: Some(api_key),
-                provider: "openrouter".to_owned(),
-                model,
-                request_timeout: Duration::from_secs(120),
-            };
-            credential_boundary
-                .validate_provider(
-                    &config.provider,
-                    &config.base_url,
-                    config.api_key.as_deref(),
-                )
-                .map_err(anyhow::Error::msg)?;
-            return Ok(config);
-        }
-        if let Ok(url) = std::env::var("OLLAMA_URL") {
-            let config = Self {
-                base_url: format!("{}/v1", url.trim_end_matches('/')),
-                api_key: None,
-                provider: "ollama".to_owned(),
-                model,
-                request_timeout: Duration::from_secs(120),
-            };
-            credential_boundary
-                .validate_provider(
-                    &config.provider,
-                    &config.base_url,
-                    config.api_key.as_deref(),
-                )
-                .map_err(anyhow::Error::msg)?;
-            return Ok(config);
-        }
-        anyhow::bail!("no chat transport configured: set OPENROUTER_API_KEY or OLLAMA_URL")
+        let gateway = super::model_gateway::peek_active()
+            .ok_or_else(|| anyhow::anyhow!("chat transport requires an active Company gateway"))?;
+        let binding = super::model_gateway::active_host_model_binding()
+            .ok_or_else(|| anyhow::anyhow!("chat transport requires an admitted host model"))?;
+        binding
+            .validate_observed_model(&model.into())
+            .map_err(anyhow::Error::msg)?;
+        Self::from_company_gateway(&gateway, &binding)
     }
 
     /// Build from the exact Company gateway and host-model authority admitted
@@ -2524,27 +2491,52 @@ mod tests {
         );
     }
 
-    #[test]
-    fn from_env_fails_closed_without_provider_config() {
-        let has_provider_config =
-            std::env::var("OPENROUTER_API_KEY").is_ok() || std::env::var("OLLAMA_URL").is_ok();
-        let result = ChatTransportConfig::from_env("m");
-        if has_provider_config {
-            match result {
-                Ok(config) => {
-                    assert!(matches!(config.provider.as_str(), "openrouter" | "ollama"));
-                }
-                Err(error) => {
-                    // An enforced credential boundary may reject ambient config;
-                    // that is a meaningful fail-closed outcome, not a skipped test.
-                    assert!(!error.to_string().contains("no chat transport configured"));
-                }
-            }
-        } else {
-            assert!(result
-                .expect_err("missing providers must fail closed")
-                .to_string()
-                .contains("no chat transport configured"));
-        }
+    #[tokio::test]
+    #[allow(deprecated)]
+    async fn legacy_constructor_requires_the_scoped_gateway_and_the_exact_bound_model() {
+        use crate::company_os::{effective_guardrails, host_model_binding, model_gateway};
+        assert!(ChatTransportConfig::from_env("fixture").is_err());
+        let task = Uuid::new_v4();
+        let contract = effective_guardrails::resolve_admission_contract(
+            effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:chat-test",
+                configured_providers: vec!["ollama".into()],
+                active_runtime_policy: None,
+                task_id: Some(task),
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+        let mut gateway = model_gateway::ActiveLlmGateway::for_tool_test(
+            &pool,
+            Uuid::new_v4(),
+            task,
+            Uuid::new_v4(),
+            contract,
+        );
+        gateway.ollama_base_url = Some("http://127.0.0.1:11888/v1".to_owned());
+        let binding = host_model_binding::HostModelBinding::host_selected(
+            host_model_binding::SOURCE_TERMINAL_SELECTED,
+            "ollama",
+            "fixture",
+            "test-selection",
+        )
+        .unwrap();
+        model_gateway::with_company_llm_scope(gateway, async {
+            assert!(ChatTransportConfig::from_env("fixture").is_err());
+            model_gateway::with_host_model_binding(binding, async {
+                assert!(ChatTransportConfig::from_env("another").is_err());
+                let transport = ChatTransportConfig::from_env("fixture").unwrap();
+                assert_eq!(transport.provider, "ollama");
+                assert_eq!(transport.model, "fixture");
+                assert_eq!(transport.base_url, "http://127.0.0.1:11888/v1");
+                assert!(transport.api_key.is_none());
+            })
+            .await;
+        })
+        .await;
     }
 }
