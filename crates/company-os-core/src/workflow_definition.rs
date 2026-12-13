@@ -14,73 +14,74 @@ const MAX_STRING_LENGTH: usize = 4_096;
 const MAX_PARALLEL_CONCURRENCY: u32 = 64;
 const MAX_LOOP_ITERATIONS: u32 = 10_000;
 
+// Keep fields of the definition, budgets and execution policy sorted by
+// their serialized camelCase keys. Input and output maps are BTreeMaps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDefinition {
-    schema: String,
-    name: String,
-    version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    tags: Vec<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    inputs: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    outputs: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dri_policy: Option<String>,
+    budgets: Option<WorkflowBudgets>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    budgets: Option<WorkflowBudgets>,
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dri_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    inputs: BTreeMap<String, String>,
+    name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    outputs: BTreeMap<String, String>,
     root: WorkflowNode,
+    schema: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+    version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowBudgets {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_spend_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     max_duration_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_parallelism: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_spend_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeExecutionPolicy {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    when: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    adapter_classes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     capabilities: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sandbox: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    egress: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_budget_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    token_budget: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    adapter_classes: Vec<String>,
+    egress: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fallback: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handbook_knowledge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sandbox: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowNode {
     Sequence(SequenceNode),
     Task(TaskNode),
@@ -209,6 +210,55 @@ impl WorkflowDefinition {
 
     pub fn root(&self) -> &WorkflowNode {
         &self.root
+    }
+}
+
+// Workflow hashes cover the exact JSON bytes. Serde's internally tagged
+// derive emits "kind" first, but canonical order puts it between
+// "independent" and "label". Emit fields in wire-key order at every depth.
+impl Serialize for WorkflowNode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut node = serializer.serialize_map(None)?;
+        match self {
+            Self::Approval(approval) => node.serialize_entry("authority", &approval.authority)?,
+            Self::Sequence(sequence) => node.serialize_entry("children", &sequence.children)?,
+            Self::Parallel(parallel) => node.serialize_entry("children", &parallel.children)?,
+            Self::Loop(repetition) => node.serialize_entry("children", &repetition.children)?,
+            Self::Task(task) if !task.execution_policy.is_empty() => {
+                node.serialize_entry("executionPolicy", &task.execution_policy)?;
+            }
+            Self::Review(review) if !review.execution_policy.is_empty() => {
+                node.serialize_entry("executionPolicy", &review.execution_policy)?;
+            }
+            Self::Task(_) | Self::Review(_) | Self::Wait(_) => {}
+        }
+        node.serialize_entry("id", self.id())?;
+        if let Self::Review(review) = self {
+            node.serialize_entry("independent", &review.independent)?;
+        }
+        node.serialize_entry("kind", &self.kind())?;
+        if let Some(label) = self.label() {
+            node.serialize_entry("label", label)?;
+        }
+        match self {
+            Self::Parallel(parallel) => {
+                node.serialize_entry("maxConcurrency", &parallel.max_concurrency)?;
+            }
+            Self::Loop(repetition) => {
+                node.serialize_entry("maxIterations", &repetition.max_iterations)?;
+                node.serialize_entry("until", &repetition.until)?;
+            }
+            Self::Wait(wait) => node.serialize_entry("predicate", &wait.predicate)?,
+            Self::Approval(ApprovalNode {
+                when: Some(when), ..
+            }) => {
+                node.serialize_entry("when", when)?;
+            }
+            Self::Approval(_) | Self::Task(_) | Self::Review(_) | Self::Sequence(_) => {}
+        }
+        node.end()
     }
 }
 
@@ -898,18 +948,7 @@ pub use formatter::format_workflow_markdown;
 
 pub fn compile_workflow_markdown(source: &str) -> CompileResult<CompiledWorkflow> {
     let definition = parser::parse_definition(source)?;
-    let mut value = serde_json::to_value(&definition).map_err(|error| {
-        vec![parser::diagnostic(
-            source,
-            "workflow.serialization",
-            error.to_string(),
-            0,
-            1,
-        )]
-    })?;
-    // Sort recursively even when feature unification enables serde_json/preserve_order.
-    value.sort_all_objects();
-    let canonical_json = serde_json::to_string(&value).map_err(|error| {
+    let canonical_json = serde_json::to_string(&definition).map_err(|error| {
         vec![parser::diagnostic(
             source,
             "workflow.serialization",
