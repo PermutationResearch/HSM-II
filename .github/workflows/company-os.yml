@@ -438,6 +438,8 @@ jobs:
           filter: blob:none
       - name: Build Company OS image
         run: docker build --build-arg VCS_REF="$GITHUB_SHA" -f infrastructure/docker/Dockerfile -t company-os:ci .
+      - name: Verify standalone runtime without network access
+        run: bash scripts/check-company-os-image.sh company-os:ci "$GITHUB_SHA"
 
   openrouter-smoke:
     if: github.event_name == 'workflow_dispatch'
