@@ -11,6 +11,24 @@ use crate::company_os::host_model_binding::HostModelBinding;
 use crate::company_os::runtime_control_protocol::ControlRequest;
 use crate::company_os::runtime_event::RuntimeUsage;
 
+/// Event type carrying why the worker loop ended.
+pub(crate) const AGENT_LOOP_STOP_EVENT: &str = "agent_loop_stop";
+
+/// Failure class for a failed or cancelled run from why its worker loop
+/// ended, as `agent_loop_<reason>`. A loop that produced an answer
+/// (`finalize_tool`, `plain_answer`) did not cause the failure.
+pub(crate) fn agent_loop_failure_class(
+    run_status: &str,
+    stop_reason: Option<&str>,
+) -> Option<String> {
+    if !matches!(run_status, "error" | "cancelled") {
+        return None;
+    }
+    stop_reason
+        .filter(|reason| !matches!(*reason, "finalize_tool" | "plain_answer"))
+        .map(|reason| format!("agent_loop_{reason}"))
+}
+
 const COMPLETION_CALLBACK_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Clone, Debug, Serialize)]
@@ -745,6 +763,24 @@ fn completion_callback_client() -> Result<reqwest::Client, reqwest::Error> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn loop_stop_reason_classifies_only_failed_runs_it_explains() {
+        assert_eq!(
+            agent_loop_failure_class("error", Some("turn_cap")).as_deref(),
+            Some("agent_loop_turn_cap")
+        );
+        assert_eq!(
+            agent_loop_failure_class("cancelled", Some("loop_guard")).as_deref(),
+            Some("agent_loop_loop_guard")
+        );
+        assert_eq!(
+            agent_loop_failure_class("error", Some("plain_answer")),
+            None
+        );
+        assert_eq!(agent_loop_failure_class("success", Some("turn_cap")), None);
+        assert_eq!(agent_loop_failure_class("error", None), None);
+    }
 
     #[tokio::test]
     async fn completion_scope_correlates_concurrent_dispatches_without_attributing_unscoped_events()

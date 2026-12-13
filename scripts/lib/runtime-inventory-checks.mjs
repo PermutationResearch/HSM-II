@@ -65,7 +65,8 @@ export function hasCompanyHttpClient(source) {
 }
 
 const companyDomainDependencies = new Map([
-  ["company-os-core", ["anyhow", "chrono", "company-os-decision-engine", "hsm-api-contract", "serde", "serde_json", "sha2", "sqlx", "uuid"]],
+  ["company-os-core", ["anyhow", "chrono", "company-os-decision-engine", "company-os-postgres", "hsm-api-contract", "serde", "serde_json", "sha2", "uuid"]],
+  ["company-os-postgres", ["sqlx", "sqlx-core", "sqlx-macros", "sqlx-postgres"]],
   ["company-os-api", ["chrono", "company-os-core", "hsm-api-contract", "serde", "serde_json", "uuid"]],
   ["company-os-decision-engine", ["serde", "serde_json", "sha2"]],
 ]);
@@ -78,8 +79,15 @@ export function companyDomainDependencyFailures(packages) {
       failures.push(`${name} package is missing from Cargo metadata`);
       continue;
     }
-    const actual = entry.dependencies.filter((dependency) => dependency.kind === null)
-      .map((dependency) => dependency.name).sort();
+    const direct = entry.dependencies.filter((dependency) => dependency.kind === null);
+    if (name === "company-os-core") {
+      const edge = direct.find((dependency) => dependency.name === "company-os-postgres");
+      const facade = packages.find((candidate) => candidate.name === "company-os-postgres");
+      if (edge?.rename !== "sqlx" || !edge.path || resolve(edge.path, "Cargo.toml") !== facade?.manifest_path) {
+        failures.push("company-os-core must use the workspace company-os-postgres package as sqlx");
+      }
+    }
+    const actual = direct.map((dependency) => dependency.name).sort();
     if (JSON.stringify(actual) !== JSON.stringify(expected.toSorted())) {
       failures.push(`${name} direct dependencies changed: expected ${expected.toSorted().join(", ")}; got ${actual.join(", ")}`);
     }

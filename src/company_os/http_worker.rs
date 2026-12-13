@@ -7323,7 +7323,7 @@ async fn execute_worker_inner_for_surface_timed(
                                         }
                                         trace_turn = trace_turn.saturating_add(1);
                                     } else if evt.event_type
-                                        == crate::personal::enhanced_agent::AGENT_LOOP_STOP_EVENT
+                                        == crate::runtime_control::AGENT_LOOP_STOP_EVENT
                                     {
                                         if let Some(reason) = evt
                                             .input
@@ -7896,7 +7896,7 @@ async fn execute_worker_inner_for_surface_timed(
                 // A failed run that the failure ledger could not classify still
                 // says why its worker loop ended (turn cap, loop guard, provider).
                 let terminal_failure_class = terminal_failure_class.or_else(|| {
-                    crate::personal::enhanced_agent::agent_loop_failure_class(
+                    crate::runtime_control::agent_loop_failure_class(
                         &projected_run_status,
                         agent_loop_stop_reason.as_deref(),
                     )

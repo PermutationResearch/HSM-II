@@ -47,10 +47,33 @@ test("direct HTTP clients retain their existing detection", () => {
 });
 
 const domainPackages = () => [
-  { name: "company-os-core", dependencies: ["anyhow", "chrono", "company-os-decision-engine", "hsm-api-contract", "serde", "serde_json", "sha2", "sqlx", "uuid"] },
+  { name: "company-os-core", dependencies: ["anyhow", "chrono", "company-os-decision-engine", "company-os-postgres", "hsm-api-contract", "serde", "serde_json", "sha2", "uuid"] },
   { name: "company-os-api", dependencies: ["chrono", "company-os-core", "hsm-api-contract", "serde", "serde_json", "uuid"] },
   { name: "company-os-decision-engine", dependencies: ["serde", "serde_json", "sha2"] },
-].map((entry) => ({ ...entry, dependencies: entry.dependencies.map((name) => ({ name, kind: null })) }));
+  { name: "company-os-postgres", manifest_path: "/fixture/crates/company-os-postgres/Cargo.toml", dependencies: ["sqlx", "sqlx-core", "sqlx-macros", "sqlx-postgres"] },
+].map((entry) => ({
+  ...entry,
+  dependencies: entry.dependencies.map((name) => name === "company-os-postgres"
+    ? { name, kind: null, rename: "sqlx", path: "/fixture/crates/company-os-postgres" }
+    : { name, kind: null }),
+}));
+
+test("the local PostgreSQL facade must own the SQLx edge", () => {
+  assert.deepEqual(companyDomainDependencyFailures(domainPackages()), []);
+  for (const change of [{ name: "sqlx" }, { rename: "other" }, { path: null }]) {
+    const packages = domainPackages();
+    Object.assign(packages[0].dependencies.find((dep) => dep.name === "company-os-postgres"), change);
+    assert.ok(companyDomainDependencyFailures(packages).some((failure) => failure.startsWith("company-os-core ")), JSON.stringify(change));
+  }
+});
+
+test("the PostgreSQL facade cannot import other drivers or application code", () => {
+  for (const name of ["sqlx-mysql", "sqlx-sqlite", "company-os-api"]) {
+    const packages = domainPackages();
+    packages.find((pkg) => pkg.name === "company-os-postgres").dependencies.push({ name, kind: null });
+    assert.ok(companyDomainDependencyFailures(packages).some((failure) => failure.startsWith("company-os-postgres ")), name);
+  }
+});
 
 test("declared pure decision and shared contracts are downward core edges", () => {
   assert.equal(companyDomainDependencyFailures(domainPackages()).some((failure) => failure.startsWith("company-os-core ")), false);
