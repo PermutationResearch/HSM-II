@@ -646,10 +646,10 @@ mod tests {
             for metric in family.get_metric() {
                 for pair in metric.get_label() {
                     assert!(
-                        !forbidden.contains(&pair.get_name()),
+                        !forbidden.contains(&pair.name()),
                         "{} carries unbounded label {}",
-                        family.get_name(),
-                        pair.get_name()
+                        family.name(),
+                        pair.name()
                     );
                 }
             }

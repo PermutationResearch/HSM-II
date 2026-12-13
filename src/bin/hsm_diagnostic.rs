@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use zip::write::{FileOptions, ZipWriter};
+use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::CompressionMethod;
 
 #[derive(Parser, Debug)]
@@ -64,8 +64,8 @@ fn main() -> Result<()> {
 
     let file = std::fs::File::create(&out)?;
     let mut zip = ZipWriter::new(file);
-    fn entry_opts() -> FileOptions<'static, ()> {
-        FileOptions::<()>::default().compression_method(CompressionMethod::Deflated)
+    fn entry_opts() -> SimpleFileOptions {
+        SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
     }
 
     zip.start_file("hsm_version.txt", entry_opts())?;

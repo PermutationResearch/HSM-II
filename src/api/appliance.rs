@@ -695,11 +695,11 @@ fn install_zip_to_skills(bytes: &[u8], dest_root: &StdPath) -> Result<usize, Str
         let Some(rel) = file.enclosed_name() else {
             continue;
         };
-        let out = dest_root.join(rel);
+        let out = dest_root.join(&rel);
         if out.strip_prefix(dest_root).is_err() {
             return Err("zip path escapes destination".into());
         }
-        if (*file.name()).ends_with('/') {
+        if file.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         } else {
             // `file.size()` is the zip header's declared size, which the archive
@@ -710,7 +710,7 @@ fn install_zip_to_skills(bytes: &[u8], dest_root: &StdPath) -> Result<usize, Str
             if file.size() > MAX_SKILL_FILE_BYTES {
                 return Err(format!(
                     "skill zip entry exceeds {MAX_SKILL_FILE_BYTES} bytes: {}",
-                    file.name()
+                    rel.display()
                 ));
             }
             if let Some(p) = out.parent() {
@@ -725,7 +725,7 @@ fn install_zip_to_skills(bytes: &[u8], dest_root: &StdPath) -> Result<usize, Str
                 let _ = std::fs::remove_file(&out);
                 return Err(format!(
                     "skill zip entry exceeds {MAX_SKILL_FILE_BYTES} bytes: {}",
-                    file.name()
+                    rel.display()
                 ));
             }
             // Total-unpacked accounting also has to use the bytes actually

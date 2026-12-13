@@ -1255,8 +1255,11 @@ fn validate_openxml(extension: &str, bytes: &[u8]) -> Result<(), (StatusCode, Js
         if total_uncompressed > 32 * 1024 * 1024 {
             return Err(bad_request("Office archive expands beyond 32 MB"));
         }
-        has_content_types |= entry.name() == "[Content_Types].xml";
-        has_required_part |= entry.name().starts_with(required_prefix);
+        let name = entry
+            .name()
+            .map_err(|_| bad_request("invalid Office Open XML entry name"))?;
+        has_content_types |= name == "[Content_Types].xml";
+        has_required_part |= name.starts_with(required_prefix);
     }
     if !has_content_types || !has_required_part {
         return Err(bad_request(

@@ -899,7 +899,7 @@ impl ToolExecutor {
         let engine = wasmtime::Engine::new(&config).map_err(|error| {
             ToolError::IoError(format!("Cannot initialize bounded wasm engine: {error}"))
         })?;
-        let module = wasmtime::Module::from_file(engine, &module_path)
+        let module = wasmtime::Module::from_file(&engine, &module_path)
             .map_err(|e| ToolError::IoError(format!("Cannot load wasm module: {}", e)))?;
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(MAX_WASM_MEMORY_BYTES)
@@ -908,7 +908,7 @@ impl ToolExecutor {
             .tables(MAX_WASM_TABLES)
             .memories(MAX_WASM_MEMORIES)
             .build();
-        let mut store = wasmtime::Store::new(engine, limits);
+        let mut store = wasmtime::Store::new(&engine, limits);
         store.limiter(|limits| limits);
         store
             .set_fuel(MAX_WASM_FUEL)

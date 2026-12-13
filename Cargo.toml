@@ -168,7 +168,7 @@ regex = "1"
 urlencoding = "2.1"
 which = "6"
 hostname = "0.4"
-wasmtime = { version = "41.0.3", default-features = false, features = ["cranelift", "runtime"], optional = true }
+wasmtime = { version = "48.0.9", default-features = false, features = ["cranelift", "runtime"], optional = true }
 
 # Federation HTTP server
 axum = { version = "0.7", features = ["ws", "multipart"] }
@@ -178,7 +178,7 @@ tokio-tungstenite = "0.23"
 url = "2"
 
 # Observability
-prometheus = "0.13"
+prometheus = "0.14"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Authentication
@@ -210,7 +210,7 @@ reedline = { version = "0.10", optional = true }
 
 # Directories
 dirs = "5"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 lbug = { version = "0.15.2", optional = true }
 pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 
