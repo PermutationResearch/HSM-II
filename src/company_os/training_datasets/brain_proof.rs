@@ -25,10 +25,10 @@ struct Workshop {
 }
 const RULE: &str = r#"(defn classify [scheduled] (if scheduled "Planned." "Unplanned."))"#;
 
-fn task_group(company: Uuid, held: bool) -> Uuid {
+fn task_group(company: Uuid, held: bool, emergency: bool) -> Uuid {
     (1..=512)
         .map(Uuid::from_u128)
-        .find(|id| {
+        .filter(|id| {
             let mut h = Sha256::new();
             h.update(b"hsm.company_os.training_dataset.split.v1\0");
             h.update(company.as_bytes());
@@ -36,6 +36,7 @@ fn task_group(company: Uuid, held: bool) -> Uuid {
             h.update(id.as_bytes());
             (h.finalize()[0] < 51) == held
         })
+        .nth(usize::from(emergency))
         .unwrap()
 }
 
@@ -64,14 +65,20 @@ async fn coach(case: &Workshop, run: Uuid, project: Uuid) {
     assert_eq!(promoted["feedback_event_id"], id);
 }
 
-async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
+async fn record_case(case: &Workshop, project: Uuid, held: bool, emergency: bool) -> Uuid {
     let pool = &case.pool;
     let company = case.company;
-    let task = task_group(company, held);
-    let prompt = if held {
-        "Classify a scheduled maintenance window."
+    let task = task_group(company, held, emergency);
+    let (prompt, number) = match (emergency, held) {
+        (false, false) => ("How should a planned maintenance window be classified?", 1),
+        (false, true) => ("Classify a scheduled maintenance window.", 3),
+        (true, false) => ("How should an emergency outage be classified?", 4),
+        (true, true) => ("Classify an unexpected emergency outage.", 5),
+    };
+    let condition = if emergency {
+        "Emergency work without a scheduled window."
     } else {
-        "How should a planned maintenance window be classified?"
+        "Scheduled work."
     };
     sqlx::query(
         "INSERT INTO tasks(id,company_id,title,display_number,project_id,owner_persona)
@@ -80,7 +87,7 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
     .bind(task)
     .bind(company)
     .bind(prompt)
-    .bind(if held { 3 } else { 1 })
+    .bind(number)
     .bind(project)
     .execute(pool)
     .await
@@ -90,20 +97,23 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
     assert_eq!(status, StatusCode::OK, "shared evidence: {response}");
     let source = &response["sources"][0];
     assert_eq!(source["kind"], "memory");
-    assert_eq!(source["quote"], "Scheduled work is planned.");
+    assert_eq!(
+        source["quote"],
+        "Scheduled work is planned. Emergency work is unplanned."
+    );
     let memory_ref = format!("memory:{}", source["id"].as_str().unwrap());
     let answer = company_os_world::World::load(vec![(RULE.into(), vec![])])
         .unwrap()
         .call(
             "classify",
-            &[json!(true)],
+            &[json!(!emergency)],
             Default::default(),
             &Default::default(),
         )
         .value
         .unwrap();
     let mut references = vec![memory_ref];
-    if held {
+    if held && !emergency {
         let (status, context) = call(
             &case.app,
             "GET",
@@ -142,7 +152,7 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         "decision_key":format!("dispatchpolicy-{task}"),"open":{
             "episode_id":episode,"company_id":company,"task_id":task,"goal_id":null,
             "dri_ref":"owner","opened_by":"owner","question":prompt,
-            "objective":"Dispatch a scheduled maintenance order under the current rule.",
+            "objective":"Dispatch a maintenance order under the current rule.",
             "expected_outcomes":[{"metric":"resolved_count","direction":"at_least",
                 "target":{"canonical_value":"1","unit":"cases","currency":null},
                 "evaluation_note":"Confirm a single order with the contractor."}],
@@ -162,14 +172,14 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         &commands,
         &case.agent,
         json!({"command":{"command":"record_recommendation","body":{"option_key":"dispatch",
-            "rationale":"Scheduled maintenance matches the planned work rule.","confidence":0.9,
+            "rationale":"The current maintenance rule classifies the reported conditions.","confidence":0.9,
             "evidence_refs":references,"recommended_at":opened}}}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "recommendation: {body}");
     let lineage = dispatch::dispatch(case, task, input, &commands, held).await;
     let run: Uuid = serde_json::from_value(lineage["run_id"].clone()).unwrap();
-    if !held {
+    if !held && !emergency {
         coach(case, run, project).await;
     }
     let evidence_ref = format!("execution:{}", lineage["execution_id"].as_str().unwrap());
@@ -198,8 +208,8 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
     let label = format!("maintenance-{task}");
     let request = json!({"expected_head_sequence":head["sequence"],"expected_head_hash":head["event_hash"],"rationale":"Reviewed maintenance correction.",
         "curation":{"kind":"reusable_decision","summary":"Apply the scheduled maintenance rule.","evidence_refs":[evidence_ref],
-        "eval_case":{"label":label,"persona":"ops","prompt":prompt,"conditions":["Scheduled work."],"expected_outcome":answer,
-            "expected_tools":[],"scorer":"answer_keywords","kpis":{"answer_keywords":["planned"]},"threshold":1.0,"weight":1.0}}});
+        "eval_case":{"label":label,"persona":"ops","prompt":prompt,"conditions":[condition],"expected_outcome":answer,
+            "expected_tools":[],"scorer":"answer_keywords","kpis":{"answer_keywords":[if emergency {"unplanned"} else {"planned"}]},"threshold":1.0,"weight":1.0}}});
     let (status, body) = call(
         &case.app,
         "POST",
@@ -237,7 +247,7 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     sqlx::query(
         "INSERT INTO company_memory_entries_stored
                 (company_id,scope,title,body)
-             VALUES($1,'shared','Maintenance','Scheduled work is planned.')",
+             VALUES($1,'shared','Maintenance','Scheduled work is planned. Emergency work is unplanned.')",
     )
     .bind(company)
     .execute(&pool)
@@ -272,8 +282,10 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     .await
     .unwrap();
     let ids = [
-        record_case(&case, project, false).await,
-        record_case(&case, project, true).await,
+        record_case(&case, project, false, false).await,
+        record_case(&case, project, true, false).await,
+        record_case(&case, project, false, true).await,
+        record_case(&case, project, true, true).await,
     ];
     let path = format!("/api/company/companies/{company}/schema-catalog/ask?q=Northwind");
     let (status, result) = call(&case.app, "GET", &path, &case.human, Value::Null).await;
@@ -281,12 +293,21 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     assert_eq!(result["can_read_decisions"], true);
     assert_search_access(&case).await;
     let rows = result["records"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["decisions"][0]["events"][0]["body"]["summary"] == "Planned.")
+            .count(),
+        2
+    );
     for row in rows {
         assert_eq!(row["entities"]["project"], "Northwind");
         assert_eq!(row["documents"][0]["source"], "schedule");
         let event = &row["decisions"][0]["events"][0];
-        assert_eq!(event["body"]["summary"], "Planned.");
+        assert!(matches!(
+            event["body"]["summary"].as_str(),
+            Some("Planned." | "Unplanned.")
+        ));
         let id = event["body"]["evidence_refs"][0]
             .as_str()
             .unwrap()
@@ -318,7 +339,7 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     let dataset: Uuid = proposed["dataset_id"].as_str().unwrap().parse().unwrap();
     let (status, review) = call(&case.app,"POST",&format!("{path}/{dataset}/review"),&case.human,
         json!({"expected_dataset_digest":proposed["manifest"]["dataset_digest"],"decision":"approve",
-            "note":"Reviewed the scheduled maintenance examples and classification rule."})).await;
+            "note":"Reviewed both scheduled and emergency maintenance examples and classification rule."})).await;
     assert_eq!(status, StatusCode::OK, "dataset approval: {review}");
     let mut tx = pool.begin().await.unwrap();
     let data = store::assemble_tx(&mut tx, company, &ids, &["classify".into()])
@@ -328,17 +349,20 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(approved.manifest, data.manifest());
+    tx.commit().await.unwrap();
     if std::env::var_os("HSM_BRAIN_PROOF_BASE").is_some() {
         crate::company_os::model_releases::brain_proof::exercise(
-            &mut tx,
+            &case.app,
+            &case.agent,
+            &case.human,
             dataset,
             approved.manifest,
             data.shard(Split::Train),
             data.shard(Split::HeldOut),
-            approved.rules,
         )
         .await;
     }
+    let mut tx = pool.begin().await.unwrap();
     sqlx::query("UPDATE company_world_heads SET status='retired' WHERE company_id=$1")
         .bind(company)
         .execute(&mut *tx)
@@ -394,7 +418,7 @@ async fn assert_search_access(case: &Workshop) {
         let privileged = role == "admin";
         assert_eq!(shared_body["can_read_decisions"], privileged);
         let records = shared_body["records"].as_array().unwrap();
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 4);
         for row in records {
             assert_eq!(row["entities"]["project"], "Northwind");
             assert_eq!(row["documents"][0]["source"], "schedule");
@@ -405,7 +429,7 @@ async fn assert_search_access(case: &Workshop) {
         }
         let (status, docs) = call(&case.app, "GET", &documents, &token, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{role} documents: {docs}");
-        assert_eq!(docs["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(docs["sources"].as_array().unwrap().len(), 4);
         assert_eq!(docs["sources"][0]["kind"], "document");
         assert_eq!(docs["sources"][0]["quote"], "Maintenance schedule");
         let (status, matches) = call(&case.app, "GET", &restricted, &token, Value::Null).await;
@@ -413,7 +437,7 @@ async fn assert_search_access(case: &Workshop) {
         assert_eq!(status, StatusCode::OK, "{role} search: {matches}");
         assert_eq!(
             matches["records"].as_array().unwrap().len(),
-            if privileged { 2 } else { 0 }
+            if privileged { 4 } else { 0 }
         );
     }
     let (other, _, owner) = seed_company(&case.pool, "foreign-search").await;

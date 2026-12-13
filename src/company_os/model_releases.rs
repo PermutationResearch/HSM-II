@@ -129,6 +129,7 @@ async fn propose_release_inner(
         &manifest,
         company,
         &body.checkpoint_digest,
+        None,
     )
     .map_err(|code| failure(StatusCode::CONFLICT, code))?;
     staged
@@ -306,6 +307,7 @@ async fn transition_release(
         &manifest,
         company,
         &release.checkpoint_digest,
+        Some(transition),
     )
     .map_err(|code| failure(StatusCode::CONFLICT, code))?;
     if canonical_input_digest(&json!(current)) != release.evidence_digest {

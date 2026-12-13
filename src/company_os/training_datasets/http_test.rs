@@ -130,9 +130,13 @@ async fn curate_training_case(
 
 // Select fixture IDs with exactly one group in each documented split bucket.
 fn fixture_episode_id(company_id: Uuid, held_out: bool) -> Uuid {
+    fixture_episode_at(company_id, held_out, 0)
+}
+
+fn fixture_episode_at(company_id: Uuid, held_out: bool, position: usize) -> Uuid {
     (1..=512)
         .map(Uuid::from_u128)
-        .find(|episode| {
+        .filter(|episode| {
             let mut hasher = Sha256::new();
             hasher.update(b"hsm.company_os.training_dataset.split.v1\0");
             hasher.update(company_id.as_bytes());
@@ -140,6 +144,7 @@ fn fixture_episode_id(company_id: Uuid, held_out: bool) -> Uuid {
             hasher.update(episode.as_bytes());
             (hasher.finalize()[0] < 51) == held_out
         })
+        .nth(position)
         .expect("both deterministic fixture buckets have an ID")
 }
 

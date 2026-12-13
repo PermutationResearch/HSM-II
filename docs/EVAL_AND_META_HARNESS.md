@@ -12,6 +12,21 @@ For standardized academic model-quality benchmarks through EleutherAI
 `lm-evaluation-harness`, see
 [`company-os/lm-evaluation-harness-lane.md`](./company-os/lm-evaluation-harness-lane.md).
 
+For local Company OS LoRA releases, run `scripts/meta-harness/company_os_local_lora.py evaluate`
+again before proposing a previously staged candidate. Version 2 of the
+evaluation receipt records completion token counts and both losses per
+held-out case. The release API checks the weighted means, requires at least
+two held-out examples and a 5% relative reduction in token-weighted loss,
+and rejects any individual increase. Only rollback to a previously served
+release can use its original v1 receipt. An authorized human still selects
+the exact candidate and expected active release.
+
+`bash scripts/company-brain-proof.sh` exercises the local release lifecycle
+with two training cases and two held-out cases. It checks both generated
+answers after each activation and rollback. This small classification test
+does not estimate performance on a company's workload. Use representative
+held-out data and review the measured results before rollout.
+
 For the optional production Test-Time Self-Reflection caller, trainer
 allowlist, sample-disjoint evidence, and crash-durable cleanup contract, see
 [`company-os/TTSR_GOVERNED_RUNTIME.md`](./company-os/TTSR_GOVERNED_RUNTIME.md).
