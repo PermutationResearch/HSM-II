@@ -11,7 +11,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'admission': { count: 20, loc: 14419 },
   'agent-core': { count: 40, loc: 21663 },
   'agent-tools': { count: 11, loc: 5867 },
-  'agent-transport': { count: 23, loc: 10557 },
+  'agent-transport': { count: 23, loc: 10568 },
   'api-layer': { count: 41, loc: 19495 },
   'arch-map': { count: 20, loc: 3999 },
   'attune': { count: 15, loc: 3225 },
