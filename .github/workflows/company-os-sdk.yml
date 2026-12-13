@@ -3,7 +3,7 @@ name: Company OS SDK
 on:
   merge_group:
   push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
+    branches: [main, "feat/**", "chore/**"]
   pull_request:
     paths:
       - ".github/workflows/company-os-sdk.yml"
