@@ -421,7 +421,10 @@ async fn postgres_repository_persists_the_same_public_contract(pool: sqlx::PgPoo
     );
 
     let episode_id = Uuid::new_v4();
-    let open = open_decision(company_id, episode_id);
+    let mut open = open_decision(company_id, episode_id);
+    // A Linux clock can supply a fraction that rounds into the next microsecond.
+    open.opened_at += Duration::nanoseconds(999);
+    open.outcome_horizon_at += Duration::nanoseconds(999);
     repository
         .create("capacity:2026-w38", open.clone())
         .await
@@ -443,6 +446,7 @@ async fn postgres_repository_persists_the_same_public_contract(pool: sqlx::PgPoo
 
     let loaded = repository.load(company_id, episode_id).await.unwrap();
     assert_eq!(loaded.head.sequence, 3);
+    assert_eq!(loaded.document.open, open, "preserve the signed timestamps");
     assert_eq!(loaded.document.events.len(), 3);
     assert_eq!(repository.list(company_id).await.unwrap().len(), 1);
 

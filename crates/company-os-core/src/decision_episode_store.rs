@@ -355,10 +355,15 @@ impl PostgresDecisionEpisodeRepository {
         DecisionEpisode::open(open.clone())?;
         set_tenant(tx, open.company_id).await?;
         let open_digest = document_digest(&open)?;
+        // PostgreSQL rounds JSON timestamps to microseconds. SQLx's binary
+        // timestamp encoder truncates them. Derive both indexed columns from
+        // the digested document, exactly as the identity constraint does.
         let inserted = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO company_decision_episodes \
              (id, company_id, decision_key, task_id, goal_id, dri_ref, open_document, open_digest, outcome_horizon_at, opened_at) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8, \
+                     ($7::jsonb->>'outcome_horizon_at')::timestamptz, \
+                     ($7::jsonb->>'opened_at')::timestamptz) \
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(open.episode_id)
@@ -369,8 +374,6 @@ impl PostgresDecisionEpisodeRepository {
         .bind(&open.dri_ref)
         .bind(Json(open.clone()))
         .bind(&open_digest)
-        .bind(open.outcome_horizon_at)
-        .bind(open.opened_at)
         .fetch_optional(&mut **tx)
         .await?;
 
@@ -529,7 +532,7 @@ impl PostgresDecisionEpisodeRepository {
                           episode.outcome_horizon_at AS due_at
                      FROM company_decision_episodes episode
                     WHERE episode.company_id=$1
-                      AND episode.outcome_horizon_at <= $2
+                      AND episode.outcome_horizon_at <= $2::text::timestamptz
                       AND EXISTS (
                           SELECT 1
                             FROM company_decision_episode_events resolved
@@ -552,7 +555,7 @@ impl PostgresDecisionEpisodeRepository {
                    INSERT INTO company_decision_outcome_requests
                        (company_id, episode_id, request_key, due_at,
                         requested_by, requested_at)
-                   SELECT company_id, episode_id, request_key, due_at, $3, $2
+                   SELECT company_id, episode_id, request_key, due_at, $3, $2::text::timestamptz
                      FROM candidates
                    ON CONFLICT (company_id, episode_id) DO NOTHING
                    RETURNING company_id, episode_id, request_key, due_at,
@@ -565,7 +568,7 @@ impl PostgresDecisionEpisodeRepository {
                 ORDER BY inserted.due_at, inserted.episode_id"#,
         )
         .bind(company_id)
-        .bind(as_of)
+        .bind(as_of.to_rfc3339())
         .bind(requested_by)
         .bind(i64::from(limit))
         .fetch_all(&mut **tx)
@@ -640,7 +643,15 @@ async fn materialize_outcome_request(
     let (company_id, episode_id, request_key, due_at, requested_by, requested_at) = row;
     let stored = load_in_transaction(tx, company_id, episode_id, false).await?;
     let open = &stored.document.open;
-    if open.outcome_horizon_at != due_at {
+    // A sub-microsecond document still has to match the exact PostgreSQL
+    // representation of its horizon. Never accept a tolerance window.
+    if open.outcome_horizon_at != due_at
+        && !sqlx::query_scalar::<_, bool>("SELECT $1::text::timestamptz = $2")
+            .bind(open.outcome_horizon_at.to_rfc3339())
+            .bind(due_at)
+            .fetch_one(&mut **tx)
+            .await?
+    {
         return Err(DecisionEpisodeStoreError::Integrity {
             code: "outcome_request_root_mismatch",
             sequence: 0,
