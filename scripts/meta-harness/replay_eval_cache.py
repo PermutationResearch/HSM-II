@@ -134,7 +134,7 @@ def replay(path: Path, paper_smoke: bool) -> dict:
     return {
         "source": "historical_process_replay",
         "tasks": n,
-        "mean_score": round(sum(row["score"] for row in results) / n, 3),
+        "mean_score": round(math.fsum(row["score"] for row in results) / n, 3),
         "finalize_rate": round(sum(row["finalized"] for row in results) / n, 3),
         "errors": sum(row["error"] for row in results),
         # Separate successful tool calls from independently delivered replies.

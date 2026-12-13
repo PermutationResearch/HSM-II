@@ -633,7 +633,7 @@ def aggregate(results: list[dict]) -> dict:
     }
     return {
         "n":                n,
-        "mean_score":       round(sum(scores) / n, 3),
+        "mean_score":       round(math.fsum(scores) / n, 3),
         "finalize_rate":    round(sum(finalized) / n, 3),
         "error_rate":       round(sum(errors) / n, 3),
         "mean_latency_s":   round(sum(latencies) / n, 2),
