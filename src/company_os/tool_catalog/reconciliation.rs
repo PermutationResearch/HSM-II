@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 
+use super::super::openapi_connector;
 use super::*;
 
 const MAX_OBSERVATION_BYTES: usize = 256 * 1024;
@@ -18,6 +19,7 @@ const LOOKUP_MODE: &str = "operation_lookup_v1";
 
 #[derive(Clone, Debug)]
 struct ReconciliationDescriptor {
+    public: bool,
     base_url: String,
     path: String,
     operation_id_arg: String,
@@ -46,10 +48,17 @@ struct ProviderObservation {
 }
 
 fn invalid_descriptor(message: &str) -> String {
-    format!("qualification reconciliation descriptor {message}")
+    format!("reconciliation descriptor {message}")
 }
 
-fn validate_reconciliation_descriptor(value: &Value) -> Result<ReconciliationDescriptor, String> {
+pub(in crate::company_os) fn validate_lookup(value: &Value, origin: &str) -> Result<(), String> {
+    validate_reconciliation_descriptor(value, Some(origin)).map(|_| ())
+}
+
+fn validate_reconciliation_descriptor(
+    value: &Value,
+    public_base: Option<&str>,
+) -> Result<ReconciliationDescriptor, String> {
     let object = value
         .as_object()
         .ok_or_else(|| invalid_descriptor("must be an object"))?;
@@ -59,35 +68,58 @@ fn validate_reconciliation_descriptor(value: &Value) -> Result<ReconciliationDes
     if object.get("method").and_then(Value::as_str) != Some("GET") {
         return Err(invalid_descriptor("must use GET"));
     }
-    let base_url = object
-        .get("base_url")
-        .and_then(Value::as_str)
+    let base_url = public_base
+        .or_else(|| object.get("base_url").and_then(Value::as_str))
         .ok_or_else(|| invalid_descriptor("requires base_url"))?;
     let parsed =
         reqwest::Url::parse(base_url).map_err(|_| invalid_descriptor("base_url is invalid"))?;
-    if parsed.scheme() != "http"
-        || !parsed.username().is_empty()
+    if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        return Err(invalid_descriptor(
-            "base_url must be credential-free loopback HTTP",
-        ));
+        return Err(invalid_descriptor("base_url must be credential-free"));
     }
-    parsed
-        .host_str()
-        .and_then(|host| host.parse::<IpAddr>().ok())
-        .filter(IpAddr::is_loopback)
-        .ok_or_else(|| invalid_descriptor("requires a numeric loopback base_url"))?;
-    if parsed.path() != "/" && !parsed.path().is_empty() {
-        return Err(invalid_descriptor("base_url must not contain a path"));
+    if public_base.is_some() {
+        if object.contains_key("base_url")
+            || object.get("absent_is_definitive") == Some(&Value::Bool(true))
+        {
+            return Err(invalid_descriptor(
+                "cannot override the connector origin or settle on absence",
+            ));
+        }
+        openapi_connector::is_safe_url(base_url)
+            .map_err(|_| invalid_descriptor("requires a public connector origin"))?;
+        let secure = parsed.scheme() == "https";
+        #[cfg(test)]
+        let secure = secure
+            || openapi_connector::WORK_ORDER_LISTENER
+                .try_with(|addr| base_url == format!("http://contractor.test:{}", addr.port()))
+                .unwrap_or(false);
+        if !secure {
+            return Err(invalid_descriptor("requires HTTPS"));
+        }
+    } else {
+        if parsed.scheme() != "http" {
+            return Err(invalid_descriptor("requires loopback HTTP"));
+        }
+        parsed
+            .host_str()
+            .and_then(|host| host.parse::<IpAddr>().ok())
+            .filter(IpAddr::is_loopback)
+            .ok_or_else(|| invalid_descriptor("requires a numeric loopback base_url"))?;
+        if parsed.path() != "/" && !parsed.path().is_empty() {
+            return Err(invalid_descriptor("base_url must not contain a path"));
+        }
     }
     let path = object
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid_descriptor("requires path"))?;
     if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.split('/').any(|part| matches!(part, "." | ".."))
         || path.matches("{operation_id}").count() != 1
         || path.contains('?')
         || path.contains('#')
@@ -133,6 +165,7 @@ fn validate_reconciliation_descriptor(value: &Value) -> Result<ReconciliationDes
         ));
     }
     Ok(ReconciliationDescriptor {
+        public: public_base.is_some(),
         base_url: base_url.to_string(),
         path: path.to_string(),
         operation_id_arg: operation_id_arg.to_string(),
@@ -155,13 +188,18 @@ fn catalog_digest(tool_key: &str, schema: &Value, meta: &Value) -> String {
 fn validate_pending_row(
     row: &ReconciliationRow,
 ) -> Result<(ReconciliationDescriptor, String), (StatusCode, Json<Value>)> {
-    if row.meta.0.get("source_kind").and_then(Value::as_str) != Some("qualification_loopback_http")
-    {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error":"tool is not a qualification loopback source"})),
-        ));
-    }
+    let public_base = match row.meta.0.get("source_kind").and_then(Value::as_str) {
+        Some("qualification_loopback_http") => None,
+        Some("openapi" | "openapi_http") if row.meta.0["auth_scheme"] == "none" => {
+            Some(row.meta.0["base_url"].as_str().unwrap_or_default())
+        }
+        _ => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"tool does not support credential-free operation lookup"})),
+            ))
+        }
+    };
     let state = row
         .flow
         .0
@@ -208,7 +246,7 @@ fn validate_pending_row(
             Json(json!({"error":"tool has no reconciliation descriptor"})),
         )
     })?;
-    if descriptor.get("base_url").is_none() {
+    if public_base.is_none() && descriptor.get("base_url").is_none() {
         if !descriptor.is_object() && !descriptor.is_null() {
             return Err((
                 StatusCode::CONFLICT,
@@ -217,7 +255,7 @@ fn validate_pending_row(
         }
         descriptor["base_url"] = row.meta.0.get("base_url").cloned().unwrap_or(Value::Null);
     }
-    let descriptor = validate_reconciliation_descriptor(&descriptor)
+    let descriptor = validate_reconciliation_descriptor(&descriptor, public_base)
         .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
     let operation_id = row
         .args
@@ -226,6 +264,7 @@ fn validate_pending_row(
         .and_then(Value::as_str)
         .filter(|value| {
             !value.is_empty()
+                && !matches!(*value, "." | "..")
                 && value.len() <= 160
                 && value
                     .bytes()
@@ -249,37 +288,58 @@ async fn observe_provider(
         descriptor.base_url.trim_end_matches('/'),
         descriptor.path.replace("{operation_id}", operation_id)
     );
-    let profile = crate::tools::security::OutboundTrustProfile::TrustedInfrastructure;
-    let vetted = crate::tools::security::vet_endpoint(&url, &profile)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error":format!("reconciliation endpoint unavailable: {error}")})),
-            )
-        })?;
-    if vetted
-        .addresses
-        .iter()
-        .any(|address| !address.ip().is_loopback())
-    {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"reconciliation resolved outside loopback"})),
-        ));
-    }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(&vetted.hostname, &vetted.addresses)
-        .build()
-        .map_err(|error| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error":format!("reconciliation client unavailable: {error}")})),
-            )
-        })?;
-    let response = client.get(vetted.url).send().await.map_err(|_| {
+    let request = if descriptor.public {
+        if openapi_connector::canonical_origin(&url)
+            != openapi_connector::canonical_origin(&descriptor.base_url)
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"provider lookup origin changed"})),
+            ));
+        }
+        openapi_connector::pinned_public_client(&url)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error":"provider lookup destination unavailable"})),
+                )
+            })?
+            .get(url)
+    } else {
+        let profile = crate::tools::security::OutboundTrustProfile::TrustedInfrastructure;
+        let vetted = crate::tools::security::vet_endpoint(&url, &profile)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error":format!("reconciliation endpoint unavailable: {error}")})),
+                )
+            })?;
+        if vetted
+            .addresses
+            .iter()
+            .any(|address| !address.ip().is_loopback())
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"reconciliation resolved outside loopback"})),
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&vetted.hostname, &vetted.addresses)
+            .build()
+            .map_err(|error| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error":format!("reconciliation client unavailable: {error}")})),
+                )
+            })?;
+        client.get(vetted.url)
+    };
+    let response = request.send().await.map_err(|_| {
         (
             StatusCode::BAD_GATEWAY,
             Json(json!({"error":"provider reconciliation query failed; execution remains uncertain"})),
@@ -296,7 +356,7 @@ async fn observe_provider(
             http_status,
         });
     }
-    if !response.status().is_success() {
+    if !response.status().is_success() || http_status == 202 {
         return Err((
             StatusCode::BAD_GATEWAY,
             Json(
@@ -339,7 +399,10 @@ async fn observe_provider(
             )
         })?
         .to_string();
-    let disposition = if descriptor.accepted_values.contains(&provider_state) {
+    let disposition = if descriptor.accepted_values.contains(&provider_state)
+        && (!descriptor.public
+            || super::super::integration_executor::lookup_can_confirm(&body, &provider_state))
+    {
         "committed"
     } else if descriptor.failed_values.contains(&provider_state) {
         "failed"
@@ -642,12 +705,12 @@ mod tests {
             "failed_values":["rejected","failed"]
         });
 
-        let refusal = validate_reconciliation_descriptor(&descriptor)
+        let refusal = validate_reconciliation_descriptor(&descriptor, None)
             .expect_err("non-loopback reconciliation must be refused");
 
         assert!(refusal.contains("numeric loopback"));
         descriptor["base_url"] = json!("https://127.0.0.1");
-        assert!(validate_reconciliation_descriptor(&descriptor).is_err());
+        assert!(validate_reconciliation_descriptor(&descriptor, None).is_err());
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
