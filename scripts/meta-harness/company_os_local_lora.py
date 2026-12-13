@@ -394,8 +394,48 @@ def infer_release(args, source):
     return {"answer": answer, "checkpoint_digest": checkpoint}
 
 
+def check_disjoint_splits(manifest):
+    train = manifest["train"]["cases"]
+    held = manifest["held_out"]["cases"]
+    require(train and held, "both evaluation splits are required")
+    for field in ("task_id", "episode_id", "curation_id"):
+        seen = {case[field] for case in train if case[field]}
+        require(not any(case[field] in seen for case in held), f"held-out {field} overlaps training")
+
+
+def outcome_counts(examples, baseline, fitted):
+    """A task (or taskless episode) passes only if every linked answer matches."""
+    groups = {}
+    for case, before, after in zip(examples, baseline, fitted, strict=True):
+        key = ("task", case["task_id"]) if case["task_id"] else ("episode", case["episode_id"])
+        old_base, old_adapter = groups.get(key, (True, True))
+        groups[key] = old_base and before, old_adapter and after
+    return {
+        "examples": len(examples), "independent_groups": len(groups),
+        "base_exact": sum(baseline), "adapter_exact": sum(fitted),
+        "improvements": sum(not a and b for a, b in zip(baseline, fitted, strict=True)),
+        "regressions": sum(a and not b for a, b in zip(baseline, fitted, strict=True)),
+        "base_groups_exact": sum(a for a, _ in groups.values()),
+        "adapter_groups_exact": sum(b for _, b in groups.values()),
+    }
+
+
+def generated_matches(model, tokenizer, samples, examples, max_tokens):
+    from mlx_lm import generate
+
+    model.eval()
+    matches = []
+    for (tokens, offset), case in zip(samples, examples, strict=True):
+        require(offset + max_tokens <= MAX_RELEASE_SEQUENCE, "generation exceeds release sequence limit")
+        # Only the masked prompt is visible to the model. Never include the gold continuation.
+        answer = generate(model, tokenizer, tokens[:offset], max_tokens=max_tokens, verbose=False)
+        matches.append(answer.strip() == case["completion"].strip())
+    return matches
+
+
 def evaluate_job(args):
     manifest, shard = load_shard(args.manifest, args.manifest_digest, args.shard, "held_out")
+    check_disjoint_splits(manifest)
     require(not args.output.exists(), "evaluation output file already exists")
     binding = job_binding(manifest, args.manifest_digest, args.base_digest)
     receipt_path = args.adapter_dir / "training_receipt.json"
@@ -413,6 +453,22 @@ def evaluate_job(args):
         require(receipt.get("engine") == engine, "evaluation runtime differs from training runtime")
         model, tokenizer = load_qwen2(base)
         samples = tokenize_examples(tokenizer, shard, limit)
+        if args.command == "evaluate-outcomes":
+            require(1 <= args.max_tokens <= 256, "max tokens must be between 1 and 256")
+            examples = shard["examples"]
+            before = generated_matches(model, tokenizer, samples, examples, args.max_tokens)
+            apply_receipted_adapter(model, args.adapter_dir)
+            after = generated_matches(model, tokenizer, samples, examples, args.max_tokens)
+            return {
+                "schema": "hsm.company_os.local_lora_outcomes.v1",
+                "scorer": "stripped_exact_match", "max_tokens": args.max_tokens,
+                "manifest_digest": args.manifest_digest, "base_digest": args.base_digest,
+                "checkpoint_digest": adapter["checkpoint_digest"],
+                "held_out_shard_digest": manifest["held_out"]["digest"],
+                "training_receipt_digest": canonical_digest(receipt),
+                "release_authority": "none",
+                **outcome_counts(examples, before, after),
+            }
         base_losses = holdout_losses(model, samples)
         apply_receipted_adapter(model, args.adapter_dir)
         fitted_losses = holdout_losses(model, samples)
@@ -436,7 +492,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("base-digest").add_argument("--base", type=Path, required=True)
-    for command in ("train", "evaluate"):
+    for command in ("train", "evaluate", "evaluate-outcomes"):
         sub = commands.add_parser(command)
         for name in ("manifest", "shard", "base", "output"):
             sub.add_argument(f"--{name}", type=Path, required=True)
@@ -448,6 +504,9 @@ def main(argv=None):
             sub.add_argument("--max-seq-length", type=int, default=2048)
         else:
             sub.add_argument("--adapter-dir", type=Path, required=True)
+            if command == "evaluate-outcomes":
+                sub.add_argument("--max-tokens", type=int, default=64,
+                                 help="Generation budget per held-out answer, from 1 to 256 tokens")
     inference = commands.add_parser("infer-release", help="Serve one JSON request from the approved local checkpoint")
     inference.add_argument("--base", type=Path, required=True)
     inference.add_argument("--base-digest", required=True)
