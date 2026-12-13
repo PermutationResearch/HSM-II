@@ -67,7 +67,7 @@ def run_workload(repo_root: Path, fixture: Path, samples: int) -> list[float]:
     env.setdefault("TOKIO_WORKER_THREADS", "1")
     # Codex sandboxes cannot reach a user-global sccache daemon. Match the
     # repository's cargo-reliable wrapper without overriding a caller-supplied
-    # CARGO_TARGET_DIR (CI shares that directory between base and head builds).
+    # CARGO_TARGET_DIR (each revision has a separate build directory in CI).
     if env.get("CODEX_SANDBOX"):
         env["RUSTC_WRAPPER"] = ""
         env["CARGO_BUILD_RUSTC_WRAPPER"] = ""

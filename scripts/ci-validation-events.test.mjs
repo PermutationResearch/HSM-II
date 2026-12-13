@@ -185,3 +185,11 @@ for (const [file, job] of [
     );
   });
 }
+
+test("paired workflow benchmarks build the two revisions in separate Cargo directories", () => {
+  const targets = [...read("benchmark.yml").matchAll(/^ +CARGO_TARGET_DIR: (.+)$/gm)].map(
+    ([, value]) => value.trim(),
+  );
+  assert.equal(targets.length, 2);
+  assert.notEqual(targets[0], targets[1], "the head build can reuse the base binary");
+});
