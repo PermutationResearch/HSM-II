@@ -56,7 +56,7 @@ class DatasetFixture:
                 "--shard", str(self.root / f"{split}.json"),
                 "--base", str(self.root / "absent-base"), "--base-digest", "sha256:" + "d" * 64,
                 "--output", str(destination)]
-        if command == "evaluate":
+        if command in ("evaluate", "evaluate-outcomes"):
             args += ["--adapter-dir", str(self.root / "adapter")]
         completed = subprocess.run(args, capture_output=True, text=True, timeout=20)
         return completed, destination
@@ -73,6 +73,34 @@ class LocalLoraTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(message, result.stderr)
         self.assertFalse(destination.exists())
+
+    def test_outcome_report_does_not_count_repeated_tasks_as_independent(self):
+        cases = [{"task_id": "private-task", "episode_id": str(i)} for i in range(2)]
+        cases.append({"task_id": None, "episode_id": "private-episode"})
+        summary = lora.outcome_counts(cases, [True, False, True], [True, True, False])
+        self.assertEqual(summary, {
+            "examples": 3, "independent_groups": 2, "base_exact": 2, "adapter_exact": 2,
+            "improvements": 1, "regressions": 1, "base_groups_exact": 1, "adapter_groups_exact": 1,
+        })
+
+    def test_outcome_scoring_rejects_leakage_before_loading_weights(self):
+        manifest = self.fixture.manifest
+        for field in ("episode_id", "task_id", "curation_id"):
+            with self.subTest(field=field):
+                train = manifest["train"]["cases"][0]
+                held = manifest["held_out"]["cases"][0]
+                old = train[field]
+                if field == "task_id":
+                    held[field] = "shared-task"
+                train[field] = held[field]
+                shard = self.fixture.shards["held_out"]
+                shard["content"]["examples"][0][field] = held[field]
+                shard["digest"] = manifest["held_out"]["digest"] = lora.canonical_digest(shard["content"])
+                write_json(self.root / "held_out.json", shard)
+                write_json(self.root / "manifest.json", manifest)
+                result, path = self.fixture.run("evaluate-outcomes", "held_out", lora.canonical_digest(manifest))
+                self.assert_refused(result, path, "overlaps training")
+                train[field] = old
 
     def test_stateful_rule_must_match_the_approved_state_pin(self):
         shard = self.fixture.shards["train"]

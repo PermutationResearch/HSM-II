@@ -1,5 +1,4 @@
 //! Authenticated workflow with an isolated tenant and a loopback work-order service.
-use super::{model::Split, store};
 use crate::company_os::{
     governed_effect::canonical_digest,
     http_ops::centralized_mutation_admission_tests::{
@@ -341,24 +340,34 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
         json!({"expected_dataset_digest":proposed["manifest"]["dataset_digest"],"decision":"approve",
             "note":"Reviewed both scheduled and emergency maintenance examples and classification rule."})).await;
     assert_eq!(status, StatusCode::OK, "dataset approval: {review}");
-    let mut tx = pool.begin().await.unwrap();
-    let data = store::assemble_tx(&mut tx, company, &ids, &["classify".into()])
-        .await
-        .unwrap();
-    let approved = super::approved_training_input_tx(&mut tx, company, dataset)
-        .await
-        .unwrap();
-    assert_eq!(approved.manifest, data.manifest());
-    tx.commit().await.unwrap();
+    let dataset_path = format!("{path}/{dataset}");
+    let (code, preview) = call(&case.app, "GET", &dataset_path, &case.human, Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(preview["decision"], "approve");
+    assert_eq!(preview["manifest_digest"], review["manifest_digest"]);
+    let manifest = &preview["manifest"];
+    assert_eq!(manifest, &proposed["manifest"]);
+    let mut shards = Vec::new();
+    for split in ["train", "held_out"] {
+        let shard_path = format!("{dataset_path}/shards/{split}");
+        let (code, _) = call(&case.app, "GET", &shard_path, &case.agent, Value::Null).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "agent export of {split}");
+        let (code, shard) = call(&case.app, "GET", &shard_path, &case.human, Value::Null).await;
+        assert_eq!(code, StatusCode::OK, "owner export of {split}");
+        assert_eq!(shard["digest"], manifest[split]["digest"]);
+        assert_eq!(shard["dataset_digest"], review["dataset_digest"]);
+        shards.push(shard);
+    }
+    let [train, held]: [Value; 2] = shards.try_into().unwrap();
     if std::env::var_os("HSM_BRAIN_PROOF_BASE").is_some() {
         crate::company_os::model_releases::brain_proof::exercise(
             &case.app,
             &case.agent,
             &case.human,
             dataset,
-            approved.manifest,
-            data.shard(Split::Train),
-            data.shard(Split::HeldOut),
+            manifest.clone(),
+            train,
+            held,
         )
         .await;
     }

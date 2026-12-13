@@ -104,28 +104,45 @@ pub(in crate::company_os) async fn exercise(
                 name,
             ],
         );
-        run(
-            &base,
-            root,
-            "evaluate",
-            &[
-                "--manifest",
-                "manifest.json",
-                "--manifest-digest",
-                &md,
-                "--base-digest",
-                &bd,
-                "--shard",
-                "held.json",
-                "--adapter-dir",
-                name,
-                "--output",
-                &format!("{name}/evaluation.json"),
-            ],
-        );
+        for (mode, file) in [
+            ("evaluate", "evaluation"),
+            ("evaluate-outcomes", "outcomes"),
+        ] {
+            run(
+                &base,
+                root,
+                mode,
+                &[
+                    "--manifest",
+                    "manifest.json",
+                    "--manifest-digest",
+                    &md,
+                    "--base-digest",
+                    &bd,
+                    "--shard",
+                    "held.json",
+                    "--adapter-dir",
+                    name,
+                    "--output",
+                    &format!("{name}/{file}.json"),
+                ],
+            );
+        }
         let train = read(&format!("{name}/training_receipt.json"));
         let eval = read(&format!("{name}/evaluation.json"));
         let cp = train["adapter"]["checkpoint_digest"].as_str().unwrap();
+        let outcomes = read(&format!("{name}/outcomes.json"));
+        assert_eq!(outcomes["held_out_shard_digest"], held["digest"]);
+        assert_eq!(outcomes["checkpoint_digest"], cp);
+        assert_eq!(outcomes["examples"], 2);
+        assert_eq!(outcomes["independent_groups"], 2);
+        assert_eq!(outcomes["adapter_groups_exact"], 2);
+        assert_eq!(outcomes["regressions"], 0);
+        assert_eq!(outcomes["release_authority"], "none");
+        eprintln!(
+            "Synthetic holdout {name}: base {}/2, tuned {}/2",
+            outcomes["base_exact"], outcomes["adapter_exact"]
+        );
         let dest = root
             .join("tenants")
             .join(company.to_string())
