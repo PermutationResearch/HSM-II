@@ -111,6 +111,15 @@ for r in hsm_vcs_ledger_owner hsm_vcs_ledger_client hsm_vcs_broker hsm_review_le
 done
 adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_admin')
      THEN CREATE ROLE hsm_admin NOLOGIN BYPASSRLS; END IF; END \$\$;"
+# A fresh cluster lacks the broker principal expected by migration 20260719030000.
+# Match the locked login in that migration without giving the migration lane
+# CREATEROLE or changing an existing broker's password or memberships.
+adm "DO \$\$ BEGIN
+       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_vcs_broker_login') THEN
+         CREATE ROLE hsm_vcs_broker_login LOGIN NOINHERIT $NOAUTH CONNECTION LIMIT 4 PASSWORD NULL;
+         GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
+       END IF;
+     END \$\$;"
 # These four edges are the ONLY intentional admin/inherit/set edges in the graph.
 # The validator hardcodes exactly this set (company-os-core database.rs) and fails
 # closed on any extra or any missing one, so the options are spelled out rather
@@ -126,32 +135,44 @@ psql "$PG_BASE/postgres" -q -v ON_ERROR_STOP=1 \
 
 lane_url() { # capability -> a fresh NOINHERIT login principal bound to it
   local cap="$1" login="gate_${1}_login_${SUFFIX}"
-  adm "CREATE ROLE $login LOGIN NOINHERIT $NOAUTH PASSWORD '$GATE_PW';"
+  adm "CREATE ROLE $login LOGIN NOINHERIT $NOAUTH PASSWORD '$GATE_PW';" || return 1
   # Live LOGIN edges are non-delegable, non-inheriting and set-role-only. The
   # validator checks admin/inherit/set on every edge, so these are not defaults.
-  adm "GRANT hsm_company_$cap TO $login WITH INHERIT FALSE, SET TRUE;"
+  adm "GRANT hsm_company_$cap TO $login WITH INHERIT FALSE, SET TRUE;" || return 1
   echo "postgres://$login:$GATE_PW@${PG_BASE#postgres://*@}/$SCRATCH_DB"
 }
-export HSM_COMPANY_OS_MIGRATION_DATABASE_URL="$(lane_url migration_owner)"
-export HSM_COMPANY_OS_DATABASE_URL="$(lane_url runtime)"
-export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="$(lane_url executor)"
-export HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="$(lane_url reconciler)"
-export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="$(lane_url readonly)"
+HSM_COMPANY_OS_MIGRATION_DATABASE_URL="$(lane_url migration_owner)"
+HSM_COMPANY_OS_DATABASE_URL="$(lane_url runtime)"
+HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="$(lane_url executor)"
+HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="$(lane_url reconciler)"
+HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="$(lane_url readonly)"
+export HSM_COMPANY_OS_MIGRATION_DATABASE_URL HSM_COMPANY_OS_DATABASE_URL
+export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL
+export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL
 
 admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;"
 admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_vcs_ledger_owner;"
 admdb "CREATE EXTENSION IF NOT EXISTS vector;"
 export HSM_COMPANY_OS_AUTO_MIGRATE=1
-export HSM_COMPANY_API_BEARER_TOKEN="startup-gate-$RANDOM$RANDOM"
+gate_token() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+HSM_COMPANY_API_BEARER_TOKEN="$(gate_token)"
+HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN="$(gate_token)"
+export HSM_COMPANY_API_BEARER_TOKEN HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN
+export HSM_COMPANY_OS_PLATFORM_PRINCIPAL="startup-gate"
 unset HSM_COMPANY_API_ALLOW_NO_AUTH   # the bypass fails OPEN; never let it decide this gate
 export HSMII_HOME="$WORK/.hsmii"
+
+# The archive has no .git. Give only the two console invocations the checkout's
+# refs and the archived working tree so both can verify SQL against origin/main.
+SOURCE_GIT_DIR="$(git rev-parse --absolute-git-dir)"
+unset HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS
 
 # ── 1. Migrations apply to an empty database, and the role validator accepts ──
 # This is the half that a compile gate can never reach. It fails on a migration
 # the database has but the binary lacks, on a duplicate version, and on the
 # fail-closed role-membership check whose expectation list lives in Rust.
 echo "==> applying migrations from empty (--migrate-only)"
-if ! MIGRATE_LOG="$( "$CONSOLE" --migrate-only 2>&1 )"; then
+if ! MIGRATE_LOG="$( GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK" "$CONSOLE" --migrate-only 2>&1 )"; then
   echo; echo "FAIL: $LABEL cannot migrate a fresh database."
   echo "$MIGRATE_LOG" | tail -20 | sed 's/^/    /'
   exit 1
@@ -168,7 +189,7 @@ done
 [[ -n "$PORT" ]] || { echo "FAIL: no free port found"; exit 2; }
 
 echo "==> booting hsm_console on 127.0.0.1:$PORT"
-"$CONSOLE" --port "$PORT" >"$WORK/console.log" 2>&1 &
+GIT_DIR="$SOURCE_GIT_DIR" GIT_WORK_TREE="$WORK" "$CONSOLE" --port "$PORT" >"$WORK/console.log" 2>&1 &
 CONSOLE_PID=$!
 
 READY=0
@@ -190,16 +211,22 @@ echo "    /health responded"
 # hsm-cjq0 shipped a correct fix that was inert in practice because the bypass was
 # on. Asserting only the happy path would have passed then too.
 code() { curl -s -o /dev/null -w '%{http_code}' -m 5 "$@"; }
-UNAUTH="$(code "http://127.0.0.1:$PORT/api/company/companies")"
-if [[ "$UNAUTH" == "200" ]]; then
-  echo; echo "FAIL: an unauthenticated read of /api/company/companies returned 200."
-  echo "      Transport auth is not enforcing. This is the hsm-8op1 condition."
-  exit 1
-fi
-echo "    unauthenticated read refused ($UNAUTH)"
-
-AUTHED="$(code -H "Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN" \
-               "http://127.0.0.1:$PORT/api/company/companies")"
+companies="http://127.0.0.1:$PORT/api/company/companies"
+transport="Authorization: Bearer $HSM_COMPANY_API_BEARER_TOKEN"
+principal="x-hsm-principal-token: $HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN"
+expect_refusal() {
+  local label="$1" status
+  shift
+  status="$(code "$@" "$companies")"
+  case "$status" in
+    401|403) echo "    $label read refused ($status)" ;;
+    *) echo "FAIL: $label read returned $status, expected 401 or 403"; exit 1 ;;
+  esac
+}
+expect_refusal unauthenticated
+expect_refusal transport-only -H "$transport"
+expect_refusal principal-only -H "$principal"
+AUTHED="$(code -H "$transport" -H "$principal" "$companies")"
 if [[ "$AUTHED" != "200" ]]; then
   echo; echo "FAIL: an authenticated read of /api/company/companies returned $AUTHED, expected 200."
   tail -25 "$WORK/console.log" | sed 's/^/    /'

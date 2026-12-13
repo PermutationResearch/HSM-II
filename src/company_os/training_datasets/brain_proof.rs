@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{types::Json, PgPool};
 use uuid::Uuid;
 
-mod dispatch;
+mod dispatch_tests;
 
 struct Workshop {
     pool: PgPool,
@@ -176,7 +176,7 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool, emergency: bool
     )
     .await;
     assert_eq!(status, StatusCode::OK, "recommendation: {body}");
-    let lineage = dispatch::dispatch(case, task, input, &commands, held).await;
+    let lineage = dispatch_tests::dispatch(case, task, input, &commands, held).await;
     let run: Uuid = serde_json::from_value(lineage["run_id"].clone()).unwrap();
     if !held && !emergency {
         coach(case, run, project).await;

@@ -22,6 +22,7 @@ const CANONICAL_ADMISSIONS = new Set([
   "src/company_os/http_api/auto_dispatch.rs",
   "src/company_os/external_adapter.rs",
   "src/company_os/prompt_receipts.rs",
+  "src/company_os/world_repairs/verification.rs",
 ]);
 
 function rustFiles(root) {
@@ -54,10 +55,12 @@ function lineNumber(source, index) {
 
 function isFixtureFile(rel) {
   const segments = rel.split("/");
-  return segments.some((segment) => segment === "tests" || segment.endsWith("_tests"))
-    || rel.endsWith("/tests.rs")
-    || /(?:^|\/)[^/]*_tests\.rs$/.test(rel)
-    || /(?:^|\/)test_[^/]+\.rs$/.test(rel);
+  return (
+    segments.some((segment) => segment === "tests" || segment.endsWith("_tests")) ||
+    rel.endsWith("/tests.rs") ||
+    /(?:^|\/)[^/]*_tests\.rs$/.test(rel) ||
+    /(?:^|\/)test_[^/]+\.rs$/.test(rel)
+  );
 }
 
 function classify(rel, source, hitIndex) {
@@ -66,9 +69,7 @@ function classify(rel, source, hitIndex) {
   // despite small cfg(test) helper items that appear earlier in the file.
   if (CANONICAL_ADMISSIONS.has(rel)) {
     const testModule = source.search(/#\[cfg\(test\)\]\s*mod\s+tests\b/);
-    return testModule === -1 || hitIndex < testModule
-      ? "production_admission"
-      : "fixture";
+    return testModule === -1 || hitIndex < testModule ? "production_admission" : "fixture";
   }
   if (rel === "src/company_os/workflow_economics/backfill.rs") return "backfill";
   if (rel === "src/bin/hsm_vcs_broker_probe.rs") return "probe";
@@ -93,9 +94,8 @@ export function auditRunAdmissions(inputRoot = DEFAULT_ROOT) {
         path: rel,
         line: lineNumber(source, match.index ?? 0),
         category,
-        composition_evidence: category === "production_admission"
-          ? /runtime_composition/.test(source)
-          : null,
+        composition_evidence:
+          category === "production_admission" ? /runtime_composition/.test(source) : null,
       });
     }
   }
@@ -104,17 +104,25 @@ export function auditRunAdmissions(inputRoot = DEFAULT_ROOT) {
 
 export function validateRunAdmissionAudit(rows) {
   const unknown = rows.filter((row) => row.category === "unknown");
-  assert.equal(unknown.length, 0,
-    `unclassified agent_runs creation seams: ${JSON.stringify(unknown)}`);
+  assert.equal(
+    unknown.length,
+    0,
+    `unclassified agent_runs creation seams: ${JSON.stringify(unknown)}`,
+  );
   const production = rows.filter((row) => row.category === "production_admission");
   assert.ok(production.length > 0, "the audit must discover production admissions");
   for (const row of production) {
-    assert.equal(row.composition_evidence, true,
-      `${row.path}:${row.line} lacks server-owned runtime composition evidence`);
+    assert.equal(
+      row.composition_evidence,
+      true,
+      `${row.path}:${row.line} lacks server-owned runtime composition evidence`,
+    );
   }
   for (const path of CANONICAL_ADMISSIONS) {
-    assert.ok(production.some((row) => row.path === path),
-      `${path} is a canonical admission but no INSERT was audited`);
+    assert.ok(
+      production.some((row) => row.path === path),
+      `${path} is a canonical admission but no INSERT was audited`,
+    );
   }
   return {
     production_admissions: production,
@@ -128,5 +136,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
   const cliRoot = process.argv.slice(2).find((argument) => !argument.startsWith("-"));
   const rows = auditRunAdmissions(cliRoot || DEFAULT_ROOT);
   const report = validateRunAdmissionAudit(rows);
-  process.stdout.write(`${JSON.stringify({ schema: "hsm.company_os.run_admission_audit.v1", ...report }, null, 2)}\n`);
+  process.stdout.write(
+    `${JSON.stringify({ schema: "hsm.company_os.run_admission_audit.v1", ...report }, null, 2)}\n`,
+  );
 }

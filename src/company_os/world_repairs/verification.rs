@@ -1,4 +1,5 @@
 //! Verification reads pinned sources/state/clock and buffers all evaluator writes.
+use super::super::super::run_status::RunStatus;
 use super::*;
 
 pub(super) async fn candidate(
@@ -283,7 +284,16 @@ async fn verify_inner(
         )
     })?;
     // Exact human acceptance is the authority to release this repair's human wait, not an old builder token.
-    sqlx::query("UPDATE tasks SET state='open',requires_human=false,updated_at=now() WHERE company_id=$1 AND id=$2 AND state='blocked' AND requires_human").bind(c).bind(task).execute(&mut *tx).await.map_err(db)?;
+    apply_change_tx(
+        &mut tx,
+        task,
+        c,
+        TaskChange::AcceptRepair,
+        &p.actor,
+        "world_repair_candidate_accepted",
+    )
+    .await
+    .map_err(db)?;
     if let Err(reason) = super::super::super::task_admission::check_checkout_admission_tx(
         &mut tx,
         c,
@@ -303,8 +313,37 @@ async fn verify_inner(
         return Err(refusal);
     }
     let run = Uuid::new_v4();
-    sqlx::query("UPDATE tasks SET state='in_progress',checked_out_by=$3,checked_out_until=now()+interval '2 minutes',updated_at=now() WHERE company_id=$1 AND id=$2 AND state='open'").bind(c).bind(task).bind(&agent_name).execute(&mut *tx).await.map_err(db)?;
-    sqlx::query("INSERT INTO agent_runs(id,company_id,task_id,company_agent_id,external_system,status,meta) VALUES($1,$2,$3,$4,'hsm_auto','running',$5)").bind(run).bind(c).bind(task).bind(agent_id).bind(json!({"execution_backend":"world_verifier","task_lifecycle_authority":"canonical","zero_model":true,"episode_id":id,"actor":p.actor})).execute(&mut *tx).await.map_err(db)?;
+    apply_change_tx(
+        &mut tx,
+        task,
+        c,
+        TaskChange::ClaimVerifier(&agent_name),
+        &p.actor,
+        "world_repair_verification_admitted",
+    )
+    .await
+    .map_err(db)?;
+    use crate::company_os::runtime_composition;
+    sqlx::query(
+        "INSERT INTO agent_runs(id,company_id,task_id,company_agent_id,external_system,status,meta)
+         VALUES($1,$2,$3,$4,'hsm_auto','running',$5)",
+    )
+    .bind(run)
+    .bind(c)
+    .bind(task)
+    .bind(agent_id)
+    .bind(json!({
+        "execution_backend": "world_verifier",
+        "task_lifecycle_authority": "canonical",
+        "zero_model": true,
+        "episode_id": id,
+        "actor": p.actor,
+        "runtime_composition_schema": runtime_composition::SCHEMA,
+        "runtime_composition_digest": runtime_composition::current().digest,
+    }))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     sqlx::query("INSERT INTO task_run_snapshots(task_id,company_id,run_id,run_status,tool_calls,log_tail) VALUES($1,$2,$3,'running',0,'Deterministic pinned world verification') ON CONFLICT(task_id) DO UPDATE SET run_id=EXCLUDED.run_id,run_status='running',finished_at=NULL,tool_calls=0,log_tail=EXCLUDED.log_tail,dispatch_generation=NULL").bind(task).bind(c).bind(run).execute(&mut *tx).await.map_err(db)?;
     super::super::super::tool_catalog::record_governed_receipt_tx(&mut tx,c,&p.actor,"authored_world_repair_verification_admitted","task",&task.to_string(),json!({"run_id":run,"episode_id":id,"accountable_agent_id":agent_id,"zero_model":true,"capacity_checked":true,"task_admission_checked":true}),&g).await?;
     let mut result = match verify_tx(&mut tx, c, id).await {
@@ -325,7 +364,24 @@ async fn verify_inner(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    sqlx::query("UPDATE agent_runs SET status=$3,summary='Deterministic pinned world verification completed',finished_at=CASE WHEN $3='error' THEN now() ELSE NULL END,meta=meta || $4 WHERE company_id=$1 AND id=$2 AND status='running'").bind(c).bind(run).bind(if passed{"settlement_pending"}else{"error"}).bind(json!({"verification_id":result["verification_id"],"report_sha256":result["report_sha256"]})).execute(&mut *tx).await.map_err(db)?;
+    let status = if passed {
+        RunStatus::SettlementPending
+    } else {
+        RunStatus::Error
+    };
+    sqlx::query(
+        "UPDATE agent_runs SET status=$3, summary='Deterministic pinned world verification completed', \
+         finished_at=CASE WHEN $5 THEN now() ELSE NULL END, meta=meta || $4 \
+         WHERE company_id=$1 AND id=$2 AND status='running'",
+    )
+    .bind(c)
+    .bind(run)
+    .bind(status.as_str())
+    .bind(json!({"verification_id":result["verification_id"],"report_sha256":result["report_sha256"]}))
+    .bind(status.is_finished())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     super::super::super::tool_catalog::record_governed_receipt_tx(&mut tx,c,&p.actor,"authored_world_repair_verification_completed","task",&task.to_string(),json!({"run_id":run,"episode_id":id,"verification_id":result["verification_id"],"report_sha256":result["report_sha256"],"passed":passed,"zero_model":true}),&g).await?;
     if passed {
         super::super::super::task_terminal_settlement::stage_settlement_pending_snapshot_tx(
@@ -338,10 +394,30 @@ async fn verify_inner(
         )
         .await
         .map_err(db)?;
-        sqlx::query("UPDATE tasks SET state='close_pending',terminal_run_id=$3,requires_human=false,checked_out_by=NULL,checked_out_until=NULL,updated_at=now() WHERE company_id=$1 AND id=$2").bind(c).bind(task).bind(run).execute(&mut *tx).await.map_err(db)?;
+        apply_change_tx(
+            &mut tx,
+            task,
+            c,
+            TaskChange::StageVerification(run),
+            &p.actor,
+            "world_repair_verification_passed",
+        )
+        .await
+        .map_err(db)?;
     } else {
-        sqlx::query("UPDATE task_run_snapshots SET run_status='error',finished_at=now() WHERE company_id=$1 AND task_id=$2 AND run_id=$3").bind(c).bind(task).bind(run).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("UPDATE tasks SET state='blocked',requires_human=true,checked_out_by=NULL,checked_out_until=NULL,updated_at=now() WHERE company_id=$1 AND id=$2").bind(c).bind(task).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("UPDATE task_run_snapshots SET run_status=$4, finished_at=CASE WHEN $5 THEN now() ELSE NULL END WHERE company_id=$1 AND task_id=$2 AND run_id=$3")
+            .bind(c).bind(task).bind(run).bind(status.as_str()).bind(status.is_finished())
+            .execute(&mut *tx).await.map_err(db)?;
+        apply_change_tx(
+            &mut tx,
+            task,
+            c,
+            TaskChange::BlockVerification,
+            &p.actor,
+            "world_repair_verification_failed",
+        )
+        .await
+        .map_err(db)?;
     }
 
     let ep = episode_tx(&mut tx, c, id).await?;
