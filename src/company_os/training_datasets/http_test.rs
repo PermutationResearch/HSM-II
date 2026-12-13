@@ -44,7 +44,7 @@ pub(in crate::company_os) async fn request_with_lease(
         app.clone().oneshot(request),
     )
     .await
-    .expect("training HTTP request must finish")
+    .unwrap_or_else(|_| panic!("training HTTP request timed out: {method} {uri}"))
     .unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)

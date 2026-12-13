@@ -1020,6 +1020,8 @@ struct FeedbackBody {
 struct PromoteBody {
     title: String,
     #[serde(default)]
+    coach_project: bool,
+    #[serde(default)]
     specification: Option<String>,
     #[serde(default)]
     owner_persona: Option<String>,
@@ -2022,11 +2024,20 @@ async fn get_agent_run(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    let project_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT project_id FROM tasks WHERE company_id=$1 AND id=$2 AND project_id IS NOT NULL",
+    )
+    .bind(company_id)
+    .bind(run.task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| super::db_err("feedback project", error))?;
     let feedback = sqlx::query_as::<_, FeedbackEventRow>(
         r#"SELECT id, run_id, company_id, step_index, step_external_id, actor, kind, body, created_at::text, spawned_task_id
-           FROM run_feedback_events WHERE run_id = $1 ORDER BY created_at"#,
+           FROM run_feedback_events WHERE run_id = $1 AND company_id=$2 ORDER BY created_at"#,
     )
     .bind(run_id)
+    .bind(company_id)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -2056,7 +2067,7 @@ async fn get_agent_run(
         )
     })?;
     Ok(Json(
-        json!({ "run": public_run_with_lease(run, lease.as_ref()), "feedback": feedback }),
+        json!({ "run": public_run_with_lease(run, lease.as_ref()), "feedback": feedback, "project_id":project_id }),
     ))
 }
 
@@ -2974,6 +2985,45 @@ async fn post_promote_feedback_to_task(
         ));
     }
 
+    let coaching = if body.coach_project {
+        let human = super::tool_call_approvals::active_human_decider_authority_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            &governance,
+        )
+        .await
+        .map_err(|error| super::db_err("project coaching authority", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"Project coaching requires an active human membership"})),
+            )
+        })?;
+        if body
+            .owner_persona
+            .as_deref()
+            .is_none_or(|persona| persona.trim().is_empty())
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"Select a persona for project coaching"})),
+            ));
+        }
+        let project: Uuid = sqlx::query_scalar(
+            "SELECT t.project_id FROM agent_runs r
+               JOIN tasks t ON t.company_id=r.company_id AND t.id=r.task_id
+               JOIN run_feedback_events f ON f.company_id=r.company_id AND f.run_id=r.id
+              WHERE r.company_id=$1 AND r.id=$2 AND f.id=$3 AND f.kind='correction'
+                AND octet_length(f.body)<=4096 AND t.project_id IS NOT NULL",
+        ).bind(company_id).bind(run_id).bind(event_id).fetch_optional(&mut *tx).await
+            .map_err(|error|super::db_err("project coaching source",error))?
+            .ok_or_else(||(StatusCode::BAD_REQUEST,Json(json!({"error":"Project coaching requires a correction of at most 4096 bytes from a project task"}))))?;
+        Some((project, human.membership_id))
+    } else {
+        None
+    };
+
     let display_n = next_task_display_number_tx(&mut tx, company_id)
         .await
         .map_err(|e| {
@@ -3060,6 +3110,8 @@ async fn post_promote_feedback_to_task(
         "title": row.title,
         "owner_persona": row.owner_persona,
         "source": "run_feedback_promote",
+        "coach_project_id": coaching.map(|(project,_)|project),
+        "coach_membership_id": coaching.map(|(_,membership)|membership),
         "run_id": run_id,
         "feedback_event_id": event_id,
     })))
@@ -3083,6 +3135,7 @@ async fn post_promote_feedback_to_task(
         StatusCode::CREATED,
         Json(json!({
             "task": row,
+            "coach_project": coaching.is_some(),
             "run_id": run_id,
             "feedback_event_id": event_id,
         })),

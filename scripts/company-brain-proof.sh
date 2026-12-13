@@ -9,6 +9,8 @@ cd "$(dirname "$0")/.."
 export HSM_BRAIN_PROOF_BASE HSM_COMPANY_MODEL_RELEASE_PYTHON
 export HSM_COMPANY_MODEL_RELEASE_RUNNER="$PWD/scripts/meta-harness/company_os_local_lora.py"
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+# The SQL retrieval and coaching fixture must not contact ambient model servers.
+export HSM_REPUTATION_ENABLED=0 HSM_MEMORY_EMBED_ENABLED=0
 test -x /usr/bin/sandbox-exec || { echo "The MLX proof requires macOS sandbox-exec" >&2; exit 1; }
 test -x "$HSM_COMPANY_MODEL_RELEASE_PYTHON"
 test -d "$HSM_BRAIN_PROOF_BASE"

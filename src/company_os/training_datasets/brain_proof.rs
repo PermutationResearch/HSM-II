@@ -1,7 +1,6 @@
 //! Authenticated workflow with an isolated tenant and a loopback work-order service.
 use super::{model::Split, store};
 use crate::company_os::{
-    coaching_context,
     governed_effect::canonical_digest,
     http_ops::centralized_mutation_admission_tests::{
         human_membership_token, pinned_transport_env, seed_company,
@@ -40,6 +39,31 @@ fn task_group(company: Uuid, held: bool) -> Uuid {
         .unwrap()
 }
 
+async fn coach(case: &Workshop, run: Uuid, project: Uuid) {
+    let path = format!("/api/company/companies/{}/agent-runs/{run}", case.company);
+    let (status, detail) = call(&case.app, "GET", &path, &case.human, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "run: {detail}");
+    assert_eq!(detail["project_id"], project.to_string());
+    let (status, body) = call(
+        &case.app,
+        "POST",
+        &format!("{path}/feedback"),
+        &case.human,
+        json!({"kind":"correction","body":"Planned."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "feedback: {body}");
+    let id = body["event"]["id"].as_str().unwrap();
+    let promote = format!("{path}/feedback/{id}/promote-task");
+    let request = json!({"title":"Review ongoing maintenance classification","owner_persona":"ops","coach_project":true});
+    let (status, denied) = call(&case.app, "POST", &promote, &case.agent, request.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "agent coaching: {denied}");
+    let (status, promoted) = call(&case.app, "POST", &promote, &case.human, request).await;
+    assert_eq!(status, StatusCode::CREATED, "project coaching: {promoted}");
+    assert_eq!(promoted["coach_project"], true);
+    assert_eq!(promoted["feedback_event_id"], id);
+}
+
 async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
     let pool = &case.pool;
     let company = case.company;
@@ -49,38 +73,18 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
     } else {
         "How should a planned maintenance window be classified?"
     };
-    let run: Uuid =
-        sqlx::query_scalar("INSERT INTO agent_runs(company_id) VALUES($1) RETURNING id")
-            .bind(company)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    let event: Uuid = sqlx::query_scalar(
-        "INSERT INTO run_feedback_events(company_id,run_id,kind,actor,body)
-        VALUES($1,$2,'correction','owner','Planned.') RETURNING id",
+    sqlx::query(
+        "INSERT INTO tasks(id,company_id,title,display_number,project_id,owner_persona)
+        VALUES($1,$2,$3,$4,$5,'ops')",
     )
+    .bind(task)
     .bind(company)
-    .bind(run)
-    .fetch_one(pool)
+    .bind(prompt)
+    .bind(if held { 3 } else { 1 })
+    .bind(project)
+    .execute(pool)
     .await
     .unwrap();
-    sqlx::query(
-            "INSERT INTO tasks
-                (id,company_id,title,display_number,project_id,source_run_id,source_feedback_event_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7)",
-        ).bind(task).bind(company).bind(prompt)
-        .bind(if held {2} else {1}).bind(project).bind(run).bind(event).execute(pool).await.unwrap();
-    sqlx::query("UPDATE run_feedback_events SET spawned_task_id=$1 WHERE id=$2")
-        .bind(task)
-        .bind(event)
-        .execute(pool)
-        .await
-        .unwrap();
-    let ctx = coaching_context::promoted_feedback(pool, company, task)
-        .await
-        .unwrap();
-    let correction: Value =
-        serde_json::from_str(ctx.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
     let path = format!("/api/company/companies/{company}/schema-catalog/ask?q=scheduled");
     let (status, response) = call(&case.app, "GET", &path, &case.human, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "shared evidence: {response}");
@@ -98,7 +102,33 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         )
         .value
         .unwrap();
-    assert_eq!(answer, correction["body"]);
+    let mut references = vec![memory_ref];
+    if held {
+        let (status, context) = call(
+            &case.app,
+            "GET",
+            &format!("/api/company/tasks/{task}/llm-context"),
+            &case.human,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "later worker context: {context}");
+        let system = context["combined_system_addon"].as_str().unwrap();
+        let feedback = system
+            .split_once("<run-feedback>\n")
+            .unwrap()
+            .1
+            .split_once("\n</run-feedback>")
+            .unwrap()
+            .0;
+        let correction: Value = serde_json::from_str(feedback).unwrap();
+        assert_eq!(correction["body"], answer);
+        assert_eq!(correction["kind"], "correction");
+        references.push(format!(
+            "feedback:{}",
+            correction["event_id"].as_str().unwrap()
+        ));
+    }
     let episode = Uuid::new_v4();
     let input = json!({"task":task,"episode":episode,"classification":answer});
     let path = format!("/api/company/companies/{company}/decision-episodes");
@@ -133,11 +163,15 @@ async fn record_case(case: &Workshop, project: Uuid, held: bool) -> Uuid {
         &case.agent,
         json!({"command":{"command":"record_recommendation","body":{"option_key":"dispatch",
             "rationale":"Scheduled maintenance matches the planned work rule.","confidence":0.9,
-            "evidence_refs":[format!("feedback:{event}"),memory_ref],"recommended_at":opened}}}),
+            "evidence_refs":references,"recommended_at":opened}}}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "recommendation: {body}");
     let lineage = dispatch::dispatch(case, task, input, &commands, held).await;
+    let run: Uuid = serde_json::from_value(lineage["run_id"].clone()).unwrap();
+    if !held {
+        coach(case, run, project).await;
+    }
     let evidence_ref = format!("execution:{}", lineage["execution_id"].as_str().unwrap());
     let now = chrono::Utc::now();
     let (status, body) = call(&case.app, "POST", &commands, &case.agent,
@@ -313,12 +347,17 @@ async fn company_brain_maintenance_workflow(pool: PgPool) {
     assert!(super::approved_training_input_tx(&mut tx, company, dataset)
         .await
         .is_err());
+    let observed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_reputation_events WHERE company_id=$1 AND event_kind='query')",
+    ).bind(company).fetch_one(&mut *tx).await.unwrap();
+    assert!(observed, "worker context must record the reputation query");
     sqlx::query("DELETE FROM companies WHERE id=$1")
         .bind(company)
         .execute(&mut *tx)
         .await
         .unwrap();
     for table in [
+        "company_reputation_events",
         "company_worker_environment_lease_events",
         "company_worker_environment_lease_tool_grants",
         "company_worker_environment_leases",
