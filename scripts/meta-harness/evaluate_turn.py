@@ -573,7 +573,15 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
                         tool_calls += 1
                         belief.on_tool_event(tool_calls)
 
-            if payload.get("tool_name") == "finalize_response":
+            # Older stream adapters distinguish tool_error from tool_complete
+            # without emitting the Rust receipt's explicit success flag.
+            if (
+                payload.get("tool_name") == "finalize_response"
+                and ev_type in ("tool_complete", "tool_completion", "tool_end")
+                and payload.get("success", True) is True
+                and payload.get("ok", True) is True
+                and not payload.get("error")
+            ):
                 finalized = True
             if ev_type == "loop_iteration":
                 loop_iters += 1
@@ -681,7 +689,7 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
             llm_call_count += 1
 
     # Provenance split: everything that set `finalized` inside the line loop is an
-    # EXPLICIT completion signal (finalize_response tool fired, final_answer event,
+    # EXPLICIT completion signal (finalize_response succeeded, final_answer event,
     # server-reported finalized=true, or a conversational ok+reply).  Anything we
     # derive *after* the loop from side-effects is INFERRED and lower-confidence.
     if execution_rejected:

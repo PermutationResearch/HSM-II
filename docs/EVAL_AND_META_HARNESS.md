@@ -196,6 +196,33 @@ cargo run --bin hsm-eval -- \
 
 ---
 
+## Offline CI scorer replay
+
+The Meta-Harness workflow tests the current turn scorer on two historical
+eight-task sessions. Both contain only event kinds, local call ordinals,
+counts, lengths and state flags. They contain no prompt or response text.
+The paper smoke suite selects the same three tasks as the live harness.
+
+- `.ci/eval-cache/turns.json` was the latest complete recording at capture.
+  Its failed finalizer attempts must be rejected (full score 0.469, zero
+  finalizations). The regression tests require that rejection.
+- `.ci/eval-cache/positive.json` is the most recent historical recording
+  found that met both thresholds. Its full score is 0.787 with six of
+  eight turns finalized. Both errors remain in the denominator.
+
+Run after installing the harness requirements.
+
+```sh
+python3 scripts/meta-harness/test_replay_eval_cache.py
+python3 scripts/meta-harness/replay_eval_cache.py --cache .ci/eval-cache/positive.json --paper-smoke --min-mean-score 0.6 --min-finalize-rate 0.65
+python3 scripts/meta-harness/replay_eval_cache.py --cache .ci/eval-cache/positive.json --tasks 8 --min-mean-score 0.7 --min-finalize-rate 0.75
+```
+
+Omitting `--cache` replays the rejected session. Exit 1 indicates a quality
+failure and exit 2 indicates invalid input. Replay never starts a provider.
+Passing CI demonstrates scoring behavior only. To measure a new model,
+run the live harness below on an admitted stack. Keep raw captures private.
+
 ## Company OS agent-chat (Python `scripts/meta-harness`)
 
 This is a **separate** harness from the Rust `hsm_meta_harness` binary: it drives the live **Next.js** Company Console routes `POST /api/agent-chat-reply/stream` and `POST /api/agent-chat-reply`, talking to **`hsm_console`** for tasks and worker execution (`evaluate_turn.py` defaults: Next `http://127.0.0.1:3050`, HSM `http://127.0.0.1:3847`).
