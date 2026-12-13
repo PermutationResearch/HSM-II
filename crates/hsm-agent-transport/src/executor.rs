@@ -645,39 +645,50 @@ where
                 lane.provider.as_ref(),
             )
         };
-        let payload = match &outcome {
+        let emit = |build: &dyn Fn() -> serde_json::Value| {
+            drop(events.emit_lazy(AgentEventKind::ContextCompaction, || {
+                let mut payload = build();
+                payload["turn"] = serde_json::json!(self.turn);
+                payload["phase"] = serde_json::json!(phase);
+                payload
+            }));
+        };
+        match &outcome {
             DeferredOutcome::Idle
             | DeferredOutcome::Observing { .. }
-            | DeferredOutcome::NotPlannable => None,
-            DeferredOutcome::Planned => Some(serde_json::json!({ "outcome": "planned" })),
-            DeferredOutcome::EconomicallyPlanned { report } => Some(serde_json::json!({
-                "outcome": "economically_planned",
-                "economics": report,
-            })),
-            DeferredOutcome::EconomicallyDeferred { report } => Some(serde_json::json!({
-                "outcome": "economically_deferred",
-                "economics": report,
-            })),
+            | DeferredOutcome::NotPlannable => {}
+            DeferredOutcome::Planned => emit(&|| serde_json::json!({ "outcome": "planned" })),
+            DeferredOutcome::EconomicallyPlanned { report } => emit(&|| {
+                serde_json::json!({
+                    "outcome": "economically_planned",
+                    "economics": report,
+                })
+            }),
+            DeferredOutcome::EconomicallyDeferred { report } => emit(&|| {
+                serde_json::json!({
+                    "outcome": "economically_deferred",
+                    "economics": report,
+                })
+            }),
             DeferredOutcome::Repaired { misses } => {
-                Some(serde_json::json!({ "outcome": "repaired", "misses": misses }))
+                emit(&|| serde_json::json!({ "outcome": "repaired", "misses": misses }))
             }
             DeferredOutcome::Installed {
                 receipt,
                 validation,
-            } => Some(serde_json::json!({
-                "outcome": "installed",
-                "receipt": receipt,
-                "validation": validation,
-            })),
+            } => emit(&|| {
+                serde_json::json!({
+                    "outcome": "installed",
+                    "receipt": receipt,
+                    "validation": validation,
+                })
+            }),
             DeferredOutcome::Refused { reason } => {
-                Some(serde_json::json!({ "outcome": "refused", "reason": reason }))
+                emit(&|| serde_json::json!({ "outcome": "refused", "reason": reason }))
             }
-            DeferredOutcome::Invalidated => Some(serde_json::json!({ "outcome": "invalidated" })),
-        };
-        if let Some(mut payload) = payload {
-            payload["turn"] = serde_json::json!(self.turn);
-            payload["phase"] = serde_json::json!(phase);
-            drop(events.emit(AgentEventKind::ContextCompaction, payload));
+            DeferredOutcome::Invalidated => {
+                emit(&|| serde_json::json!({ "outcome": "invalidated" }))
+            }
         }
     }
 
