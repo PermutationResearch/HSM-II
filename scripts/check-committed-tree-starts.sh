@@ -111,6 +111,15 @@ for r in hsm_vcs_ledger_owner hsm_vcs_ledger_client hsm_vcs_broker hsm_review_le
 done
 adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_admin')
      THEN CREATE ROLE hsm_admin NOLOGIN BYPASSRLS; END IF; END \$\$;"
+# A fresh cluster lacks the broker principal expected by migration 20260719030000.
+# Match the locked login in that migration without giving the migration lane
+# CREATEROLE or changing an existing broker's password or memberships.
+adm "DO \$\$ BEGIN
+       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_vcs_broker_login') THEN
+         CREATE ROLE hsm_vcs_broker_login LOGIN NOINHERIT $NOAUTH CONNECTION LIMIT 4 PASSWORD NULL;
+         GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
+       END IF;
+     END \$\$;"
 # These four edges are the ONLY intentional admin/inherit/set edges in the graph.
 # The validator hardcodes exactly this set (company-os-core database.rs) and fails
 # closed on any extra or any missing one, so the options are spelled out rather
@@ -126,17 +135,20 @@ psql "$PG_BASE/postgres" -q -v ON_ERROR_STOP=1 \
 
 lane_url() { # capability -> a fresh NOINHERIT login principal bound to it
   local cap="$1" login="gate_${1}_login_${SUFFIX}"
-  adm "CREATE ROLE $login LOGIN NOINHERIT $NOAUTH PASSWORD '$GATE_PW';"
+  adm "CREATE ROLE $login LOGIN NOINHERIT $NOAUTH PASSWORD '$GATE_PW';" || return 1
   # Live LOGIN edges are non-delegable, non-inheriting and set-role-only. The
   # validator checks admin/inherit/set on every edge, so these are not defaults.
-  adm "GRANT hsm_company_$cap TO $login WITH INHERIT FALSE, SET TRUE;"
+  adm "GRANT hsm_company_$cap TO $login WITH INHERIT FALSE, SET TRUE;" || return 1
   echo "postgres://$login:$GATE_PW@${PG_BASE#postgres://*@}/$SCRATCH_DB"
 }
-export HSM_COMPANY_OS_MIGRATION_DATABASE_URL="$(lane_url migration_owner)"
-export HSM_COMPANY_OS_DATABASE_URL="$(lane_url runtime)"
-export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="$(lane_url executor)"
-export HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="$(lane_url reconciler)"
-export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="$(lane_url readonly)"
+HSM_COMPANY_OS_MIGRATION_DATABASE_URL="$(lane_url migration_owner)"
+HSM_COMPANY_OS_DATABASE_URL="$(lane_url runtime)"
+HSM_COMPANY_OS_EXECUTOR_DATABASE_URL="$(lane_url executor)"
+HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL="$(lane_url reconciler)"
+HSM_COMPANY_OS_READ_ONLY_DATABASE_URL="$(lane_url readonly)"
+export HSM_COMPANY_OS_MIGRATION_DATABASE_URL HSM_COMPANY_OS_DATABASE_URL
+export HSM_COMPANY_OS_EXECUTOR_DATABASE_URL HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL
+export HSM_COMPANY_OS_READ_ONLY_DATABASE_URL
 
 admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;"
 admdb "GRANT USAGE, CREATE ON SCHEMA public TO hsm_vcs_ledger_owner;"
