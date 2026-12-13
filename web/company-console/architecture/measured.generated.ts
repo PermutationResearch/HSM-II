@@ -32,7 +32,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'integrations': { count: 181, loc: 88845 },
   'memory': { count: 44, loc: 35370 },
   'planning': { count: 30, loc: 25293 },
-  'policy': { count: 77, loc: 43043 },
+  'policy': { count: 77, loc: 43101 },
   'review': { count: 45, loc: 31519 },
   'run-lifecycle': { count: 74, loc: 74020 },
   'runtime-substrate': { count: 15, loc: 9792 },

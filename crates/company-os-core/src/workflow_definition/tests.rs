@@ -93,6 +93,25 @@ fn canonical_json_and_hash_are_deterministic() {
 }
 
 #[test]
+fn serialized_workflows_match_independently_sorted_canonical_json() {
+    let with_wait = source_with_tree(
+        r#"<Parallel id="parallel" maxConcurrency="2"><Wait id="wait" predicate="ready"/><Task id="task"/></Parallel>"#,
+    );
+    for source in [VALID_WORKFLOW, PUBLISHED_PHASE1_WORKFLOW, &with_wait] {
+        let compiled = compile_workflow_markdown(source).expect("valid source");
+        let definition = compiled.definition();
+        let mut sorted = serde_json::to_value(definition).expect("workflow JSON tree");
+        sorted.sort_all_objects();
+        let expected = serde_json::to_string(&sorted).expect("sorted workflow");
+        let wire = serde_json::to_string(definition).expect("direct workflow encoding");
+        assert_eq!(wire, expected);
+        assert_eq!(compiled.canonical_json(), expected);
+        let decoded: WorkflowDefinition = serde_json::from_str(&wire).expect("validated decode");
+        assert_eq!(&decoded, definition);
+    }
+}
+
+#[test]
 fn canonical_json_matches_golden_vector() {
     let compiled = compile_workflow_markdown(VALID_WORKFLOW).expect("valid workflow");
     let expected = concat!(
