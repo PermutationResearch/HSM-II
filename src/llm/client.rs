@@ -1328,6 +1328,14 @@ impl LlmClient {
     #[instrument(skip(self, request))]
     pub async fn chat(&self, mut request: LlmRequest) -> Result<LlmResponse> {
         let host_binding = validate_host_model_request(&request.model)?;
+        // An adopted model may only use the gateway snapshot for this run.
+        // Resolve it before any provider observation, cache, or dispatch.
+        let admitted = match &host_binding {
+            Some(binding) if binding.source == crate::company_os::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK => {
+                Some(crate::company_os::agent_transport_adapter::ChatTransportConfig::from_active_company(&request.model)?)
+            }
+            _ => None,
+        };
         if let Some(policy) = self.governed_model_policy.as_ref() {
             policy
                 .selection()
@@ -1401,14 +1409,6 @@ impl LlmClient {
         let route = self.provider_router.plan(&eligible).await?;
         for index in route {
             let slot = &self.providers[index];
-            // A process-wide client can outlive its original endpoint and
-            // credentials. Company turns must use the admitted gateway snapshot.
-            let admitted = match (&host_binding, crate::company_os::model_gateway::peek_active()) {
-                (Some(binding), Some(gateway)) if binding.source == crate::company_os::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK => {
-                    Some(crate::company_os::agent_transport_adapter::ChatTransportConfig::from_company_gateway(&gateway, binding)?)
-                }
-                _ => None,
-            };
             let (api_key, base_url) = match &admitted {
                 Some(target) if slot.label == "ollama" => (
                     "",
@@ -2687,6 +2687,30 @@ mod tests {
                 .to_string(),
             "parity_governed_provider_refused"
         );
+    }
+
+    #[tokio::test]
+    async fn adopted_model_without_gateway_never_reaches_the_stored_endpoint() {
+        use crate::company_os::{host_model_binding::HostModelBinding, model_gateway};
+        let (url, server) =
+            parity_completion::tests::server(200, parity_completion::tests::answer());
+        let mut client = LlmClient::openai_compatible_for_test(url);
+        let mut binding = HostModelBinding::company_adopted_fallback("candidate").unwrap();
+        binding.provider = "ollama".into();
+        client.providers[0].label = "ollama";
+        let result = model_gateway::with_host_model_binding(
+            binding,
+            client.chat(LlmRequest {
+                model: "candidate".into(),
+                ..LlmRequest::default()
+            }),
+        )
+        .await;
+        assert_eq!(server.join().unwrap(), 0, "unadmitted provider call");
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("active Company gateway"));
     }
 
     #[tokio::test]

@@ -812,14 +812,21 @@ pub struct ChatTransportConfig {
 impl ChatTransportConfig {
     /// Compatibility entry point for callers inside a Company run. Ambient
     /// credentials and endpoints cannot establish model authority.
-    #[deprecated(note = "Use ChatTransportConfig::from_company_gateway with the admitted binding")]
+    #[deprecated(note = "Use ChatTransportConfig::from_active_company(model) inside a Company run")]
     pub fn from_env(model: impl Into<String>) -> anyhow::Result<Self> {
+        Self::from_active_company(model.into())
+    }
+
+    /// Resolve the requested model from the current run's admitted gateway and
+    /// binding. Outside a run, callers with both values can use
+    /// [`Self::from_company_gateway`] explicitly.
+    pub fn from_active_company(model: impl AsRef<str>) -> anyhow::Result<Self> {
         let gateway = super::model_gateway::peek_active()
             .ok_or_else(|| anyhow::anyhow!("chat transport requires an active Company gateway"))?;
         let binding = super::model_gateway::active_host_model_binding()
             .ok_or_else(|| anyhow::anyhow!("chat transport requires an admitted host model"))?;
         binding
-            .validate_observed_model(&model.into())
+            .validate_observed_model(model.as_ref())
             .map_err(anyhow::Error::msg)?;
         Self::from_company_gateway(&gateway, &binding)
     }
@@ -2495,6 +2502,7 @@ mod tests {
     #[allow(deprecated)]
     async fn legacy_constructor_requires_the_scoped_gateway_and_the_exact_bound_model() {
         use crate::company_os::{effective_guardrails, host_model_binding, model_gateway};
+        assert!(ChatTransportConfig::from_active_company("fixture").is_err());
         assert!(ChatTransportConfig::from_env("fixture").is_err());
         let task = Uuid::new_v4();
         let contract = effective_guardrails::resolve_admission_contract(
@@ -2527,9 +2535,14 @@ mod tests {
         .unwrap();
         model_gateway::with_company_llm_scope(gateway, async {
             assert!(ChatTransportConfig::from_env("fixture").is_err());
+            assert!(ChatTransportConfig::from_active_company("fixture").is_err());
             model_gateway::with_host_model_binding(binding, async {
                 assert!(ChatTransportConfig::from_env("another").is_err());
-                let transport = ChatTransportConfig::from_env("fixture").unwrap();
+                assert!(ChatTransportConfig::from_active_company("another").is_err());
+                let transport = ChatTransportConfig::from_active_company("fixture").unwrap();
+                let legacy = ChatTransportConfig::from_env("fixture").unwrap();
+                assert_eq!(legacy.base_url, transport.base_url);
+                assert_eq!(legacy.model, transport.model);
                 assert_eq!(transport.provider, "ollama");
                 assert_eq!(transport.model, "fixture");
                 assert_eq!(transport.base_url, "http://127.0.0.1:11888/v1");
