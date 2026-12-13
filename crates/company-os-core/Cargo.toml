@@ -24,14 +24,7 @@ hsm-api-contract = { path = "../hsm-api-contract" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-sqlx = { version = "0.8.6", features = [
-    "runtime-tokio-native-tls",
-    "postgres",
-    "migrate",
-    "uuid",
-    "chrono",
-    "json",
-] }
+sqlx.workspace = true
 uuid = { version = "1.6", features = ["v4", "serde"] }
 
 [dev-dependencies]

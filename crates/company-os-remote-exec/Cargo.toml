@@ -2,7 +2,7 @@
 name = "company-os-remote-exec"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.84"
+rust-version = "1.90"
 description = "Prototype remote execution backend: disposable sandbox exec server, provider seam, and a CommandExecutor for the typed command lane"
 license = "MIT"
 publish = false
