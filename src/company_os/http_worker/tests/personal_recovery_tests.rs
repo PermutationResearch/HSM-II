@@ -417,9 +417,7 @@ async fn lite_lane_caps_the_native_loop_below_the_ambient_turn_setting(pool: PgP
     let mut stops = Vec::new();
     loop {
         match events.try_recv() {
-            Ok(event)
-                if event.event_type == crate::personal::enhanced_agent::AGENT_LOOP_STOP_EVENT =>
-            {
+            Ok(event) if event.event_type == crate::runtime_control::AGENT_LOOP_STOP_EVENT => {
                 stops.push(event.input.unwrap_or_default());
             }
             Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}

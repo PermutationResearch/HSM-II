@@ -112,6 +112,51 @@ jobs:
       - name: Plan-to-Beads transfer audit self-proof
         if: ${{ !cancelled() }}
         run: node --test scripts/plan-transfer.test.mjs
+      - name: Prepare native library test tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils img2pdf tesseract-ocr tesseract-ocr-eng
+          node services/executor/scripts/build-linux-sandbox.mjs
+          test -x services/executor/dist/hsm-executor-linux-sandbox
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) digest=fce0271158e665ceb82dc66c5eb95b1728649094e9133074f3b5baece345fc08 ;;
+            aarch64) digest=80e28f7501c11e50e0ca06cd6a1fa1d982cff9cc59bfe4411a9d36aa501d867e ;;
+            *) echo "Unsupported jj architecture $arch" >&2; exit 1 ;;
+          esac
+          tools=$(mktemp -d "$RUNNER_TEMP/jj.XXXXXX")
+          curl -fsSL "https://github.com/jj-vcs/jj/releases/download/v0.46.0/jj-v0.46.0-$arch-unknown-linux-musl.tar.gz" -o "$tools/jj.tar.gz"
+          echo "$digest  $tools/jj.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/jj.tar.gz" -C "$tools" ./jj
+          "$tools/jj" --version
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Provision SQLx roles once in the disposable PostgreSQL service
+        # Roles are cluster-wide. Advisory locks acquired in distinct test
+        # databases cannot serialize their creation across the cluster.
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # Let the migrations provision all cluster roles in one disposable
+          # SQLx fixture. Each parallel test still migrates its own fresh DB.
+          docker exec "$POSTGRES_CONTAINER" createdb -U hsm _sqlx_test_ci_bootstrap
+          for migration in migrations/*.sql; do
+            printf 'BEGIN;\n'
+            cat "$migration"
+            printf '\nCOMMIT;\n'
+          done | docker exec -i "$POSTGRES_CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U hsm -d _sqlx_test_ci_bootstrap
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install the Console TypeScript parser for runtime inventory
+        uses: ./.github/actions/node-dependencies
+        with:
+          directory: web/company-console
       - name: Company command migration ratchet
         if: ${{ !cancelled() }}
         run: node scripts/command-ratchet.mjs
