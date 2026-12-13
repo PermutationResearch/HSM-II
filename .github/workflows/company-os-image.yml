@@ -85,6 +85,13 @@ jobs:
           provenance: mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
 
+      - name: Verify native image before promotion
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "$IMAGE"
+          bash scripts/check-company-os-image.sh "$IMAGE" "$GITHUB_SHA"
+
       - name: Export digest
         shell: bash
         env:
