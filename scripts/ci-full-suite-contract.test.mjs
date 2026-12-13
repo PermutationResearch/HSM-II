@@ -87,11 +87,12 @@ const payload = (entries, unassignedJavaScriptTests = []) => ({
   gaps: [],
 });
 
-test("desktop-dependent suites fetch pinned private inputs before setup with an explicit read token", () => {
+test("desktop suites fetch public pinned inputs with the read-only job token", () => {
   const index = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
   assert.ok(index >= 0 && index < prepareIndex);
   const step = suiteSteps[index];
-  assert.equal(step.with.token, "${{ secrets.CI_DESKTOP_READ_TOKEN }}");
+  assert.equal(step.with.token, "${{ github.token }}");
+  assert.equal((suites.permissions ?? workflow.permissions).contents, "read");
   const required = [
     "node:console-orphans",
     "node:scripts",

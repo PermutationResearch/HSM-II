@@ -1,8 +1,8 @@
-name: Private desktop source
+name: Pinned desktop source
 description: Fetch the pinned desktop sources required by cross-repository contract tests.
 inputs:
   token:
-    description: Contents-read access to PermutationResearch/company-os-desktop; supply CI_DESKTOP_READ_TOKEN.
+    description: Read-only checkout token for the public PermutationResearch/company-os-desktop repository.
     required: true
 runs:
   using: composite
@@ -15,7 +15,7 @@ runs:
         set -euo pipefail
         token="${DESKTOP_READ_TOKEN:-}"
         if [[ -z "${token//[[:space:]]/}" ]]; then
-          echo "::error::CI_DESKTOP_READ_TOKEN is required with Contents-read access to PermutationResearch/company-os-desktop."
+          echo "::error::Desktop checkout token is required for PermutationResearch/company-os-desktop."
           exit 1
         fi
     - id: checkout

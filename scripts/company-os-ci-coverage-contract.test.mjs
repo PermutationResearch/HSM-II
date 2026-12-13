@@ -105,6 +105,14 @@ test("the broker job prepares dependencies before entering the offline suite", (
   );
 });
 
+test("Linux installs ripgrep before either authority check", () => {
+  const job = read(".github/workflows/company-os.yml").split("  static-contracts:")[1];
+  assert.match(
+    job,
+    /apt-get install .*ripgrep\b[\s\S]*run: bash scripts\/check-run-status-authority\.sh[\s\S]*run: bash scripts\/check-task-state-authority\.sh/,
+  );
+});
+
 test("the hosted-WASM graph checks have ripgrep on the Linux runner", () => {
   const workflow = read(".github/workflows/ci-cognitive-infra.yml");
   const job = topLevelWorkflowSection(

@@ -9,6 +9,7 @@ const directory =
   fileURLToPath(new URL("../.github/workflows/", import.meta.url));
 const routes = {
   "ubuntu-latest": "CI_RUNNER_LINUX",
+  "ubuntu-24.04": "CI_RUNNER_LINUX",
   "ubuntu-24.04-arm": "CI_RUNNER_LINUX_ARM64",
   "macos-15-intel": "CI_RUNNER_MACOS_INTEL",
   "macos-15": "CI_RUNNER_MACOS_ARM64",
@@ -116,8 +117,11 @@ for (const file of files) {
             `${target} must retain its runner architecture`,
           );
         }
+        if (file === "full-suite.yml" && start[1] === "suites") {
+          assert.equal(fallback, "ubuntu-24.04", "Playwright 1.60 needs a supported Chromium host");
+        }
         const primary =
-          fallback === "ubuntu-latest" && heavy[file]?.includes(start[1])
+          routes[fallback] === "CI_RUNNER_LINUX" && heavy[file]?.includes(start[1])
             ? "CI_RUNNER_LINUX_8_CORE"
             : routes[fallback];
         assert.equal(
