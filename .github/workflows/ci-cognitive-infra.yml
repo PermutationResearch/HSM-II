@@ -112,6 +112,38 @@ jobs:
       - name: Plan-to-Beads transfer audit self-proof
         if: ${{ !cancelled() }}
         run: node --test scripts/plan-transfer.test.mjs
+      - name: Prepare native library test tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils img2pdf tesseract-ocr tesseract-ocr-eng
+          node services/executor/scripts/build-linux-sandbox.mjs
+          test -x services/executor/dist/hsm-executor-linux-sandbox
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) digest=fce0271158e665ceb82dc66c5eb95b1728649094e9133074f3b5baece345fc08 ;;
+            aarch64) digest=80e28f7501c11e50e0ca06cd6a1fa1d982cff9cc59bfe4411a9d36aa501d867e ;;
+            *) echo "Unsupported jj architecture $arch" >&2; exit 1 ;;
+          esac
+          tools=$(mktemp -d "$RUNNER_TEMP/jj.XXXXXX")
+          curl -fsSL "https://github.com/jj-vcs/jj/releases/download/v0.46.0/jj-v0.46.0-$arch-unknown-linux-musl.tar.gz" -o "$tools/jj.tar.gz"
+          echo "$digest  $tools/jj.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/jj.tar.gz" -C "$tools" ./jj
+          "$tools/jj" --version
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Provision SQLx roles once in the disposable PostgreSQL service
+        # Roles are cluster-wide. Advisory locks acquired in distinct test
+        # databases cannot serialize their creation across the cluster.
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U hsm -d hsm_company_os <<'SQL'
+          CREATE ROLE hsm_company_migration_owner NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE hsm_company_runtime NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE hsm_company_executor NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE hsm_company_reconciler NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE hsm_company_readonly NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
+          SQL
       - name: Company command migration ratchet
         if: ${{ !cancelled() }}
         run: node scripts/command-ratchet.mjs
