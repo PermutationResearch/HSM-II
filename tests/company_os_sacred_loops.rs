@@ -148,10 +148,13 @@ async fn sacred_loop_memory_roundtrip() {
     .expect_err("unreviewed automated notes must remain candidates");
     assert!(denial.to_string().contains("evidence_review_required"));
 
+    let mut tx = hyper_stigmergy::company_os::tenant::tenant_tx(&pool, company_id)
+        .await
+        .expect("inspect retained memory and receipts as the writing company");
     let row: (String, Option<String>, Option<String>) =
         sqlx::query_as("SELECT body, written_by, source FROM company_memory_quarantine WHERE company_id=$1 AND review_state='pending'")
             .bind(company_id)
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await
             .expect("fetch retained memory candidate");
     assert!(row.0.contains("integration test"));
@@ -160,12 +163,18 @@ async fn sacred_loop_memory_roundtrip() {
     let published: i64 =
         sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
             .bind(company_id)
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await
             .unwrap();
     assert_eq!(published, 0);
-    let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine'")
-        .bind(company_id).fetch_one(&pool).await.unwrap();
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine'",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(
         receipts, 1,
         "candidate retention has a durable admission receipt"
