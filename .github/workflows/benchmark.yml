@@ -50,12 +50,12 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/benchmark-target
-          key: benchmark-${{ runner.os }}-${{ hashFiles('head/Cargo.lock') }}
-          restore-keys: benchmark-${{ runner.os }}-
+          key: benchmark-paired-v2-${{ runner.os }}-${{ hashFiles('head/Cargo.lock') }}
+          restore-keys: benchmark-paired-v2-${{ runner.os }}-
 
       - name: Measure paired base
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/benchmark-target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/benchmark-target/base
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref || github.event.before }}
         shell: bash
@@ -79,7 +79,7 @@ jobs:
 
       - name: Measure head
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/benchmark-target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/benchmark-target/head
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref || github.event.merge_group.head_ref || github.ref }}
         shell: bash

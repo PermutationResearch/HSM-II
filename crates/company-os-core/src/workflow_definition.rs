@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const WORKFLOW_DEFINITION_SCHEMA_V2: &str = "hsm.company_os.workflow_definition.v2";
@@ -899,7 +898,7 @@ pub use formatter::format_workflow_markdown;
 
 pub fn compile_workflow_markdown(source: &str) -> CompileResult<CompiledWorkflow> {
     let definition = parser::parse_definition(source)?;
-    let value = serde_json::to_value(&definition).map_err(|error| {
+    let mut value = serde_json::to_value(&definition).map_err(|error| {
         vec![parser::diagnostic(
             source,
             "workflow.serialization",
@@ -908,7 +907,9 @@ pub fn compile_workflow_markdown(source: &str) -> CompileResult<CompiledWorkflow
             1,
         )]
     })?;
-    let canonical_json = serde_json::to_string(&sort_json(value)).map_err(|error| {
+    // Sort recursively even when feature unification enables serde_json/preserve_order.
+    value.sort_all_objects();
+    let canonical_json = serde_json::to_string(&value).map_err(|error| {
         vec![parser::diagnostic(
             source,
             "workflow.serialization",
@@ -933,24 +934,6 @@ pub fn compile_workflow_markdown(source: &str) -> CompileResult<CompiledWorkflow
         canonical_json,
         content_hash: format!("sha256:{hex}"),
     })
-}
-
-fn sort_json(value: Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let sorted: BTreeMap<_, _> = map
-                .into_iter()
-                .map(|(key, value)| (key, sort_json(value)))
-                .collect();
-            let mut object = serde_json::Map::new();
-            for (key, value) in sorted {
-                object.insert(key, value);
-            }
-            Value::Object(object)
-        }
-        Value::Array(values) => Value::Array(values.into_iter().map(sort_json).collect()),
-        other => other,
-    }
 }
 
 #[cfg(test)]
