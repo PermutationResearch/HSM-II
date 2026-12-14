@@ -539,3 +539,63 @@ test("shared prepared modules require identical install directories and scoped d
   assert.notEqual(key(app), key({ ...other, dependencyDigest: "different" }));
   assert.notEqual(key(app), key(select("node:console-orphans")));
 });
+
+test("only a failed cold Market Desk setup on main seeds future runs under the exact missed keys", (t) => {
+  const signal = suiteSteps.find((step) => step.id === "cold_market");
+  assert.ok(signal, "cold failures need an independent cache producer");
+  const ctx = {
+    failure: () => true,
+    github: { event_name: "push", ref: "refs/heads/main" },
+    matrix: { suite: { id: "package:web/market-desk" } },
+    steps: {
+      prepare: { outcome: "failure" },
+      dependencies: { outputs: { "cache-hit": "" } },
+      chromium: { outputs: { "cache-hit": "true" } },
+    },
+  };
+  assert.equal(evaluate(signal.if, ctx), true);
+  for (const change of [
+    { github: { event_name: "pull_request", ref: "refs/heads/main" } },
+    { github: { event_name: "push", ref: "refs/heads/other" } },
+    { matrix: { suite: { id: "node:scripts" } } },
+    { steps: { ...ctx.steps, prepare: { outcome: "success" } } },
+    { steps: { ...ctx.steps, dependencies: ctx.steps.chromium } },
+  ])
+    assert.equal(evaluate(signal.if, { ...ctx, ...change }), false);
+  const root = fixture(t);
+  const output = join(root, "out");
+  ctx.steps.dependencies.outputs["cache-primary-key"] = "deps";
+  ctx.steps.chromium = { outputs: { "cache-primary-key": "pw" } };
+  const values = (fields) =>
+    Object.fromEntries(Object.entries(fields).map(([key, expr]) => [key, evaluate(expr, ctx)]));
+  const child = shell(signal.run, root, { GITHUB_OUTPUT: output, ...values(signal.env) });
+  assert.equal(child.status, 0, child.stderr);
+  const outputs = Object.fromEntries(
+    readFileSync(output, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split("=")),
+  );
+  const seed = workflow.jobs["seed-market"];
+  ctx.steps.cold_market = { outputs };
+  const needs = { suites: { outputs: values(suites.outputs) } };
+  assert.equal(evaluate(seed.if, { ...ctx, needs }), true);
+  assert.equal(
+    evaluate(seed.if, { ...ctx, needs: { suites: { outputs: { modules: "", browser: "" } } } }),
+    false,
+  );
+  for (const [id, key] of [
+    ["dependencies", "deps"],
+    ["chromium", "pw"],
+  ]) {
+    const restore = suiteSteps.find((step) => step.id === id);
+    const producer = seed.steps.find((step) => step.id === id);
+    assert.equal(template(producer.with.key, { needs }), key);
+    assert.equal(producer.with.path, restore.with.path);
+    assert.match(producer.uses, /^actions\/cache@/);
+  }
+  assert.match(
+    seed.steps.at(-1).run,
+    /ci-prepare-suite.mjs --suite package:web\/market-desk --phase setup/,
+  );
+});
