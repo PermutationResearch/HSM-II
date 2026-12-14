@@ -106,8 +106,26 @@ jobs:
           path: /tmp/digests/*
           retention-days: 1
 
-  manifest:
+  verification:
     needs: [build]
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Require successful product checks on the exact main push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-image-verification.mjs
+
+  manifest:
+    needs: [build, verification]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       attestations: write
