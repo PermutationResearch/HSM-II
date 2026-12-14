@@ -90,15 +90,24 @@ jobs:
       - name: Start setup clock from the actual job start
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_JOB_ID: ${{ job.check_run_id }}
           CI_JOB_NAME: full / ${{ matrix.suite.id }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
           import { availableParallelism } from 'node:os';
-          const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+          const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, CI_JOB_ID } = process.env;
+          const actions = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions`;
+          // Older enterprise runners lack job.check_run_id. Never retry a failed lookup.
+          const url = CI_JOB_ID ? `${actions}/jobs/${CI_JOB_ID}`
+            : `${actions}/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
           const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: 'application/vnd.github+json' } });
           if (!response.ok) throw new Error(`Job clock API returned ${response.status}; no retry`);
-          const jobs = (await response.json()).jobs.filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
+          const data = await response.json();
+          if (CI_JOB_ID && (String(data.id) !== CI_JOB_ID || String(data.run_id) !== GITHUB_RUN_ID ||
+              String(data.run_attempt) !== GITHUB_RUN_ATTEMPT)) throw new Error('Unexpected job clock identity');
+          if (!CI_JOB_ID && data.total_count > data.jobs.length) throw new Error('Incomplete job clock page');
+          const jobs = (CI_JOB_ID ? [data] : data.jobs).filter(job => job.name === process.env.CI_JOB_NAME && job.status === 'in_progress');
           if (jobs.length !== 1) throw new Error('Cannot establish one actual running job start');
           const started = Date.parse(jobs[0].started_at);
           if (!Number.isFinite(started)) throw new Error('Job start timestamp is missing');
@@ -178,6 +187,16 @@ jobs:
         with:
           key: ${{ steps.chromium.outputs.cache-primary-key }}
           path: .ci/playwright
+      - name: Probe sandboxed system Chrome for native Anatomy commands
+        id: native_chrome
+        if: runner.os == 'Linux' && matrix.suite.id == 'node:skills/anatomy/scripts'
+        run: |
+          set -euo pipefail
+          chrome=$(command -v google-chrome)
+          profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
+          trap 'rm -rf -- "$profile"' EXIT
+          "$chrome" --headless=new --user-data-dir="$profile" --no-first-run --dump-dom about:blank
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
@@ -205,6 +224,7 @@ jobs:
         if: matrix.suite.id == 'node:console-orphans'
         with:
           name: company-os-console-oss
+          compression-level: 1
           path: web/company-console/dist/company-os-console-oss/
           if-no-files-found: error
       - name: Run every test in this suite exactly once

@@ -599,3 +599,90 @@ test("only a failed cold Market Desk setup on main seeds future runs under the e
     /ci-prepare-suite.mjs --suite package:web\/market-desk --phase setup/,
   );
 });
+
+test("the setup clock fetches only this job and validates its identity on every attempt", (t) => {
+  const root = fixture(t);
+  const step = suiteSteps[0];
+  const preload = join(root, "clock.mjs");
+  writeFileSync(
+    preload,
+    `
+import assert from "node:assert/strict";
+globalThis.fetch = async (url, options) => {
+  assert.equal(url, "https://api.github.test/repos/owner/repo/actions/jobs/98765");
+  assert.equal(options.headers.Authorization, "Bearer fixture");
+  const job = {
+    id: 98765, run_id: 55, run_attempt: 2, name: "full / node:scripts",
+    status: "in_progress", started_at: "2026-01-01T00:00:00Z"
+  };
+  return {ok: true, json: async () => ({...job, ...JSON.parse(process.env.CHANGE)})};
+};
+`,
+  );
+  const envFile = join(root, "env");
+  const execute = (change) =>
+    shell(step.run, root, {
+      NODE_OPTIONS: "--import " + pathToFileURL(preload).href,
+      CI_JOB_ID: "98765",
+      GITHUB_RUN_ID: "55",
+      GITHUB_RUN_ATTEMPT: "2",
+      CI_JOB_NAME: "full / node:scripts",
+      GH_TOKEN: "fixture",
+      GITHUB_API_URL: "https://api.github.test",
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_ENV: envFile,
+      CHANGE: JSON.stringify(change),
+    });
+  const valid = execute({});
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(readFileSync(envFile, "utf8"), /^CI_SETUP_STARTED=1767225600$/m);
+  assert.equal(step.env.CI_JOB_ID, "${{ job.check_run_id }}");
+  for (const change of [
+    { id: 43 },
+    { run_id: 88 },
+    { run_attempt: 1 },
+    { name: "other" },
+    { status: "queued" },
+    { started_at: "bad" },
+  ]) {
+    assert.notEqual(execute(change).status, 0, JSON.stringify(change));
+  }
+});
+
+test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "native_chrome");
+  assert.ok(index > prepareIndex && index < runIndex);
+  const step = suiteSteps[index];
+  for (const id of ["node:skills/anatomy/scripts", "package:web/company-console"]) {
+    assert.equal(
+      evaluate(step.if, { matrix: { suite: { id } }, runner: { os: "Linux" } }),
+      id === "node:skills/anatomy/scripts",
+    );
+  }
+  const root = fixture(t);
+  const bin = join(root, "google-chrome");
+  const output = join(root, "env");
+  writeFileSync(output, "");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+case " $* " in
+  *" --no-sandbox "*) exit 11 ;;
+  *" --headless=new "*) exit "$NATIVE_STATUS" ;;
+  *) exit 12 ;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  const launch = (status) =>
+    shell(step.run, root, {
+      GITHUB_ENV: output,
+      RUNNER_TEMP: root,
+      PATH: root + ":" + env.PATH,
+      NATIVE_STATUS: String(status),
+    });
+  assert.notEqual(launch(1).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
+  assert.equal(launch(0).status, 0);
+  assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
+});
