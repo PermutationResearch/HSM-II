@@ -303,6 +303,17 @@ function inventory(root) {
     });
   }
   const researchLiveSeries = "web/research/tests/series-catalog-live.test.mjs";
+  // Research core's npm test owns sibling files outside the package directory.
+  // Record them before standalone discovery to avoid a second offline run.
+  const researchCore = suites.find(({ id }) => id === "package:web/research/core");
+  if (researchCore) {
+    researchCore.inputs.push(
+      ...canonical.filter(
+        (path) =>
+          path !== researchLiveSeries && posix.matchesGlob(path, "web/research/tests/*.test.mjs"),
+      ),
+    );
+  }
   if (canonical.includes(researchLiveSeries)) {
     suites.push({
       id: "node:web/research/tests/series-catalog-live",
