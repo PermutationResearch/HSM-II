@@ -327,6 +327,46 @@ test("live Research series remain inventoried separately from offline Research t
   assert.deepEqual(result.unassignedJavaScriptTests, []);
 });
 
+test("Research package runs each offline file once and leaves live sources to the scenario", (t) => {
+  const manifest = "web/research/core/package.json";
+  const offline = "web/research/tests/series-catalog.test.mjs";
+  const other = "web/research/tests/another-live.test.mjs";
+  const live = "web/research/tests/series-catalog-live.test.mjs";
+  const repo = fixture(t, {
+    [manifest]: readFileSync(new URL("../web/research/core/package.json", import.meta.url)),
+    [offline]: pass.replace("fixture", "offline catalog"),
+    [other]: pass.replace("fixture", "another offline test"),
+    [live]: `import test from "node:test";
+      test("live catalog", () => {
+        if (process.env.RESEARCH_LIVE_SERIES !== "1") throw Error("unexpected live execution");
+      });`,
+  });
+  const offlineRun = invoke(repo.root, "run", "--suite", "package:web/research/core");
+  assert.equal(offlineRun.status, 0, offlineRun.stdout + offlineRun.stderr);
+  assert.match(offlineRun.stdout, /offline catalog/);
+  assert.match(offlineRun.stdout, /another offline test/);
+  assert.doesNotMatch(offlineRun.stdout, /live catalog/);
+  const { suites } = listing(repo.root);
+  for (const path of [offline, other, live]) {
+    const owners = suites.filter((suite) => suite.inputs.includes(path));
+    assert.deepEqual(
+      owners.map(({ id, profile }) => [id, profile]),
+      path === live
+        ? [["node:web/research/tests/series-catalog-live", "scenario"]]
+        : [["package:web/research/core", "full"]],
+      path,
+    );
+  }
+  const liveRun = spawnSync("npm", ["run", "test:live"], {
+    cwd: join(repo.root, "web/research/core"),
+    env: { ...env, NODE_TEST_CONTEXT: undefined },
+    encoding: "utf8",
+  });
+  assert.equal(liveRun.status, 0, liveRun.stdout + liveRun.stderr);
+  assert.match(liveRun.stdout, /live catalog/);
+  assert.doesNotMatch(liveRun.stdout, /offline/);
+});
+
 test("external Harbor verifiers remain declared scenario profiles with their prerequisites", (t) => {
   const repo = fixture(t, {
     "eval/harbor-tasks/example/tests/test_outputs.py": "def test_example(): assert True\n",

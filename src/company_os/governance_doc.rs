@@ -204,19 +204,35 @@ pub fn render_governance_md(human_section: &str) -> String {
 
     // ── Standing defaults ──────────────────────────────────────────────
     doc.push_str(
-        "\n## Standing fail-closed defaults\n\n\
-         - Delegation enforcement is ON by default (`enforce_delegation`); a live\n\
-           principal token is not authority on its own — it needs a scoped delegation\n\
-           from an owner/admin (see `require_governed_principal_tx`).\n\
-         - `company_agents.role` is a job title; only `owner`/`admin` carry authority.\n\
-         - Refusals are receipted, never silent (`hsm-refusal-receipts-g3ki`).\n\
-         - Task evidence is class-typed; `repo_grounded` citations are validated\n\
-           against the workspace at record time (`src/company_os/task_evidence.rs`).\n\n\
-         ## Related documents\n\n\
-         - `docs/company-os/CCIR_REGISTRY.md`\n\
-         - `docs/company-os/COMPANY_OS_GOVERNANCE_LEDGER_RUNTIME_AND_RESILIENCE.md`\n\
-         - `docs/company-os/MODEL_GOVERNANCE.md`\n\
-         - `docs/company-os/LLM_GOVERNANCE_BOUNDARY_CONTRACT.md`\n",
+        r#"
+## Standing fail-closed defaults
+
+- Delegation enforcement is ON by default (`enforce_delegation`); a live
+principal token is not authority on its own — it needs a scoped delegation
+from an owner/admin (see `require_governed_principal_tx`).
+- `company_agents.role` is a job title; only `owner`/`admin` carry authority.
+- Refusals are receipted, never silent (`hsm-refusal-receipts-g3ki`).
+- Task evidence is class-typed; `repo_grounded` citations are validated
+against the workspace at record time (`src/company_os/task_evidence.rs`).
+- The three operating rules (`docs/company-os/OPERATING_RULES.md`) are enforced
+at admission:
+  - **Adversarial-client spiral**: a customer with any failed task gets no new
+    task started (`counterparty_failure_history`) until an operator releases
+    that task.
+  - **Memory loss**: after a reported context wipe, an agent's governed tool
+    calls are refused (`state_readback_required`) until it reads the task state
+    back.
+  - **Split staffing**: an agent holding `max_active_tasks_per_agent` live
+    leases (default 1) is refused another task (`agent_at_task_limit`).
+
+## Related documents
+
+- `docs/company-os/OPERATING_RULES.md`
+- `docs/company-os/CCIR_REGISTRY.md`
+- `docs/company-os/COMPANY_OS_GOVERNANCE_LEDGER_RUNTIME_AND_RESILIENCE.md`
+- `docs/company-os/MODEL_GOVERNANCE.md`
+- `docs/company-os/LLM_GOVERNANCE_BOUNDARY_CONTRACT.md`
+"#,
     );
     doc
 }

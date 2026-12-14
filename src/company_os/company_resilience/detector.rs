@@ -468,6 +468,7 @@ pub(crate) async fn reconcile_overshoot_observations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::SubsecRound;
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn approved_persistent_detector_opens_only_observed_evidence(pool: PgPool) {
@@ -475,7 +476,8 @@ mod tests {
         let task_id = Uuid::new_v4();
         let policy_id = Uuid::new_v4();
         let approval_id = Uuid::new_v4();
-        let now = Utc::now();
+        // Bind JSON approval and SQL timestamps to the same PostgreSQL precision.
+        let now = Utc::now().trunc_subsecs(6);
         let effective_at = now - Duration::seconds(30);
         let expires_at = now + Duration::days(1);
         let conditions = json!([{

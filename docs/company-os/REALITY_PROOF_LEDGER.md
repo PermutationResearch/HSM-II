@@ -15,7 +15,7 @@ live-Postgres-tested) get reached; levels needing operator-held inputs (a config
 a deployed state machine, an owner token) accumulate. Without a name and a count, that backlog
 lives only in scattered bead comments and never drains.
 
-**A fixture is not contact.** A local test double encodes what we *believe* the dependency
+**A fixture is not contact.** A local test double encodes what we _believe_ the dependency
 does. A fully green suite against it proves internal consistency, not external correctness —
 which is exactly why `web-run-endpoint`'s citation-marker risk is invisible to 31 passing tests.
 
@@ -52,27 +52,27 @@ re-affirmation, expired re-affirmation) are exercised deliberately rather than i
 
 ## Status vocabulary
 
-| status | meaning |
-| --- | --- |
-| `blocked-on-operator` | Needs an input only the operator holds. Not startable by an agent. |
-| `ready-to-prove` | Nothing external is missing; the proof simply has not been run. |
-| `proven` | One real call has happened. Row must cite the evidence and is then retired from the cap. |
+| status                | meaning                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------- |
+| `blocked-on-operator` | Needs an input only the operator holds. Not startable by an agent.                       |
+| `ready-to-prove`      | Nothing external is missing; the proof simply has not been run.                          |
+| `proven`              | One real call has happened. Row must cite the evidence and is then retired from the cap. |
 
 ## Open rows
 
-| Id | Arc | Never run against | Slices | Blocker | Cheapest proof |
-| --- | --- | --- | --- | --- | --- |
-| `web-run-endpoint` | `aua` | the operator's reimplemented web.run endpoint | 8 ⚠ waived | `HSM_WEB_RUN_ENDPOINT` / `HSM_WEB_RUN_API_KEY` unset everywhere | one `search_query` call; diff returned citation markers against `reference_count()` |
-| `admission-override-mutation` | `bat` | an authenticated owner/admin hold → rollback | 2 | needs an owner/admin principal token; mutates live state | on a scratch company: hold → confirm `held` → rollback → confirm cleared |
-| `stepfunctions-broker` | `e4q` | an installed AWS Step Functions state machine | 1 | **no state-machine ARN configured** — credentials *are* present | point the broker at one deployed state machine; run a single recovery transcript |
-| `governed-code-mode-worker` | `ls8` | a live executor + DB running `GovernedCodeModeSession` | 1 | decision taken 2026-07-25; gate exists — now just needs a company named in `HSM_CODE_MODE_COMPANIES` | name one company on macOS; run one governed code-mode turn |
+| Id                            | Arc   | Never run against                                      | Slices     | Blocker                                                                       | Cheapest proof                                                                                          |
+| ----------------------------- | ----- | ------------------------------------------------------ | ---------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `web-run-endpoint`            | `aua` | the operator's reimplemented web.run endpoint          | 8 ⚠ waived | requires an approved `HSM_WEB_RUN_ENDPOINT` and `HSM_WEB_RUN_API_KEY`         | one `search_query` call; diff returned citation markers against `reference_count()`                     |
+| `admission-override-mutation` | `bat` | an authenticated owner/admin hold → rollback           | 2          | needs an owner/admin principal token; mutates live state                      | on a scratch company: hold → confirm `held` → rollback → confirm cleared                                |
+| `stepfunctions-broker`        | `e4q` | an installed AWS Step Functions state machine          | 1          | only a test adapter exists in the repository                                  | connect a production adapter to an authorized versioned state machine; run a single recovery transcript |
+| `governed-code-mode-worker`   | `ls8` | a live executor + DB running `GovernedCodeModeSession` | 1          | needs a company in `HSM_CODE_MODE_COMPANIES` and an admitted task and gateway | name one company on macOS; run one governed code-mode turn                                              |
 
-### Correction carried by this ledger
+### Source review on 2026-12-14
 
-`e4q` is recorded in its bead as gated on "installed AWS evidence", which reads as *credentials
-missing*. Measured 2026-07-25: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
-`AWS_DEFAULT_REGION` **are** set in `.env`. What is absent is a configured state-machine target.
-That is a narrower and more actionable blocker than the bead states.
+All four rows remain blocked. The inventory records the relevant code at `aa5e848ab`.
+This review made no live calls and did not inspect credentials. In particular, the only
+implementation of `StepFunctionsExecutionApi` in the repository is `ScriptedSfn` in
+the test module of `src/company_os/provider_recovery.rs`. An ARN alone cannot prove recovery.
 
 ## Highest-risk row
 
@@ -85,7 +85,7 @@ formation in `web_ingest`. Eight slices rest on one unconfirmed assumption that 
 ## Scope
 
 This ledger tracks **external reality contact**, not every unmet gate. `hsm-3c8` (asupersync)
-is deliberately absent: it is blocked on held-out evidence and independent review, but it *has*
+is deliberately absent: it is blocked on held-out evidence and independent review, but it _has_
 been run against the real crate under nightly. Unmet promotion gates belong to their own beads.
 
 ## Retiring a row

@@ -962,16 +962,18 @@ pub fn compile_workflow_markdown(source: &str) -> CompileResult<CompiledWorkflow
     hasher.update([0]);
     hasher.update(canonical_json.as_bytes());
     let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut content_hash = String::with_capacity(7 + 64);
+    content_hash.push_str("sha256:");
     for byte in digest {
-        use std::fmt::Write;
-        write!(&mut hex, "{byte:02x}").expect("writing to String cannot fail");
+        content_hash.push(HEX[usize::from(byte >> 4)] as char);
+        content_hash.push(HEX[usize::from(byte & 15)] as char);
     }
 
     Ok(CompiledWorkflow {
         definition,
         canonical_json,
-        content_hash: format!("sha256:{hex}"),
+        content_hash,
     })
 }
 

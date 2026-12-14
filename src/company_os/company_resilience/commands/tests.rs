@@ -1,4 +1,5 @@
 use super::*;
+use chrono::SubsecRound;
 use sqlx::PgPool;
 
 async fn tenant_tx<'a>(pool: &'a PgPool, company_id: Uuid) -> Transaction<'a, Postgres> {
@@ -281,8 +282,10 @@ async fn durable_records_are_coherent_reviewed_and_inert(pool: PgPool) {
     .expect("record proposal");
 
     let policy_id = Uuid::new_v4();
-    let policy_effective_at = Utc::now() - chrono::Duration::minutes(1);
-    let policy_expires_at = Utc::now() + chrono::Duration::days(30);
+    // Bind JSON approval and SQL timestamps to the same PostgreSQL precision.
+    let now = Utc::now().trunc_subsecs(6);
+    let policy_effective_at = now - chrono::Duration::minutes(1);
+    let policy_expires_at = now + chrono::Duration::days(30);
     let policy_actions = vec![
         "notify_operator".to_string(),
         "recommend_provider_failover".to_string(),
