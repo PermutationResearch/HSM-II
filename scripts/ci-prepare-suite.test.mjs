@@ -631,3 +631,37 @@ echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);r
   const warm = plan(root, "package:web/market-desk", { CI_CHROMIUM_CACHED: "true" });
   assert.deepEqual(warm.commands[0].args, ["ci"]);
 });
+
+test("script settlement tests require a built MCP client even on a dependency cache hit", (t) => {
+  const service = "services/company-os-mcp-server";
+  const root = fixture(t, {
+    "scripts/console-orphan-tests.mjs": consoleGuard,
+    "scripts/company-os-chat-finish.test.mjs":
+      'import "../services/company-os-mcp-server/dist/client.js";\n',
+    "web/company-console/package.json": packageWithDependencies,
+    "web/company-console/package-lock.json": "{}\n",
+    [`${service}/package.json`]: packageWithDependencies,
+    [`${service}/bun.lock`]: "frozen fixture\n",
+  });
+  const cold = plan(root, "node:scripts");
+  assert.deepEqual(cold.phases.setup.find((step) => step.cwd === service)?.args, [
+    "install",
+    "--frozen-lockfile",
+  ]);
+  const args = ["--suite", "node:scripts"];
+  const cached = { CI_DEPENDENCIES_CACHED: "true" };
+  const warm = invoke(root, [...args, "--plan"], cached);
+  assert.equal(warm.status, 0, warm.stderr);
+  const phases = JSON.parse(warm.stdout).phases;
+  assert.deepEqual(phases.build, cold.phases.build);
+  assert.ok(
+    phases.build.some(
+      (step) =>
+        step.cwd === service && step.runner === "bun" && step.args.join(" ") === "run build",
+    ),
+  );
+  for (const cwd of [service, "web/company-console"]) mkdirSync(join(root, cwd, "node_modules"));
+  const missing = invoke(root, [...args, "--phase", "verify"], cached);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /company-os-mcp-server\/dist\/client\.js/);
+});
