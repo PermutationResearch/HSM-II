@@ -192,3 +192,28 @@ test("the hard budget kills descendants in the owned POSIX process group", async
   await delay(1300);
   assert.equal(existsSync(effect), false, "a descendant survived the group termination");
 });
+
+test("a successful group kill records the timeout before any second signal can fail", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "hsm-ci-signal-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const preload = join(directory, "one-signal.cjs");
+  writeFileSync(
+    preload,
+    `
+ const kill=process.kill;
+ let delivered=false;
+ process.kill=(pid,signal)=>{
+   if(pid<0 && signal==="SIGKILL"){
+     if(delivered) throw Object.assign(new Error("group already reaped"),{code:"EPERM"});
+     delivered=true;
+   }
+   return kill.call(process,pid,signal);
+ };`,
+  );
+  const result = run("setTimeout(()=>{},4000)", {
+    seconds: 0.5,
+    env: { NODE_OPTIONS: "--require=" + JSON.stringify(preload) },
+  });
+  assert.equal(result.status, 124, result.stderr);
+  assert.equal(lastRecord(result.stderr).timedOut, true);
+});

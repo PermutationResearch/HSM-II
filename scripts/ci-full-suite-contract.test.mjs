@@ -491,3 +491,51 @@ test("cache restore consumes the suite digest and never uploads an empty depende
   const steps = { dependencies: { outputs: { "cache-primary-key": "", "cache-hit": "" } } };
   assert.equal(evaluate(save.if, { github, steps }), false);
 });
+
+test("matrix checkout avoids ad audio while retaining tracked tests and all history", (t) => {
+  const root = fixture(t);
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = checkout["sparse-checkout"];
+  assert.ok(paths);
+  assert.equal(checkout["sparse-checkout-cone-mode"], false);
+  const result = shell(
+    `
+   git init -q
+   mkdir -p web/remotion-company-console-ad/public/v3
+   touch web/remotion-company-console-ad/public/v3/voice.wav web/remotion-company-console-ad/public/v3/play.test.mjs fixture.wav
+   git add -- fixture.wav web/remotion-company-console-ad
+   git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+   printf '%s' "$PATTERNS" |git sparse-checkout set --no-cone --stdin
+   test ! -f web/remotion-company-console-ad/public/v3/voice.wav
+   test -f web/remotion-company-console-ad/public/v3/play.test.mjs
+   test -f fixture.wav
+   test "$(git ls-files |wc -l)" -eq 3
+ `,
+    root,
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("shared prepared modules require identical install directories and scoped digest", () => {
+  const run = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const suites = JSON.parse(run.stdout).suites;
+  const key = (suite) =>
+    template(suiteSteps.find((step) => step.id === "dependencies").with.key, {
+      runner: { os: "Linux", arch: "X64" },
+      matrix: { suite },
+    });
+  const select = (id) => suites.find((s) => s.id === id);
+  const app = select("package:web/company-console");
+  const other = select("node:skills/anatomy/scripts");
+  assert.deepEqual(other.installDirectories, app.installDirectories);
+  assert.ok(app.dependencyDigest);
+  assert.equal(key(app), key(other));
+  assert.notEqual(key(app), key({ ...other, dependencyDigest: "different" }));
+  assert.notEqual(key(app), key(select("node:console-orphans")));
+});

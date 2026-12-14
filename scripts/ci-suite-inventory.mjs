@@ -101,6 +101,9 @@ function dependencyInputs(root, tracked, suite) {
       hash.update(path).update("\0").update(String(contents.length)).update("\0").update(contents);
     }
     setup.dependencyDigest = hash.digest("hex");
+    if (directories.size === 1 && directories.has("web/company-console")) {
+      setup.dependencyScope = "package:web/company-console";
+    }
   }
   return setup;
 }
