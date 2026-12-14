@@ -121,6 +121,7 @@ test("an isolated replay must turn a failing Node test green without modifying t
   git("init", "-q");
   mkdirSync(join(root, "scripts"));
   const impl = join(root, change.files[0]);
+  writeFileSync(join(root, "scripts/ci-npm-with-chromium.mjs"), "export default 1;");
   const commit = (code) => {
     writeFileSync(impl, code);
     git("add", ".");
@@ -129,7 +130,7 @@ test("an isolated replay must turn a failing Node test green without modifying t
   };
   writeFileSync(
     join(root, "scripts/ci-prepare-suite.test.mjs"),
-    'import test from "node:test";import assert from "node:assert/strict";import x from "./ci-prepare-suite.mjs";test("ready",()=>assert.equal(x,1));',
+    'import test from "node:test";import assert from "node:assert/strict";import x from "./ci-prepare-suite.mjs";import expected from "./ci-npm-with-chromium.mjs";test("ready",()=>assert.equal(x,expected));',
   );
   const before = commit("export default 0;");
   const after = commit("export default 1;");

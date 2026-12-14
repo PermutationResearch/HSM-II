@@ -8,9 +8,10 @@ const prepare = "scripts/ci-prepare-suite.mjs";
 const inventory = "scripts/ci-suite-inventory.mjs";
 const budget = "scripts/ci-budget.mjs";
 const browser = "scripts/ci-ensure-chromium.mjs";
+const prefetch = "scripts/ci-npm-with-chromium.mjs";
 const stages = new Map([
-  ["Prepare frozen dependencies and suite prerequisites", [prepare, inventory, browser]],
-  ["Enforce complete setup budget", [prepare, browser, budget]],
+  ["Prepare frozen dependencies and suite prerequisites", [prepare, inventory, browser, prefetch]],
+  ["Enforce complete setup budget", [prepare, browser, prefetch, budget]],
   ["Build native suite prerequisites", [prepare]],
   ["Verify actual build prerequisites", [prepare]],
   ["Run every test in this suite exactly once", [inventory, budget]],
@@ -148,7 +149,9 @@ export function replay(root, current, lesson) {
   try {
     const tests = [
       ...new Set(
-        lesson.dependencies.map((f) => (f === browser ? prepare : f).replace(".mjs", ".test.mjs")),
+        lesson.dependencies.map((f) =>
+          (f === browser || f === prefetch ? prepare : f).replace(".mjs", ".test.mjs"),
+        ),
       ),
     ];
     mkdirSync(join(dir, "scripts"));
