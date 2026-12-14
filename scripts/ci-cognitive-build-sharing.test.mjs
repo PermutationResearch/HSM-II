@@ -75,13 +75,14 @@ test("both exact Cargo feature compositions are parallel required producers", ()
   assert.doesNotMatch(standard, /--features|--no-default-features|--release/);
   assert.match(
     standard,
-    /cargo-reliable\.sh test --locked -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored/,
+    /cargo-reliable\.sh test --locked --config config\/ci-cognitive\.toml -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored/,
   );
   for (const id of producers) {
     // Job-level CARGO_* values change the environment hash used by rust-cache.
     assert.equal(jobs[id].env?.CARGO_INCREMENTAL, undefined);
     assert.equal(jobs[id].env?.CARGO_PROFILE_DEV_DEBUG, undefined);
     const build = jobs[id].steps.find((step) => step.run?.includes("cargo build "));
+    assert.match(build.run, /cargo build .*--config config\/ci-cognitive\.toml /);
     assert.equal(build.env.CARGO_INCREMENTAL, "0");
     if (id === "cognitive-build-default") assert.equal(build.env.CARGO_PROFILE_DEV_DEBUG, "0");
     const cache = jobs[id].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
@@ -164,8 +165,8 @@ if sys.argv[1]=='build':
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(readFileSync(join(root, "trace"), "utf8").trim().split("\n"), [
-    "test --locked -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored",
-    "build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill",
+    "test --locked --config config/ci-cognitive.toml -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored",
+    "build -q --locked --config config/ci-cognitive.toml -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill",
   ]);
   const archive = execFileSync("tar", ["-tvf", join(runner, "cognitive-default.tar")], {
     encoding: "utf8",

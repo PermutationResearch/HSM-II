@@ -1,0 +1,9 @@
+# Split LLVM work for the root crate only. Keep dependency profiles compatible
+# with the existing caches and the fixture's root build reusable in dev.
+[profile.dev.package.hyper-stigmergy]
+debug = 0
+codegen-units = 256
+
+[profile.test.package.hyper-stigmergy]
+debug = 0
+codegen-units = 256
