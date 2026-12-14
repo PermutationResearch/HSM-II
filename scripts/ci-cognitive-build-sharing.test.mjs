@@ -491,3 +491,45 @@ test("cognitive clocks bind the exact check run to its name, attempt and start t
     else assert.equal(written, "");
   }
 });
+
+test("timed checkouts retain Rust and embedded UI inputs without downloading ad assets", (t) => {
+  const root = temporary(t);
+  const required = [
+    "Cargo.lock",
+    "config/ci-cognitive.toml",
+    "src/bin/hsm_trace2skill.rs",
+    "crates/hsm-ci-smoke/Cargo.toml",
+    "tests/ci_smoke_world_fixture.rs",
+    "web/company-console/app/lib/agent-chat-server.ts",
+    "scripts/smoke_e2e.sh",
+    "scripts/context_benchmark.sh",
+    "scripts/ci-cognitive-artifact.mjs",
+    "eval-packs/golden/example.json",
+  ];
+  const media = [
+    "web/remotion-company-console-ad/public/v3/music.wav",
+    "CompanyConsoleAd.mp4",
+    "Skills-Keychain-mascot-scene.glb",
+    "dogfood-output/result.png",
+    "claudedocs/archive.md",
+  ];
+  const init = shell(
+    'git init -q; while read -r f; do mkdir -p "$(dirname "$f")"; touch "$f"; done <<< "$FILES"; git add -f .; git -c user.name=fixture -c user.email=test@example.org commit -qm fixture',
+    { FILES: [...required, ...media].join("\n") },
+    root,
+  );
+  assert.equal(init.status, 0, init.stderr);
+  for (const id of bounded) {
+    const checkout = jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+    assert.equal(checkout["sparse-checkout-cone-mode"], false, id);
+    const result = shell(
+      'git sparse-checkout set --no-cone --stdin <<< "$RULES"; git ls-files -t',
+      { RULES: checkout["sparse-checkout"] },
+      root,
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const entries = result.stdout.trim().split("\n");
+    for (const path of required) assert.ok(entries.includes("H " + path), id + " omitted " + path);
+    for (const path of media) assert.ok(entries.includes("S " + path), id + " fetched " + path);
+  }
+});
