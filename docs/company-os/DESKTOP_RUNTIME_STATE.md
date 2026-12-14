@@ -31,7 +31,7 @@ read `HSMII_HOME`.
 | `HSM_RTK_RECALL_DB` | Existing RTK recall database. The launcher otherwise defaults to the authentication home under `rtk/recall.db`. |
 | `HOME` | Real operator home. `scripts/provider-broker-implementation` captures it before temporary credential isolation; `scripts/provider-session-history.py` keeps history under `~/.hsmii/company-os/runs` and shared provider sessions under `~/.hsmii/company-os/sessions`. Workspace paths are provenance, not the storage location. |
 | `HSM_COMMAND_RECEIPT_DIR` | Optional file-ledger receipt directory for `crates/company-os-command-runner/src/main.rs`. Its unconfigured fallback is the compiled code root's `runs/command-receipts`; select a stable directory explicitly if this fallback lane is needed. A configured PostgreSQL ledger takes precedence. |
-| `HSM_COMPANY_OS_DATABASE_URL`, `HSM_COMPANY_OS_EXECUTOR_DATABASE_URL`, `HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL`, `HSM_COMPANY_OS_READ_ONLY_DATABASE_URL` | Existing runtime, executor, reconciliation and readonly databases, resolved in `crates/company-os-core/src/database.rs`. Code-root selection must not redirect business/chat/task history to a new database. |
+| `HSM_COMPANY_OS_DATABASE_URL`, `HSM_COMPANY_OS_EXECUTOR_DATABASE_URL`, `HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL`, `HSM_COMPANY_OS_READ_ONLY_DATABASE_URL` | Existing runtime, executor, reconciliation and readonly databases, resolved by the `company_os_core::database` module. Code-root selection must not redirect business/chat/task history to a new database. |
 
 The native desktop source is a separate checkout under
 `external/company-os-desktop`. Its `apps/zeron/src/main.rs` supports

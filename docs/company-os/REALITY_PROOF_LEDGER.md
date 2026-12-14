@@ -62,17 +62,17 @@ re-affirmation, expired re-affirmation) are exercised deliberately rather than i
 
 | Id | Arc | Never run against | Slices | Blocker | Cheapest proof |
 | --- | --- | --- | --- | --- | --- |
-| `web-run-endpoint` | `aua` | the operator's reimplemented web.run endpoint | 8 ⚠ waived | `HSM_WEB_RUN_ENDPOINT` / `HSM_WEB_RUN_API_KEY` unset everywhere | one `search_query` call; diff returned citation markers against `reference_count()` |
+| `web-run-endpoint` | `aua` | the operator's reimplemented web.run endpoint | 8 ⚠ waived | requires an approved `HSM_WEB_RUN_ENDPOINT` and `HSM_WEB_RUN_API_KEY` | one `search_query` call; diff returned citation markers against `reference_count()` |
 | `admission-override-mutation` | `bat` | an authenticated owner/admin hold → rollback | 2 | needs an owner/admin principal token; mutates live state | on a scratch company: hold → confirm `held` → rollback → confirm cleared |
-| `stepfunctions-broker` | `e4q` | an installed AWS Step Functions state machine | 1 | **no state-machine ARN configured** — credentials *are* present | point the broker at one deployed state machine; run a single recovery transcript |
-| `governed-code-mode-worker` | `ls8` | a live executor + DB running `GovernedCodeModeSession` | 1 | decision taken 2026-07-25; gate exists — now just needs a company named in `HSM_CODE_MODE_COMPANIES` | name one company on macOS; run one governed code-mode turn |
+| `stepfunctions-broker` | `e4q` | an installed AWS Step Functions state machine | 1 | only a test adapter exists in the repository | connect a production adapter to an authorized versioned state machine; run a single recovery transcript |
+| `governed-code-mode-worker` | `ls8` | a live executor + DB running `GovernedCodeModeSession` | 1 | needs a company in `HSM_CODE_MODE_COMPANIES` and an admitted task and gateway | name one company on macOS; run one governed code-mode turn |
 
-### Correction carried by this ledger
+### Source review on 2026-12-14
 
-`e4q` is recorded in its bead as gated on "installed AWS evidence", which reads as *credentials
-missing*. Measured 2026-07-25: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
-`AWS_DEFAULT_REGION` **are** set in `.env`. What is absent is a configured state-machine target.
-That is a narrower and more actionable blocker than the bead states.
+All four rows remain blocked. The inventory records the relevant code at `aa5e848ab`.
+This review made no live calls and did not inspect credentials. In particular, the only
+implementation of `StepFunctionsExecutionApi` in the repository is `ScriptedSfn` in
+the test module of `src/company_os/provider_recovery.rs`. An ARN alone cannot prove recovery.
 
 ## Highest-risk row
 
