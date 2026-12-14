@@ -54,7 +54,9 @@ function dependencyInputs(root, tracked, suite) {
     directories.add(posix.dirname(suite.requirements.manifest));
   if (["node:scripts", "node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
     directories.add("web/company-console");
-  if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
+  // The Anatomy React tests also require OpenUI's locked esbuild.
+  if (["node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
+    directories.add("integrations/company-os-openui");
   if (suite.id === "package:web/research/core" || suite.id === "package:web/market-desk")
     directories.add("web/research/core/json-runtime");
   if (
@@ -105,8 +107,13 @@ function dependencyInputs(root, tracked, suite) {
       hash.update(path).update("\0").update(String(contents.length)).update("\0").update(contents);
     }
     setup.dependencyDigest = hash.digest("hex");
-    if (directories.size === 1 && directories.has("web/company-console")) {
-      setup.dependencyScope = "package:web/company-console";
+    if (
+      suite.id === "node:skills/anatomy/scripts" &&
+      directories.size === 2 &&
+      directories.has("web/company-console") &&
+      directories.has("integrations/company-os-openui")
+    ) {
+      setup.dependencyScope = "node:console-orphans";
     }
   }
   return setup;

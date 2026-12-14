@@ -573,10 +573,33 @@ test("shared prepared modules require identical install directories and scoped d
   const select = (id) => suites.find((s) => s.id === id);
   const app = select("package:web/company-console");
   const other = select("node:skills/anatomy/scripts");
-  assert.deepEqual(other.installDirectories, app.installDirectories);
+  const orphan = select("node:console-orphans");
+  assert.deepEqual(other.installDirectories, [
+    "web/company-console",
+    "integrations/company-os-openui",
+  ]);
+  assert.deepEqual(other.installDirectories, orphan.installDirectories);
+  const nodePath = template(workflow.jobs.suites.env.NODE_PATH, {
+    format: (pattern, value) => pattern.replace("{0}", value),
+    github: { workspace: "/repo" },
+    matrix: { suite: other },
+  });
+  assert.equal(
+    nodePath,
+    "/repo/web/company-console/node_modules:/repo/integrations/company-os-openui/node_modules",
+  );
+  assert.equal(
+    template(workflow.jobs.suites.env.NODE_PATH, {
+      format: (pattern, value) => pattern.replace("{0}", value),
+      github: { workspace: "/repo" },
+      matrix: { suite: app },
+    }),
+    "/repo/web/company-console/node_modules",
+  );
   assert.ok(app.dependencyDigest);
-  assert.equal(key(app), key(other));
-  assert.notEqual(key(app), key({ ...other, dependencyDigest: "different" }));
+  assert.equal(key(orphan), key(other));
+  assert.notEqual(key(app), key(other));
+  assert.notEqual(key(orphan), key({ ...other, dependencyDigest: "different" }));
   assert.notEqual(key(app), key(select("node:console-orphans")));
 });
 
@@ -840,3 +863,35 @@ test("MCP checkout includes cross-language contracts and omits unrelated media",
   );
   assert.equal(result.status, 0, result.stderr);
 });
+
+for (const [id, source] of [
+  ["node:skills/anatomy/scripts", "skills/anatomy/kit/lathe.mjs"],
+  ["package:web/market-desk", "web/research/core/json-runtime/index.mjs"],
+  ["package:web/company-console", "web/company-console/app/page.tsx"],
+  ["node:console-orphans", "integrations/company-os-openui/src/index.ts"],
+]) {
+  test(`${id} materializes browser inputs and all test manifests without unrelated media`, (t) => {
+    const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+    git init -q
+    mkdir -p "$(dirname "$SOURCE")" scripts web/other dogfood-output web/market-desk
+    touch "$SOURCE" scripts/ci-ensure-chromium.mjs web/other/{package.json,unit.test.mjs,bun.lock} dogfood-output/recording.mp4
+    if [[ "$SOURCE" = web/research/* ]]; then touch web/market-desk/desk.mjs; fi
+    git add -f .
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    test ! -f dogfood-output/recording.mp4
+    git ls-files --error-unmatch dogfood-output/recording.mp4
+    for file in $(git ls-files |grep -v recording.mp4); do test -f "$file"; done
+    `,
+      fixture(t),
+      { PATTERNS: paths, SOURCE: source },
+    );
+    assert.equal(result.status, 0, result.stderr);
+  });
+}

@@ -676,3 +676,34 @@ test("script settlement tests require a built MCP client even on a dependency ca
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /company-os-mcp-server\/dist\/client\.js/);
 });
+
+test("browser setup overlaps launches and joins both probes even on failure", (t) => {
+  const root = fixture(t, { "package.json": "{}" });
+  const stub = join(root, "node_modules/playwright");
+  mkdirSync(stub, { recursive: true });
+  writeFileSync(
+    join(stub, "index.js"),
+    `
+ let started=0;
+ exports.chromium={executablePath:()=>process.execPath,launch: async options=>{
+  started++;
+  await Promise.resolve();
+  if(started!==2) throw new Error("serialized launches");
+  const name=options.executablePath?"full":"shell";
+  if(name===process.env.FAIL_MODE)throw new Error(name+" failed");
+  return {close:async()=>console.log("closed "+name)};
+ }};
+ `,
+  );
+  for (const fail of ["", "full", "shell"]) {
+    const result = spawnSync(process.execPath, [join(dirname(cli), "ci-ensure-chromium.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...env, FAIL_MODE: fail },
+    });
+    assert.equal(result.status, fail ? 1 : 0, result.stderr);
+    if (fail) assert.match(result.stderr, new RegExp(fail + " failed"));
+    for (const mode of ["full", "shell"])
+      if (mode !== fail) assert.match(result.stdout, new RegExp("closed " + mode));
+  }
+});
