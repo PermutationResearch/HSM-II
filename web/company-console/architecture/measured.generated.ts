@@ -22,7 +22,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'console-ui': { count: 331, loc: 91106 },
   'decision-engine': { count: 5, loc: 2101 },
   'durable-state': { count: 577, loc: 130422 },
-  'executor': { count: 53, loc: 14245 },
+  'executor': { count: 55, loc: 14434 },
   'extensions': { count: 25, loc: 24362 },
   'financial-directory': { count: 5, loc: 359 },
   'flywheel': { count: 107, loc: 80756 },
