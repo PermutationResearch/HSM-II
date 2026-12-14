@@ -454,6 +454,18 @@ test("Node suites report skips as failures and randomize order; each Rust matrix
   assert.equal(postgres.env.POSTGRES_DB, new URL(suites.env.DATABASE_URL).pathname.slice(1));
 });
 
+test("dependency-free Node jobs avoid Bun setup while the executor still gets Bun", () => {
+  const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  for (const [id, cacheDependencies] of [
+    ["node:web/research/sources/yahoo-chart", false],
+    ["node:services/executor/seatbelt", true],
+    ["node:scripts", true],
+  ]) {
+    const suite = { id, kind: "node", runner: "node", cacheDependencies };
+    assert.equal(evaluate(bun.if ?? "true", { matrix: { suite } }), cacheDependencies, id);
+  }
+});
+
 test("the compressed-rollout suite runs with stdlib zstd and no Python lane downloads Bun", () => {
   const python = suiteSteps.find((step) => step.uses?.startsWith("actions/setup-python@"));
   const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));

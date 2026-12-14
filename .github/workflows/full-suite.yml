@@ -127,7 +127,7 @@ jobs:
         with:
           node-version: "24.22.1"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: matrix.suite.kind != 'python' && matrix.suite.runner != 'npm'
+        if: matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
         with:
           bun-version-file: .bun-version
       - name: Fetch pinned public desktop contract inputs
