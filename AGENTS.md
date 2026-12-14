@@ -33,6 +33,9 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 
 ## Read Before Changing
 
+- Before designing, implementing, or reviewing any frontend, read [the HSM-II Visuals Bible](docs/HSM_II_VISUALS_BIBLE.md) as the default design reference and apply [the hsm-ii-visuals skill](skills/hsm-ii-visuals/SKILL.md). Explicit user references and package-specific requirements take precedence over these defaults.
+  Inspect relevant [portfolio examples](docs/visuals/index.html) and reuse the target surface’s components and tokens.
+  Verify rendered desktop and mobile layouts, interactions, and accessibility. Report gaps and record user design corrections in the Visuals Bible’s Corrections section.
 - Skills or tools: `docs/AGENT_SKILLS.md`, `skills/llm-tool-skill-reasoning/SKILL.md`
 - Work from several sessions, or migrations: `docs/company-os/SESSION_INTEGRATION.md`
 - Several agent sessions editing the main checkout at once (ovnfs checkouts, `diff`, `apply`): `docs/OVNFS_AGENT_CHECKOUTS.md`
