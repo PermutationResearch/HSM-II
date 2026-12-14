@@ -428,6 +428,25 @@ function inventory(root) {
     suite.profile ??= "full";
     Object.assign(suite, dependencyInputs(root, trackedSet, suite));
   }
+  // Derive batches after resolving prerequisites. Any script may use the
+  // Console or built MCP client, even when the importing test is in a sibling.
+  const rootScripts = suites.findIndex((suite) => suite.id === "node:scripts");
+  if (rootScripts !== -1) {
+    const scripts = suites[rootScripts];
+    const batchSize = 40;
+    const batches = [];
+    for (let i = 0; i < scripts.inputs.length; i += batchSize) {
+      const inputs = scripts.inputs.slice(i, i + batchSize);
+      batches.push({
+        ...scripts,
+        id: i ? scripts.id + "-" + (batches.length + 1) : scripts.id,
+        dependencyScope: scripts.id,
+        inputs,
+        args: ["--test", ...inputs],
+      });
+    }
+    suites.splice(rootScripts, 1, ...batches);
+  }
   if (unassignedJavaScriptTests.length)
     gaps.push(
       "Authored JavaScript tests outside detected suite entrypoints need an explicit runner; see unassignedJavaScriptTests.",

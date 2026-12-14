@@ -99,6 +99,23 @@ test("desktop suites fetch public pinned inputs with the read-only job token", (
     "package:web/company-console",
     "package:integrations/company-os-openui",
   ];
+  for (const [id, dependencyScope, requiredInput] of [
+    ["node:scripts-2", "node:scripts", true],
+    ["node:skills/anatomy/scripts", "node:console-orphans", false],
+  ]) {
+    const context = {
+      matrix: { suite: { id, dependencyScope } },
+      contains: (items, value) => items.includes(value),
+      fromJSON: JSON.parse,
+    };
+    assert.equal(evaluate(step.if, context), requiredInput, id);
+    const checkout = suiteSteps.find((item) => item.uses?.startsWith("actions/checkout@"));
+    assert.equal(
+      evaluate(checkout.with.submodules, context),
+      requiredInput ? "recursive" : "false",
+      id,
+    );
+  }
   for (const id of [...required, "rust:workspace", "python:scripts"]) {
     assert.equal(
       evaluate(step.if, {

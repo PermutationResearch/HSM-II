@@ -100,7 +100,7 @@ function preparation(root, selected) {
     if (suite.id === "node:console-orphans")
       requiredArtifacts.push("web/company-console/.next/BUILD_ID");
     if (
-      suite.id === "node:scripts" &&
+      (suite.dependencyScope ?? suite.id) === "node:scripts" &&
       suite.installDirectories.includes("services/company-os-mcp-server")
     ) {
       add(

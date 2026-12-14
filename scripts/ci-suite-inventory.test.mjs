@@ -453,3 +453,25 @@ test("mutation gate files are separate blocking jobs with exact, disjoint covera
     if (result.status) assert.match(result.stdout, /fixture failure/);
   }
 });
+
+test("root script batches retain each file once and share the complete prerequisite set", (t) => {
+  const paths = [
+    ...Array.from({ length: 82 }, (_, i) => "scripts/batch-" + i + ".test.mjs"),
+    "scripts/company-os-chat-finish.test.mjs",
+  ];
+  const repo = fixture(t, Object.fromEntries(paths.map((p) => [p, pass])));
+  const { suites } = listing(repo.root);
+  assert.ok(suites.length > 1);
+  assert.equal(new Set(suites.map((s) => s.id)).size, suites.length);
+  assert.deepEqual(suites.flatMap((s) => s.inputs).sort(), paths.toSorted());
+  for (const suite of suites) {
+    assert.ok(suite.inputs.length > 0 && suite.inputs.length <= 40);
+    assert.equal(suite.profile, "full");
+    assert.equal(suite.dependencyScope ?? suite.id, "node:scripts");
+    assert.deepEqual(suite.installDirectories, [
+      "web/company-console",
+      "services/company-os-mcp-server",
+    ]);
+    assert.deepEqual(suite.args, ["--test", ...suite.inputs]);
+  }
+});
