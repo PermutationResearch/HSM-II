@@ -40,7 +40,11 @@ case "${1:-}" in
   *) REV="$1" ;;
 esac
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-tree-XXXXXX")"
+if [[ "${HSM_LINK_COMMITTED_CONSOLE:-}" == 1 ]]; then
+  WORK="$(bash "$ROOT/scripts/ci-committed-source.sh")"
+else
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-tree-XXXXXX")"
+fi
 TARGET="${HSM_COMMITTED_TREE_TARGET_DIR:-$WORK/target}"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -126,6 +130,12 @@ if ! ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_
   echo "        * a struct gained a field and a test-only initializer was left uncommitted"
   echo "      Until this is green, no test result measured here describes committed code."
   exit 1
+fi
+
+if [[ "${HSM_LINK_COMMITTED_CONSOLE:-}" == 1 ]]; then
+  echo "==> linking the startup gate console with the checked workspace dependencies"
+  ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
+      cargo build --locked --bin hsm_console --quiet )
 fi
 
 echo
