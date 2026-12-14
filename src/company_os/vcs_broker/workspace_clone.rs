@@ -14,7 +14,6 @@
 
 use super::*;
 mod apple_clonefile;
-mod atomic_rename;
 mod capacity;
 mod linux_reflink;
 
