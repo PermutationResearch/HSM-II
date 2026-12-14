@@ -40,7 +40,11 @@ case "${1:-}" in
   *) REV="$1" ;;
 esac
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-tree-XXXXXX")"
+if [[ "${HSM_LINK_COMMITTED_CONSOLE:-}" == 1 ]]; then
+  WORK="$(bash "$ROOT/scripts/ci-committed-source.sh")"
+else
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/committed-tree-XXXXXX")"
+fi
 TARGET="${HSM_COMMITTED_TREE_TARGET_DIR:-$WORK/target}"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT

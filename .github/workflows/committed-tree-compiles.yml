@@ -29,6 +29,7 @@ on:
       - ".github/workflows/committed-tree-compiles.yml"
       - "scripts/check-committed-tree-*.sh"
       - "scripts/ci-committed-console.test.mjs"
+      - "scripts/ci-committed-source.sh"
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"

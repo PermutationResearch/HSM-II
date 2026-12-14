@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 const source = readFileSync(
@@ -59,4 +59,36 @@ test("only the producer digest and revision can authorize the downloaded executa
   assert.equal(execFileSync(executable, { encoding: "utf8" }).trim(), "ready");
   writeFileSync(executable, "changed");
   assert.notEqual(verify(rev, digest).status, 0);
+});
+
+test("the startup runner can read migrations through the path embedded by rustc", (t) => {
+  const helper = new URL("./ci-committed-source.sh", import.meta.url).pathname;
+  const env = { ...process.env, GITHUB_RUN_ID: String(process.pid), GITHUB_RUN_ATTEMPT: "7" };
+  const allocate = () => execFileSync("bash", [helper], { env, encoding: "utf8" }).trim();
+  const path = allocate();
+  assert.equal(path, "/tmp/hsm-committed-" + process.pid + "-7");
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  assert.notEqual(spawnSync("bash", [helper], { env }).status, 0);
+  const fixture = mkdtempSync(join(tmpdir(), "ci-migration-path-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  writeFileSync(
+    join(fixture, "probe.rs"),
+    'fn main(){assert!(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations/check.sql")).exists());}',
+  );
+  const binary = join(fixture, "probe");
+  const create = (dir) => {
+    mkdirSync(join(dir, "crates/company-os-core"), { recursive: true });
+    mkdirSync(join(dir, "migrations"));
+    writeFileSync(join(dir, "migrations/check.sql"), "SELECT 1");
+  };
+  create(path);
+  execFileSync("rustc", [join(fixture, "probe.rs"), "-o", binary], {
+    env: { ...env, CARGO_MANIFEST_DIR: path + "/crates/company-os-core" },
+  });
+  rmSync(path, { recursive: true });
+  assert.notEqual(spawnSync(binary).status, 0);
+  const restored = allocate();
+  assert.equal(restored, path);
+  create(restored);
+  execFileSync(binary);
 });
