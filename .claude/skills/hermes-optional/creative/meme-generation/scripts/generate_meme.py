@@ -18,7 +18,6 @@ unknown templates get smart default text positioning based on their box_count.
 import json
 import os
 import sys
-import textwrap
 from io import BytesIO
 from pathlib import Path
 
@@ -173,6 +172,8 @@ def get_template_image(url: str) -> Image.Image:
 
 def find_font(size: int) -> ImageFont.FreeTypeFont:
     """Find a bold font for meme text. Tries Impact, then falls back."""
+    if os.environ.get("MEME_PORTABLE_PNG") == "1":
+        return ImageFont.load_default(size=size)
     candidates = [
         "/usr/share/fonts/truetype/msttcorefonts/Impact.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -380,7 +381,11 @@ def generate_from_image(
     output = Path(output_path)
     if output.suffix.lower() in (".jpg", ".jpeg"):
         result = result.convert("RGB")
-    result.save(str(output), quality=95)
+    if os.environ.get("MEME_PORTABLE_PNG") == "1" and output.suffix.lower() == ".png":
+        # Preserve identical pixels without platform-specific deflate heuristics.
+        result.save(str(output), compress_level=0)
+    else:
+        result.save(str(output), quality=95)
     return str(output)
 
 

@@ -1541,6 +1541,7 @@
     },
     {
       "skill_id": "meme-generation",
+      "env": { "MEME_PORTABLE_PNG": "1" },
       "fixture_id": "hsm.skill.meme_generation.local_overlay.v1",
       "description": "Overlay deterministic captions on a synthetic local image and persist a PNG artifact without downloading a template.",
       "seed_files": [

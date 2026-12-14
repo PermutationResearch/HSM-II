@@ -36,7 +36,12 @@ function stableProofValue(value, key = "") {
   if (value && typeof value === "object") {
     const stable = {};
     for (const [childKey, childValue] of Object.entries(value)) {
-      if (childKey === "sha256" && value.content_basis === "portable-migration-v1") {
+      if (
+        childKey === "sha256" &&
+        (value.content_basis === "portable-migration-v1" ||
+          value.path === "fixture.png" ||
+          value.uri === "${SANDBOX}/fixture.png")
+      ) {
         stable.sha256 = childValue;
         continue;
       }

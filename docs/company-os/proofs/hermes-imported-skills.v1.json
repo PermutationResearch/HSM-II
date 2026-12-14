@@ -11914,7 +11914,7 @@
       "skill_id": "meme-generation",
       "import_path": ".claude/skills/hermes-optional/creative/meme-generation",
       "source_family": "hermes_optional",
-      "source_hash": "sha256:2d8c5252911e7bd401b6ed6ab83e05687aa9638c9d04ff919aa0762a49e63793",
+      "source_hash": "sha256:99393a589ed68e84c15496d1f844eb4ee17124b70e6a195bb2d015c24eba3401",
       "structural_fixture": {
         "fixture_id": "hsm.imported_skill.structure.v1",
         "verdict": "pass",
@@ -11950,10 +11950,10 @@
       "script_files": ["scripts/.gitignore", "scripts/generate_meme.py", "scripts/templates.json"],
       "functional_fixture": {
         "fixture_id": "hsm.skill.meme_generation.local_overlay.v1",
-        "fixture_hash": "sha256:26e36a26d2a3ef588545149f48352b0da6eaaa754f54c2119efa5f75f16dd85d",
+        "fixture_hash": "sha256:881699fac9277001f2259ae8c5f1ebe6c15a93943171470efc4dc4e6b065e7eb",
         "status": "pass",
-        "started_at": "2026-12-14T17:56:11.787Z",
-        "finished_at": "2026-12-14T17:56:12.677Z",
+        "started_at": "2026-12-14T18:21:04.204Z",
+        "finished_at": "2026-12-14T18:21:04.735Z",
         "environment": {
           "node": "v24.22.1",
           "python": "3.15.2",
@@ -12035,8 +12035,8 @@
                 },
                 {
                   "path": "scripts/generate_meme.py",
-                  "bytes": 16645,
-                  "sha256": "sha256:0494e56b5c145db57a58e58870e0762dac44bd319ece99ea58d8d481176f724b"
+                  "bytes": 16963,
+                  "sha256": "sha256:e02f5e12489f0e960c431f02ad281df337a132b2b46062479ec36d9725f14c57"
                 },
                 {
                   "path": "scripts/templates.json",
@@ -12072,13 +12072,13 @@
           "added": [
             {
               "path": "fixture.png",
-              "bytes": 113,
-              "sha256": "sha256:f6ef94baac1f0bea046bf5d716228e62ce9cbb597fcdde6caa5bfd701a799d70"
+              "bytes": 136,
+              "sha256": "sha256:044ff5e9641ee4f5cb7c8626460d0ef49f695fe7832785625418200c20530275"
             },
             {
               "path": "skill-artifact-contract.json",
               "bytes": 1395,
-              "sha256": "sha256:901a3d2d9be89adee7ce24dc938c76a89377f391989ff7b9cec89f18a94da460"
+              "sha256": "sha256:224babdaacfea893dc3a8ce12fec89675512a25f3616d337a6ba5765d3d2359c"
             }
           ],
           "changed": [],
@@ -12088,15 +12088,15 @@
           {
             "uri": "${SANDBOX}/fixture.png",
             "path": "${SANDBOX}/fixture.png",
-            "bytes": 113,
-            "sha256": "sha256:f6ef94baac1f0bea046bf5d716228e62ce9cbb597fcdde6caa5bfd701a799d70",
+            "bytes": 136,
+            "sha256": "sha256:044ff5e9641ee4f5cb7c8626460d0ef49f695fe7832785625418200c20530275",
             "present": true
           },
           {
             "uri": "${SANDBOX}/skill-artifact-contract.json",
             "path": "${SANDBOX}/skill-artifact-contract.json",
             "bytes": 1395,
-            "sha256": "sha256:901a3d2d9be89adee7ce24dc938c76a89377f391989ff7b9cec89f18a94da460",
+            "sha256": "sha256:224babdaacfea893dc3a8ce12fec89675512a25f3616d337a6ba5765d3d2359c",
             "present": true
           }
         ],
