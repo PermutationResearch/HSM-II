@@ -218,3 +218,31 @@ jobs:
     steps:
       - name: Refuse failed, cancelled, skipped or empty validation
         run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success
+
+  repair-evidence:
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'PermutationResearch/HSM-II' && needs.inventory.result == 'success'
+    needs: [inventory, suites]
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - name: Associate suite failures with reviewed repairs and verify isolated replays
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-repair-learning.mjs "$GITHUB_RUN_ID" > ci-repairs.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-repairs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-repairs.json
+          if-no-files-found: error
