@@ -10,10 +10,12 @@ import type {
 import {
   companyTaskExists,
   createCompanyTask,
+  findTaskByIntent,
   getAgentRun,
   postTaskStigmergicNote,
 } from "@/app/lib/company-runtime-client";
 import { companyOsUrl } from "@/app/lib/company-api-url";
+import { checkTurnClaim, openSendIntent, type SendIntent, type SendSlot } from "@/app/lib/agent-chat-send-intent";
 import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
 import { adoptedModelBinding, type HostModelBinding } from "@/app/lib/host-model-binding";
 import { detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
@@ -35,7 +37,7 @@ import type {
   WorkspaceStigNote as StigNote,
 } from "@/app/components/console/WorkspaceAgentTranscript";
 import { useAgentChatStreamController } from "@/app/lib/use-agent-chat-stream-controller";
-import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
+import { EXPLICIT_TTL_MS, type AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 
 export type AgentChatSessionRunStart = {
   runId: string;
@@ -97,11 +99,10 @@ export type AgentChatSessionControllerPorts = {
 };
 
 /**
- * How one `sendHandoff` call ended: `completed` ran the full turn (success or error),
- * `stopped` was aborted by the operator, `refused` found another turn in flight and
- * changed nothing, `skipped` short-circuited on validation or a refinement trigger.
+ * An accepted send has a receipt but no reply here. A retryable send reuses its
+ * intent. An unknown send must check delivery before another submission.
  */
-export type AgentChatHandoffOutcome = "completed" | "stopped" | "refused" | "skipped";
+export type AgentChatHandoffOutcome = "completed" | "accepted" | "retryable" | "unknown" | "stopped" | "refused" | "skipped";
 
 export type AgentChatSessionController = {
   sendHandoff: () => Promise<AgentChatHandoffOutcome>;
@@ -110,7 +111,7 @@ export type AgentChatSessionController = {
 };
 
 /** Holds the AbortController of the one turn a session may have in flight. */
-export type AgentChatInFlightTurn = { current: AbortController | null };
+export type AgentChatInFlightTurn = { current: AbortController | null } & SendSlot;
 
 export type AgentChatSessionStreamReader = ReturnType<typeof useAgentChatStreamController>;
 
@@ -155,35 +156,45 @@ async function persistOperatorTurn(
   selection: AgentChatSessionSelection & { companyId: string },
   ports: AgentChatSessionControllerPorts,
   signal: AbortSignal,
+  intent: SendIntent,
 ): Promise<{ taskId: string; notes: StigNote[] }> {
-  let taskId = selection.taskId;
+  let taskId = intent.value.taskId;
   const operatorNote: StigNote = {
-    at: new Date().toISOString(),
+    at: intent.value.at,
     actor: "operator",
     text: selection.draft.trim(),
   };
-  let notes = [...selection.notes, operatorNote];
+  const notes = selection.notes.some(note => note.at === operatorNote.at && note.actor === "operator" && note.text === operatorNote.text)
+    ? selection.notes : [...selection.notes, operatorNote];
   if (taskId) {
     const exists = await companyTaskExists(selection.apiBase, selection.companyId, taskId);
     signal.throwIfAborted();
-    if (exists) {
-      ports.persistNotes(selection.persona, taskId, notes, null);
-    } else {
+    if (!exists) {
       taskId = null;
       ports.evictTask(selection.persona);
     }
   }
   if (!taskId) {
-    const response = await createCompanyTask(selection.apiBase, selection.companyId, {
-      title: `Operator · ${selection.persona}`,
-      specification: selection.draft.trim(),
-      owner_persona: selection.persona,
-    });
-    signal.throwIfAborted();
-    if (!response.taskId) throw new Error("Created task missing id");
-    taskId = response.taskId;
-    ports.persistNotes(selection.persona, taskId, notes, null);
+    const label = `chat-task:${intent.value.key}`;
+    if (intent.value.phase === "creating") {
+      taskId = await findTaskByIntent(selection.apiBase, selection.companyId, label, signal);
+      signal.throwIfAborted();
+    }
+    if (!taskId) {
+      intent.save("creating", null);
+      const response = await createCompanyTask(selection.apiBase, selection.companyId, {
+        title: `Operator · ${selection.persona}`,
+        specification: selection.draft.trim(),
+        owner_persona: selection.persona,
+        capability_refs: [{ kind: "label", ref: label }],
+      }, label);
+      if (!response.taskId) throw new Error("Created task missing id");
+      taskId = response.taskId;
+    }
   }
+  intent.save("ready", taskId);
+  signal.throwIfAborted();
+  ports.persistNotes(selection.persona, taskId, notes, null);
   return { taskId, notes };
 }
 
@@ -193,10 +204,11 @@ async function openTurnStream(
   notes: StigNote[],
   hostModelBinding: HostModelBinding,
   signal: AbortSignal,
+  key: string,
 ): Promise<Response> {
   return fetch(getAgentChatReplyStreamUrl(), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key },
     signal,
     body: JSON.stringify({
       taskId,
@@ -450,36 +462,67 @@ async function executeHandoff(
   let taskId: string | null = null;
   let notes: StigNote[] = [];
   let streamOpened = false;
+  let intent: SendIntent | undefined;
+  const accepted = async (send: SendIntent) => {
+    send.clear();
+    ports.taskReady();
+    ports.setThinking(false);
+    ports.setError("This message was received. Check the conversation for the reply.");
+    await ports.refreshWorkspace();
+    return "accepted" as const;
+  };
   try {
     const selected = { ...selection, companyId, draft: text };
+    intent = await openSendIntent(inFlight, selected);
+    turn.signal.throwIfAborted();
+    if (intent.value.phase === "sending") {
+      if (await checkTurnClaim(companyId, intent.value.key, turn.signal)) return await accepted(intent);
+      if (Date.now() - Date.parse(intent.value.at) >= EXPLICIT_TTL_MS) {
+        intent.clear();
+        ports.setError("Delivery could not be confirmed. Check the conversation before starting a new send.");
+        return "unknown";
+      }
+      intent.save("ready", intent.value.taskId);
+    }
     const hostModelBinding = await adoptedHostModelBinding(
       selection.apiBase,
       companyId,
       turn.signal,
     );
     turn.signal.throwIfAborted();
-    const persisted = await persistOperatorTurn(selected, ports, turn.signal);
+    const persisted = await persistOperatorTurn(selected, ports, turn.signal, intent);
     taskId = persisted.taskId;
     notes = persisted.notes;
-    ports.taskReady();
     if (turn.signal.aborted) {
       settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
       return "stopped";
     }
-    lifecycle.startStream();
-    ports.beginStream();
-    streamOpened = true;
-    const response = await openTurnStream(selected, taskId, notes, hostModelBinding, turn.signal);
+    intent.save("sending", taskId);
+    let response: Response;
+    try {
+      response = await openTurnStream(selected, taskId, notes, hostModelBinding, turn.signal, intent.value.key);
+    } catch (error) {
+      turn.signal.throwIfAborted();
+      if (await checkTurnClaim(companyId, intent.value.key, turn.signal)) return await accepted(intent);
+      intent.save("ready", taskId);
+      throw error;
+    }
     turn.signal.throwIfAborted();
     if (!response.ok || !response.body) {
       const message = await response.text().catch(() => response.statusText);
+      if (response.status === 409 && message.includes("chat_turn_duplicate")) return await accepted(intent);
+      if (response.status >= 400 && response.status < 500) intent.save("ready", taskId);
       ports.setThinking(false);
       ports.setError(message || `Chat stream failed (${response.status})`);
       ports.resetTurnArtifacts();
       ports.clearLiveToolEvents();
       await ports.refreshWorkspace();
-      return "completed";
+      return intent.value.phase === "sending" ? "unknown" : "retryable";
     }
+    ports.taskReady();
+    lifecycle.startStream();
+    ports.beginStream();
+    streamOpened = true;
     const stream = await readStream(
       response.body,
       (effect) => {
@@ -487,6 +530,7 @@ async function executeHandoff(
       },
       turn.signal,
     );
+    intent.clear();
     if (turn.signal.aborted) {
       settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
       return "stopped";
@@ -534,6 +578,7 @@ async function executeHandoff(
   } catch (error) {
     // An abort before the stream opened rejects the fetch itself; settle it as a stop, not an error.
     if (turn.signal.aborted) {
+      if (streamOpened) intent?.clear();
       settleStoppedTurn({ selection, ports, taskId, notes, streamOpened });
       return "stopped";
     }
@@ -541,7 +586,7 @@ async function executeHandoff(
     ports.resetTurnArtifacts();
     ports.clearLiveToolEvents();
     ports.setError(networkAwareError(error instanceof Error ? error.message : String(error)));
-    return "completed";
+    return intent?.value.phase === "sending" ? "unknown" : "retryable";
   } finally {
     lifecycle.complete();
     ports.setSending(false);

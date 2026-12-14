@@ -27,13 +27,30 @@ import {
   withCompanyOsCorrelation,
   withCompanyOsPrincipal,
 } from "@/app/lib/company-os-server-auth";
-import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
+import { claimTurn, explicitIdempotencyKey, hasTurnClaim } from "@/app/lib/agent-chat-turn-idempotency";
 import { resolveCompanyTaskSession } from "@/app/lib/human-session";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
 
 const NDJSON_HEADERS = { "Content-Type": "application/x-ndjson; charset=utf-8" };
+
+/** An admission receipt says the turn was claimed, not that the worker finished. */
+export async function GET(req: NextRequest) {
+  if (!verifyOperatorToken(req)) return unauthorizedResponse("ndjson");
+  const companyId = new URL(req.url).searchParams.get("companyId") ?? "";
+  const binding = bindChatPrincipal(await resolveCompanyTaskSession(req), companyId);
+  if (!binding.ok) return Response.json({ error: binding.message }, { status: binding.status });
+  const key = explicitIdempotencyKey(req.headers.get("idempotency-key"), undefined);
+  if (!key) return Response.json({ error: "A turn key is required." }, { status: 400 });
+  const { session } = binding;
+  try {
+    const claimed = await hasTurnClaim(session.principal || session.token, session.companyId, key);
+    return Response.json({ claimed }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return Response.json({ error: "Delivery status unavailable." }, { status: 503 });
+  }
+}
 
 /**
  * Transport order: operator token → rate limit → body parse → principal
@@ -98,7 +115,7 @@ export async function POST(req: NextRequest) {
   const claim = await claimTurn({
     explicitKey: explicitIdempotencyKey(req.headers.get("idempotency-key"), body.idempotencyKey),
     identity: {
-      principal: boundSession.token,
+      principal: boundSession.principal || boundSession.token,
       companyId: boundSession.companyId,
       taskId: body.taskId,
       persona: body.persona,

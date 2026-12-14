@@ -19,8 +19,9 @@
  */
 
 import { createHash } from "node:crypto";
+import { EXPLICIT_TTL_MS } from "./agent-chat-turn-contract";
 
-export const EXPLICIT_TTL_MS = 10 * 60_000;
+export { EXPLICIT_TTL_MS };
 export const DERIVED_TTL_MS = 10_000;
 const MAX_LOCAL_CLAIMS = 4096;
 
@@ -42,6 +43,21 @@ export function explicitIdempotencyKey(headerValue: string | null, bodyValue: st
   if (!raw) return null;
   if (raw.length > 200) return null;
   return raw;
+}
+
+function explicitClaimKey(principal: string, companyId: string, key: string) {
+  const digest = createHash("sha256").update(JSON.stringify([principal, companyId, key])).digest("hex");
+  return `explicit:${digest}`;
+}
+
+export async function hasTurnClaim(principal: string, companyId: string, explicit: string) {
+  const key = explicitClaimKey(principal, companyId, explicit);
+  if (hasLocal(key, Date.now())) return true;
+  const store = sharedStore();
+  if (!store) return false;
+  const result = await store(["GET", `agent-chat-turn:${key}`]);
+  if (result !== null && result !== "1") throw new Error("Invalid turn lookup");
+  return result === "1";
 }
 
 const SEPARATOR = "|";
@@ -74,15 +90,18 @@ export async function claimTurn(params: {
   const now = params.now ?? Date.now();
   const source: IdempotencyClaim["source"] = params.explicitKey ? "explicit" : "derived";
   const key = params.explicitKey
-    ? `explicit:${params.identity.principal}:${params.identity.companyId}:${params.explicitKey}`
+    ? explicitClaimKey(params.identity.principal, params.identity.companyId, params.explicitKey)
     : deriveTurnKey(params.identity);
   const ttlMs = source === "explicit" ? EXPLICIT_TTL_MS : DERIVED_TTL_MS;
 
+  if (hasLocal(key, now)) return { key, source, duplicate: true };
   const shared = params.claimShared === undefined ? defaultSharedClaim() : params.claimShared;
   if (shared) {
     try {
       const claimed = await shared(key, ttlMs);
-      return { key, source, duplicate: !claimed };
+      if (!claimed) return { key, source, duplicate: true };
+      // Remember a successful shared admission through a subsequent outage.
+      return { key, source, duplicate: !claimLocal(key, ttlMs, now) };
     } catch {
       // Fall through to the local store; never fail the turn on the store.
     }
@@ -95,10 +114,13 @@ export function releaseTurn(key: string): void {
   localClaims.delete(key);
 }
 
+function hasLocal(key: string, now: number): boolean {
+  return (localClaims.get(key)?.expiresAt ?? 0) > now;
+}
+
 function claimLocal(key: string, ttlMs: number, now: number): boolean {
+  if (hasLocal(key, now)) return false;
   sweep(now);
-  const existing = localClaims.get(key);
-  if (existing && existing.expiresAt > now) return false;
   localClaims.set(key, { expiresAt: now + ttlMs });
   return true;
 }
@@ -116,22 +138,33 @@ function sweep(now: number): void {
 }
 
 function defaultSharedClaim(): ((key: string, ttlMs: number) => Promise<boolean>) | null {
+  const store = sharedStore();
+  if (!store) return null;
+  return async (key, ttlMs) => {
+    const result = await store(["SET", `agent-chat-turn:${key}`, "1", "NX", "PX", ttlMs]);
+    if (result !== null && result !== "OK") throw new Error("Invalid turn claim");
+    return result === "OK";
+  };
+}
+
+function sharedStore() {
   const base = (process.env.UPSTASH_REDIS_REST_URL ?? "").trim().replace(/\/+$/, "");
   const token = (process.env.UPSTASH_REDIS_REST_TOKEN ?? "").trim();
   if (!base || !token) return null;
-  return async (key, ttlMs) => {
+  return async (command: (string | number)[]): Promise<string | null> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
     try {
       const res = await fetch(base, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(["SET", `agent-chat-turn:${key}`, "1", "NX", "PX", ttlMs]),
+        body: JSON.stringify(command),
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(`idempotency store ${res.status}`);
       const payload: { result?: string | null } = await res.json();
-      return payload.result === "OK";
+      if (payload.result === undefined || "error" in payload) throw new Error("Invalid store reply");
+      return payload.result;
     } finally {
       clearTimeout(timer);
     }

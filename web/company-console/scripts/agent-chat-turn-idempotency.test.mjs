@@ -70,6 +70,15 @@ test("an explicit Idempotency-Key is honoured for the long window and scoped to 
   assert.equal(explicitIdempotencyKey("x".repeat(201), undefined), null, "oversized keys are ignored");
 });
 
+test("an acknowledged shared claim still blocks replay during an outage", async (t) => {
+  const params = { explicitKey: randomUUID(), identity: identity() };
+  const claim = await claimTurn({ ...params, claimShared: async () => true });
+  t.after(() => releaseTurn(claim.key));
+  assert.doesNotMatch(claim.key, /hsmp_principal-a/);
+  const replay = await claimTurn({ ...params, claimShared: async () => { throw new Error("offline"); } });
+  assert.equal(replay.duplicate, true);
+});
+
 test("a shared store decides when present and a failing store never blocks the turn", async () => {
   resetTurnClaimsForTests();
   const seen = [];
@@ -94,6 +103,15 @@ test("a shared store decides when present and a failing store never blocks the t
   releaseTurn(fallbackReplay.key);
   const released = await claimTurn({ explicitKey: null, identity: identity(), claimShared: broken });
   assert.equal(released.duplicate, false, "a released claim can be retried at once");
+});
+
+test("a local claim remains a duplicate when the shared store recovers", async (t) => {
+  const params = { explicitKey: randomUUID(), identity: identity() };
+  const first = await claimTurn({ ...params, claimShared: async () => { throw new Error("offline"); } });
+  t.after(() => releaseTurn(first.key));
+  assert.equal(first.duplicate, false);
+  const replay = await claimTurn({ ...params, claimShared: async () => true });
+  assert.equal(replay.duplicate, true);
 });
 
 test("both chat routes claim before running the turn and answer 409 chat_turn_duplicate", async () => {

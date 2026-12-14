@@ -123,6 +123,31 @@ test("chat limiter falls back to the strict values and never leaks the raw token
   assert.equal(rateLimitPrincipalId({ companyId: COMPANY_A, token: "  " }), null);
 });
 
+test("turn lookup is read-only, principal bound and distinguishes a missing claim", async (t) => {
+  await withEnv({ NODE_ENV: "test", OPERATOR_SECRET }, async () => {
+    const { GET } = await import("../app/api/agent-chat-reply/stream/route.ts");
+    const { claimTurn, releaseTurn } = await import("../app/lib/agent-chat-turn-idempotency.ts");
+    const key = randomUUID();
+    const lookup = (principal, company = COMPANY_A) => GET(new Request(
+      `http://console.test/api/agent-chat-reply/stream?companyId=${company}`,
+      { headers: {
+        authorization: `Bearer ${OPERATOR_SECRET}`,
+        cookie: `hsm_principal_token=${principal}; hsm_principal_company_id=${COMPANY_A}`,
+        "Idempotency-Key": key,
+      } },
+    ));
+    assert.equal((await lookup("fixture", COMPANY_B)).status, 403);
+    assert.deepEqual(await (await lookup("fixture")).json(), { claimed: false });
+    const claim = await claimTurn({ explicitKey: key, identity: {
+      principal: "fixture", companyId: COMPANY_A, taskId: "task-1", persona: "operator", lastOperatorText: "Hello",
+    } });
+    t.after(() => releaseTurn(claim.key));
+    assert.equal(claim.duplicate, false);
+    assert.deepEqual(await (await lookup("fixture")).json(), { claimed: true });
+    assert.deepEqual(await (await lookup("other")).json(), { claimed: false });
+  });
+});
+
 test("operator auth fails closed unless open mode is explicitly opted into outside production", async () => {
   const req = new Request("http://console.test/api/agent-chat-reply", { method: "POST" });
 

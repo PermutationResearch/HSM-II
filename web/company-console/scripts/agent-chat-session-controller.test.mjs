@@ -113,6 +113,149 @@ function selection(overrides = {}) {
   };
 }
 
+test("a task committed before a lost response is recovered by its label after reload", async (t) => {
+  const items = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => items.set(key, value),
+      removeItem: (key) => items.delete(key),
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "sessionStorage", previous);
+    else delete globalThis.sessionStorage;
+  });
+  const tasks = [];
+  const calls = [];
+  let createKey;
+  let turn;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/models/active")) return Response.json(adopted);
+    if (url.endsWith("/tasks") && init.method === "POST") {
+      createKey = new Headers(init.headers).get("Idempotency-Key");
+      tasks.push({ ...JSON.parse(init.body), company_id: "company-1", id: "committed" });
+      calls.push("create");
+      throw new TypeError("Lost response");
+    }
+    if (url.includes("/tasks?")) {
+      calls.push("lookup");
+      return Response.json({ tasks, next_offset: null });
+    }
+    if (url.includes("/agent-chat-reply/stream")) {
+      turn = JSON.parse(init.body);
+      calls.push("turn");
+      return new Response("ok");
+    }
+    throw new Error(url);
+  });
+  const send = () => createAgentChatSessionController(
+    selection({ taskId: null }), controllerPorts([], []), async () => ({
+      reply: { ok: true, reply: "Done" }, hadStreamedText: false,
+    }),
+  ).sendHandoff();
+  await send();
+  await send();
+  assert.deepEqual(calls, ["create", "lookup", "turn"]);
+  assert.ok(createKey);
+  assert.equal(turn.taskId, "committed");
+  assert.equal(items.size, 0);
+});
+
+test("a failed task lookup blocks resubmission and a confirmed miss reuses the key", async (t) => {
+  const attempts = [];
+  let lookups = 0;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/models/active")) return Response.json(adopted);
+    if (url.endsWith("/tasks") && init.method === "POST") {
+      attempts.push(new Headers(init.headers).get("Idempotency-Key"));
+      throw new TypeError("Failed to fetch");
+    }
+    if (url.includes("/tasks?")) {
+      if (++lookups === 1) return new Response(null, { status: 503 });
+      return Response.json({ tasks: [], next_offset: null });
+    }
+    throw new Error(url);
+  });
+  const controller = createAgentChatSessionController(selection({ taskId: null }), controllerPorts([], []));
+  await controller.sendHandoff();
+  await controller.sendHandoff();
+  assert.equal(attempts.length, 1);
+  await controller.sendHandoff();
+  assert.ok(attempts[0]);
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+});
+
+test("a lost turn acknowledgment is checked before retry, and new sends get new keys", async (t) => {
+  const keys = [];
+  const accepted = new Set();
+  const checks = [];
+  const events = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/models/active")) return Response.json(adopted);
+    if (url.endsWith("/tasks/task-1")) return Response.json({ task: { id: "task-1" } });
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    if (init.method === "GET") {
+      checks.push(key);
+      return Response.json({ claimed: accepted.has(key) });
+    }
+    keys.push(key);
+    if (keys.length > 1) accepted.add(key);
+    throw new TypeError("Failed to fetch");
+  });
+  const controller = createAgentChatSessionController(selection(), controllerPorts(events, []));
+  assert.equal(await controller.sendHandoff(), "retryable");
+  assert.equal(await controller.sendHandoff(), "accepted");
+  assert.equal(await controller.sendHandoff(), "accepted");
+  assert.ok(keys[0]);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+  assert.deepEqual(checks, keys);
+});
+
+test("an unknown turn can be reconciled after the lookup service recovers without a second send", async (t) => {
+  let sends = 0;
+  let checks = 0;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/models/active")) return Response.json(adopted);
+    if (url.endsWith("/tasks/task-1")) return Response.json({ task: { id: "task-1" } });
+    if (init.method === "GET") {
+      if (++checks === 1) return new Response(null, { status: 503 });
+      return Response.json({ claimed: true });
+    }
+    sends++;
+    throw new TypeError("Lost acknowledgment");
+  });
+  const controller = createAgentChatSessionController(selection(), controllerPorts([], []));
+  assert.equal(await controller.sendHandoff(), "unknown");
+  assert.equal(await controller.sendHandoff(), "accepted");
+  assert.equal(sends, 1);
+});
+
+test("an expired claim cannot turn a delivery check into another billed turn", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  let sends = 0;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/models/active")) return Response.json(adopted);
+    if (url.endsWith("/tasks/task-1")) return Response.json({ task: { id: "task-1" } });
+    if (init.method === "GET") return Response.json({ claimed: false });
+    sends++;
+    return new Response(null, { status: 502 });
+  });
+  const controller = createAgentChatSessionController(selection(), controllerPorts([], []));
+  assert.equal(await controller.sendHandoff(), "unknown");
+  t.mock.timers.tick(11 * 60_000);
+  assert.equal(await controller.sendHandoff(), "unknown");
+  assert.equal(sends, 1);
+});
+
 test("session controller rejects empty input before any transport work", async () => {
   const events = [];
   const persisted = [];

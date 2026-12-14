@@ -89,7 +89,7 @@ async function handlePost(req: NextRequest, session: CompanyPrincipalSession | n
   const claim = await claimTurn({
     explicitKey: explicitIdempotencyKey(req.headers.get("idempotency-key"), parsed.request.idempotencyKey),
     identity: {
-      principal: binding.session.token,
+      principal: binding.session.principal || binding.session.token,
       companyId: binding.session.companyId,
       taskId: parsed.request.taskId,
       persona: parsed.request.persona,
