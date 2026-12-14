@@ -8,7 +8,7 @@
 //! switches at global/company/extension/version/run scope veto invocation.
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use hsm_api_contract::extension::{
     CapabilityGrant, CapabilityToken, ExtensionContractError, ExtensionManifest,
@@ -1215,8 +1215,10 @@ async fn mint_capability_token_at_with_authority(
         extension_version: authority.version.clone(),
         grants: grants.to_vec(),
         audience: authority.extension_id.clone(),
-        issued_at: now,
-        expires_at: now + ttl,
+        // SQLx writes whole microseconds. Issue exactly what both verifiers
+        // will read back, truncating the deadline so it never moves later.
+        issued_at: now.trunc_subsecs(6),
+        expires_at: (now + ttl).trunc_subsecs(6),
         generation_epoch: authority.generation_epoch,
         delegable: false,
     };
@@ -1901,7 +1903,8 @@ mod tests {
             task_id: None,
             run_id: None,
         };
-        let now = Utc::now();
+        // Exercise sub-microsecond clocks even on hosts with lower resolution.
+        let now = chrono::SubsecRound::trunc_subsecs(Utc::now(), 6) + Duration::nanoseconds(789);
         let token = mint_capability_token_at(
             &pool,
             row.id,
@@ -1920,6 +1923,14 @@ mod tests {
         verify_capability_token(&pool, context, &token, now)
             .await
             .expect("fresh token verifies");
+
+        assert!(token.expires_at <= now + Duration::minutes(5));
+        let mut altered_time = token.clone();
+        altered_time.expires_at -= Duration::nanoseconds(1);
+        assert!(matches!(
+            verify_capability_token(&pool, context, &altered_time, now).await,
+            Err(ExtensionTrustError::InvocationRefused(_))
+        ));
 
         let mut forged = token.clone();
         forged.grants[0].capability = "crm.customer.update".into();
