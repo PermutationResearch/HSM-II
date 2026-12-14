@@ -590,3 +590,44 @@ test("the Research core package prepares both its own imports and the shared JSO
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /json-runtime\/node_modules/);
 });
+
+test("cold Market Desk setup overlaps only the locked browser and still requires npm ci", (t) => {
+  const root = fixture(t, {
+    "web/market-desk/package.json": packageWithDependencies,
+    "web/market-desk/package-lock.json": JSON.stringify({
+      packages: {
+        "node_modules/playwright-core": {
+          version: "1.2.3",
+          integrity: "sha512-" + "A".repeat(86) + "==",
+        },
+      },
+    }),
+  });
+  const stub = installer(root, 98);
+  writeFileSync(
+    join(root, "stubs/npm"),
+    `#!/usr/bin/env bash
+set -eu
+test "$1" = ci
+if [[ "$PWD" == */web/market-desk ]]; then
+  for i in {1..100}; do
+    if [[ -e "$INSTALLER_CALLS.browser" ]];then exit 83;fi
+    sleep 0.02
+  done
+  exit 81
+fi
+node -e 'const core=require("./package-lock.json").packages["node_modules/playwright-core"]; if(core.version!=="1.2.3"||core.integrity!=="sha512-"+"A".repeat(86)+"==") process.exit(77)'
+mkdir -p node_modules/playwright-core
+echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);require("node:fs").writeFileSync(process.env.INSTALLER_CALLS+".browser","done")' >node_modules/playwright-core/cli.js
+`,
+  );
+  const args = ["--suite", "package:web/market-desk", "--phase", "setup"];
+  const cold = invoke(root, args, {
+    ...stub.environment,
+    CI_CHROMIUM_CACHED: "false",
+    PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
+  });
+  assert.equal(cold.status, 83, cold.stderr);
+  const warm = plan(root, "package:web/market-desk", { CI_CHROMIUM_CACHED: "true" });
+  assert.deepEqual(warm.commands[0].args, ["ci"]);
+});
