@@ -273,11 +273,52 @@ test("a confirmed allow-listed write reaches the host once, as the bridge's own 
     assert.equal(result.isError, false, result.text);
     assert.equal(host.writes.length, 1);
     assert.equal(host.writes[0].method, "POST");
+    assert.equal(host.writes[0].headers.get("Idempotency-Key"), null);
     assert.match(host.writes[0].url, new RegExp(`/api/company/companies/${COMPANY}/tasks$`));
     assert.ok(
       [...host.writes[0].headers.values()].includes(PRINCIPAL),
       "the write carries the bridge principal's credential, so the host attributes and scopes it",
     );
+  } finally {
+    await server.close();
+    host.restore();
+  }
+});
+
+test("task creation preserves the caller's key across MCP retries and a new intent", async () => {
+  const host = stubHost();
+  const { server, url } = await start(config());
+  try {
+    const keys = ["task:first", "task:first", "task:second"];
+    for (const key of keys) {
+      const result = await callTool(url, "company_os_create_task", {
+        title: "Prepare the digest",
+        confirm: true,
+        idempotency_key: key,
+      });
+      assert.equal(result.isError, false, result.text);
+    }
+    assert.deepEqual(
+      host.writes.map(({ headers }) => headers.get("Idempotency-Key")),
+      keys,
+    );
+  } finally {
+    await server.close();
+    host.restore();
+  }
+});
+
+test("a blank task key cannot silently become an unkeyed write", async () => {
+  const host = stubHost();
+  const { server, url } = await start(config());
+  try {
+    const result = await callTool(url, "company_os_create_task", {
+      title: "Prepare the digest",
+      confirm: true,
+      idempotency_key: "   ",
+    });
+    assert.equal(result.isError, true);
+    assert.equal(host.writes.length, 0);
   } finally {
     await server.close();
     host.restore();
