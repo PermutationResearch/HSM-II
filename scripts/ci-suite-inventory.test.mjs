@@ -430,3 +430,26 @@ test("an empty package setup cannot schedule an empty module cache", (t) => {
   assert.equal(byId("python:scripts:unittest").cacheDependencies, false);
   assert.equal(byId("package:services/deps").cacheDependencies, true);
 });
+
+test("mutation gate files are separate blocking jobs with exact, disjoint coverage", (t) => {
+  const inputs = [
+    "scripts/a.test.mjs",
+    "scripts/mutation-auth/one.test.mjs",
+    "scripts/mutation-auth/two.test.mjs",
+    "scripts/company-os-mutation-receipt-coverage.test.mjs",
+  ];
+  const repo = fixture(
+    t,
+    Object.fromEntries(inputs.map((path, index) => [path, index === 2 ? fail : pass])),
+  );
+  const { suites } = listing(repo.root);
+  assert.deepEqual(suites.flatMap((s) => s.inputs).sort(), inputs.toSorted());
+  assert.equal(suites.length, inputs.length);
+  for (const { id, profile, args, inputs: files } of suites) {
+    assert.equal(profile, "full");
+    assert.deepEqual(args, ["--test", ...files]);
+    const result = invoke(repo.root, "run", "--suite", id);
+    assert.equal(result.status, files[0] === inputs[2] ? 1 : 0, result.stderr);
+    if (result.status) assert.match(result.stdout, /fixture failure/);
+  }
+});

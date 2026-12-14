@@ -134,7 +134,7 @@ jobs:
       - name: Mutation authorization inventory
         run: node scripts/company-os-mutation-auth-inventory.mjs --check
       - name: Mutation authorization inventory self-tests
-        run: node --test scripts/company-os-mutation-auth-inventory.test.mjs
+        run: node --test scripts/company-os-mutation-auth-inventory.test.mjs scripts/mutation-auth/*.test.mjs
       # Bead tbh.1.2.5.4, same reason as the gate above: this ratchet was also
       # hand-run, and it went red unnoticed the moment the zwzy migrations moved
       # 17 more routes into handler-owned admission — which is exactly when it

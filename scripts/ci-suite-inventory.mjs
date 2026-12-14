@@ -194,13 +194,19 @@ function inventory(root) {
   for (const path of canonical.filter(
     (path) => path.startsWith("scripts/") && path.endsWith(".test.mjs"),
   )) {
-    const cwd = posix.dirname(path);
+    // Each adversarial file copies the real source tree and exercises the
+    // inventory CLI repeatedly. Keep all files in the blocking full matrix.
+    const standalone =
+      posix.dirname(path) === "scripts/mutation-auth" ||
+      path === "scripts/company-os-mutation-receipt-coverage.test.mjs";
+    const cwd = standalone ? path : posix.dirname(path);
     if (!nodeGroups.has(cwd)) nodeGroups.set(cwd, []);
     nodeGroups.get(cwd).push(path);
   }
   for (const [directory, files] of nodeGroups) {
     suites.push({
       id: `node:${directory}`,
+      ...(directory.endsWith(".test.mjs") ? { mutationGate: true } : {}),
       kind: "node",
       runner: "node",
       cwd: ".",

@@ -269,7 +269,7 @@ test("all original validation commands remain reachable with their working direc
     "node scripts/check-sqlx-bind-arity.mjs",
     "node --test scripts/check-sqlx-bind-arity.test.mjs",
     "node scripts/company-os-mutation-auth-inventory.mjs --check",
-    "node --test scripts/company-os-mutation-auth-inventory.test.mjs",
+    "node --test scripts/company-os-mutation-auth-inventory.test.mjs scripts/mutation-auth/*.test.mjs",
     "node scripts/company-os-mutation-receipt-coverage.mjs --check",
     "node --test scripts/company-os-mutation-receipt-coverage.test.mjs",
     "node scripts/product-spine-contract.mjs",
