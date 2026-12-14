@@ -278,9 +278,6 @@ jobs:
   # This removes repeated runtime compilation; real CI duration/size is unmeasured.
   cognitive-build-features:
     name: cognitive build / ollama-tui
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 3
     steps:
@@ -328,7 +325,10 @@ jobs:
           echo "Complete setup: ${elapsed}s / 30s"
           test "$elapsed" -lt 30
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      # Scope profile settings to Cargo so the cache retains its environment key.
       - name: Preserve feature-expanded eval and Trace2Skill compilation
+        env:
+          CARGO_INCREMENTAL: "0"
         run: node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-ollama-tui -- cargo build -q --locked -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
       - name: Enforce total running budget
         run: |
@@ -338,9 +338,6 @@ jobs:
 
   cognitive-build-default:
     name: cognitive build / default
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 3
     outputs:
@@ -386,6 +383,8 @@ jobs:
       # Match the fixture profile to reuse its default-feature dependency graph.
       - name: Build default-feature runtime binaries and seal the current-run payload
         env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
           CI_COGNITIVE_TOOLCHAIN: ${{ steps.toolchain.outputs.rustc }}
           CI_COGNITIVE_TARGET: ${{ steps.toolchain.outputs.target }}
         run: |

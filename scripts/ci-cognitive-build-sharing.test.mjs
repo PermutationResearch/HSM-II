@@ -78,8 +78,12 @@ test("both exact Cargo feature compositions are parallel required producers", ()
     /cargo-reliable\.sh test --locked -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored/,
   );
   for (const id of producers) {
-    assert.equal(jobs[id].env.CARGO_INCREMENTAL, "0");
-    assert.equal(jobs[id].env.CARGO_PROFILE_DEV_DEBUG, "0");
+    // Job-level CARGO_* values change the environment hash used by rust-cache.
+    assert.equal(jobs[id].env?.CARGO_INCREMENTAL, undefined);
+    assert.equal(jobs[id].env?.CARGO_PROFILE_DEV_DEBUG, undefined);
+    const build = jobs[id].steps.find((step) => step.run?.includes("cargo build "));
+    assert.equal(build.env.CARGO_INCREMENTAL, "0");
+    if (id === "cognitive-build-default") assert.equal(build.env.CARGO_PROFILE_DEV_DEBUG, "0");
     const cache = jobs[id].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     assert.equal(cache.with["save-if"], "${{ github.ref == 'refs/heads/main' }}");
     assert.equal(cache.with["cache-on-failure"], true);
