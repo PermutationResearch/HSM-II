@@ -7,6 +7,8 @@
     "src/company_os/adapter_protocol.rs",
     "src/company_os/vendor_cli_lane.rs",
     "src/company_os/coding_worker_runtime.rs",
+    "src/company_os/http_worker.rs",
+    "src/company_os/rlm_repl.rs",
     "services/vendor-cli-shim/src/index.ts",
     "services/vendor-cli-shim/src/providers/codex.ts",
     "services/vendor-cli-shim/src/providers/claude-code.ts",
@@ -25,7 +27,8 @@
         "shim contains codex: codexAdapter",
         "codex source matches translate|buildArgv|prepare",
         "combined vendor host/runtime contains validate_manifest, AdapterSession, session.finish(), ingest_vendor_mcp_evidence",
-        "shim contains HSM_VENDOR_MCP_EVIDENCE_FILE, HSM_VENDOR_MCP_COMPANY_ID, HSM_VENDOR_MCP_RUN_ID, HSM_VENDOR_MCP_ATTEMPT_ID"
+        "both vendor dispatch paths pass the attempt and outcome to shared settlement, which checks and commits a lease-bound terminal update",
+        "shim does not contain HSM_VENDOR_MCP_"
       ]
     },
     {
@@ -37,7 +40,8 @@
         "shim contains claude_code: claudeCodeAdapter",
         "claude source matches translate|buildArgv|prepare",
         "combined vendor host/runtime contains validate_manifest, AdapterSession, session.finish(), ingest_vendor_mcp_evidence",
-        "shim contains HSM_VENDOR_MCP_EVIDENCE_FILE, HSM_VENDOR_MCP_COMPANY_ID, HSM_VENDOR_MCP_RUN_ID, HSM_VENDOR_MCP_ATTEMPT_ID"
+        "both vendor dispatch paths pass the attempt and outcome to shared settlement, which checks and commits a lease-bound terminal update",
+        "shim does not contain HSM_VENDOR_MCP_"
       ]
     },
     {
@@ -49,7 +53,8 @@
         "shim contains opencode: opencodeAdapter",
         "opencode source matches translate|buildArgv|prepare",
         "combined vendor host/runtime contains validate_manifest, AdapterSession, session.finish(), ingest_vendor_mcp_evidence",
-        "shim contains HSM_VENDOR_MCP_EVIDENCE_FILE, HSM_VENDOR_MCP_COMPANY_ID, HSM_VENDOR_MCP_RUN_ID, HSM_VENDOR_MCP_ATTEMPT_ID"
+        "both vendor dispatch paths pass the attempt and outcome to shared settlement, which checks and commits a lease-bound terminal update",
+        "shim does not contain HSM_VENDOR_MCP_"
       ]
     },
     {
