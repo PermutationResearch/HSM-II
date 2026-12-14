@@ -37,7 +37,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'run-lifecycle': { count: 74, loc: 74020 },
   'runtime-substrate': { count: 15, loc: 9792 },
   'sidecars': { count: 21, loc: 5614 },
-  'vcs-broker': { count: 30, loc: 42287 },
+  'vcs-broker': { count: 30, loc: 42268 },
 }
 
 export const UNCLAIMED: string[] = []

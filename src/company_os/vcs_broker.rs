@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod atomic_rename;
 mod authorization;
 mod fs_safety;
 mod reconciliation;
@@ -2203,7 +2204,6 @@ impl VcsBrokerVault {
             &artifact_name,
             PublicationRename::Rewind,
         );
-        #[cfg(target_os = "macos")]
         if publication.is_err() {
             let _ = std::fs::remove_dir_all(&prepared_root);
         }
@@ -3467,49 +3467,31 @@ enum PublicationRename {
     Reconciliation,
 }
 
-#[cfg(not(target_os = "macos"))]
-fn rename_broker_child(
-    _: &std::fs::File,
-    _: &std::ffi::CStr,
-    _: &std::ffi::CStr,
-    operation: PublicationRename,
-) -> Result<(), String> {
-    Err(match operation {
-        PublicationRename::Rewind => "VCS broker rewind publication requires macOS RENAME_EXCL",
-        PublicationRename::Initial => "VCS broker initial publication requires macOS RENAME_EXCL",
-        PublicationRename::Successor => {
-            "VCS broker successor publication requires macOS RENAME_SWAP"
-        }
-        PublicationRename::Reconciliation => {
-            "VCS broker successor reconciliation requires macOS RENAME_SWAP"
-        }
-    }
-    .to_owned())
-}
-
-#[cfg(target_os = "macos")]
 fn rename_broker_child(
     directory: &std::fs::File,
     source: &std::ffi::CStr,
     target: &std::ffi::CStr,
     operation: PublicationRename,
 ) -> Result<(), String> {
-    let (flags, context) = match operation {
-        PublicationRename::Rewind => (libc::RENAME_EXCL, "rewind artifact publication"),
-        PublicationRename::Initial => (libc::RENAME_EXCL, "initial exclusive publication"),
-        PublicationRename::Successor => (libc::RENAME_SWAP, "successor atomic swap"),
-        PublicationRename::Reconciliation => (libc::RENAME_SWAP, "publication reconciliation swap"),
+    let (result, context) = match operation {
+        PublicationRename::Rewind => (
+            atomic_rename::rename_direct_child_exclusive(directory, source, target),
+            "rewind artifact publication",
+        ),
+        PublicationRename::Initial => (
+            atomic_rename::rename_direct_child_exclusive(directory, source, target),
+            "initial exclusive publication",
+        ),
+        PublicationRename::Successor => (
+            atomic_rename::exchange_direct_children(directory, source, target),
+            "successor atomic swap",
+        ),
+        PublicationRename::Reconciliation => (
+            atomic_rename::exchange_direct_children(directory, source, target),
+            "publication reconciliation swap",
+        ),
     };
-    let fd = directory.as_raw_fd();
-    // SAFETY: the retained directory and both validated direct child names
-    // remain live until this single atomic rename completes.
-    if unsafe { libc::renameatx_np(fd, source.as_ptr(), fd, target.as_ptr(), flags) } != 0 {
-        return Err(format!(
-            "VCS broker {context} failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
+    result.map_err(|error| format!("VCS broker {context} failed: {error}"))
 }
 
 fn direct_child_c_string(
