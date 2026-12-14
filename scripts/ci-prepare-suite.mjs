@@ -99,6 +99,19 @@ function preparation(root, selected) {
     for (const directory of suite.installDirectories) installPackage(directory);
     if (suite.id === "node:console-orphans")
       requiredArtifacts.push("web/company-console/.next/BUILD_ID");
+    if (
+      suite.id === "node:scripts" &&
+      suite.installDirectories.includes("services/company-os-mcp-server")
+    ) {
+      add(
+        "build MCP client for terminal run settlement",
+        "bun",
+        ["run", "build"],
+        "services/company-os-mcp-server",
+        "build",
+      );
+      requiredArtifacts.push("services/company-os-mcp-server/dist/client.js");
+    }
     if (suite.id === "package:integrations/company-os-chatgpt") {
       add(
         "build ChatGPT integration",

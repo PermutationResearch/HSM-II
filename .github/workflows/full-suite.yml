@@ -57,6 +57,8 @@ jobs:
     outputs:
       modules: ${{ steps.cold_market.outputs.modules }}
       browser: ${{ steps.cold_market.outputs.browser }}
+      console_modules: ${{ steps.cold_console.outputs.modules }}
+      console_browser: ${{ steps.cold_console.outputs.browser }}
     # The locked Playwright release has Chromium dependencies for 24.04.
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 3
@@ -176,6 +178,16 @@ jobs:
           test -n "$MODULES" && test -n "$BROWSER" || exit 1
           echo "modules=$MODULES" >> "$GITHUB_OUTPUT"
           echo "browser=$BROWSER" >> "$GITHUB_OUTPUT"
+      - name: Report cold Company Console failure without changing its result
+        id: cold_console
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite.id == 'package:web/company-console' && steps.prepare.outcome == 'failure' && (steps.dependencies.outputs.cache-hit != 'true' || steps.chromium.outputs.cache-hit != 'true')
+        env:
+          MODULES: ${{ steps.dependencies.outputs.cache-primary-key }}
+          BROWSER: ${{ steps.chromium.outputs.cache-primary-key }}
+        run: |
+          test -n "$MODULES" && test -n "$BROWSER" || exit 1
+          echo "modules=$MODULES" >> "$GITHUB_OUTPUT"
+          echo "browser=$BROWSER" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.dependencies.outputs.cache-primary-key != '' && steps.dependencies.outputs.cache-hit != 'true'
         with:
@@ -279,6 +291,44 @@ jobs:
           CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
         run: node scripts/ci-prepare-suite.mjs --suite package:web/market-desk --phase setup
+
+  seed-console:
+    needs: suites
+    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.suites.outputs.console_modules != '' && needs.suites.outputs.console_browser != ''
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: dependencies
+        with:
+          key: ${{ needs.suites.outputs.console_modules }}
+          path: |
+            **/node_modules
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: chromium
+        with:
+          key: ${{ needs.suites.outputs.console_browser }}
+          path: .ci/playwright
+      - name: Seed only after frozen install and both Chromium launches succeed
+        env:
+          CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
+          CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
+        run: node scripts/ci-prepare-suite.mjs --suite package:web/company-console --phase setup
 
   gate:
     name: Full suite gate

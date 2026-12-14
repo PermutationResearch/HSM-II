@@ -56,7 +56,10 @@ function dependencyInputs(root, tracked, suite) {
     directories.add("web/company-console");
   if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
   if (suite.id === "package:web/research/core") directories.add("web/research/core/json-runtime");
-  if (suite.id === "package:integrations/company-os-chatgpt")
+  if (
+    suite.id === "package:integrations/company-os-chatgpt" ||
+    suite.inputs.includes("scripts/company-os-chat-finish.test.mjs")
+  )
     directories.add("services/company-os-mcp-server");
 
   const inputs = new Set();

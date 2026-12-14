@@ -362,6 +362,8 @@ for (const [file, defs] of defsByFile) {
 // same-named handlers cannot lend one another authorization evidence.
 const childModules = new Map();
 const parentModules = new Map();
+const importsByFile = new Map();
+const inheritsParent = new Set();
 for (const [file, source] of sources) {
   const children = new Map();
   const moduleDir = ["mod.rs", "lib.rs", "main.rs"].includes(basename(file))
@@ -378,6 +380,24 @@ for (const [file, source] of sources) {
     children.set(match[2], child);
     parentModules.set(child, file);
   }
+  // Index source syntax only. Resolution still depends on the current traversal's seen set.
+  if (/\buse\s+super::\*\s*;/.test(source)) inheritsParent.add(file);
+  const bindings = new Map();
+  // Compatibility facades re-export the authoritative guard's original module.
+  for (const match of source.matchAll(
+    /\buse\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::\{([\s\S]*?)\}\s*;/g,
+  )) {
+    for (const binding of match[2].split(",")) {
+      const imported = /^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$/.exec(
+        binding,
+      );
+      if (!imported) continue;
+      const name = imported[2] ?? imported[1];
+      if (!bindings.has(name)) bindings.set(name, []);
+      bindings.get(name).push(`${match[1]}::${imported[1]}`);
+    }
+  }
+  importsByFile.set(file, bindings);
   childModules.set(file, children);
 }
 function resolveFunction(file, expression, seen = new Set()) {
@@ -397,21 +417,11 @@ function resolveFunction(file, expression, seen = new Set()) {
   if (functionEntries.has(localKey)) return functionEntries.get(localKey);
   if (seen.has(target)) return undefined;
   seen.add(target);
-  // Compatibility facades re-export the authoritative guard's original module.
-  for (const match of (sources.get(target) ?? "").matchAll(
-    /\buse\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::\{([\s\S]*?)\}\s*;/g,
-  )) {
-    for (const binding of match[2].split(",")) {
-      const imported = /^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$/.exec(
-        binding,
-      );
-      if (imported && (imported[2] ?? imported[1]) === name) {
-        const resolved = resolveFunction(target, `${match[1]}::${imported[1]}`, new Set(seen));
-        if (resolved) return resolved;
-      }
-    }
+  for (const binding of importsByFile.get(target)?.get(name) ?? []) {
+    const resolved = resolveFunction(target, binding, new Set(seen));
+    if (resolved) return resolved;
   }
-  if (/\buse\s+super::\*\s*;/.test(sources.get(target) ?? "")) {
+  if (inheritsParent.has(target)) {
     const parent = parentModules.get(target);
     if (parent) {
       const inherited = resolveFunction(parent, name, seen);
