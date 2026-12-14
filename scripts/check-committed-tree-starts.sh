@@ -74,12 +74,20 @@ git archive "$TREE" | tar -x -C "$WORK"
 # credentials or, worse, their HSM_COMPANY_API_ALLOW_NO_AUTH=1. Every setting the
 # binary sees below is one this script chose.
 
-echo "==> building hsm_console from committed content"
-( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
-    cargo build --bin hsm_console --quiet ) || {
-  echo; echo "FAIL: $LABEL does not build. Run check-committed-tree-compiles.sh for the diagnosis."
-  exit 1; }
-CONSOLE="$TARGET/debug/hsm_console"
+if [[ -n "${HSM_VERIFIED_CONSOLE:-}" ]]; then
+  [[ "$GITHUB_SHA" == "$(git rev-parse "$REV")" && -x "$HSM_VERIFIED_CONSOLE" ]] || {
+    echo "FAIL: missing committed console or revision mismatch" >&2
+    exit 1
+  }
+  CONSOLE="$HSM_VERIFIED_CONSOLE"
+else
+  echo "==> building hsm_console from committed content"
+  ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
+      cargo build --bin hsm_console --quiet ) || {
+    echo; echo "FAIL: $LABEL does not build. Run check-committed-tree-compiles.sh for the diagnosis."
+    exit 1; }
+  CONSOLE="$TARGET/debug/hsm_console"
+fi
 
 echo "==> provisioning capability roles and scratch database $SCRATCH_DB"
 

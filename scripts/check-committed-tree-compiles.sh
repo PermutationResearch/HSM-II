@@ -128,6 +128,12 @@ if ! ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_
   exit 1
 fi
 
+if [[ "${HSM_LINK_COMMITTED_CONSOLE:-}" == 1 ]]; then
+  echo "==> linking the startup gate console with the checked workspace dependencies"
+  ( cd "$WORK" && CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$TARGET" \
+      cargo build --locked --bin hsm_console --quiet )
+fi
+
 echo
 echo "OK: $LABEL compiles as a Cargo workspace from committed content, tests included."
 exit 0
