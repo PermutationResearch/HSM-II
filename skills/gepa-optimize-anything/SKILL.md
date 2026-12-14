@@ -168,31 +168,9 @@ Based on `persist` flag:
 
 ### Phase 5 — Report to operator
 
-```
-## GEPA Optimization Complete ✅
-
-**Session:** {session_id}
-**Artifact:** {artifact_summary}
-**Objective:** {objective}
-**Path:** local (Ollama {model}) | remote (GEPA API)
-
-### Score trajectory
-Seed → {seed_score:.2f}  →  ...  →  Best: {best_score:.2f}  (+{delta:.2f})
-
-### Winner preview
-{first_200_chars_of_best}...
-
-### What improved
-{asi_synthesis_bullets}
-
-### Persisted to
-- Memory: {artifact_id}
-- Skill proposal: {proposal_path or "N/A"}
-
-Run `skill_md_read gepa-optimize-anything/receipts/{session_id}` for full lineage.
-```
-
----
+Identify the session, artifact, objective and execution path (local Ollama model or remote GEPA API).
+Show the score trajectory from seed to best with the delta, the first 200 characters of the winner and a summary of ASI improvements.
+Include the memory artifact ID, the skill proposal path (or N/A) and the lineage command `skill_md_read gepa-optimize-anything/receipts/{session_id}`.
 
 ## Eval modes
 

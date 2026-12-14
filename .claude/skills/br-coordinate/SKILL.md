@@ -5,16 +5,9 @@ user-invocable: true
 argument-hint: "[--pick] [--agent NAME] [--json]"
 ---
 
-Coordination brief for this repo's beads workspace. Project-scoped variant of
-the global `br-coordinate` skill: same driver, defaults pinned to this ledger.
-The driver is `coordinate.py` in this directory and is committed with the
-repo, so every agent that clones gets it.
-
-It is **read-only** — `br coordination status`, `br scheduler`, `br ready`,
-`br blocked`, `br list`. It never claims, closes or updates. Claim commands are
-printed for you to run deliberately.
-
-Run from the repo root.
+Run the bundled `coordinate.py` from the repo root. Its defaults target this beads ledger.
+It reads `br coordination status`, `br scheduler`, `br ready`, `br blocked` and `br list`.
+It prints suggested claim commands and never claims, closes or updates issues.
 
 For "will closing these beads actually finish the epic?" use the reality check
 in the `flywheel-review` skill (`flywheel.py --epic <id>`), not this brief.
