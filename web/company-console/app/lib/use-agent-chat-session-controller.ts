@@ -458,6 +458,91 @@ function settleStoppedTurn(params: {
   ports.setError(AGENT_CHAT_TURN_STOPPED_MESSAGE);
 }
 
+function keepStreamBubble(
+  stream: Awaited<ReturnType<AgentChatSessionStreamReader>>,
+  streamedText: string,
+  companion: Awaited<ReturnType<typeof persistCompanionStream>>,
+) {
+  return (
+    stream.hadStreamedText &&
+    streamedText.length > 0 &&
+    Boolean(stream.reply.run_id) &&
+    !companion.merged &&
+    !companion.suppressNarration
+  );
+}
+
+type ChatSelection = AgentChatSessionSelection & { companyId: string };
+type DeliveryOutcome = "accepted" | "retryable" | "unknown";
+
+async function acknowledgeTurn(
+  intent: SendIntent,
+  ports: AgentChatSessionControllerPorts,
+): Promise<"accepted"> {
+  intent.clear();
+  ports.taskReady();
+  ports.setThinking(false);
+  ports.setError("This message was received. Check the conversation for the reply.");
+  await ports.refreshWorkspace();
+  return "accepted";
+}
+
+/** Only an unexpired, unclaimed send can proceed after an ambiguous POST. */
+async function reconcilePendingTurn(
+  companyId: string,
+  intent: SendIntent,
+  ports: AgentChatSessionControllerPorts,
+  signal: AbortSignal,
+): Promise<"accepted" | "unknown" | null> {
+  const claimed = await checkTurnClaim(companyId, intent.value.key, signal);
+  signal.throwIfAborted();
+  if (claimed) return acknowledgeTurn(intent, ports);
+  if (Date.now() - Date.parse(intent.value.at) >= EXPLICIT_TTL_MS) {
+    intent.clear();
+    ports.setError(
+      "Delivery could not be confirmed. Check the conversation before starting a new send.",
+    );
+    return "unknown";
+  }
+  intent.save("ready", intent.value.taskId);
+  return null;
+}
+
+async function requestTurnStream(
+  selected: ChatSelection,
+  taskId: string,
+  notes: StigNote[],
+  binding: HostModelBinding,
+  intent: SendIntent,
+  ports: AgentChatSessionControllerPorts,
+  signal: AbortSignal,
+): Promise<{ outcome: DeliveryOutcome } | { body: ReadableStream<Uint8Array> }> {
+  const { companyId } = selected;
+  intent.save("sending", taskId);
+  let response: Response;
+  try {
+    response = await openTurnStream(selected, taskId, notes, binding, signal, intent.value.key);
+  } catch (error) {
+    signal.throwIfAborted();
+    const outcome = await reconcilePendingTurn(companyId, intent, ports, signal);
+    if (outcome) return { outcome };
+    throw error;
+  }
+  signal.throwIfAborted();
+  if (response.ok && response.body) return { body: response.body };
+
+  const message = await response.text().catch(() => response.statusText);
+  if (response.status === 409 && message.includes("chat_turn_duplicate"))
+    return { outcome: await acknowledgeTurn(intent, ports) };
+  if (response.status >= 400 && response.status < 500) intent.save("ready", taskId);
+  ports.setThinking(false);
+  ports.setError(message || `Chat stream failed (${response.status})`);
+  ports.resetTurnArtifacts();
+  ports.clearLiveToolEvents();
+  await ports.refreshWorkspace();
+  return { outcome: intent.value.phase === "sending" ? "unknown" : "retryable" };
+}
+
 async function executeHandoff(
   selection: AgentChatSessionSelection,
   ports: AgentChatSessionControllerPorts,
@@ -487,80 +572,35 @@ async function executeHandoff(
   let notes: StigNote[] = [];
   let streamOpened = false;
   let intent: SendIntent | undefined;
-  const accepted = async (send: SendIntent) => {
-    send.clear();
-    ports.taskReady();
-    ports.setThinking(false);
-    ports.setError("This message was received. Check the conversation for the reply.");
-    await ports.refreshWorkspace();
-    return "accepted" as const;
-  };
   try {
     const selected = { ...selection, companyId, draft: text };
     intent = await openSendIntent(inFlight, selected);
     turn.signal.throwIfAborted();
     if (intent.value.phase === "sending") {
-      if (await checkTurnClaim(companyId, intent.value.key, turn.signal))
-        return await accepted(intent);
-      if (Date.now() - Date.parse(intent.value.at) >= EXPLICIT_TTL_MS) {
-        intent.clear();
-        ports.setError(
-          "Delivery could not be confirmed. Check the conversation before starting a new send.",
-        );
-        return "unknown";
-      }
-      intent.save("ready", intent.value.taskId);
+      const outcome = await reconcilePendingTurn(companyId, intent, ports, turn.signal);
+      if (outcome) return outcome;
     }
-    const hostModelBinding = await adoptedHostModelBinding(
-      selection.apiBase,
-      companyId,
+    const binding = await adoptedHostModelBinding(selected.apiBase, companyId, turn.signal);
+    turn.signal.throwIfAborted();
+    ({ taskId, notes } = await persistOperatorTurn(selected, ports, turn.signal, intent));
+    turn.signal.throwIfAborted();
+    const prepared = await requestTurnStream(
+      selected,
+      taskId,
+      notes,
+      binding,
+      intent,
+      ports,
       turn.signal,
     );
+    if ("outcome" in prepared) return prepared.outcome;
     turn.signal.throwIfAborted();
-    const persisted = await persistOperatorTurn(selected, ports, turn.signal, intent);
-    taskId = persisted.taskId;
-    notes = persisted.notes;
-    if (turn.signal.aborted) {
-      settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
-      return "stopped";
-    }
-    intent.save("sending", taskId);
-    let response: Response;
-    try {
-      response = await openTurnStream(
-        selected,
-        taskId,
-        notes,
-        hostModelBinding,
-        turn.signal,
-        intent.value.key,
-      );
-    } catch (error) {
-      turn.signal.throwIfAborted();
-      if (await checkTurnClaim(companyId, intent.value.key, turn.signal))
-        return await accepted(intent);
-      intent.save("ready", taskId);
-      throw error;
-    }
-    turn.signal.throwIfAborted();
-    if (!response.ok || !response.body) {
-      const message = await response.text().catch(() => response.statusText);
-      if (response.status === 409 && message.includes("chat_turn_duplicate"))
-        return await accepted(intent);
-      if (response.status >= 400 && response.status < 500) intent.save("ready", taskId);
-      ports.setThinking(false);
-      ports.setError(message || `Chat stream failed (${response.status})`);
-      ports.resetTurnArtifacts();
-      ports.clearLiveToolEvents();
-      await ports.refreshWorkspace();
-      return intent.value.phase === "sending" ? "unknown" : "retryable";
-    }
     ports.taskReady();
     lifecycle.startStream();
     ports.beginStream();
     streamOpened = true;
     const stream = await readStream(
-      response.body,
+      prepared.body,
       (effect) => {
         if (lifecycle.acceptsStreamEffect()) ports.consumeStreamEffect(effect);
       },
@@ -591,13 +631,7 @@ async function executeHandoff(
       companionFingerprint: companion.fingerprint,
       reply: stream.reply,
     });
-    const keepStreamBubble =
-      stream.hadStreamedText &&
-      streamedText.length > 0 &&
-      Boolean(stream.reply.run_id) &&
-      !companion.merged &&
-      !companion.suppressNarration;
-    if (!keepStreamBubble) ports.resetStreamText();
+    if (!keepStreamBubble(stream, streamedText, companion)) ports.resetStreamText();
     await settleReply({
       selection: selected,
       ports,
