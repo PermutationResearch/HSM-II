@@ -35,9 +35,19 @@ function steps(job) {
   const starts = [...job.body.matchAll(/^      - /gm)];
   return starts.map((entry, index) => {
     const body = job.body.slice(entry.index, starts[index + 1]?.index ?? job.body.length);
+    const run = body.match(/^        run: (.+)$/m)?.[1];
+    // A literal shell block has one command per line. Preserve every line so
+    // the same ordering checks apply to both inline and block setup steps.
+    const block = body.match(/^        run: \|\n((?:          .*\n?)+)/m)?.[1];
     return {
       body,
-      run: command(body.match(/^        run: (.+)$/m)?.[1]),
+      run: block
+        ? block
+            .trim()
+            .split("\n")
+            .map((line) => command(line.trim()))
+            .join("\n")
+        : command(run),
       directory: body.match(/^        working-directory: (.+)$/m)?.[1] ?? ".",
       condition: body.match(/^(?:        |      - )if: (.+)$/m)?.[1],
     };
@@ -178,7 +188,7 @@ test("the orphan lane prepares frozen dependencies before build and verifies its
   const lane = build();
   const commands = steps(lane);
   const setupIndex = commands.findIndex((step) =>
-    /ci-prepare-suite\.mjs.*--phase setup\b/.test(step.run ?? ""),
+    /^node scripts\/ci-prepare-suite\.mjs .*--phase setup\b/m.test(step.run ?? ""),
   );
   const buildIndex = commands.findIndex((step) => step.run === "bun run build");
   const verifyIndex = commands.findIndex((step) =>
