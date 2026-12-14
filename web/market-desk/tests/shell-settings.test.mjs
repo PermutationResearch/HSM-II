@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, launchOptions } from './playwright-env.mjs';
@@ -48,12 +48,16 @@ try {
   assert.equal(tops[0], tops[1], 'concentration inputs align');
   assert.equal(tops[2], tops[3], 'scenario inputs align');
   assert.equal(tops[3], tops[4], 'scenario inputs align');
-  await page.screenshot({ path: '/private/tmp/portfolio-settings-desktop.png', fullPage: true });
+  const desktopShot = join(dir, 'portfolio-settings-desktop.png');
+  await page.screenshot({ path: desktopShot, fullPage: true });
+  assert.ok(statSync(desktopShot).size > 0, 'desktop screenshot written to the fixture directory');
   await page.setViewportSize({ width: 390, height: 844 });
   await open();
   const box = await page.locator('dialog[open]').boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 390, 'settings fits mobile');
-  await page.screenshot({ path: '/private/tmp/portfolio-settings-mobile.png' });
+  const mobileShot = join(dir, 'portfolio-settings-mobile.png');
+  await page.screenshot({ path: mobileShot });
+  assert.ok(statSync(mobileShot).size > 0, 'mobile screenshot written to the fixture directory');
   await page.keyboard.press('Escape');
   await page.evaluate(() => localStorage.setItem('robinhood98.preferences.v1', '{broken'));
   await page.reload();
