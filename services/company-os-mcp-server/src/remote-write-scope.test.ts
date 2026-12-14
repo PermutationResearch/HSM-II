@@ -298,7 +298,10 @@ test("task creation preserves the caller's key across MCP retries and a new inte
       });
       assert.equal(result.isError, false, result.text);
     }
-    assert.deepEqual(host.writes.map(({ headers }) => headers.get("Idempotency-Key")), keys);
+    assert.deepEqual(
+      host.writes.map(({ headers }) => headers.get("Idempotency-Key")),
+      keys,
+    );
   } finally {
     await server.close();
     host.restore();
