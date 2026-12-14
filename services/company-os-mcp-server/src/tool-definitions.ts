@@ -801,6 +801,8 @@ tool(
     source: z.string().max(120).optional(),
     source_ref: z.string().max(500).optional(),
     dedupe_keys: z.array(z.string().min(1).max(500)).max(32).optional(),
+    idempotency_key: z.string().trim().min(1).optional()
+      .describe("Reuse the same key for an exact retry. Choose a new key for a new task."),
     confirm,
   },
   (input) => tools.company_os_create_task(input as Parameters<typeof tools.company_os_create_task>[0]),
