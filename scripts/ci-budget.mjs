@@ -83,8 +83,12 @@ async function run({ seconds, label, command }) {
       process.removeListener("SIGINT", onInterrupt);
       process.removeListener("SIGTERM", onTerminate);
       const elapsed = (performance.now() - start) / 1000;
-      timedOut ||= elapsed > seconds;
-      if (timedOut) killGroup();
+      // The timer already signalled the entire group. Only send a signal here
+      // when the close event won the race with an overdue timer.
+      if (!timedOut && elapsed > seconds) {
+        timedOut = true;
+        killGroup();
+      }
       const exit = startError
         ? startError.code === "ENOENT"
           ? 127

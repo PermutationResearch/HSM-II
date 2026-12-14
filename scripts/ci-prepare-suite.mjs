@@ -60,6 +60,20 @@ function preparation(root, selected) {
       requiredDependencyRoots.push(posix.join(directory, "node_modules"));
       return;
     }
+    if (
+      !bun &&
+      directory === "web/market-desk" &&
+      process.env.CI_CHROMIUM_CACHED !== "true" &&
+      process.env.PLAYWRIGHT_BROWSERS_PATH?.startsWith("/")
+    ) {
+      add(
+        "npm ci and locked Chromium prefetch",
+        "node",
+        [join(scriptDirectory, "ci-npm-with-chromium.mjs")],
+        directory,
+      );
+      return;
+    }
     add(
       `install ${directory}`,
       bun ? "bun" : "npm",
