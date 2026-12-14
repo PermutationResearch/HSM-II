@@ -75,9 +75,11 @@ test("both exact Cargo feature compositions are parallel required producers", ()
   assert.doesNotMatch(standard, /--features|--no-default-features|--release/);
   assert.match(
     standard,
-    /cargo-reliable\.sh test --locked --test ci_smoke_world_fixture -- --include-ignored/,
+    /cargo-reliable\.sh test --locked -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored/,
   );
   for (const id of producers) {
+    assert.equal(jobs[id].env.CARGO_INCREMENTAL, "0");
+    assert.equal(jobs[id].env.CARGO_PROFILE_DEV_DEBUG, "0");
     const cache = jobs[id].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     assert.equal(cache.with["save-if"], "${{ github.ref == 'refs/heads/main' }}");
     assert.equal(cache.with["cache-on-failure"], true);
@@ -158,7 +160,7 @@ if sys.argv[1]=='build':
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(readFileSync(join(root, "trace"), "utf8").trim().split("\n"), [
-    "test --locked --test ci_smoke_world_fixture -- --include-ignored",
+    "test --locked -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored",
     "build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill",
   ]);
   const archive = execFileSync("tar", ["-tvf", join(runner, "cognitive-default.tar")], {

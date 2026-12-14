@@ -278,6 +278,9 @@ jobs:
   # This removes repeated runtime compilation; real CI duration/size is unmeasured.
   cognitive-build-features:
     name: cognitive build / ollama-tui
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 3
     steps:
@@ -335,6 +338,9 @@ jobs:
 
   cognitive-build-default:
     name: cognitive build / default
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 3
     outputs:
@@ -376,9 +382,8 @@ jobs:
           HSM_SMOKE_WORLD_FIXTURE_OUT: ${{ runner.temp }}/cognitive-default/world.bincode
         run: |
           mkdir -p "$RUNNER_TEMP/cognitive-default"
-          node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --test ci_smoke_world_fixture -- --include-ignored
-      # cargo-reliable uses a test-oriented debug override. Build the final
-      # runtime payload under the original default Cargo dev profile afterwards.
+          node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored
+      # Match the fixture profile to reuse its default-feature dependency graph.
       - name: Build default-feature runtime binaries and seal the current-run payload
         env:
           CI_COGNITIVE_TOOLCHAIN: ${{ steps.toolchain.outputs.rustc }}

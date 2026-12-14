@@ -37,6 +37,7 @@ members = [
     "crates/hsm-agent-transport",
     "crates/hsm-agent-web",
     "crates/hsm-api-contract",
+    "crates/hsm-ci-smoke",
     "crates/hsm-core",
     "crates/hsm-hashline",
     "crates/hsm-lsp-bridge",
