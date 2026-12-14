@@ -164,6 +164,24 @@ function inventory(root) {
     });
   }
 
+  // Keep the package's ordinary Linux entrypoint. Seatbelt requires a real
+  // macOS kernel and runs under the same strict reporter and matrix gate.
+  const executor = suites.find((suite) => suite.id === "package:services/executor");
+  if (executor) {
+    const native = "src/seatbelt/kernel-sandbox.test.ts";
+    const input = posix.join(executor.cwd, native);
+    if (!trackedSet.has(input)) throw new Error(`missing Seatbelt suite: ${input}`);
+    suites.push({
+      id: "node:services/executor/seatbelt",
+      kind: "node",
+      runner: "node",
+      cwd: executor.cwd,
+      args: ["--import", "tsx", "--test", native],
+      inputs: [input],
+      requirements: { manifest: executor.inputs[0] },
+    });
+  }
+
   const nodeGroups = new Map();
   for (const path of canonical.filter(
     (path) => path.startsWith("scripts/") && path.endsWith(".test.mjs"),
