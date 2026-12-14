@@ -67,7 +67,10 @@ fn synthetic_world_bootstrap_and_trace2skill_apply_persist() -> anyhow::Result<(
     let proposal: MergedTraceSkill = serde_json::from_str(proposal_text)?;
     let proposal_path = directory.path().join("proposal.json");
     fs::write(&proposal_path, proposal_text)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_hsm_trace2skill"))
+    let cli = option_env!("CARGO_BIN_EXE_ci-smoke-trace2skill")
+        .or(option_env!("CARGO_BIN_EXE_hsm_trace2skill"))
+        .context("Cargo must supply the Trace2Skill executable")?;
+    let output = Command::new(cli)
         .args(["apply", "--merged"])
         .arg(&proposal_path)
         .current_dir(directory.path())

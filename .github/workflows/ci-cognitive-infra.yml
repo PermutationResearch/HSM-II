@@ -311,6 +311,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &cognitive_sources "/*\n!/web/remotion-company-console-ad/public/\n!/CompanyConsoleAd.mp4\n!/Skills-Keychain-mascot-scene.glb\n!/claudedocs/**/*.md\n!/claudedocs/**/*.json\n!/dogfood-output/**/*.json\n!/dogfood-output/**/*.png\n!/dogfood-output/**/*.jpg"
       # This Cargo-only job uses the runner's Node for both its setup clock
       # and ci-budget.mjs. No JS dependencies need a second Node installation.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -325,8 +327,11 @@ jobs:
           echo "Complete setup: ${elapsed}s / 30s"
           test "$elapsed" -lt 30
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      # Scope profile settings to Cargo so the cache retains its environment key.
       - name: Preserve feature-expanded eval and Trace2Skill compilation
-        run: node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-ollama-tui -- cargo build -q --locked -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-ollama-tui -- cargo build -q --locked --config config/ci-cognitive.toml -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
       - name: Enforce total running budget
         run: |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
@@ -351,6 +356,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *cognitive_sources
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -376,15 +383,16 @@ jobs:
           HSM_SMOKE_WORLD_FIXTURE_OUT: ${{ runner.temp }}/cognitive-default/world.bincode
         run: |
           mkdir -p "$RUNNER_TEMP/cognitive-default"
-          node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --test ci_smoke_world_fixture -- --include-ignored
-      # cargo-reliable uses a test-oriented debug override. Build the final
-      # runtime payload under the original default Cargo dev profile afterwards.
+          node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --config config/ci-cognitive.toml -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored
+      # Match the fixture profile to reuse its default-feature dependency graph.
       - name: Build default-feature runtime binaries and seal the current-run payload
         env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
           CI_COGNITIVE_TOOLCHAIN: ${{ steps.toolchain.outputs.rustc }}
           CI_COGNITIVE_TARGET: ${{ steps.toolchain.outputs.target }}
         run: |
-          node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-default -- cargo build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill
+          node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-default -- cargo build -q --locked --config config/ci-cognitive.toml -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill
           cp target/debug/hsm-eval target/debug/hsm_trace2skill "$RUNNER_TEMP/cognitive-default/"
           node scripts/ci-cognitive-artifact.mjs create --directory "$RUNNER_TEMP/cognitive-default" \
             --revision "$GITHUB_SHA" --variant default --toolchain "$CI_COGNITIVE_TOOLCHAIN" \
@@ -419,6 +427,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *cognitive_sources
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -497,6 +507,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *cognitive_sources
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -605,6 +617,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *cognitive_sources
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -707,6 +721,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *cognitive_sources
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"

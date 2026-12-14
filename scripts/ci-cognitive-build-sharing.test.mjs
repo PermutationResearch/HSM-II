@@ -75,9 +75,16 @@ test("both exact Cargo feature compositions are parallel required producers", ()
   assert.doesNotMatch(standard, /--features|--no-default-features|--release/);
   assert.match(
     standard,
-    /cargo-reliable\.sh test --locked --test ci_smoke_world_fixture -- --include-ignored/,
+    /cargo-reliable\.sh test --locked --config config\/ci-cognitive\.toml -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored/,
   );
   for (const id of producers) {
+    // Job-level CARGO_* values change the environment hash used by rust-cache.
+    assert.equal(jobs[id].env?.CARGO_INCREMENTAL, undefined);
+    assert.equal(jobs[id].env?.CARGO_PROFILE_DEV_DEBUG, undefined);
+    const build = jobs[id].steps.find((step) => step.run?.includes("cargo build "));
+    assert.match(build.run, /cargo build .*--config config\/ci-cognitive\.toml /);
+    assert.equal(build.env.CARGO_INCREMENTAL, "0");
+    if (id === "cognitive-build-default") assert.equal(build.env.CARGO_PROFILE_DEV_DEBUG, "0");
     const cache = jobs[id].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     assert.equal(cache.with["save-if"], "${{ github.ref == 'refs/heads/main' }}");
     assert.equal(cache.with["cache-on-failure"], true);
@@ -158,8 +165,8 @@ if sys.argv[1]=='build':
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(readFileSync(join(root, "trace"), "utf8").trim().split("\n"), [
-    "test --locked --test ci_smoke_world_fixture -- --include-ignored",
-    "build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill",
+    "test --locked --config config/ci-cognitive.toml -p hsm-ci-smoke --test ci_smoke_world_fixture -- --include-ignored",
+    "build -q --locked --config config/ci-cognitive.toml -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill",
   ]);
   const archive = execFileSync("tar", ["-tvf", join(runner, "cognitive-default.tar")], {
     encoding: "utf8",
@@ -482,5 +489,47 @@ test("cognitive clocks bind the exact check run to its name, attempt and start t
     const written = readFileSync(githubEnv, "utf8");
     if (i === 0) assert.match(written, /^CI_SETUP_STARTED=1794873600\n/);
     else assert.equal(written, "");
+  }
+});
+
+test("timed checkouts retain Rust and embedded UI inputs without downloading ad assets", (t) => {
+  const root = temporary(t);
+  const required = [
+    "Cargo.lock",
+    "config/ci-cognitive.toml",
+    "src/bin/hsm_trace2skill.rs",
+    "crates/hsm-ci-smoke/Cargo.toml",
+    "tests/ci_smoke_world_fixture.rs",
+    "web/company-console/app/lib/agent-chat-server.ts",
+    "scripts/smoke_e2e.sh",
+    "scripts/context_benchmark.sh",
+    "scripts/ci-cognitive-artifact.mjs",
+    "eval-packs/golden/example.json",
+  ];
+  const media = [
+    "web/remotion-company-console-ad/public/v3/music.wav",
+    "CompanyConsoleAd.mp4",
+    "Skills-Keychain-mascot-scene.glb",
+    "dogfood-output/result.png",
+    "claudedocs/archive.md",
+  ];
+  const init = shell(
+    'git init -q; while read -r f; do mkdir -p "$(dirname "$f")"; touch "$f"; done <<< "$FILES"; git add -f .; git -c user.name=fixture -c user.email=test@example.org commit -qm fixture',
+    { FILES: [...required, ...media].join("\n") },
+    root,
+  );
+  assert.equal(init.status, 0, init.stderr);
+  for (const id of bounded) {
+    const checkout = jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+    assert.equal(checkout["sparse-checkout-cone-mode"], false, id);
+    const result = shell(
+      'git sparse-checkout set --no-cone --stdin <<< "$RULES"; git ls-files -t',
+      { RULES: checkout["sparse-checkout"] },
+      root,
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const entries = result.stdout.trim().split("\n");
+    for (const path of required) assert.ok(entries.includes("H " + path), id + " omitted " + path);
+    for (const path of media) assert.ok(entries.includes("S " + path), id + " fetched " + path);
   }
 });

@@ -2690,6 +2690,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hsm-ci-smoke"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hyper-stigmergy",
+ "serde_json",
+ "tempfile",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "hsm-compaction-window-bench"
 version = "0.1.0"
 dependencies = [
