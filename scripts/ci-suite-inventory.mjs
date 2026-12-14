@@ -84,6 +84,13 @@ function dependencyInputs(root, tracked, suite) {
     }
   }
   const setup = { installDirectories: [...directories], cacheDependencies: inputs.size > 0 };
+  if (
+    ["package:web/company-console", "node:console-orphans", "node:skills/anatomy/scripts"].includes(
+      suite.id,
+    )
+  )
+    setup.browserPackage = "web/company-console";
+  if (suite.id === "package:web/market-desk") setup.browserPackage = "web/market-desk";
   // Workspace links may resolve outside the package. Keep the repository-wide
   // cache key for those instead of guessing the transitive install boundary.
   if (setup.cacheDependencies && !workspace) {

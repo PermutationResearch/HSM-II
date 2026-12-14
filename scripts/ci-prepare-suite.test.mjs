@@ -207,16 +207,9 @@ test("root Node and console orphan groups prepare console imports and required C
   assert.ok(orphan.commands.some(({ cwd }) => cwd === "integrations/company-os-openui"));
   assert.deepEqual(orphan.requiredArtifacts, ["web/company-console/.next/BUILD_ID"]);
   assert.ok(orphan.prerequisites.some((note) => note.includes("installation is not a build")));
-  assert.deepEqual(
-    orphan.commands.find(({ label }) => label === "install Chromium for browser tests"),
-    {
-      phase: "setup",
-      label: "install Chromium for browser tests",
-      runner: "npx",
-      args: ["--no-install", "playwright", "install", "--with-deps", "chromium"],
-      cwd: "web/company-console",
-    },
-  );
+  const ensure = orphan.phases.setup.find(({ args }) => args[0].endsWith("ci-ensure-chromium.mjs"));
+  assert.equal(ensure.cwd, "web/company-console");
+  assert.equal(ensure.runner, "node");
   const publish = orphan.commands.find(
     ({ label }) => label === "publish installed Chromium executable",
   );
@@ -230,7 +223,7 @@ test("root Node and console orphan groups prepare console imports and required C
     "web/company-console/node_modules",
     "integrations/company-os-openui/node_modules",
   ]);
-  assert.equal(cached.commands[0].runner, "npx", "cache hit removed browser system prerequisites");
+  assert.deepEqual(cached.commands[0], ensure, "cache hit removed browser system prerequisites");
   assert.deepEqual(orphan.phases.build, [], "the workflow owns its one explicit Console build");
   const forbiddenInstaller = installer(root, 99);
   const missingBuild = invoke(
@@ -260,11 +253,16 @@ test("browser preparation publishes the verified installed executable through th
   mkdirSync(join(root, "web/company-console/node_modules/playwright"), { recursive: true });
   writeFileSync(
     join(root, "web/company-console/node_modules/playwright/index.js"),
-    `exports.chromium = { executablePath: () => ${JSON.stringify(process.execPath)} };\n`,
+    `exports.chromium = { executablePath: () => ${JSON.stringify(process.execPath)},
+    launch: async (options) => {
+      if (process.env.BROKEN_CHROME) throw new Error("browser launch failed");
+      console.log(options?.executablePath ? "full launched" : "shell launched");
+      return { close: async () => {} };
+    } };\n`,
   );
   mkdirSync(join(root, "integrations/company-os-openui/node_modules"));
   const stub = installer(root, 99);
-  writeFileSync(join(root, "stubs/npx"), "#!/usr/bin/env bash\nexit 0\n");
+  writeFileSync(join(root, "stubs/npx"), "#!/usr/bin/env bash\nexit 91\n");
   chmodSync(join(root, "stubs/npx"), 0o755);
   const githubEnv = join(root, "github-env");
   const result = invoke(root, ["--suite", "node:console-orphans", "--phase", "setup"], {
@@ -273,6 +271,16 @@ test("browser preparation publishes the verified installed executable through th
     GITHUB_ENV: githubEnv,
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /full launched/);
+  assert.match(result.stdout, /shell launched/);
+  const broken = invoke(root, ["--suite", "node:console-orphans", "--phase", "setup"], {
+    ...stub.environment,
+    CI_DEPENDENCIES_CACHED: "true",
+    BROKEN_CHROME: "true",
+    GITHUB_ENV: join(root, "unsafe-env"),
+  });
+  assert.notEqual(broken.status, 0);
+  assert.equal(existsSync(join(root, "unsafe-env")), false);
   assert.equal(
     readFileSync(githubEnv, "utf8"),
     `HSM_CHROME_EXECUTABLE=${process.execPath}\nCHROME_PATH=${process.execPath}\n`,

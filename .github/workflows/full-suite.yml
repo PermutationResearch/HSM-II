@@ -105,7 +105,8 @@ jobs:
         with:
           filter: blob:none
           fetch-depth: 0
-          submodules: recursive
+          # The SDK is needed by cross-package contracts and the Rust workspace.
+          submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -137,9 +138,16 @@ jobs:
           key: dependencies-v2-${{ runner.os }}-${{ runner.arch }}-node24.22.1-bun1.4.4-${{ matrix.suite.id }}-${{ matrix.suite.dependencyDigest || hashFiles('**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/bun.lock', '**/bun.lockb', '**/requirements*.txt', '**/.npmrc', '**/bunfig.toml') }}
           path: |
             **/node_modules
-            .ci/playwright
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: chromium
+        if: matrix.suite.browserPackage
+        with:
+          key: chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.suite.browserPackage }}-${{ hashFiles(format('{0}/bun.lock', matrix.suite.browserPackage), format('{0}/package-lock.json', matrix.suite.browserPackage)) }}
+          path: .ci/playwright
       - name: Prepare frozen dependencies and suite prerequisites
         env:
+          npm_config_prefer_offline: "true"
+          npm_config_maxsockets: "32"
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
         run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -148,7 +156,11 @@ jobs:
           key: ${{ steps.dependencies.outputs.cache-primary-key }}
           path: |
             **/node_modules
-            .ci/playwright
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.chromium.outputs.cache-primary-key != '' && steps.chromium.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.chromium.outputs.cache-primary-key }}
+          path: .ci/playwright
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))

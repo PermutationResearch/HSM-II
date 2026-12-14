@@ -95,21 +95,12 @@ function preparation(root, selected) {
       );
       requiredArtifacts.push("integrations/company-os-chatgpt/dist/server.js");
     }
-    let browserPackage;
-    if (
-      [
-        "package:web/company-console",
-        "node:console-orphans",
-        "node:skills/anatomy/scripts",
-      ].includes(suite.id)
-    )
-      browserPackage = "web/company-console";
-    else if (suite.id === "package:web/market-desk") browserPackage = "web/market-desk";
+    const { browserPackage } = suite;
     if (browserPackage) {
       add(
-        "install Chromium for browser tests",
-        "npx",
-        ["--no-install", "playwright", "install", "--with-deps", "chromium"],
+        "verify or install Chromium for browser tests",
+        "node",
+        [join(scriptDirectory, "ci-ensure-chromium.mjs")],
         browserPackage,
       );
       add(
