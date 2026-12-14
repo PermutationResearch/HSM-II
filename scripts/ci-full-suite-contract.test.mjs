@@ -775,3 +775,40 @@ test("the full matrix runs the executor package on Linux and its Seatbelt cases 
   assert.deepEqual(mac.args, ["--import", "tsx", "--test", "src/seatbelt/kernel-sandbox.test.ts"]);
   assert.deepEqual(mac.inputs, ["services/executor/src/seatbelt/kernel-sandbox.test.ts"]);
 });
+
+test("Python setup retains suite inputs and the full inventory without unrelated media", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  for (const id of [
+    "python:scripts/meta-harness:pytest",
+    "python:scripts/meta-harness:unittest",
+    "python:scripts/overeasy_experiment:unittest",
+    "python:tests:unittest",
+  ]) {
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id, kind: "python" } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+      git init -q
+      mkdir -p scripts/{lib,meta-harness,overeasy_experiment} tests schemas fixtures config migrations docs web/other
+      touch scripts/{ci-suite-inventory.mjs,lib/helper.py,meta-harness/requirements.txt,overeasy_experiment/scenarios.json}
+      mkdir -p eval-packs/golden .ci/eval-cache web/company-console/app/lib
+      mkdir -p web/company-console/{app/api/operator-dictation,scripts}
+      touch web/company-console/{app/api/operator-dictation/route.ts,next.config.mjs,scripts/parakeet-redux-stt.py,scripts/requirements-parakeet-redux.txt}
+      touch eval-packs/golden/case.ndjson .ci/eval-cache/{positive,turns}.json web/company-console/app/lib/operator-dictation-server.ts
+      touch tests/test_example.py schemas/check.json fixtures/case.json config/policy.json migrations/001.sql docs/EVAL_AND_META_HARNESS.md
+      touch web/other/{video.mp4,test_other.py,unit.spec.ts,unit.test.mjs,package.json,bun.lock,package-lock.json}
+      git add -f .
+      git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+      printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+      git ls-files --error-unmatch web/other/video.mp4
+      test ! -f web/other/video.mp4
+      for file in $(git ls-files | grep -v video.mp4); do test -f "$file"; done
+      `,
+      fixture(t),
+      { PATTERNS: paths },
+    );
+    assert.equal(result.status, 0, id + ": " + result.stderr);
+  }
+});
