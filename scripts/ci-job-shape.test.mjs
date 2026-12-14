@@ -278,7 +278,6 @@ test("all original validation commands remain reachable with their working direc
     "bash scripts/company-os-pool-capacity-check.sh",
     "bash scripts/company-os-infra-contracts.sh",
     "node scripts/imported-hermes-skill-proof.mjs --check",
-    "node scripts/check-skill-catalog.mjs",
     "cargo metadata --no-deps --format-version 1",
     "bash scripts/cargo-reliable.sh check --workspace --all-targets --locked",
     "bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked",
@@ -292,6 +291,13 @@ test("all original validation commands remain reachable with their working direc
     "bun check --no-script -p company-os-sdk/typescript/tsconfig.json",
   ];
   for (const command of rootCommands) jobFor(command);
+  const catalog = jobFor("node scripts/ci-catalog-fixtures.mjs");
+  assert.equal(catalog.id, "company-os:static-contracts");
+  const check = "node scripts/check-skill-catalog.mjs";
+  assert.equal(jobFor(check, "${{ steps.catalog.outputs.root }}").id, catalog.id);
+  assert.ok(
+    catalog.body.indexOf("node scripts/ci-catalog-fixtures.mjs") < catalog.body.indexOf(check),
+  );
   for (const command of [
     "bun run typecheck",
     "bun run build",

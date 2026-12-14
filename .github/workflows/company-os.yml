@@ -9,6 +9,8 @@ on:
       - "**/AGENTS.md"
       - "**/CLAUDE.md"
       - "**/SKILL.md"
+      - "skills-lock.json"
+      - "scripts/ci-catalog-fixtures.mjs"
       - ".claude/skills/hermes-main/**"
       - ".claude/skills/hermes-optional/**"
       - "**/.cursorrules"
@@ -179,10 +181,23 @@ jobs:
         run: bash scripts/company-os-pool-capacity-check.sh
       - name: Infrastructure contracts
         run: bash scripts/company-os-infra-contracts.sh
+      - name: Fetch the locked catalog dependency for the isolated audit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: mattpocock/skills
+          ref: 84fdeffd12f2ee307994d1eb6feb48173b6e0502
+          filter: blob:none
+          fetch-depth: 0
+          path: .ci/catalog
+          persist-credentials: false
+      - name: Verify lock hashes and prepare disposable fixture roots
+        id: catalog
+        run: node scripts/ci-catalog-fixtures.mjs
+      - name: Skill catalog canonical-source check
+        working-directory: ${{ steps.catalog.outputs.root }}
+        run: node scripts/check-skill-catalog.mjs
       - name: Imported Hermes skill proof drift
         run: node scripts/imported-hermes-skill-proof.mjs --check
-      - name: Skill catalog canonical-source check
-        run: node scripts/check-skill-catalog.mjs
       - name: CI coverage contracts
         run: node --test scripts/company-os-ci-coverage-contract.test.mjs
       - name: Independent CI job coverage and artifact ordering
