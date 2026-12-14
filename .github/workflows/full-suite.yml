@@ -222,7 +222,25 @@ jobs:
           npm_config_maxsockets: "32"
           CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
-        run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
+          PROBE_NATIVE_CHROME: ${{ runner.os == 'Linux' && matrix.suite.id == 'node:skills/anatomy/scripts' }}
+        run: |
+          set -euo pipefail
+          if [[ "$PROBE_NATIVE_CHROME" == true ]]; then
+            chrome=$(command -v google-chrome)
+            profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
+            trap 'rm -rf -- "$profile"' EXIT
+            "$chrome" --headless=new --user-data-dir="$profile" --no-first-run \
+              --disable-background-networking --disable-component-update --no-default-browser-check \
+              --dump-dom about:blank &
+            probe=$!
+          fi
+          status=0
+          node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup || status=$?
+          if [[ "$PROBE_NATIVE_CHROME" == true ]]; then
+            wait "$probe"
+            if (( status == 0 )); then echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"; fi
+          fi
+          exit "$status"
       - name: Report cold Market Desk failure without changing its result
         id: cold_market
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite.id == 'package:web/market-desk' && steps.prepare.outcome == 'failure' && (steps.dependencies.outputs.cache-hit != 'true' || steps.chromium.outputs.cache-hit != 'true')
@@ -254,18 +272,6 @@ jobs:
         with:
           key: ${{ steps.chromium.outputs.cache-primary-key }}
           path: .ci/playwright
-      - name: Probe sandboxed system Chrome for native Anatomy commands
-        id: native_chrome
-        if: runner.os == 'Linux' && matrix.suite.id == 'node:skills/anatomy/scripts'
-        run: |
-          set -euo pipefail
-          chrome=$(command -v google-chrome)
-          profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
-          trap 'rm -rf -- "$profile"' EXIT
-          "$chrome" --headless=new --user-data-dir="$profile" --no-first-run \
-            --disable-background-networking --disable-component-update --no-default-browser-check \
-            --dump-dom about:blank
-          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))

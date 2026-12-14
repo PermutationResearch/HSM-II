@@ -733,22 +733,43 @@ globalThis.fetch = async (url, options) => {
 });
 
 test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {
-  const index = suiteSteps.findIndex((step) => step.id === "native_chrome");
-  assert.ok(index > prepareIndex && index < runIndex);
-  const step = suiteSteps[index];
+  const step = suiteSteps[prepareIndex];
+  assert.ok(prepareIndex >= 0 && prepareIndex < runIndex);
   for (const id of ["node:skills/anatomy/scripts", "package:web/company-console"]) {
     assert.equal(
-      evaluate(step.if, { matrix: { suite: { id } }, runner: { os: "Linux" } }),
+      evaluate(step.env.PROBE_NATIVE_CHROME, {
+        matrix: { suite: { id } },
+        runner: { os: "Linux" },
+      }),
       id === "node:skills/anatomy/scripts",
     );
   }
   const root = fixture(t);
   const bin = join(root, "google-chrome");
+  const node = join(root, "node");
+  writeFileSync(
+    node,
+    `#!/bin/bash
+touch "$RUNNER_TEMP/preparing"
+for i in {1..100}; do
+  if test -e "$RUNNER_TEMP/probing";then exit "$PREPARE_STATUS";fi
+  sleep 0.01
+done
+exit 17
+`,
+  );
+  chmodSync(node, 0o755);
   const output = join(root, "env");
   writeFileSync(output, "");
   writeFileSync(
     bin,
     `#!/bin/sh
+touch "$RUNNER_TEMP/probing"
+for i in $(seq 1 100); do
+  if test -e "$RUNNER_TEMP/preparing";then break;fi
+  sleep 0.01
+done
+test -e "$RUNNER_TEMP/preparing" || exit 18
 case " $* " in
   *" --no-sandbox "*) exit 11 ;;
   *" --headless=new "*) exit "$NATIVE_STATUS" ;;
@@ -757,14 +778,20 @@ esac
 `,
   );
   chmodSync(bin, 0o755);
-  const launch = (status) =>
-    shell(step.run, root, {
+  const launch = (status, prepare = 0) => {
+    for (const file of ["probing", "preparing"]) rmSync(join(root, file), { force: true });
+    return shell(step.run, root, {
+      PROBE_NATIVE_CHROME: "true",
+      PREPARE_STATUS: String(prepare),
       GITHUB_ENV: output,
       RUNNER_TEMP: root,
       PATH: root + ":" + env.PATH,
       NATIVE_STATUS: String(status),
     });
-  assert.notEqual(launch(1).status, 0);
+  };
+  assert.equal(launch(1).status, 1);
+  assert.equal(readFileSync(output, "utf8"), "");
+  assert.equal(launch(0, 19).status, 19);
   assert.equal(readFileSync(output, "utf8"), "");
   assert.equal(launch(0).status, 0);
   assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
