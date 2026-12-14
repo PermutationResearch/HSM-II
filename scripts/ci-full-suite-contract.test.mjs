@@ -706,3 +706,32 @@ esac
   assert.equal(launch(0).status, 0);
   assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
 });
+
+test("the full matrix runs the executor package on Linux and its Seatbelt cases on macOS", () => {
+  const result = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const inventory = JSON.parse(result.stdout);
+  const select = (id) => {
+    assert.ok(inventory.profiles.full.includes(id), id + " must be blocking");
+    return inventory.suites.find((suite) => suite.id === id);
+  };
+  const linux = select("package:services/executor");
+  const mac = select("node:services/executor/seatbelt");
+  const host = (suite, vars = {}) => evaluate(suites["runs-on"], { matrix: { suite }, vars });
+  assert.equal(host(linux), "ubuntu-24.04");
+  assert.equal(host(mac), "macos-15");
+  const configured = { CI_RUNNER_MACOS_ARM64: "mac", CI_RUNNER_LINUX_8_CORE: "linux" };
+  assert.equal(host(linux, configured), "linux");
+  assert.equal(host(mac, configured), "mac");
+  assert.deepEqual(linux.args, ["run", "test"]);
+  assert.deepEqual(mac.installDirectories, ["services/executor"]);
+  assert.equal(mac.dependencyDigest, linux.dependencyDigest);
+  assert.equal(mac.cwd, linux.cwd);
+  assert.equal(mac.runner, "node");
+  assert.deepEqual(mac.args, ["--import", "tsx", "--test", "src/seatbelt/kernel-sandbox.test.ts"]);
+  assert.deepEqual(mac.inputs, ["services/executor/src/seatbelt/kernel-sandbox.test.ts"]);
+});
