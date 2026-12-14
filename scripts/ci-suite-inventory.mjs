@@ -430,22 +430,31 @@ function inventory(root) {
   }
   // Derive batches after resolving prerequisites. Any script may use the
   // Console or built MCP client, even when the importing test is in a sibling.
-  const rootScripts = suites.findIndex((suite) => suite.id === "node:scripts");
-  if (rootScripts !== -1) {
-    const scripts = suites[rootScripts];
-    const batchSize = 40;
-    const batches = [];
-    for (let i = 0; i < scripts.inputs.length; i += batchSize) {
-      const inputs = scripts.inputs.slice(i, i + batchSize);
-      batches.push({
-        ...scripts,
-        id: i ? scripts.id + "-" + (batches.length + 1) : scripts.id,
-        dependencyScope: scripts.id,
+  for (const [id, size] of [
+    ["node:scripts", 40],
+    ["node:skills/anatomy/scripts", 11],
+  ]) {
+    const index = suites.findIndex((suite) => suite.id === id);
+    if (index < 0) continue;
+    const suite = suites[index];
+    const count = Math.ceil(suite.inputs.length / size);
+    const flags = suite.args.slice(0, -suite.inputs.length);
+    const batches = Array.from({ length: count }, (_, i) => {
+      // Spread the adjacent Chrome-heavy test files across separate runners.
+      const inputs =
+        id === "node:scripts"
+          ? suite.inputs.slice(i * size, (i + 1) * size)
+          : suite.inputs.filter((_, position) => position % count === i);
+      return {
+        ...suite,
+        id: i ? id + "-" + (i + 1) : id,
+        batchOf: id,
+        dependencyScope: suite.dependencyScope ?? id,
         inputs,
-        args: ["--test", ...inputs],
-      });
-    }
-    suites.splice(rootScripts, 1, ...batches);
+        args: [...flags, ...inputs.map((file) => posix.relative(suite.cwd, file))],
+      };
+    });
+    suites.splice(index, 1, ...batches);
   }
   if (unassignedJavaScriptTests.length)
     gaps.push(

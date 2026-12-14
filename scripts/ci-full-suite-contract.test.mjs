@@ -974,3 +974,54 @@ test("script batches verify the pinned Linux br archive before adding it to PATH
     assert.equal(existsSync(join(root, "paths")), false);
   }
 });
+
+test("all Anatomy batches launch native Chrome with the full dependency set and original Node flags", () => {
+  const run = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const base = "node:skills/anatomy/scripts";
+  const groups = JSON.parse(run.stdout).suites.filter((s) => (s.batchOf ?? s.id) === base);
+  assert.ok(groups.length > 1);
+  const tracked = spawnSync("git", ["ls-files", "skills/anatomy/scripts/*.test.mjs"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(tracked.status, 0, tracked.stderr);
+  assert.deepEqual(
+    groups.flatMap((s) => s.inputs).sort(),
+    tracked.stdout.trim().split("\n").sort(),
+  );
+  for (const suite of groups) {
+    const matrix = { suite };
+    assert.equal(suite.profile, "full");
+    assert.equal(suite.browserPackage, "web/company-console");
+    assert.deepEqual(suite.installDirectories, [
+      "web/company-console",
+      "integrations/company-os-openui",
+    ]);
+    assert.equal(suite.cwd, "skills/anatomy");
+    assert.deepEqual(suite.args, [
+      "--experimental-strip-types",
+      "--test",
+      ...suite.inputs.map((f) => f.slice(suite.cwd.length + 1)),
+    ]);
+    assert.equal(
+      evaluate(suiteSteps[prepareIndex].env.PROBE_NATIVE_CHROME, {
+        matrix,
+        runner: { os: "Linux" },
+      }),
+      true,
+    );
+    assert.ok(
+      template(suites.env.NODE_PATH, {
+        matrix,
+        github: { workspace: "/x" },
+        format: (s, arg) => s.replace("{0}", arg),
+      }).includes("/integrations/company-os-openui/node_modules"),
+    );
+  }
+});
