@@ -417,3 +417,70 @@ test("full-event routing and unrelated validation lanes are preserved", () => {
     assert.ok(jobs[id], id);
   assert.match(commands(jobs["nightly-lbug"]), /--no-default-features --features lbug,full/);
 });
+
+test("cognitive clocks bind the exact check run to its name, attempt and start time", (t) => {
+  const root = temporary(t);
+  const preload = join(root, "job-response.mjs");
+  writeFileSync(
+    preload,
+    `
+    import { appendFileSync } from 'node:fs';
+    globalThis.fetch = async (url) => {
+      appendFileSync(process.env.TRACE, url + '\\n');
+      return { ok: true, json: async () => JSON.parse(process.env.JOB) };
+    };
+  `,
+  );
+  const clock = jobs[producers[0]].steps[0];
+  for (const id of bounded) {
+    const step = jobs[id].steps[0];
+    assert.equal(step.env.CI_JOB_ID, "${{ job.check_run_id }}", id);
+    assert.equal(step.run, clock.run, id);
+  }
+  const job = {
+    id: 42,
+    run_id: 173,
+    run_attempt: 2,
+    name: jobs[producers[0]].name,
+    status: "in_progress",
+    started_at: "2026-11-17T00:00:00Z",
+  };
+  const cases = [
+    {},
+    { id: 43 },
+    { run_id: 174 },
+    { run_attempt: 1 },
+    { name: "other" },
+    { status: "queued" },
+    { started_at: null },
+  ];
+  for (const [i, change] of cases.entries()) {
+    const trace = join(root, "trace-" + i);
+    const githubEnv = trace + ".env";
+    writeFileSync(githubEnv, "");
+    const child = spawnSync("bash", ["-euo", "pipefail", "-c", clock.run], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "--import=" + preload,
+        GITHUB_API_URL: "https://api.github.com",
+        GITHUB_REPOSITORY: "org/repo",
+        GITHUB_RUN_ID: "173",
+        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_ENV: githubEnv,
+        CI_JOB_ID: "42",
+        CI_JOB_NAME: job.name,
+        TRACE: trace,
+        JOB: JSON.stringify({ ...job, ...change }),
+      },
+    });
+    assert.equal(child.status === 0, i === 0, JSON.stringify(change) + child.stderr);
+    assert.equal(
+      readFileSync(trace, "utf8"),
+      "https://api.github.com/repos/org/repo/actions/jobs/42\n",
+    );
+    const written = readFileSync(githubEnv, "utf8");
+    if (i === 0) assert.match(written, /^CI_SETUP_STARTED=1794873600\n/);
+    else assert.equal(written, "");
+  }
+});
