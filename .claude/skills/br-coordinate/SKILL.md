@@ -135,10 +135,10 @@ The ones that bite hardest here:
 
 ## Troubleshooting
 
-| Symptom | Cause and fix |
-|---|---|
-| `NOT_INITIALIZED` on every source line | Not in the workspace. Run from the repo root; `br where` to confirm. |
-| Exit 2 with a `DEGRADED` block | One source failed, rest rendered. The `!` line names the command and `br`'s message. |
-| `RECENTLY DONE` is all `MCP five-loop crash-resume proof` | You dropped `--exclude-label company-os-auto`. |
-| `--pick` exits 3 | Everything scored is claimed. Check `ATTENTION` for a reclaimable stale claim. |
-| Every pick has a `CAUTION` | Expected in the security cluster; see "This workspace specifically". |
+| Symptom                                                   | Cause and fix                                                                        |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `NOT_INITIALIZED` on every source line                    | Not in the workspace. Run from the repo root; `br where` to confirm.                 |
+| Exit 2 with a `DEGRADED` block                            | One source failed, rest rendered. The `!` line names the command and `br`'s message. |
+| `RECENTLY DONE` is all `MCP five-loop crash-resume proof` | You dropped `--exclude-label company-os-auto`.                                       |
+| `--pick` exits 3                                          | Everything scored is claimed. Check `ATTENTION` for a reclaimable stale claim.       |
+| Every pick has a `CAUTION`                                | Expected in the security cluster; see "This workspace specifically".                 |

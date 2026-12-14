@@ -105,14 +105,14 @@ Prefer:
 
 ### 4. Verify with evidence (required before "done")
 
-| Loop | Minimum proof |
-|------|----------------|
-| Sacred loops (batch) | `bash scripts/company-os-sacred-loops.sh` → 5/5 PASS |
-| Eval → runtime | `company_os_promote_runtime_policy.py` + active row in `runtime_policy_versions` + worker prefix cites policy |
-| Trace → skill / Reflex | Worker run → `agent_run_traces` + `trace_skill_promotions` + `GET .../reflex-queue` count ≥ 1 |
-| OpenRouter live | `bash scripts/company-os-reflex-openrouter-smoke.sh` with `HSM_REFLEX_SMOKE_RESTART=0` after console up |
-| Routes | `cargo test company_os_routes` (or project route test module) |
-| Lib compile | `bash scripts/cargo-reliable.sh check --lib` |
+| Loop                   | Minimum proof                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Sacred loops (batch)   | `bash scripts/company-os-sacred-loops.sh` → 5/5 PASS                                                          |
+| Eval → runtime         | `company_os_promote_runtime_policy.py` + active row in `runtime_policy_versions` + worker prefix cites policy |
+| Trace → skill / Reflex | Worker run → `agent_run_traces` + `trace_skill_promotions` + `GET .../reflex-queue` count ≥ 1                 |
+| OpenRouter live        | `bash scripts/company-os-reflex-openrouter-smoke.sh` with `HSM_REFLEX_SMOKE_RESTART=0` after console up       |
+| Routes                 | `cargo test company_os_routes` (or project route test module)                                                 |
+| Lib compile            | `bash scripts/cargo-reliable.sh check --lib`                                                                  |
 
 **Reflex smoke gotcha:** bash may exit non-zero while run `outcome=success`. Telemetry must propagate `exit_code` (`ToolOutput::completion_telemetry`) and Reflex must propose on **tool failures inside success runs**.
 
@@ -170,11 +170,11 @@ Success = `reflex_proposal=YES` and non-empty `error_taxonomy.tool_failures` wit
 
 ## Fil One — when to mention
 
-| Use Fil One | Skip Fil One |
-|-------------|--------------|
-| Continual/meta-harness across machines | Local solo Reflex smoke |
-| Durable turn artifacts (`HSM_OBJECT_STORE=s3`) | Postgres-only dev |
-| Future large trace bundles for RLM reflection | Hot ledger rows |
+| Use Fil One                                    | Skip Fil One            |
+| ---------------------------------------------- | ----------------------- |
+| Continual/meta-harness across machines         | Local solo Reflex smoke |
+| Durable turn artifacts (`HSM_OBJECT_STORE=s3`) | Postgres-only dev       |
+| Future large trace bundles for RLM reflection  | Hot ledger rows         |
 
 Postgres remains SoT; Fil One is cold blob evidence (`POST /api/company/blob-store`).
 
