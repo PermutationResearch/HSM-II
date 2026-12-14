@@ -28,6 +28,7 @@ test("Company OS runs unfiltered on main and preserves PR boundary filters", () 
       "native/**",
       ".claude/skills/hermes-main/**",
       ".claude/skills/hermes-optional/**",
+      "tests/fixtures/hermes-mlops/**",
       "config/company-os-imported-skill-functional-fixtures.v1.json",
       "config/company-os-runtime-grant-classifications.json",
       "scripts/company-skill-functional-fixture-runner.mjs",

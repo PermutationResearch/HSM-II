@@ -309,3 +309,26 @@ test("all original validation commands remain reachable with their working direc
   }
   jobFor("npm run compile", "web/company-console-desktop");
 });
+
+test("the Hermes proof runs with its declared Python tools in the same job", () => {
+  const proof = "node scripts/imported-hermes-skill-proof.mjs --check";
+  const sequence = steps(jobFor(proof));
+  const check = sequence.findIndex((step) => step.run === proof);
+  const python = sequence.findIndex(
+    (step) =>
+      /uses: actions\/setup-python@/.test(step.body) && /python-version: "3\.12"/.test(step.body),
+  );
+  const install = sequence.findIndex(
+    (step) =>
+      step.run?.replace(/^["']|["']$/g, "") ===
+      "python3.12 -m pip install pyfiglet==1.0.4 Pillow==11.3.0 --only-binary=:all:",
+  );
+  assert.ok(
+    python >= 0 && python < install && install < check,
+    "provision the offline fixture tools before comparing evidence",
+  );
+  for (const i of [python, install, check]) {
+    assert.equal(sequence[i].condition, undefined);
+    assert.doesNotMatch(sequence[i].body, /continue-on-error:/);
+  }
+});

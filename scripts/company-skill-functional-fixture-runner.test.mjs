@@ -64,3 +64,35 @@ test("commands get a private home and temp directory plus explicitly declared va
   assert.equal(result.temp, "${SANDBOX}");
   assert.equal(result.declared, "fixture");
 });
+
+test("OpenClaw dry-run evidence is portable across temporary roots", async (t) => {
+  const { readFile } = await import("node:fs/promises");
+  const root = join(import.meta.dirname, "..");
+  const manifest = JSON.parse(
+    await readFile(
+      join(root, "config/company-os-imported-skill-functional-fixtures.v1.json"),
+      "utf8",
+    ),
+  );
+  const fixture = manifest.fixtures.find((item) => item.skill_id === "openclaw-migration");
+  const path = ".claude/skills/hermes-optional/migration/openclaw-migration";
+  const skill = { directory: join(root, path), import_path: path };
+  const original = process.env.TMPDIR;
+  const parent = await mkdtemp(join(await realpath(tmpdir()), "long fixture path for migration-"));
+  t.after(async () => {
+    if (original === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = original;
+    await rm(parent, { recursive: true, force: true });
+  });
+  const first = await runFunctionalFixture({ skill, fixture });
+  process.env.TMPDIR = parent;
+  const second = await runFunctionalFixture({ skill, fixture });
+  for (const result of [first, second]) {
+    assert.equal(result.status, "pass", result.oracle.failures.join("\n"));
+    assert.match(result.commands.at(-1).stdout, /personal-skills/);
+    assert.match(result.commands.at(-1).stdout, /\$\{SANDBOX\}\/openclaw/);
+  }
+  assert.deepEqual(first.commands, second.commands);
+  assert.deepEqual(first.filesystem_diff, second.filesystem_diff);
+  assert.deepEqual(first.artifacts, second.artifacts);
+});
