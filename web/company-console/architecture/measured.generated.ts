@@ -31,7 +31,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'identity': { count: 36, loc: 18386 },
   'integrations': { count: 181, loc: 88876 },
   'memory': { count: 44, loc: 35370 },
-  'planning': { count: 30, loc: 25293 },
+  'planning': { count: 30, loc: 25301 },
   'policy': { count: 77, loc: 43101 },
   'review': { count: 45, loc: 31519 },
   'run-lifecycle': { count: 74, loc: 74020 },
