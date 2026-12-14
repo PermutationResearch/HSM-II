@@ -449,13 +449,18 @@ if (PRIVY_APP_ID) {
   if (privyKey && !PUBLIC_RPC_URL) { console.warn("Privy disabled: PUBLIC_RPC_URL is required so embedded wallets know Robinhood Chain's RPC"); privyKey = null; }
 }
 const PRIVY_ENABLED = Boolean(PRIVY_APP_ID && privyKey);
-const PARTICIPANTS_PATH = process.env.PARTICIPANTS_PATH || join(ROOT, "runtime", "participants.sqlite");
+const runtimeDirectory = join(ROOT, "runtime");
+// SQLite and the session secret are opened before the first state snapshot.
+if (!process.env.PARTICIPANTS_PATH || !process.env.PLATFORM_SESSION_SECRET) {
+  await mkdir(runtimeDirectory, { recursive: true, mode: 0o700 });
+}
+const PARTICIPANTS_PATH = process.env.PARTICIPANTS_PATH || join(runtimeDirectory, "participants.sqlite");
 function sessionSecret() {
   if (process.env.PLATFORM_SESSION_SECRET) {
     if (Buffer.byteLength(process.env.PLATFORM_SESSION_SECRET) < 32) { console.error("refusing to start: PLATFORM_SESSION_SECRET must be at least 32 bytes (e.g. openssl rand -hex 32)"); process.exit(1); }
     return process.env.PLATFORM_SESSION_SECRET;
   }
-  const file = join(ROOT, "runtime", "session-secret");
+  const file = join(runtimeDirectory, "session-secret");
   try {
     const stored = fsReadFileSync(file, "utf8").trim();
     if (stored.length >= 64) return stored;

@@ -593,6 +593,8 @@ test("the Research core package prepares both its own imports and the shared JSO
 
 test("cold Market Desk setup overlaps only the locked browser and still requires npm ci", (t) => {
   const root = fixture(t, {
+    "web/research/core/json-runtime/package.json": packageWithDependencies,
+    "web/research/core/json-runtime/package-lock.json": "{}\n",
     "web/market-desk/package.json": packageWithDependencies,
     "web/market-desk/package-lock.json": JSON.stringify({
       packages: {
@@ -630,6 +632,15 @@ echo 'if(process.argv.slice(2).join(" ")!=="install chromium")process.exit(76);r
   assert.equal(cold.status, 83, cold.stderr);
   const warm = plan(root, "package:web/market-desk", { CI_CHROMIUM_CACHED: "true" });
   assert.deepEqual(warm.commands[0].args, ["ci"]);
+  const render = warm.phases.setup.find((step) => step.cwd === "web/research/core/json-runtime");
+  assert.equal(render?.runner, "npm");
+  assert.deepEqual(render.args, ["ci"]);
+  mkdirSync(join(root, "web/market-desk/node_modules"), { recursive: true });
+  const missing = invoke(root, ["--suite", "package:web/market-desk", "--phase", "verify"], {
+    CI_DEPENDENCIES_CACHED: "true",
+  });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /json-runtime\/node_modules/);
 });
 
 test("script settlement tests require a built MCP client even on a dependency cache hit", (t) => {
