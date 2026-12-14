@@ -201,7 +201,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install offline renderer dependencies
-        run: 'python3.12 -m pip install pyfiglet==1.0.4 Pillow==11.3.0 --only-binary=:all:'
+        run: "python3.12 -m pip install pyfiglet==1.0.4 Pillow==11.3.0 --only-binary=:all:"
       - name: Imported Hermes skill proof drift
         run: node scripts/imported-hermes-skill-proof.mjs --check
       - name: CI coverage contracts

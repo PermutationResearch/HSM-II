@@ -320,7 +320,8 @@ test("the Hermes proof runs with its declared Python tools in the same job", () 
   );
   const install = sequence.findIndex(
     (step) =>
-      step.run === "'python3.12 -m pip install pyfiglet==1.0.4 Pillow==11.3.0 --only-binary=:all:'",
+      step.run?.replace(/^["']|["']$/g, "") ===
+      "python3.12 -m pip install pyfiglet==1.0.4 Pillow==11.3.0 --only-binary=:all:",
   );
   assert.ok(
     python >= 0 && python < install && install < check,
