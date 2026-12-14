@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.capability_graph.v1",
-  "source_revision": "sha256:c574257a643b5f9e1ed22a0e283d195d330ea8c5816a580c7fef3d539461bfed",
+  "source_revision": "sha256:efca048df59fd70bab75a460dfaf774914a79c1705f4bcb039487032017d84c0",
   "generated_by": "scripts/company-os-capability-graph.mjs",
   "authority_note": "diagnostic projection only; Company OS policy, receipts, and PostgreSQL remain authoritative",
   "seams": [

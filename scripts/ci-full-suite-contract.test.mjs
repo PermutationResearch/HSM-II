@@ -812,3 +812,31 @@ test("Python setup retains suite inputs and the full inventory without unrelated
     assert.equal(result.status, 0, id + ": " + result.stderr);
   }
 });
+
+test("MCP checkout includes cross-language contracts and omits unrelated media", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "package:services/company-os-mcp-server" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+    git init -q
+    mkdir -p services/company-os-mcp-server/src scripts config schemas crates/{company-os-api,company-os-run-capability}/src web/company-console/app/lib/generated
+    touch services/company-os-mcp-server/{src/handler.ts,package.json,bun.lock}
+    touch install.sh docker-compose.company-os.yml config/quality-pack.json schemas/company_os_result.v1.json
+    touch scripts/{ci-prepare-suite.mjs,provider-broker-implementation,company-os,company-os-readiness.mjs}
+    touch crates/company-os-api/src/operator.rs crates/company-os-run-capability/src/lib.rs
+    touch web/company-console/app/lib/generated/company-os-action-system.ts web/{unit.test.ts,package.json,unrelated.mp4}
+    git add -f .
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    git ls-files --error-unmatch web/unrelated.mp4
+    test ! -f web/unrelated.mp4
+    for file in $(git ls-files | grep -v unrelated.mp4); do test -f "$file"; done
+    `,
+    fixture(t),
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
