@@ -82,7 +82,46 @@ function substitute(value, values) {
   return value;
 }
 
-async function walkFiles(directory, prefix = directory) {
+// OpenClaw displays only the first 42 characters of each absolute path.
+// Match the actual rendered cells before replacing the private temporary root.
+function fixtureStdout(text, values, fixture) {
+  if (fixture.skill_id === "openclaw-migration") {
+    for (const [label, name] of [
+      ["Source", "openclaw"],
+      ["Target", "hermes"],
+    ]) {
+      const cell = [...join(values.SANDBOX, name)].slice(0, 42).join("").padEnd(42);
+      text = text.replace(
+        label + ":  " + cell + "  ║",
+        label + ":  " + values.SANDBOX + "/" + name + "  ║",
+      );
+    }
+  }
+  return normalizeRuntimeText(text, values);
+}
+
+function fileEvidence(sandbox, path, bytes, fixture) {
+  const name = relative(sandbox, path);
+  if (
+    fixture?.skill_id !== "openclaw-migration" ||
+    (name !== "migration-report/report.json" && name !== "migration-report/summary.md")
+  )
+    return { bytes: bytes.length, sha256: sha256(bytes) };
+  // The two generated reports embed a run timestamp and the absolute sandbox.
+  // Assertions below still inspect the original bytes.
+  const text = bytes
+    .toString("utf8")
+    .split(sandbox)
+    .join("${SANDBOX}")
+    .replace(/("timestamp": "|^- Timestamp: )\d{8}T\d{6}/gm, "$1<timestamp>");
+  return {
+    content_basis: "portable-migration-v1",
+    bytes: Buffer.byteLength(text),
+    sha256: sha256(text),
+  };
+}
+
+async function walkFiles(directory, fixture, prefix = directory) {
   const files = [];
   let entries;
   try {
@@ -94,13 +133,12 @@ async function walkFiles(directory, prefix = directory) {
     const path = join(directory, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory() && (entry.name === "pycache" || entry.name === "__pycache__")) continue;
-    if (entry.isDirectory()) files.push(...(await walkFiles(path, prefix)));
+    if (entry.isDirectory()) files.push(...(await walkFiles(path, fixture, prefix)));
     else if (entry.isFile() && !isEphemeralFixturePath(path)) {
       const bytes = await readFile(path);
       files.push({
         path: relative(prefix, path).split("\\").join("/"),
-        bytes: bytes.length,
-        sha256: sha256(bytes),
+        ...fileEvidence(prefix, path, bytes, fixture),
       });
     }
   }
@@ -321,7 +359,7 @@ export async function runFunctionalFixture({ skill, fixture }) {
     PYTHONPYCACHEPREFIX: join(sandbox, "pycache"),
   };
   await seedFiles(sandbox, substitute(fixture.seed_files ?? [], values));
-  const before = await walkFiles(sandbox);
+  const before = await walkFiles(sandbox, fixture);
   const commands = [];
   const oracleFailures = [];
   let blocked = false;
@@ -356,7 +394,7 @@ export async function runFunctionalFixture({ skill, fixture }) {
       exit_code: result.exit_code,
       signal: result.signal,
       timed_out: result.timed_out,
-      stdout: normalizeRuntimeText(result.stdout, values),
+      stdout: fixtureStdout(result.stdout, values, fixture),
       stderr: normalizeRuntimeText(result.stderr, values),
       parsed_json: normalizeRuntimeValue(parsed, values),
       oracle_failures: normalizeRuntimeValue(failures, values),
@@ -370,7 +408,7 @@ export async function runFunctionalFixture({ skill, fixture }) {
       oracleFailures.push(`combined stdout missing ${JSON.stringify(expected)}`);
     }
   }
-  const after = await walkFiles(sandbox);
+  const after = await walkFiles(sandbox, fixture);
   const beforeMap = new Map(before.map((file) => [file.path, file]));
   const afterMap = new Map(after.map((file) => [file.path, file]));
   const filesystemDiff = {
@@ -388,10 +426,9 @@ export async function runFunctionalFixture({ skill, fixture }) {
       if (!info.isFile()) throw new Error("not a file");
       const bytes = await readFile(path);
       artifacts.push({
-        uri: normalizeRuntimeText(path.replace(`${ROOT}/`, ""), values),
+        uri: normalizeRuntimeText(path, values).replace("${ROOT}/", ""),
         path: normalizeRuntimeText(path, values),
-        bytes: bytes.length,
-        sha256: sha256(bytes),
+        ...fileEvidence(sandbox, path, bytes, fixture),
         present: true,
       });
       for (const expected of fixture.artifact_contains?.[rawPath] ?? []) {
