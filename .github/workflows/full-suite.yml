@@ -137,7 +137,12 @@ jobs:
           key: dependencies-v2-${{ runner.os }}-${{ runner.arch }}-node24.22.1-bun1.4.4-${{ matrix.suite.id }}-${{ matrix.suite.dependencyDigest || hashFiles('**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/bun.lock', '**/bun.lockb', '**/requirements*.txt', '**/.npmrc', '**/bunfig.toml') }}
           path: |
             **/node_modules
-            .ci/playwright
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: chromium
+        if: matrix.suite.browserPackage
+        with:
+          key: chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.suite.browserPackage }}-${{ hashFiles(format('{0}/bun.lock', matrix.suite.browserPackage), format('{0}/package-lock.json', matrix.suite.browserPackage)) }}
+          path: .ci/playwright
       - name: Prepare frozen dependencies and suite prerequisites
         env:
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
@@ -148,7 +153,11 @@ jobs:
           key: ${{ steps.dependencies.outputs.cache-primary-key }}
           path: |
             **/node_modules
-            .ci/playwright
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.chromium.outputs.cache-primary-key != '' && steps.chromium.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.chromium.outputs.cache-primary-key }}
+          path: .ci/playwright
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
