@@ -38,7 +38,10 @@ export type TurnIdentity = {
 
 export type IdempotencyClaim = { key: string; source: "explicit" | "derived"; duplicate: boolean };
 
-export function explicitIdempotencyKey(headerValue: string | null, bodyValue: string | undefined): string | null {
+export function explicitIdempotencyKey(
+  headerValue: string | null,
+  bodyValue: string | undefined,
+): string | null {
   const raw = (headerValue ?? bodyValue ?? "").trim();
   if (!raw) return null;
   if (raw.length > 200) return null;
@@ -46,7 +49,9 @@ export function explicitIdempotencyKey(headerValue: string | null, bodyValue: st
 }
 
 function explicitClaimKey(principal: string, companyId: string, key: string) {
-  const digest = createHash("sha256").update(JSON.stringify([principal, companyId, key])).digest("hex");
+  const digest = createHash("sha256")
+    .update(JSON.stringify([principal, companyId, key]))
+    .digest("hex");
   return `explicit:${digest}`;
 }
 
@@ -163,7 +168,8 @@ function sharedStore() {
       });
       if (!res.ok) throw new Error(`idempotency store ${res.status}`);
       const payload: { result?: string | null } = await res.json();
-      if (payload.result === undefined || "error" in payload) throw new Error("Invalid store reply");
+      if (payload.result === undefined || "error" in payload)
+        throw new Error("Invalid store reply");
       return payload.result;
     } finally {
       clearTimeout(timer);

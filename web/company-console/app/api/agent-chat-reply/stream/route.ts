@@ -27,7 +27,11 @@ import {
   withCompanyOsCorrelation,
   withCompanyOsPrincipal,
 } from "@/app/lib/company-os-server-auth";
-import { claimTurn, explicitIdempotencyKey, hasTurnClaim } from "@/app/lib/agent-chat-turn-idempotency";
+import {
+  claimTurn,
+  explicitIdempotencyKey,
+  hasTurnClaim,
+} from "@/app/lib/agent-chat-turn-idempotency";
 import { resolveCompanyTaskSession } from "@/app/lib/human-session";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
@@ -119,12 +123,18 @@ export async function POST(req: NextRequest) {
       companyId: boundSession.companyId,
       taskId: body.taskId,
       persona: body.persona,
-      lastOperatorText: [...body.notes].reverse().find((note) => note.actor === "operator")?.text ?? "",
+      lastOperatorText:
+        [...body.notes].reverse().find((note) => note.actor === "operator")?.text ?? "",
     },
   });
   if (claim.duplicate) {
     return new Response(
-      JSON.stringify({ type: "error", message: "This message is already being processed.", code: "chat_turn_duplicate", idempotency: claim.source }) + "\n",
+      JSON.stringify({
+        type: "error",
+        message: "This message is already being processed.",
+        code: "chat_turn_duplicate",
+        idempotency: claim.source,
+      }) + "\n",
       { status: 409, headers: NDJSON_HEADERS },
     );
   }

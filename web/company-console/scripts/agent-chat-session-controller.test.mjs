@@ -152,11 +152,15 @@ test("a task committed before a lost response is recovered by its label after re
     }
     throw new Error(url);
   });
-  const send = () => createAgentChatSessionController(
-    selection({ taskId: null }), controllerPorts([], []), async () => ({
-      reply: { ok: true, reply: "Done" }, hadStreamedText: false,
-    }),
-  ).sendHandoff();
+  const send = () =>
+    createAgentChatSessionController(
+      selection({ taskId: null }),
+      controllerPorts([], []),
+      async () => ({
+        reply: { ok: true, reply: "Done" },
+        hadStreamedText: false,
+      }),
+    ).sendHandoff();
   await send();
   await send();
   assert.deepEqual(calls, ["create", "lookup", "turn"]);
@@ -181,7 +185,10 @@ test("a failed task lookup blocks resubmission and a confirmed miss reuses the k
     }
     throw new Error(url);
   });
-  const controller = createAgentChatSessionController(selection({ taskId: null }), controllerPorts([], []));
+  const controller = createAgentChatSessionController(
+    selection({ taskId: null }),
+    controllerPorts([], []),
+  );
   await controller.sendHandoff();
   await controller.sendHandoff();
   assert.equal(attempts.length, 1);
