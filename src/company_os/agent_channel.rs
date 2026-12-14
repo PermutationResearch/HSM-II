@@ -21,7 +21,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -937,11 +937,11 @@ fn idempotent_request_matches(
         && existing.attempt == scope.attempt
         && existing.bead_id.as_deref() == scope.bead_id.as_deref()
         // An explicit `deliver_at` is caller-controlled and must reproduce
-        // exactly, or a retry under the same key could silently accept a
+        // at PostgreSQL microsecond precision, or a retry could accept a
         // different schedule. `None` (deliver now) resolves to
         // `clock_timestamp()` at insert time, which no retry can reproduce
         // bit-for-bit, so it is deliberately not compared here.
-        && deliver_at.is_none_or(|requested| existing.deliver_at == requested)
+        && deliver_at.is_none_or(|requested| existing.deliver_at == requested.trunc_subsecs(6))
 }
 
 /// Send a top-level message. Kept as the compatibility entry point for callers
@@ -4842,7 +4842,10 @@ mod tests {
         )
         .await
         .expect("request");
-        let later = Utc::now() + chrono::Duration::seconds(600);
+        // Exercise a sub-microsecond request even on microsecond-only clocks.
+        let later = Utc::now().trunc_subsecs(6)
+            + chrono::Duration::seconds(600)
+            + chrono::Duration::nanoseconds(963);
         let (delayed, fresh) = send_message_with_reply_at(
             &pool,
             company_id,
@@ -4858,7 +4861,7 @@ mod tests {
         .await
         .expect("delayed send");
         assert!(fresh);
-        assert!((delayed.deliver_at - later).num_milliseconds().abs() < 5);
+        assert_eq!(delayed.deliver_at, later.trunc_subsecs(6));
         assert!(delayed.deliver_at > delayed.created_at);
         assert_eq!(
             delayed.sequence,
@@ -6253,7 +6256,7 @@ mod tests {
         let channel = ensure_channel(&pool, company_id, &ChannelSpec::Named("p".into()), "alice")
             .await
             .expect("channel");
-        let now = Utc::now();
+        let now = Utc::now().trunc_subsecs(6);
 
         heartbeat(&pool, company_id, channel.id, "alice", 60, now)
             .await
