@@ -95,6 +95,27 @@ jobs:
         bun.lock*
         .npmrc
         bunfig.toml
+      ANATOMY_CHECKOUT: |-
+        /skills/anatomy/
+      MARKET_CHECKOUT: |-
+        /web/market-desk/
+        /web/research/
+        /docs/company-os/optchat*
+      CONSOLE_CHECKOUT: |-
+        /*
+        !/dogfood-output/
+        !/claudedocs/
+        !/CompanyConsoleAd.mp4
+        !/Skills-Keychain-mascot-scene.glb
+        !/web/remotion-company-console-ad/public/
+      MUTATION_CHECKOUT: |-
+        /scripts/mutation-auth/
+        /scripts/company-os-mutation-*.mjs
+        /config/company-os-mutation-*.json
+        /crates/company-os-api/src/http.rs
+        /migrations/
+        /src/console/
+        /src/company_os/
       NATIVE_CHECKOUT: |-
         /services/executor/
       MCP_CHECKOUT: |-
@@ -127,7 +148,7 @@ jobs:
       CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
       PYTHONPATH: ${{ github.workspace }}/scripts/lib:${{ github.workspace }}
-      NODE_PATH: ${{ github.workspace }}/web/company-console/node_modules
+      NODE_PATH: ${{ github.workspace }}/web/company-console/node_modules${{ (matrix.suite.batchOf || matrix.suite.id) == 'node:skills/anatomy/scripts' && format(':{0}/integrations/company-os-openui/node_modules', github.workspace) || '' }}
       DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
       HSM_COMPANY_OS_DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
     steps:
@@ -162,9 +183,9 @@ jobs:
           filter: blob:none
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'package:services/company-os-mcp-server' && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
+          sparse-checkout: "${{ matrix.suite.mutationGate && env.MUTATION_CHECKOUT || matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || (matrix.suite.batchOf || matrix.suite.id) == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.dependencyScope == 'node:scripts' || matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || matrix.suite.id == 'package:services/company-os-mcp-server' && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
-          submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
+          submodules: ${{ (matrix.suite.kind == 'rust' || (matrix.suite.dependencyScope == 'node:scripts' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id))) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -173,7 +194,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - name: Fetch pinned public desktop contract inputs
-        if: contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)
+        if: (matrix.suite.dependencyScope == 'node:scripts' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id))
         uses: ./.github/actions/desktop-source
         with:
           token: ${{ github.token }}
@@ -202,6 +223,21 @@ jobs:
         with:
           key: chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.suite.browserPackage }}-${{ hashFiles(format('{0}/bun.lock', matrix.suite.browserPackage), format('{0}/package-lock.json', matrix.suite.browserPackage)) }}
           path: .ci/playwright
+      - name: Prepare Beads CLI
+        if: matrix.suite.dependencyScope == 'node:scripts'
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            X64) arch=amd64; digest=56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef ;;
+            ARM64) arch=arm64; digest=22c27c037ceb9663d2d532c7974b81d2c0efbcdc48995dbff46589a1b31b2fab ;;
+            *) echo "Unsupported Linux architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          bin=$(mktemp -d "$RUNNER_TEMP/br.XXXXXXXX")
+          curl -fsSL --max-time 25 "https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.6/br-0.7.6-linux_${arch}.tar.gz" > "$bin/br.tar.gz"
+          printf '%s  %s\n' "$digest" "$bin/br.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$bin/br.tar.gz" -C "$bin" br
+          "$bin/br" --version
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Prepare frozen dependencies and suite prerequisites
         id: prepare
         env:
@@ -209,7 +245,25 @@ jobs:
           npm_config_maxsockets: "32"
           CI_CHROMIUM_CACHED: ${{ steps.chromium.outputs.cache-hit }}
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
-        run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
+          PROBE_NATIVE_CHROME: ${{ runner.os == 'Linux' && (matrix.suite.batchOf || matrix.suite.id) == 'node:skills/anatomy/scripts' }}
+        run: |
+          set -euo pipefail
+          if [[ "$PROBE_NATIVE_CHROME" == true ]]; then
+            chrome=$(command -v google-chrome)
+            profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
+            trap 'rm -rf -- "$profile"' EXIT
+            "$chrome" --headless=new --user-data-dir="$profile" --no-first-run \
+              --disable-background-networking --disable-component-update --no-default-browser-check \
+              --dump-dom about:blank &
+            probe=$!
+          fi
+          status=0
+          node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup || status=$?
+          if [[ "$PROBE_NATIVE_CHROME" == true ]]; then
+            wait "$probe"
+            if (( status == 0 )); then echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"; fi
+          fi
+          exit "$status"
       - name: Report cold Market Desk failure without changing its result
         id: cold_market
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite.id == 'package:web/market-desk' && steps.prepare.outcome == 'failure' && (steps.dependencies.outputs.cache-hit != 'true' || steps.chromium.outputs.cache-hit != 'true')
@@ -241,16 +295,6 @@ jobs:
         with:
           key: ${{ steps.chromium.outputs.cache-primary-key }}
           path: .ci/playwright
-      - name: Probe sandboxed system Chrome for native Anatomy commands
-        id: native_chrome
-        if: runner.os == 'Linux' && matrix.suite.id == 'node:skills/anatomy/scripts'
-        run: |
-          set -euo pipefail
-          chrome=$(command -v google-chrome)
-          profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
-          trap 'rm -rf -- "$profile"' EXIT
-          "$chrome" --headless=new --user-data-dir="$profile" --no-first-run --dump-dom about:blank
-          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))

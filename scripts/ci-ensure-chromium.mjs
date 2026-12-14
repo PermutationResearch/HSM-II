@@ -6,10 +6,14 @@ const require = createRequire(resolve("package.json"));
 const { chromium } = require("playwright");
 
 async function probe() {
-  for (const options of [{ executablePath: chromium.executablePath() }, {}]) {
-    const browser = await chromium.launch({ ...options, headless: true, timeout: 12000 });
-    await browser.close();
-  }
+  // Await both cleanups before attempting an install or publishing the path.
+  const results = await Promise.allSettled(
+    [{ executablePath: chromium.executablePath() }, {}].map(async (options) => {
+      const browser = await chromium.launch({ ...options, headless: true, timeout: 12000 });
+      await browser.close();
+    }),
+  );
+  for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
 function install(...args) {

@@ -10,14 +10,23 @@ import { dirname, join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const script = resolve(root, "scripts/company-os-mutation-receipt-coverage.mjs");
 
+// These assertions read the same immutable checkout. Keep the unmodified
+// CLI output for each argument list and give every assertion a fresh parse.
+// Mutated fixture trees below still run their own CLI processes.
+const reports = new Map();
 function run(...args) {
-  return JSON.parse(
-    execFileSync("node", [script, ...args], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    }),
-  );
+  const key = JSON.stringify(args);
+  if (!reports.has(key)) {
+    reports.set(
+      key,
+      execFileSync("node", [script, ...args], {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      }),
+    );
+  }
+  return JSON.parse(reports.get(key));
 }
 
 test("call-chain discovery never resolves Rust method calls as free functions", () => {

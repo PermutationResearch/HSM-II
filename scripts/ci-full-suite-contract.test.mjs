@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -99,6 +107,23 @@ test("desktop suites fetch public pinned inputs with the read-only job token", (
     "package:web/company-console",
     "package:integrations/company-os-openui",
   ];
+  for (const [id, dependencyScope, requiredInput] of [
+    ["node:scripts-2", "node:scripts", true],
+    ["node:skills/anatomy/scripts", "node:console-orphans", false],
+  ]) {
+    const context = {
+      matrix: { suite: { id, dependencyScope } },
+      contains: (items, value) => items.includes(value),
+      fromJSON: JSON.parse,
+    };
+    assert.equal(evaluate(step.if, context), requiredInput, id);
+    const checkout = suiteSteps.find((item) => item.uses?.startsWith("actions/checkout@"));
+    assert.equal(
+      evaluate(checkout.with.submodules, context),
+      requiredInput ? "recursive" : "false",
+      id,
+    );
+  }
   for (const id of [...required, "rust:workspace", "python:scripts"]) {
     assert.equal(
       evaluate(step.if, {
@@ -573,10 +598,33 @@ test("shared prepared modules require identical install directories and scoped d
   const select = (id) => suites.find((s) => s.id === id);
   const app = select("package:web/company-console");
   const other = select("node:skills/anatomy/scripts");
-  assert.deepEqual(other.installDirectories, app.installDirectories);
+  const orphan = select("node:console-orphans");
+  assert.deepEqual(other.installDirectories, [
+    "web/company-console",
+    "integrations/company-os-openui",
+  ]);
+  assert.deepEqual(other.installDirectories, orphan.installDirectories);
+  const nodePath = template(workflow.jobs.suites.env.NODE_PATH, {
+    format: (pattern, value) => pattern.replace("{0}", value),
+    github: { workspace: "/repo" },
+    matrix: { suite: other },
+  });
+  assert.equal(
+    nodePath,
+    "/repo/web/company-console/node_modules:/repo/integrations/company-os-openui/node_modules",
+  );
+  assert.equal(
+    template(workflow.jobs.suites.env.NODE_PATH, {
+      format: (pattern, value) => pattern.replace("{0}", value),
+      github: { workspace: "/repo" },
+      matrix: { suite: app },
+    }),
+    "/repo/web/company-console/node_modules",
+  );
   assert.ok(app.dependencyDigest);
-  assert.equal(key(app), key(other));
-  assert.notEqual(key(app), key({ ...other, dependencyDigest: "different" }));
+  assert.equal(key(orphan), key(other));
+  assert.notEqual(key(app), key(other));
+  assert.notEqual(key(orphan), key({ ...other, dependencyDigest: "different" }));
   assert.notEqual(key(app), key(select("node:console-orphans")));
 });
 
@@ -710,22 +758,43 @@ globalThis.fetch = async (url, options) => {
 });
 
 test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {
-  const index = suiteSteps.findIndex((step) => step.id === "native_chrome");
-  assert.ok(index > prepareIndex && index < runIndex);
-  const step = suiteSteps[index];
+  const step = suiteSteps[prepareIndex];
+  assert.ok(prepareIndex >= 0 && prepareIndex < runIndex);
   for (const id of ["node:skills/anatomy/scripts", "package:web/company-console"]) {
     assert.equal(
-      evaluate(step.if, { matrix: { suite: { id } }, runner: { os: "Linux" } }),
+      evaluate(step.env.PROBE_NATIVE_CHROME, {
+        matrix: { suite: { id } },
+        runner: { os: "Linux" },
+      }),
       id === "node:skills/anatomy/scripts",
     );
   }
   const root = fixture(t);
   const bin = join(root, "google-chrome");
+  const node = join(root, "node");
+  writeFileSync(
+    node,
+    `#!/bin/bash
+touch "$RUNNER_TEMP/preparing"
+for i in {1..100}; do
+  if test -e "$RUNNER_TEMP/probing";then exit "$PREPARE_STATUS";fi
+  sleep 0.01
+done
+exit 17
+`,
+  );
+  chmodSync(node, 0o755);
   const output = join(root, "env");
   writeFileSync(output, "");
   writeFileSync(
     bin,
     `#!/bin/sh
+touch "$RUNNER_TEMP/probing"
+for i in $(seq 1 100); do
+  if test -e "$RUNNER_TEMP/preparing";then break;fi
+  sleep 0.01
+done
+test -e "$RUNNER_TEMP/preparing" || exit 18
 case " $* " in
   *" --no-sandbox "*) exit 11 ;;
   *" --headless=new "*) exit "$NATIVE_STATUS" ;;
@@ -734,14 +803,20 @@ esac
 `,
   );
   chmodSync(bin, 0o755);
-  const launch = (status) =>
-    shell(step.run, root, {
+  const launch = (status, prepare = 0) => {
+    for (const file of ["probing", "preparing"]) rmSync(join(root, file), { force: true });
+    return shell(step.run, root, {
+      PROBE_NATIVE_CHROME: "true",
+      PREPARE_STATUS: String(prepare),
       GITHUB_ENV: output,
       RUNNER_TEMP: root,
       PATH: root + ":" + env.PATH,
       NATIVE_STATUS: String(status),
     });
-  assert.notEqual(launch(1).status, 0);
+  };
+  assert.equal(launch(1).status, 1);
+  assert.equal(readFileSync(output, "utf8"), "");
+  assert.equal(launch(0, 19).status, 19);
   assert.equal(readFileSync(output, "utf8"), "");
   assert.equal(launch(0).status, 0);
   assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
@@ -839,4 +914,114 @@ test("MCP checkout includes cross-language contracts and omits unrelated media",
     { PATTERNS: paths },
   );
   assert.equal(result.status, 0, result.stderr);
+});
+
+for (const [id, source] of [
+  ["node:skills/anatomy/scripts", "skills/anatomy/kit/lathe.mjs"],
+  ["package:web/market-desk", "web/research/core/json-runtime/index.mjs"],
+  ["package:web/company-console", "web/company-console/app/page.tsx"],
+  ["node:console-orphans", "integrations/company-os-openui/src/index.ts"],
+]) {
+  test(`${id} materializes browser inputs and all test manifests without unrelated media`, (t) => {
+    const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+    git init -q
+    mkdir -p "$(dirname "$SOURCE")" scripts web/other dogfood-output web/market-desk
+    touch "$SOURCE" scripts/ci-ensure-chromium.mjs web/other/{package.json,unit.test.mjs,bun.lock} dogfood-output/recording.mp4
+    if [[ "$SOURCE" = web/research/* ]]; then touch web/market-desk/desk.mjs; fi
+    git add -f .
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    test ! -f dogfood-output/recording.mp4
+    git ls-files --error-unmatch dogfood-output/recording.mp4
+    for file in $(git ls-files |grep -v recording.mp4); do test -f "$file"; done
+    `,
+      fixture(t),
+      { PATTERNS: paths, SOURCE: source },
+    );
+    assert.equal(result.status, 0, result.stderr);
+  });
+}
+
+test("script batches verify the pinned Linux br archive before adding it to PATH", (t) => {
+  const step = suiteSteps.find((step) => step.name === "Prepare Beads CLI");
+  assert.ok(step);
+  assert.ok(suiteSteps.indexOf(step) < prepareIndex);
+  for (const [id, dependencyScope, enabled] of [
+    ["node:scripts", "node:scripts", true],
+    ["node:scripts-4", "node:scripts", true],
+    ["node:skills/anatomy/scripts", "node:console-orphans", false],
+  ])
+    assert.equal(evaluate(step.if, { matrix: { suite: { id, dependencyScope } } }), enabled, id);
+  const root = fixture(t);
+  writeFileSync(join(root, "curl"), "#!/bin/sh\nprintf corrupt\n", { mode: 0o755 });
+  writeFileSync(join(root, "tar"), "#!/bin/sh\ntouch extracted\n", { mode: 0o755 });
+  for (const RUNNER_ARCH of ["X64", "ARM64"]) {
+    const result = shell(step.run, root, {
+      PATH: root + ":" + process.env.PATH,
+      RUNNER_ARCH,
+      RUNNER_TEMP: root,
+      GITHUB_PATH: join(root, "paths"),
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /FAILED/);
+    assert.equal(existsSync(join(root, "extracted")), false);
+    assert.equal(existsSync(join(root, "paths")), false);
+  }
+});
+
+test("all Anatomy batches launch native Chrome with the full dependency set and original Node flags", () => {
+  const run = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const base = "node:skills/anatomy/scripts";
+  const groups = JSON.parse(run.stdout).suites.filter((s) => (s.batchOf ?? s.id) === base);
+  assert.ok(groups.length > 1);
+  const tracked = spawnSync("git", ["ls-files", "skills/anatomy/scripts/*.test.mjs"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(tracked.status, 0, tracked.stderr);
+  assert.deepEqual(
+    groups.flatMap((s) => s.inputs).sort(),
+    tracked.stdout.trim().split("\n").sort(),
+  );
+  for (const suite of groups) {
+    const matrix = { suite };
+    assert.equal(suite.profile, "full");
+    assert.equal(suite.browserPackage, "web/company-console");
+    assert.deepEqual(suite.installDirectories, [
+      "web/company-console",
+      "integrations/company-os-openui",
+    ]);
+    assert.equal(suite.cwd, "skills/anatomy");
+    assert.deepEqual(suite.args, [
+      "--experimental-strip-types",
+      "--test",
+      ...suite.inputs.map((f) => f.slice(suite.cwd.length + 1)),
+    ]);
+    assert.equal(
+      evaluate(suiteSteps[prepareIndex].env.PROBE_NATIVE_CHROME, {
+        matrix,
+        runner: { os: "Linux" },
+      }),
+      true,
+    );
+    assert.ok(
+      template(suites.env.NODE_PATH, {
+        matrix,
+        github: { workspace: "/x" },
+        format: (s, arg) => s.replace("{0}", arg),
+      }).includes("/integrations/company-os-openui/node_modules"),
+    );
+  }
 });

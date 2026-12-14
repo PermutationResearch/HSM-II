@@ -54,7 +54,9 @@ function dependencyInputs(root, tracked, suite) {
     directories.add(posix.dirname(suite.requirements.manifest));
   if (["node:scripts", "node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
     directories.add("web/company-console");
-  if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
+  // The Anatomy React tests also require OpenUI's locked esbuild.
+  if (["node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
+    directories.add("integrations/company-os-openui");
   if (suite.id === "package:web/research/core" || suite.id === "package:web/market-desk")
     directories.add("web/research/core/json-runtime");
   if (
@@ -105,8 +107,13 @@ function dependencyInputs(root, tracked, suite) {
       hash.update(path).update("\0").update(String(contents.length)).update("\0").update(contents);
     }
     setup.dependencyDigest = hash.digest("hex");
-    if (directories.size === 1 && directories.has("web/company-console")) {
-      setup.dependencyScope = "package:web/company-console";
+    if (
+      suite.id === "node:skills/anatomy/scripts" &&
+      directories.size === 2 &&
+      directories.has("web/company-console") &&
+      directories.has("integrations/company-os-openui")
+    ) {
+      setup.dependencyScope = "node:console-orphans";
     }
   }
   return setup;
@@ -187,13 +194,19 @@ function inventory(root) {
   for (const path of canonical.filter(
     (path) => path.startsWith("scripts/") && path.endsWith(".test.mjs"),
   )) {
-    const cwd = posix.dirname(path);
+    // Each adversarial file copies the real source tree and exercises the
+    // inventory CLI repeatedly. Keep all files in the blocking full matrix.
+    const standalone =
+      posix.dirname(path) === "scripts/mutation-auth" ||
+      path === "scripts/company-os-mutation-receipt-coverage.test.mjs";
+    const cwd = standalone ? path : posix.dirname(path);
     if (!nodeGroups.has(cwd)) nodeGroups.set(cwd, []);
     nodeGroups.get(cwd).push(path);
   }
   for (const [directory, files] of nodeGroups) {
     suites.push({
       id: `node:${directory}`,
+      ...(directory.endsWith(".test.mjs") ? { mutationGate: true } : {}),
       kind: "node",
       runner: "node",
       cwd: ".",
@@ -414,6 +427,34 @@ function inventory(root) {
   for (const suite of suites) {
     suite.profile ??= "full";
     Object.assign(suite, dependencyInputs(root, trackedSet, suite));
+  }
+  // Derive batches after resolving prerequisites. Any script may use the
+  // Console or built MCP client, even when the importing test is in a sibling.
+  for (const [id, size] of [
+    ["node:scripts", 40],
+    ["node:skills/anatomy/scripts", 11],
+  ]) {
+    const index = suites.findIndex((suite) => suite.id === id);
+    if (index < 0) continue;
+    const suite = suites[index];
+    const count = Math.ceil(suite.inputs.length / size);
+    const flags = suite.args.slice(0, -suite.inputs.length);
+    const batches = Array.from({ length: count }, (_, i) => {
+      // Spread the adjacent Chrome-heavy test files across separate runners.
+      const inputs =
+        id === "node:scripts"
+          ? suite.inputs.slice(i * size, (i + 1) * size)
+          : suite.inputs.filter((_, position) => position % count === i);
+      return {
+        ...suite,
+        id: i ? id + "-" + (i + 1) : id,
+        batchOf: id,
+        dependencyScope: suite.dependencyScope ?? id,
+        inputs,
+        args: [...flags, ...inputs.map((file) => posix.relative(suite.cwd, file))],
+      };
+    });
+    suites.splice(index, 1, ...batches);
   }
   if (unassignedJavaScriptTests.length)
     gaps.push(

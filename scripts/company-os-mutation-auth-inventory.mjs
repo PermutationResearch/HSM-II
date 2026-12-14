@@ -468,7 +468,7 @@ function maskRustTrivia(body) {
       blank(i, end);
       i = end - 1;
     } else {
-      const raw = /^(?:br|r)(#*)"/.exec(body.slice(i));
+      const raw = (body[i] === "r" || body[i] === "b") && /^(?:br|r)(#*)"/.exec(body.slice(i));
       if (raw) {
         const close = body.indexOf(`"${raw[1]}`, i + raw[0].length);
         const end = close < 0 ? body.length : close + 1 + raw[1].length;
@@ -1051,11 +1051,17 @@ if (nonMutatingPatterns.length === 0) {
 }
 // `*` matches exactly one segment, and a declared route segment like `:company_id` is one
 // concrete segment at runtime, so the same segment-wise comparison works against both.
+// Split each distinct template or route only once per inventory invocation.
+const segmentsByPath = new Map();
+function segments(path) {
+  if (!segmentsByPath.has(path)) segmentsByPath.set(path, path.split("/"));
+  return segmentsByPath.get(path);
+}
 const patternBinds = (entry, method, path) => {
   if (entry.method && entry.method !== method) return false;
   if (entry.kind === "exact") return path === entry.pattern;
-  const want = entry.pattern.split("/");
-  const got = path.split("/");
+  const want = segments(entry.pattern);
+  const got = segments(path);
   if (want.length !== got.length) return false;
   return want.every((segment, index) =>
     segment === "*" ? got[index].length > 0 : segment === got[index],
@@ -1120,10 +1126,10 @@ for (const entry of nonMutatingPatterns) {
       if (typeof release.reason !== "string" || release.reason.trim().length < 40) {
         classificationErrors.push(`guard_release reason is missing or too short: ${row.handler}`);
       }
-      const fnSource = productionSource(
-        readFileSync(join(root, row.handler_file ?? row.file), "utf8"),
-      );
-      const fn = functions(fnSource).get(row.handler);
+      const file = join(root, row.handler_file ?? row.file);
+      const definitions =
+        defsByFile.get(file) ?? functions(productionSource(readFileSync(file, "utf8")));
+      const fn = definitions.get(row.handler);
       for (const evidence of release.evidence ?? []) {
         if (!fn?.body.includes(evidence)) {
           classificationErrors.push(
