@@ -810,6 +810,41 @@ jobs:
           echo "Complete running: ${elapsed}s / 150s"
           test "$elapsed" -lt 150
 
+  offline-correctness:
+    name: Offline correctness
+    if: always()
+    needs: [cognitive-build-features, cognitive-build-default, canonical-chat, smoke-offline]
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    env:
+      COGNITIVE_BUILD_FEATURES: ${{ needs.cognitive-build-features.result }}
+      COGNITIVE_BUILD_DEFAULT: ${{ needs.cognitive-build-default.result }}
+      CANONICAL_CHAT: ${{ needs.canonical-chat.result }}
+      SMOKE_OFFLINE: ${{ needs.smoke-offline.result }}
+    steps:
+      - name: Require every result
+        run: |
+          for result in "$COGNITIVE_BUILD_FEATURES" "$COGNITIVE_BUILD_DEFAULT" "$CANONICAL_CHAT" "$SMOKE_OFFLINE"; do
+            test "$result" = success || exit 1
+          done
+
+  live-evaluations:
+    name: Live provider evaluations
+    if: always()
+    needs: [provider-credentials, smoke-provider-matrix, context-benchmark]
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 1
+    env:
+      PROVIDER_CREDENTIALS: ${{ needs.provider-credentials.result }}
+      SMOKE_PROVIDER_MATRIX: ${{ needs.smoke-provider-matrix.result }}
+      CONTEXT_BENCHMARK: ${{ needs.context-benchmark.result }}
+    steps:
+      - name: Require every result
+        run: |
+          for result in "$PROVIDER_CREDENTIALS" "$SMOKE_PROVIDER_MATRIX" "$CONTEXT_BENCHMARK"; do
+            test "$result" = success || exit 1
+          done
+
   cognitive-runtime-gate:
     name: Cognitive runtime gate
     if: always()
@@ -822,10 +857,14 @@ jobs:
         smoke-offline,
         smoke-provider-matrix,
         context-benchmark,
+        offline-correctness,
+        live-evaluations,
       ]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
     env:
+      OFFLINE_GATE: ${{ needs.offline-correctness.result }}
+      LIVE_GATE: ${{ needs.live-evaluations.result }}
       FEATURE_RESULT: ${{ needs.cognitive-build-features.result }}
       DEFAULT_RESULT: ${{ needs.cognitive-build-default.result }}
       CHAT_RESULT: ${{ needs.canonical-chat.result }}
@@ -836,7 +875,7 @@ jobs:
     steps:
       - name: Refuse missing, failed, cancelled or skipped smoke coverage
         run: |
-          for result in "$FEATURE_RESULT" "$DEFAULT_RESULT" "$CHAT_RESULT" "$CREDENTIAL_RESULT" "$OFFLINE_RESULT" "$PROVIDER_RESULT" "$CONTEXT_RESULT"; do
+          for result in "$OFFLINE_GATE" "$LIVE_GATE" "$FEATURE_RESULT" "$DEFAULT_RESULT" "$CHAT_RESULT" "$CREDENTIAL_RESULT" "$OFFLINE_RESULT" "$PROVIDER_RESULT" "$CONTEXT_RESULT"; do
             test "$result" = success || exit 1
           done
 

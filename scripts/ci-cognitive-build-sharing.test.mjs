@@ -283,31 +283,41 @@ test("cheap credential preflight runs independently and refuses every absent sel
   }
 });
 
-test("always aggregate refuses any failed, cancelled, skipped or empty prerequisite", () => {
-  const job = jobs["cognitive-runtime-gate"];
-  assert.equal(job.if, "always()");
-  assert.deepEqual([...needs(job)].sort(), [...required].sort());
-  const env = Object.fromEntries(
-    Object.entries(job.env).map(([name, expression]) => {
-      assert.ok(
-        required.some((id) => expression === `\${{ needs.${id}.result }}`),
-        expression,
-      );
-      return [name, "success"];
-    }),
-  );
-  assert.equal(Object.keys(env).length, required.length);
-  const command = job.steps[0].run;
-  assert.equal(shell(command, env).status, 0);
-  for (const name of Object.keys(env))
-    for (const result of ["failure", "cancelled", "skipped", ""]) {
-      assert.notEqual(
-        shell(command, { ...env, [name]: result }).status,
-        0,
-        `${name}=${result} must stay red`,
-      );
-    }
-});
+for (const [gate, requiredInputs] of [
+  ["offline-correctness", [...producers, "canonical-chat", "smoke-offline"]],
+  ["live-evaluations", ["provider-credentials", "smoke-provider-matrix", "context-benchmark"]],
+  ["cognitive-runtime-gate", [...required, "offline-correctness", "live-evaluations"]],
+])
+  test(`${gate} refuses any failed, cancelled, skipped or empty prerequisite`, () => {
+    const job = jobs[gate];
+    assert.ok(job, gate);
+    assert.deepEqual(
+      Object.values(job.env).sort(),
+      requiredInputs.map((id) => `\${{ needs.${id}.result }}`).sort(),
+    );
+    assert.equal(job.if, "always()");
+    assert.deepEqual([...needs(job)].sort(), [...requiredInputs].sort());
+    const env = Object.fromEntries(
+      Object.entries(job.env).map(([name, expression]) => {
+        assert.ok(
+          requiredInputs.some((id) => expression === `\${{ needs.${id}.result }}`),
+          expression,
+        );
+        return [name, "success"];
+      }),
+    );
+    assert.equal(Object.keys(env).length, requiredInputs.length);
+    const command = job.steps[0].run;
+    assert.equal(shell(command, env).status, 0);
+    for (const name of Object.keys(env))
+      for (const result of ["failure", "cancelled", "skipped", ""]) {
+        assert.notEqual(
+          shell(command, { ...env, [name]: result }).status,
+          0,
+          `${name}=${result} must stay red`,
+        );
+      }
+  });
 
 test("all six setup/running budgets count complete elapsed time with strict boundaries", (t) => {
   const root = temporary(t);
