@@ -1,0 +1,312 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+
+const prepare = "scripts/ci-prepare-suite.mjs";
+const inventory = "scripts/ci-suite-inventory.mjs";
+const budget = "scripts/ci-budget.mjs";
+const browser = "scripts/ci-ensure-chromium.mjs";
+const prefetch = "scripts/ci-npm-with-chromium.mjs";
+const stages = new Map([
+  ["Prepare frozen dependencies and suite prerequisites", [prepare, inventory, browser, prefetch]],
+  ["Enforce complete setup budget", [prepare, browser, prefetch, budget]],
+  ["Build native suite prerequisites", [prepare]],
+  ["Verify actual build prerequisites", [prepare]],
+  ["Run every test in this suite exactly once", [inventory, budget]],
+  ["Enforce total running budget", [budget]],
+]);
+const allowed = new Set([...stages.values()].flat());
+const revision = (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+const workflow = ".github/workflows/full-suite.yml";
+
+// Only fixed step names and suite identifiers cross the evidence boundary.
+export function observe(run, page, repoId) {
+  if (
+    !Number.isSafeInteger(repoId) ||
+    repoId <= 0 ||
+    run.head_repository?.id !== repoId ||
+    run.event !== "push" ||
+    run.head_branch !== "main" ||
+    run.path !== workflow ||
+    !revision(run.head_sha) ||
+    !Number.isSafeInteger(run.id) ||
+    !Number.isSafeInteger(run.run_attempt) ||
+    page.total_count !== page.jobs.length
+  )
+    throw Error("Incomplete or foreign suite evidence");
+  const outcomes = {};
+  for (const job of page.jobs) {
+    if (job.head_sha !== run.head_sha) throw Error("Job revision mismatch");
+    if (!/^full \/ [a-zA-Z0-9_./:-]{1,150}$/.test(job.name) || job.status !== "completed") continue;
+    for (const step of job.steps) {
+      if (!stages.has(step.name) || !["failure", "success"].includes(step.conclusion)) continue;
+      if (job.conclusion !== step.conclusion) continue;
+      const key = job.name + " | " + step.name;
+      if (Object.hasOwn(outcomes, key)) throw Error("Duplicate suite step");
+      outcomes[key] = step.conclusion;
+    }
+  }
+  return { run: run.id, attempt: run.run_attempt, sha: run.head_sha, outcomes };
+}
+function approved(change) {
+  const opinions = new Map();
+  for (const r of change.reviews) {
+    if (
+      r.user?.type !== "User" ||
+      !r.user.login ||
+      r.user.login === change.author ||
+      !["OWNER", "MEMBER", "COLLABORATOR"].includes(r.author_association) ||
+      r.state === "COMMENTED"
+    )
+      continue;
+    opinions.set(r.user.login, r);
+  }
+  const latest = [...opinions.values()];
+  return (
+    revision(change.head) &&
+    latest.some((r) => r.state === "APPROVED" && r.commit_id === change.head) &&
+    !latest.some((r) => r.state === "CHANGES_REQUESTED")
+  );
+}
+export function assess(observations, changes) {
+  const runs = [...new Map(observations.map((r) => [r.run + ":" + r.attempt, r])).values()];
+  const lessons = new Map();
+  for (const [i, run] of runs.entries()) {
+    const prev = runs[i - 1];
+    for (const [key, result] of Object.entries(run.outcomes)) {
+      const failed = result === "failure";
+      if (!failed && !lessons.has(key)) continue;
+      const files = stages.get(key.split(" | ")[1]);
+      const lesson = lessons.get(key) ?? {
+        key,
+        attempts: [],
+        dependencies: files,
+        action: "investigate",
+        confidence: 0,
+      };
+      lessons.set(key, lesson);
+      lesson.latest = { sha: run.sha, run: run.run, attempt: run.attempt, result };
+      const change = changes.find((c) => c.before === prev?.sha && c.after === run.sha);
+      const dependencies = change?.files.filter((file) => files.includes(file)) ?? [];
+      if (prev?.outcomes[key] === "failure" && dependencies.length) {
+        lesson.dependencies = dependencies;
+        lesson.attempts.push({
+          before: prev.sha,
+          after: run.sha,
+          pr: change.pr,
+          run: run.run,
+          attempt: run.attempt,
+          outcome: failed ? "failed" : "verified",
+          approved: approved(change),
+        });
+      }
+      const last = lesson.attempts.at(-1);
+      if (last?.after === run.sha && last.outcome === "verified") {
+        lesson.confidence = 1;
+        lesson.action = last.approved ? "retain" : "review";
+      } else if (!failed) {
+        lesson.action = "observe";
+      } else {
+        lesson.confidence /= 2;
+        lesson.action =
+          last?.approved && last.outcome === "verified" && lesson.confidence === 0.5
+            ? "replay"
+            : "investigate";
+      }
+    }
+  }
+  return [...lessons.values()];
+}
+const clean = { PATH: process.env.PATH, LANG: "C", LC_ALL: "C" };
+const git = (cwd, args, input) =>
+  execFileSync("git", args, {
+    cwd,
+    input,
+    encoding: "utf8",
+    env: clean,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+export function replay(root, current, lesson) {
+  const attempt = lesson.attempts.at(-1);
+  if (
+    lesson.action !== "replay" ||
+    !attempt?.approved ||
+    attempt.outcome !== "verified" ||
+    ![current, attempt.before, attempt.after].every(revision) ||
+    !lesson.dependencies.length ||
+    !lesson.dependencies.every((f) => allowed.has(f))
+  )
+    throw Error("Replay lacks authorization");
+  const dir = mkdtempSync(join(tmpdir(), "ci-repair-"));
+  const blocked = (reason) => ({
+    ...lesson,
+    action: "investigate",
+    confidence: lesson.confidence / 2,
+    reason,
+  });
+  try {
+    const tests = [
+      ...new Set(
+        lesson.dependencies.map((f) =>
+          (f === browser || f === prefetch ? prepare : f).replace(".mjs", ".test.mjs"),
+        ),
+      ),
+    ];
+    mkdirSync(join(dir, "scripts"));
+    const files = git(root, [
+      "ls-tree",
+      "-r",
+      "--name-only",
+      current,
+      "--",
+      ...allowed,
+      ...tests,
+      "scripts/console-orphan-tests.mjs",
+    ])
+      .trim()
+      .split("\n");
+    for (const file of files)
+      writeFileSync(join(dir, file), git(root, ["show", current + ":" + file]));
+    const run = () =>
+      spawnSync(process.execPath, ["--test", "--test-reporter=tap", ...tests], {
+        cwd: dir,
+        env: { ...clean, HOME: dir },
+        encoding: "utf8",
+        timeout: 30000,
+      });
+    const red = run();
+    if (!red.status || !/^# fail [1-9]/m.test(red.stdout)) return blocked("no failing baseline");
+    const patch = git(root, [
+      "diff",
+      "--no-ext-diff",
+      attempt.before,
+      attempt.after,
+      "--",
+      ...lesson.dependencies,
+    ]);
+    if (!patch.trim()) return blocked("no matching patch");
+    git(dir, ["apply", "--whitespace=error", "-"], patch);
+    const green = run();
+    if (
+      green.status !== 0 ||
+      !/^# pass [1-9]/m.test(green.stdout) ||
+      !/^# skipped 0$/m.test(green.stdout) ||
+      !/^# todo 0$/m.test(green.stdout)
+    )
+      return blocked("regression check failed");
+    return { ...lesson, action: "propose", tests };
+  } catch {
+    return blocked("could not reproduce the reviewed diff");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function submit(lesson, env) {
+  const { HSM_COMPANY_API_BASE: base, HSM_COMPANY_ID: id, HSM_CI_MEMORY_TOKEN: token } = env;
+  const url = new URL(base);
+  if (
+    !["127.0.0.1", "[::1]"].includes(url.hostname) ||
+    !["http:", "https:"].includes(url.protocol) ||
+    !token?.trim() ||
+    !id ||
+    !/^[a-zA-Z0-9_-]+$/.test(id)
+  )
+    throw Error("Local Company OS admission requires explicit tenant and CI credentials");
+  const response = await fetch(new URL("/api/company/companies/" + id + "/memory", url), {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({
+      scope: "shared",
+      title: "CI verification evidence for " + lesson.key,
+      body: JSON.stringify(lesson),
+      source: "ci-repair",
+      tags: ["ci", "repair-evidence"],
+    }),
+  });
+  if (!response.ok) throw Error("Company OS admission HTTP " + response.status);
+  const body = await response.json();
+  if (response.status === 202 && body.candidate_id)
+    return { state: "pending", id: body.candidate_id };
+  if (response.status !== 202 && body.entry?.id) return { state: "stored", id: body.entry.id };
+  throw Error("Missing Company OS receipt");
+}
+
+function read(path) {
+  return JSON.parse(
+    execFileSync("gh", ["api", "repos/PermutationResearch/HSM-II" + path], {
+      encoding: "utf8",
+      maxBuffer: 8000000,
+      timeout: 20000,
+    }),
+  );
+}
+
+function changeBetween(root, before, after) {
+  const parents = git(root, ["rev-list", "--parents", "-1", after]).trim().split(" ");
+  if (parents[1] !== before) return;
+  const files = git(root, ["diff", "--name-only", before, after, "--", ...allowed])
+    .trim()
+    .split("\n")
+    .filter((file) => allowed.has(file));
+  if (!files.length) return;
+  const change = { before, after, files, reviews: [] };
+  const pulls = read("/commits/" + after + "/pulls").filter(
+    (p) => p.merged_at && p.merge_commit_sha === after && p.base.ref === "main",
+  );
+  if (pulls.length !== 1) return change;
+  const [pr] = pulls;
+  change.pr = pr.number;
+  // Only a merge with a matching independently reviewed second parent is replayable.
+  if (
+    parents.length !== 3 ||
+    pr.head.sha !== parents[2] ||
+    git(root, ["diff", "--name-only", parents[2], after, "--", ...files]).trim()
+  )
+    return change;
+  const reviews = read("/pulls/" + pr.number + "/reviews?per_page=100");
+  if (reviews.length === 100) return change;
+  return { ...change, head: pr.head.sha, author: pr.user.login, reviews };
+}
+
+function collect(root, runId) {
+  const repoId = read("").id;
+  const run = read("/actions/runs/" + runId);
+  const earlier = read("/actions/workflows/full-suite.yml/runs?event=push&branch=main&per_page=20")
+    .workflow_runs.filter((r) => r.run_number < run.run_number && r.status === "completed")
+    .sort((a, b) => b.run_number - a.run_number)
+    .slice(0, 7)
+    .reverse();
+  const history = [...earlier, run].map((r) =>
+    observe(
+      r,
+      read("/actions/runs/" + r.id + "/attempts/" + r.run_attempt + "/jobs?per_page=100"),
+      repoId,
+    ),
+  );
+  if (!Object.keys(history.at(-1).outcomes).length) throw Error("No completed suite evidence");
+  const changes = history
+    .slice(1)
+    .map((r, i) => changeBetween(root, history[i].sha, r.sha))
+    .filter(Boolean);
+  return assess(history, changes)
+    .filter((l) => l.latest.run === run.id)
+    .map((l) => (l.action === "replay" ? replay(root, run.head_sha, l) : l));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [id, mode, ...rest] = process.argv.slice(2);
+  if (!/^\d+$/.test(id ?? "") || (mode && mode !== "--submit") || rest.length)
+    throw Error("Usage: node scripts/ci-repair-learning.mjs RUN_ID [--submit]");
+  const reports = collect(process.cwd(), id);
+  if (mode === "--submit") {
+    if (process.env.GITHUB_ACTIONS) throw Error("Company submission is local only");
+    for (const lesson of reports)
+      if (lesson.attempts.length) lesson.receipt = await submit(lesson, process.env);
+  }
+  console.log(JSON.stringify(reports, null, 2));
+}
