@@ -106,3 +106,33 @@ for (const file of files) {
     });
   }
 }
+
+test("paired benchmarks restore on every ref and save only a missing main cache", () => {
+  const source = readFileSync(join(directory, "benchmark.yml"), "utf8");
+  assert.equal(actionInputs(source, "actions/cache").length, 0, "implicit cache writes on PRs");
+  const restores = actionInputs(source, "actions/cache/restore");
+  const saves = actionInputs(source, "actions/cache/save");
+  assert.equal(restores.length, 1);
+  assert.equal(saves.length, 1);
+  assert.equal(restores[0].condition, undefined);
+  assert.equal(saves[0].inputs.path, restores[0].inputs.path);
+  assert.match(source, /^        id: benchmark_cache$/m);
+  assert.equal(saves[0].inputs.key, "${{ steps.benchmark_cache.outputs.cache-primary-key }}");
+  const save = Function(
+    "github",
+    "steps",
+    "return (" + saves[0].condition.replaceAll(".cache-hit", '["cache-hit"]') + ")",
+  );
+  for (const [event_name, ref, hit, expected] of [
+    ["pull_request", "refs/pull/42/merge", "", false],
+    ["merge_group", "refs/heads/main", "", false],
+    ["push", "refs/heads/other", "", false],
+    ["push", "refs/heads/main", "true", false],
+    ["push", "refs/heads/main", "false", true],
+    ["push", "refs/heads/main", "", true],
+  ])
+    assert.equal(
+      save({ event_name, ref }, { benchmark_cache: { outputs: { "cache-hit": hit } } }),
+      expected,
+    );
+});

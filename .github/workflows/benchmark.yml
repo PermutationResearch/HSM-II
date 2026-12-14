@@ -46,8 +46,9 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable
 
-      - name: Cache benchmark build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Restore paired benchmark builds
+        id: benchmark_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/benchmark-target
           key: benchmark-paired-v2-${{ runner.os }}-${{ hashFiles('head/Cargo.lock') }}
@@ -89,6 +90,13 @@ jobs:
             --out "$RUNNER_TEMP/bench-head.json" \
             --sha "$HEAD_SHA" --ref "$HEAD_REF" \
             --mode "${{ github.event_name == 'push' && 'main-head' || 'paired-head' }}"
+
+      - name: Save paired benchmark builds on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.benchmark_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/benchmark-target
+          key: ${{ steps.benchmark_cache.outputs.cache-primary-key }}
 
       - name: Compare results
         run: |
