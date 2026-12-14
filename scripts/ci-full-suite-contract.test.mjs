@@ -507,7 +507,10 @@ test("cache restore consumes the suite digest and never uploads an empty depende
 test("matrix checkout avoids ad audio while retaining tracked tests and all history", (t) => {
   const root = fixture(t);
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
-  const paths = checkout["sparse-checkout"];
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:scripts" } },
+    env: suites.env,
+  });
   assert.ok(paths);
   assert.equal(checkout["sparse-checkout-cone-mode"], false);
   const result = shell(
@@ -524,6 +527,31 @@ test("matrix checkout avoids ad audio while retaining tracked tests and all hist
    test "$(git ls-files |wc -l)" -eq 3
  `,
     root,
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("native checkout retains inventory inputs and executor code without unrelated binaries", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:services/executor/seatbelt" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+   git init -q
+   mkdir -p services/executor/src scripts web/other
+   touch .bun-version services/executor/src/index.ts scripts/ci-budget.mjs scripts/console-orphan-tests.mjs web/other/video.mp4
+   touch web/other/{test_sample.py,unit.spec.ts,unit.test.mjs,package.json,bun.lock,package-lock.json}
+   git add -f .
+   git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+   printf '%s' "$PATTERNS" |git sparse-checkout set --no-cone --stdin
+   test ! -f web/other/video.mp4
+   git ls-files --error-unmatch web/other/video.mp4
+   for file in $(git ls-files |grep -v video.mp4); do test -f "$file"; done
+ `,
+    fixture(t),
     { PATTERNS: paths },
   );
   assert.equal(result.status, 0, result.stderr);

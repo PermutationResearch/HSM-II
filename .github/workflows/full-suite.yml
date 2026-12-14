@@ -81,6 +81,21 @@ jobs:
           --health-timeout 1s
           --health-retries 10
     env:
+      # Inventory uses the full Git index plus test sources and dependency manifests.
+      NATIVE_CHECKOUT: |-
+        /services/executor/
+        /scripts/ci-*
+        /scripts/console-orphan-tests.mjs
+        /.bun-version
+        *.test.*
+        *.spec.*
+        test_*.py
+        package.json
+        package-lock.json
+        npm-shrinkwrap.json
+        bun.lock*
+        .npmrc
+        bunfig.toml
       RUST_MIN_STACK: "8388608"
       CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ci/playwright
@@ -120,7 +135,7 @@ jobs:
           filter: blob:none
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: "/*\n!/web/remotion-company-console-ad/public/**/*.wav"
+          sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || '/*' }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
           submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
