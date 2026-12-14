@@ -19,7 +19,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 - Rust edit loop, for repeated focused work in `crates/`: `HSM_CARGO_ENGINE=ra-jit bash scripts/cargo-reliable.sh test -p <crate> --lib <filter>` (also `build`, `run`). Setup, fallback detection and ordinary-rustc verification: `docs/RUST_TEST_FEEDBACK.md`.
 - Rust worktree: `cd "$(bash scripts/worktree-slots.sh claim --new-branch <name>)"`, unset `CARGO_TARGET_DIR`/`HSM_CARGO_TARGET_DIR`, and `bash scripts/worktree-slots.sh release` once committed.
 - Local gate by hand (GitHub CI is billing-blocked): `bash scripts/check-before-commit.sh [paths]`, `bash scripts/check-before-push.sh [--rust]`. Runbook: `docs/LOCAL_CHECKS_AND_CI.md`.
-- Beads writes: `node scripts/br-governed.mjs <br args>`. Evidence gates: `node scripts/beads-verification-gates.mjs`. Rules: `docs/company-os/GOVERNED_BEADS_OPERATIONS.md`.
+- Raw `br` is read-only. Use `node scripts/br-governed.mjs <br args>` for Beads writes. Evidence gates: `node scripts/beads-verification-gates.mjs`. Rules: `docs/company-os/GOVERNED_BEADS_OPERATIONS.md`.
 - Red/green regression proofs: `bash scripts/regression-mutation-check.sh` (`tests/mutations/`).
 - Who broke the shared tree: `node scripts/shared-tree-doctor.mjs --attribute`. Drift warnings: `bash scripts/agent-red-squigglies.sh`.
 - Record a broken tool or dead end: `tools/omp-extensions/bin/papercut`. Open the `br`/`bv` tldraw map: `bash scripts/open-br-bv-tldraw.sh`.

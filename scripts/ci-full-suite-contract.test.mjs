@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -939,3 +947,30 @@ for (const [id, source] of [
     assert.equal(result.status, 0, result.stderr);
   });
 }
+
+test("script batches verify the pinned Linux br archive before adding it to PATH", (t) => {
+  const step = suiteSteps.find((step) => step.name === "Prepare Beads CLI");
+  assert.ok(step);
+  assert.ok(suiteSteps.indexOf(step) < prepareIndex);
+  for (const [id, dependencyScope, enabled] of [
+    ["node:scripts", "node:scripts", true],
+    ["node:scripts-4", "node:scripts", true],
+    ["node:skills/anatomy/scripts", "node:console-orphans", false],
+  ])
+    assert.equal(evaluate(step.if, { matrix: { suite: { id, dependencyScope } } }), enabled, id);
+  const root = fixture(t);
+  writeFileSync(join(root, "curl"), "#!/bin/sh\nprintf corrupt\n", { mode: 0o755 });
+  writeFileSync(join(root, "tar"), "#!/bin/sh\ntouch extracted\n", { mode: 0o755 });
+  for (const RUNNER_ARCH of ["X64", "ARM64"]) {
+    const result = shell(step.run, root, {
+      PATH: root + ":" + process.env.PATH,
+      RUNNER_ARCH,
+      RUNNER_TEMP: root,
+      GITHUB_PATH: join(root, "paths"),
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /FAILED/);
+    assert.equal(existsSync(join(root, "extracted")), false);
+    assert.equal(existsSync(join(root, "paths")), false);
+  }
+});
