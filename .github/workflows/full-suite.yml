@@ -105,7 +105,8 @@ jobs:
         with:
           filter: blob:none
           fetch-depth: 0
-          submodules: recursive
+          # The SDK is needed by cross-package contracts and the Rust workspace.
+          submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
@@ -145,6 +146,8 @@ jobs:
           path: .ci/playwright
       - name: Prepare frozen dependencies and suite prerequisites
         env:
+          npm_config_prefer_offline: 'true'
+          npm_config_maxsockets: '32'
           CI_DEPENDENCIES_CACHED: ${{ steps.dependencies.outputs.cache-hit }}
         run: node scripts/ci-budget.mjs --seconds 30 --label setup -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase setup
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
