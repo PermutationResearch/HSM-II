@@ -7,18 +7,33 @@ const ACTION_SCHEMA = "hsm.company_os.run_capability_action.v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function digest(value: unknown): string {
-  return "sha256:" + createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
+  return (
+    "sha256:" +
+    createHash("sha256")
+      .update(JSON.stringify(value) ?? "null")
+      .digest("hex")
+  );
 }
 
 function governedEnvironment(): {
-  companyId: string; runId: string; payload: string; signature: string;
+  companyId: string;
+  runId: string;
+  payload: string;
+  signature: string;
 } | null {
   const payload = process.env.HSM_COMPANY_OS_MCP_RUN_GRANT?.trim();
   const signature = process.env.HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE?.trim();
   const runId = process.env.COMPANY_OS_BROKER_RUN_ID?.trim();
   const companyId = process.env.HSM_COMPANY_ID?.trim();
   if (!payload && !signature && process.env.HSM_COMPANY_OS_RUN_GRANT_REQUIRED !== "1") return null;
-  if (!payload || !signature || !runId || !UUID.test(runId) || !companyId || !UUID.test(companyId)) {
+  if (
+    !payload ||
+    !signature ||
+    !runId ||
+    !UUID.test(runId) ||
+    !companyId ||
+    !UUID.test(companyId)
+  ) {
     throw new Error("governed MCP call requires a complete signed run binding");
   }
   // The admission grant expires; the parent session renews it into this file.
@@ -28,8 +43,14 @@ function governedEnvironment(): {
     : { companyId, runId, payload, signature };
 }
 
-async function postAction(client: CompanyOsMcpClient, path: string, binding: NonNullable<ReturnType<typeof governedEnvironment>>, body: unknown): Promise<{
-  status: number; value: Record<string, unknown>;
+async function postAction(
+  client: CompanyOsMcpClient,
+  path: string,
+  binding: NonNullable<ReturnType<typeof governedEnvironment>>,
+  body: unknown,
+): Promise<{
+  status: number;
+  value: Record<string, unknown>;
 }> {
   const base = new URL(client.apiBase);
   if (base.origin !== "http://127.0.0.1:3847" || base.pathname !== "/") {
@@ -73,7 +94,16 @@ export async function withGovernedMcpCall<T>(
   const report = bridge ? await beginOmpTransport(tool, input) : undefined;
   let value: T;
   try {
-    value = await executeHostAction(client, tool, input, authority, run, declaredRisk, binding, bridge);
+    value = await executeHostAction(
+      client,
+      tool,
+      input,
+      authority,
+      run,
+      declaredRisk,
+      binding,
+      bridge,
+    );
   } catch (error) {
     // A denied admission or an unconfirmed host receipt also fails the outer call.
     if (report) await report("error", digest({ error: String(error) }));
@@ -85,7 +115,11 @@ export async function withGovernedMcpCall<T>(
 }
 
 function matchesHostReceipt(value: Record<string, unknown>, actionId: string): boolean {
-  return value.action_id === actionId && typeof value.receipt_event_id === "string" && UUID.test(value.receipt_event_id);
+  return (
+    value.action_id === actionId &&
+    typeof value.receipt_event_id === "string" &&
+    UUID.test(value.receipt_event_id)
+  );
 }
 
 async function executeHostAction<T>(
@@ -99,8 +133,12 @@ async function executeHostAction<T>(
   bridge: boolean,
 ): Promise<T> {
   const actionId = randomUUID();
-  const root = "/api/company/companies/" + binding.companyId + "/agent-runs/" + binding.runId
-    + "/capability-actions";
+  const root =
+    "/api/company/companies/" +
+    binding.companyId +
+    "/agent-runs/" +
+    binding.runId +
+    "/capability-actions";
   const authorized = await postAction(client, root + "/authorize", binding, {
     schema: ACTION_SCHEMA,
     action_id: actionId,
@@ -110,22 +148,35 @@ async function executeHostAction<T>(
     tool_name: tool,
     targets: ["company:" + binding.companyId],
     command: digest(input),
-    risk_score: authority === "read_only" ? 0 : declaredRisk ?? 0.7,
+    risk_score: authority === "read_only" ? 0 : (declaredRisk ?? 0.7),
   });
   const decision = authorized.value.decision;
-  if (authorized.status !== 200 || decision !== "allow"
-      || typeof authorized.value.binding_digest !== "string"
-      || (bridge && !matchesHostReceipt(authorized.value, actionId))) {
-    const receipt = typeof authorized.value.receipt_event_id === "string"
-      ? " receipt " + authorized.value.receipt_event_id : "";
-    throw new Error("Company OS refused " + tool + ": "
-      + String(authorized.value.reason ?? authorized.value.error ?? authorized.status) + receipt);
+  if (
+    authorized.status !== 200 ||
+    decision !== "allow" ||
+    typeof authorized.value.binding_digest !== "string" ||
+    (bridge && !matchesHostReceipt(authorized.value, actionId))
+  ) {
+    const receipt =
+      typeof authorized.value.receipt_event_id === "string"
+        ? " receipt " + authorized.value.receipt_event_id
+        : "";
+    throw new Error(
+      "Company OS refused " +
+        tool +
+        ": " +
+        String(authorized.value.reason ?? authorized.value.error ?? authorized.status) +
+        receipt,
+    );
   }
   const bindingDigest = authorized.value.binding_digest;
   let result: T | undefined;
   let failure: { error: unknown } | undefined;
   client.bindGovernedRunAction({
-    grant: binding.payload, signature: binding.signature, actionId, toolName: tool,
+    grant: binding.payload,
+    signature: binding.signature,
+    actionId,
+    toolName: tool,
   });
   try {
     result = await run();
@@ -144,10 +195,14 @@ async function executeHostAction<T>(
     result_digest: digest(failure ? { error: String(failure.error) } : result),
   });
   // A host replay returns the original receipt without repeating its outcome.
-  const matchesOutcome = settled.value.outcome === outcome
-    || (settled.value.idempotent === true && settled.value.outcome === undefined);
-  if (settled.status !== 200 || settled.value.settled !== true
-      || (bridge && (!matchesOutcome || !matchesHostReceipt(settled.value, actionId)))) {
+  const matchesOutcome =
+    settled.value.outcome === outcome ||
+    (settled.value.idempotent === true && settled.value.outcome === undefined);
+  if (
+    settled.status !== 200 ||
+    settled.value.settled !== true ||
+    (bridge && (!matchesOutcome || !matchesHostReceipt(settled.value, actionId)))
+  ) {
     throw new Error("Company OS could not settle the host MCP receipt for " + tool);
   }
   if (failure) throw failure.error;
