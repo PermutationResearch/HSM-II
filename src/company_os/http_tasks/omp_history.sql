@@ -1,5 +1,6 @@
 WITH recent AS (
-  SELECT r.id,r.company_id,r.status,r.finished_at,r.meta->>'model' AS model
+  SELECT r.id,r.company_id,r.status,r.finished_at,r.meta->>'model' AS model,
+         peer.id AS task_id,peer.state,peer.terminal_generation,peer.terminal_run_id
     FROM tasks target
     JOIN tasks peer ON peer.company_id=target.company_id
      AND (peer.id=target.id OR (peer.project_id=target.project_id
@@ -10,6 +11,13 @@ WITH recent AS (
      AND r.status IN ('success','error') AND r.finished_at>now()-interval '7 days'
      AND NULLIF(r.meta->>'model','') IS NOT NULL
    ORDER BY r.finished_at DESC,r.id DESC LIMIT 100
+), settled AS (
+  SELECT r.id,terminal.sequence
+    FROM recent r JOIN company_terminal_receipts terminal
+      ON terminal.company_id=r.company_id AND terminal.task_id=r.task_id
+     AND terminal.run_id=r.id AND terminal.terminal_generation=r.terminal_generation
+     AND terminal.terminal_state=r.state AND terminal.receipt_kind='terminal_settled'
+   WHERE r.status='success' AND r.state IN ('done','closed') AND r.terminal_run_id=r.id
 ), actions AS (
   -- Match each system authorization to its own settlement. Missing evidence
   -- withholds a win without claiming that the operation failed.
@@ -29,6 +37,10 @@ WITH recent AS (
           OR EXISTS (SELECT 1 FROM actions WHERE run_id=r.id AND failed)
           OR f.corrected_at IS NOT NULL) IS TRUE AS negative,
          (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
+          AND EXISTS (SELECT 1 FROM settled WHERE id=r.id)
+          -- One company prefix check covers every matched receipt in this snapshot.
+          -- Withhold wins on a broken chain, retaining failures and corrections.
+          AND (SELECT company_flywheel_verify_terminal_receipt_prefix($1,max(sequence)) FROM settled)
           AND NOT EXISTS (SELECT 1 FROM actions WHERE run_id=r.id AND pending)
           AND q.evaluator<>'live_scoring' AND q.expires_at>now()
           AND EXISTS (

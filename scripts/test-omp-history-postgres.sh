@@ -37,11 +37,58 @@ SELECT company_id,id,true,'v1','current',
        'independent-fixture',1,0.9,0.75 FROM agent_runs;
 INSERT INTO company_run_quality_verdicts SELECT id,company_id,id,id,now(),'pass','reviewer',now()+interval '1 hour','v1','current' FROM agent_runs;
 INSERT INTO run_execution_events SELECT company_id,id,'runtime_turn_completed',NULL,'pinned',140,0.125 FROM agent_runs;
+ALTER TABLE tasks ADD COLUMN state text DEFAULT 'done',
+  ADD COLUMN terminal_run_id uuid, ADD COLUMN terminal_generation bigint DEFAULT 1;
+UPDATE tasks SET terminal_run_id=id;
+CREATE TABLE company_terminal_receipts(
+  id uuid,company_id uuid,sequence bigint,task_id uuid,run_id uuid,terminal_generation bigint,
+  terminal_state text,receipt_kind text,previous_hash text,receipt_hash text,payload jsonb);
+CREATE FUNCTION app_current_company_id() RETURNS uuid LANGUAGE sql AS $$ SELECT md5('0')::uuid $$;
+SQL
+# Load the actual hash and chain verifier so a corrupt prefix fails for the same reason as in production.
+sed -n '/^CREATE OR REPLACE FUNCTION company_terminal_receipt_hash(/,/^$/p' \
+  "$root/migrations/20260728010000__company_ledger_roles_and_terminal_receipts.sql"
+sed -n '/^CREATE OR REPLACE FUNCTION company_flywheel_verify_terminal_receipt_prefix(/,/^END \$\$;/p' \
+  "$root/migrations/20260728070000__flywheel_exploration_outcome_lineage.sql"
+cat <<'SQL'
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid; previous text:=repeat('0',64); digest text;
+BEGIN
+FOR i IN 1..3 LOOP
+  t:=md5(i::text)::uuid;
+  digest:=company_terminal_receipt_hash(t,c,i,t,t,1,'done','terminal_settled',previous,'{}');
+  INSERT INTO company_terminal_receipts VALUES(t,c,i,t,t,1,'done','terminal_settled',previous,digest,'{}');
+  previous:=digest;
+END LOOP;
+END $$;
 CREATE FUNCTION history(uuid,uuid) RETURNS jsonb LANGUAGE sql AS $history$
 SQL
 cat "$root/src/company_os/http_tasks/omp_history.sql"
 cat <<'SQL'
 $history$;
+BEGIN;
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
+BEGIN
+UPDATE tasks SET terminal_run_id=gen_random_uuid() WHERE id=t;
+UPDATE tasks SET terminal_generation=2 WHERE id=md5('2')::uuid;
+UPDATE tasks SET state='in_progress' WHERE id=md5('3')::uuid;
+h:=history(c,t)->0;
+ASSERT (h->>'wins')::int=0 AND (h->>'failures')::int=0, 'wrong run, superseded generation or reopened task earned a win';
+INSERT INTO run_feedback_events VALUES(c,t,'blocker',now());
+ASSERT (history(c,t)->0->>'failures')::int=1, 'settlement check suppressed negative evidence';
+END $$;
+ROLLBACK;
+BEGIN;
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid;
+BEGIN
+UPDATE company_terminal_receipts SET payload='{"edited":true}' WHERE sequence=1;
+ASSERT (history(c,t)->0->>'wins')::int=0, 'corrupted receipt chain earned a win';
+DELETE FROM company_terminal_receipts;
+ASSERT (history(c,t)->0->>'wins')::int=0, 'missing receipt earned a win';
+END $$;
+ROLLBACK;
 BEGIN;
 DO $$
 DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
