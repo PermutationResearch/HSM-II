@@ -1,3 +1,4 @@
+import { verifyAttempt } from "./ci-verification.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -236,14 +237,23 @@ export async function submit(lesson, env) {
   throw Error("Missing Company OS receipt");
 }
 
-function read(path) {
-  return JSON.parse(
-    execFileSync("gh", ["api", "repos/PermutationResearch/HSM-II" + path], {
-      encoding: "utf8",
-      maxBuffer: 8000000,
-      timeout: 20000,
-    }),
-  );
+export function read(path) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return JSON.parse(
+        execFileSync("gh", ["api", "repos/PermutationResearch/HSM-II" + path], {
+          encoding: "utf8",
+          maxBuffer: 8000000,
+          timeout: 30000,
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      );
+    } catch (error) {
+      if (tries >= 2 || !/HTTP 50[234]/.test(error.stderr ?? "")) throw error;
+      console.error("Transient GitHub read error, retrying request", tries + 1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 * (tries + 1));
+    }
+  }
 }
 
 function changeBetween(root, before, after) {
@@ -273,21 +283,44 @@ function changeBetween(root, before, after) {
   return { ...change, head: pr.head.sha, author: pr.user.login, reviews };
 }
 
-function collect(root, runId) {
+export function completedObservation(run, page) {
+  const report = verifyAttempt(run, page);
+  if (
+    !["failure", "success"].includes(run.conclusion) ||
+    report.jobs.filter(
+      (j) => j.name === "Full suite gate" && ["failure", "success"].includes(j.result),
+    ).length !== 1 ||
+    (run.conclusion === "success" && !report.passed)
+  )
+    throw Error("Missing or inconsistent completed gate");
+  return observe(run, page, run.repository.id);
+}
+export function collect(root, runId, expectedAttempt) {
   const repoId = read("").id;
   const run = read("/actions/runs/" + runId);
+  if (
+    run.id !== Number(runId) ||
+    (expectedAttempt !== undefined && run.run_attempt !== expectedAttempt)
+  )
+    throw Error("Run changed during collection");
   const earlier = read("/actions/workflows/full-suite.yml/runs?event=push&branch=main&per_page=20")
-    .workflow_runs.filter((r) => r.run_number < run.run_number && r.status === "completed")
+    .workflow_runs.filter(
+      (r) =>
+        r.run_number < run.run_number &&
+        r.status === "completed" &&
+        ["success", "failure"].includes(r.conclusion),
+    )
     .sort((a, b) => b.run_number - a.run_number)
     .slice(0, 7)
     .reverse();
-  const history = [...earlier, run].map((r) =>
-    observe(
-      r,
-      read("/actions/runs/" + r.id + "/attempts/" + r.run_attempt + "/jobs?per_page=100"),
-      repoId,
-    ),
-  );
+  const history = [...earlier, run].map((r) => {
+    const page = read(
+      "/actions/runs/" + r.id + "/attempts/" + r.run_attempt + "/jobs?per_page=100",
+    );
+    // The workflow's own diagnostic artifact runs before its gate has finished.
+    // Only the local importer requires completed, version-bound evidence.
+    return expectedAttempt === undefined ? observe(r, page, repoId) : completedObservation(r, page);
+  });
   if (!Object.keys(history.at(-1).outcomes).length) throw Error("No completed suite evidence");
   const changes = history
     .slice(1)
