@@ -38,6 +38,7 @@ export function observe(run, page, repoId) {
   )
     throw Error("Incomplete or foreign suite evidence");
   const outcomes = {};
+  const measurements = {};
   for (const job of page.jobs) {
     if (job.head_sha !== run.head_sha) throw Error("Job revision mismatch");
     if (!/^full \/ [a-zA-Z0-9_./:-]{1,150}$/.test(job.name) || job.status !== "completed") continue;
@@ -47,9 +48,18 @@ export function observe(run, page, repoId) {
       const key = job.name + " | " + step.name;
       if (Object.hasOwn(outcomes, key)) throw Error("Duplicate suite step");
       outcomes[key] = step.conclusion;
+      const duration = Date.parse(step.completed_at) - Date.parse(step.started_at);
+      const environment =
+        job.labels?.find((label) =>
+          /^(ubuntu|macos|windows)-(latest|[0-9]+(?:\.[0-9]+)?)$/.test(label),
+        ) ?? null;
+      measurements[key] = {
+        environment,
+        durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null,
+      };
     }
   }
-  return { run: run.id, attempt: run.run_attempt, sha: run.head_sha, outcomes };
+  return { run: run.id, attempt: run.run_attempt, sha: run.head_sha, outcomes, measurements };
 }
 function approved(change) {
   const opinions = new Map();
@@ -86,13 +96,23 @@ export function assess(observations, changes) {
         dependencies: files,
         action: "investigate",
         confidence: 0,
+        confirmations: 0,
+        recurrences: 0,
+        retired: false,
       };
       lessons.set(key, lesson);
-      lesson.latest = { sha: run.sha, run: run.run, attempt: run.attempt, result };
+      const sample = run.measurements?.[key] ?? {};
+      lesson.latest = { sha: run.sha, run: run.run, attempt: run.attempt, result, ...sample };
       const change = changes.find((c) => c.before === prev?.sha && c.after === run.sha);
       const dependencies = change?.files.filter((file) => files.includes(file)) ?? [];
       if (prev?.outcomes[key] === "failure" && dependencies.length) {
         lesson.dependencies = dependencies;
+        const before = prev.measurements?.[key];
+        const comparable = sample.environment && sample.environment === before?.environment;
+        const durationChangeMs =
+          comparable && Number.isFinite(sample.durationMs) && Number.isFinite(before.durationMs)
+            ? sample.durationMs - before.durationMs
+            : null;
         lesson.attempts.push({
           before: prev.sha,
           after: run.sha,
@@ -101,20 +121,36 @@ export function assess(observations, changes) {
           attempt: run.attempt,
           outcome: failed ? "failed" : "verified",
           approved: approved(change),
+          environment: sample.environment ?? null,
+          durationChangeMs,
+          environmentChanged: (before?.environment ?? null) !== (sample.environment ?? null),
         });
       }
       const last = lesson.attempts.at(-1);
-      if (last?.after === run.sha && last.outcome === "verified") {
-        lesson.confidence = 1;
-        lesson.action = last.approved ? "retain" : "review";
-      } else if (!failed) {
-        lesson.action = "observe";
-      } else {
+      const eligible = last?.approved && last.outcome === "verified" && !last.environmentChanged;
+      const sameEnvironment = (sample.environment ?? null) === (last?.environment ?? null);
+      if (last?.run === run.run && last.attempt === run.attempt && last.outcome === "verified") {
+        lesson.confirmations = eligible ? 1 : 0;
+        lesson.recurrences = 0;
+        lesson.retired = false;
+        lesson.confidence = eligible ? 1 : 0;
+        lesson.action = eligible ? "retain" : "review";
+      } else if (lesson.retired) {
+        lesson.action = "investigate";
+      } else if (failed) {
+        if (last) lesson.recurrences++;
         lesson.confidence /= 2;
+        lesson.retired = lesson.recurrences >= 3;
+        if (lesson.retired) lesson.confidence = 0;
         lesson.action =
-          last?.approved && last.outcome === "verified" && lesson.confidence === 0.5
-            ? "replay"
-            : "investigate";
+          eligible && sameEnvironment && lesson.recurrences === 1 ? "replay" : "investigate";
+      } else {
+        if (eligible && sameEnvironment) {
+          lesson.confirmations++;
+          // A lone green rerun cannot erase a regression.
+          if (lesson.confirmations > 2) lesson.confidence = Math.min(1, lesson.confidence + 0.125);
+        }
+        lesson.action = "observe";
       }
     }
   }
@@ -165,6 +201,7 @@ export function replay(root, current, lesson) {
       ...allowed,
       ...tests,
       "scripts/console-orphan-tests.mjs",
+      "scripts/ci-test-report.py",
     ])
       .trim()
       .split("\n");
