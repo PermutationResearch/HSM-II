@@ -264,6 +264,9 @@ async fn add_run_evidence(
     run: &ProjectedRun,
     signals: &mut LiveSignals,
 ) -> Result<(), sqlx::Error> {
+    // The receipt policy and chain verifier both require transaction-local tenant context.
+    let mut tx =
+        company_os_core::database::begin_read_only_tenant_transaction(pool, run.company_id).await?;
     let (blocker, correction, failed_action, pending_action, receipt): (bool, bool, bool, bool, Option<Uuid>) = sqlx::query_as(
         r#"WITH actions AS (
                 SELECT bool_or(g.action='run_capability_action_settled'
@@ -295,7 +298,8 @@ async fn add_run_evidence(
         .bind(run.id)
         .bind(if signals.desktop_turn {run.task_id} else {None})
         .bind(run.external_system == "zeron-desktop")
-        .fetch_one(pool).await?;
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
     signals.blocker = blocker;
     signals.correction = correction;
     // An OMP wrapper can catch an inner error and still finish its turn.
@@ -587,6 +591,19 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
     .execute(&pool)
     .await
     .unwrap();
+    let runtime = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
     for (i, turn, settle, action_outcome, expected) in [
         (1, false, true, "success", "needs_review"),
         (2, true, false, "success", "needs_review"),
@@ -691,7 +708,7 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
                 .unwrap();
         }
         let cursor = RunProjectionCursor::from_timestamp(Utc::now() - ChronoDuration::seconds(120));
-        assert_eq!(score_once(&pool, cursor, 100).await.unwrap().0, 1);
+        assert_eq!(score_once(&runtime, cursor, 100).await.unwrap().0, 1);
         let state: String = sqlx::query_scalar(
             "SELECT verdict_state FROM company_run_quality_verdicts WHERE run_id=$1",
         )
@@ -704,4 +721,10 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
             "turn={turn} settlement={settle} outcome={action_outcome}"
         );
     }
+    let tenant: Option<Uuid> = sqlx::query_scalar("SELECT app_current_company_id()")
+        .fetch_one(&runtime)
+        .await
+        .unwrap();
+    assert_eq!(tenant, None, "scoring leaked its tenant to the next run");
+    runtime.close().await;
 }
