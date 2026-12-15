@@ -6,6 +6,8 @@
 //! [`RunStatus::is_finished`](super::run_status::RunStatus::is_finished).
 
 mod effective_run_contract;
+#[cfg(test)]
+mod quality_tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -948,26 +950,46 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                        ),
                        'evidence_refs',quality.evidence_refs
                    ),
-                   'instrument_verified',EXISTS(
-                       SELECT 1
-                         FROM company_eval_runs eval
-                        WHERE eval.company_id=quality.company_id
-                          AND eval.id=quality.eval_run_id
-                          AND eval.scorer_version=quality.scorer_version
-                          AND eval.dataset_content_hash=quality.dataset_content_hash
-                          AND eval.dataset_content_hash=company_eval_dataset_content_hash(quality.company_id)
-                          AND eval.summary #>> '{subject,kind}'='agent_run'
-                          AND eval.summary #>> '{subject,run_id}'=quality.run_id::text
-                          AND CASE quality.verdict_state
-                              WHEN 'pass' THEN eval.passed
-                              WHEN 'fail' THEN NOT eval.passed
-                              WHEN 'needs_review' THEN true
-                              ELSE false
-                          END
+                   'evaluation_kind',CASE
+                       -- A second recorder cannot make a live assessment independent.
+                       WHEN quality.evaluator='live_scoring' OR eval.candidate='live-signals'
+                         OR eval.scorer_version LIKE 'live-signals%'
+                         OR EXISTS (
+                             SELECT 1 FROM company_run_quality_verdicts origin
+                              WHERE origin.company_id=quality.company_id AND origin.run_id=quality.run_id
+                                AND origin.eval_run_id=eval.id AND origin.evaluator='live_scoring'
+                         ) THEN 'receipt_conformance'
+                       WHEN eval.summary->>'evaluation_kind' IN ('receipt_conformance','human_review')
+                         THEN eval.summary->>'evaluation_kind'
+                       WHEN run.external_system='zeron-desktop' AND run.meta->>'provider'='omp'
+                         AND (eval.summary->>'evaluation_kind' IS DISTINCT FROM 'business_quality'
+                              OR NOT EXISTS (
+                                  SELECT 1 FROM company_eval_packs p
+                                   WHERE p.company_id=eval.company_id AND p.enabled
+                                     AND p.label=eval.summary->>'task_label' AND p.scorer=eval.summary->>'scorer'
+                                     AND eval.n_tasks>0
+                                     AND (NOT eval.passed OR (eval.mean_score>=p.threshold AND eval.mean_score>=eval.pass_threshold))
+                              )) THEN 'unverified'
+                       ELSE eval.summary->>'evaluation_kind'
+                   END,
+                   'instrument_verified',COALESCE(
+                       eval.scorer_version=quality.scorer_version
+                       AND eval.dataset_content_hash=quality.dataset_content_hash
+                       AND eval.dataset_content_hash=company_eval_dataset_content_hash(quality.company_id)
+                       AND eval.summary #>> '{subject,kind}'='agent_run'
+                       AND eval.summary #>> '{subject,run_id}'=quality.run_id::text
+                       AND CASE quality.verdict_state
+                           WHEN 'pass' THEN eval.passed
+                           WHEN 'fail' THEN NOT eval.passed
+                           WHEN 'needs_review' THEN true
+                           ELSE false
+                       END, false
                    ),
                    'freshness_verified',quality.expires_at > clock_timestamp()
                )
           FROM company_run_quality_verdicts quality
+          LEFT JOIN company_eval_runs eval
+            ON eval.company_id=quality.company_id AND eval.id=quality.eval_run_id
          WHERE quality.company_id=$1
            AND quality.run_id=$2
          ORDER BY quality.recorded_at DESC,quality.id DESC LIMIT 1) AS quality_verdict
@@ -1221,6 +1243,34 @@ fn outcome_quality_axis(run_id: Uuid, verdict: Option<&Value>) -> TrustAxis {
             state: "not_evaluated",
             label: "Quality evidence has expired and must be re-evaluated".into(),
             reason_codes: vec!["quality_evidence_stale"],
+            evidence_refs,
+        };
+    }
+
+    let review = match envelope.get("evaluation_kind").and_then(Value::as_str) {
+        Some("receipt_conformance") => Some((
+            "quality_receipt_conformance",
+            "Execution receipts alone cannot establish business quality",
+        )),
+        Some("human_review") => Some((
+            "quality_human_review",
+            "A human review was recorded without an independent business evaluation",
+        )),
+        Some("unverified") => Some((
+            "quality_business_evidence_missing",
+            "The result lacks a qualifying company evaluation",
+        )),
+        _ => None,
+    };
+    if let Some((reason, label)) = review {
+        return TrustAxis {
+            state: if state == Some("fail") {
+                "fail"
+            } else {
+                "needs_review"
+            },
+            label: label.into(),
+            reason_codes: vec![reason],
             evidence_refs,
         };
     }
