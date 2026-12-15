@@ -62,17 +62,18 @@ export function observe(run, page, repoId) {
   return { run: run.id, attempt: run.run_attempt, sha: run.head_sha, outcomes, measurements };
 }
 function approved(change) {
+  if (!change.author) return false;
   const opinions = new Map();
   for (const r of change.reviews) {
     if (
       r.user?.type !== "User" ||
       !r.user.login ||
-      r.user.login === change.author ||
+      r.user.login.toLowerCase() === change.author.toLowerCase() ||
       !["OWNER", "MEMBER", "COLLABORATOR"].includes(r.author_association) ||
       r.state === "COMMENTED"
     )
       continue;
-    opinions.set(r.user.login, r);
+    opinions.set(r.user.login.toLowerCase(), r);
   }
   const latest = [...opinions.values()];
   return (
@@ -169,11 +170,17 @@ export function replay(root, current, lesson) {
   const attempt = lesson.attempts.at(-1);
   if (
     lesson.action !== "replay" ||
+    lesson.retired !== false ||
+    lesson.confidence !== 0.5 ||
+    lesson.recurrences !== 1 ||
+    lesson.latest?.result !== "failure" ||
+    attempt?.environmentChanged ||
+    (lesson.latest?.environment ?? null) !== (attempt?.environment ?? null) ||
     !attempt?.approved ||
     attempt.outcome !== "verified" ||
     ![current, attempt.before, attempt.after].every(revision) ||
     !lesson.dependencies.length ||
-    !lesson.dependencies.every((f) => allowed.has(f))
+    !lesson.dependencies.every((f) => stages.get(lesson.key.split(" | ")[1])?.includes(f))
   )
     throw Error("Replay lacks authorization");
   const dir = mkdtempSync(join(tmpdir(), "ci-repair-"));
@@ -215,7 +222,15 @@ export function replay(root, current, lesson) {
         timeout: 30000,
       });
     const red = run();
-    if (!red.status || !/^# fail [1-9]/m.test(red.stdout)) return blocked("no failing baseline");
+    if (
+      red.status !== 1 ||
+      red.signal ||
+      !/^# fail [1-9]/m.test(red.stdout) ||
+      !/^# cancelled 0$/m.test(red.stdout) ||
+      !/^# skipped 0$/m.test(red.stdout) ||
+      !/^# todo 0$/m.test(red.stdout)
+    )
+      return blocked("no failing baseline");
     const patch = git(root, [
       "diff",
       "--no-ext-diff",
@@ -229,6 +244,8 @@ export function replay(root, current, lesson) {
     const green = run();
     if (
       green.status !== 0 ||
+      !/^# cancelled 0$/m.test(green.stdout) ||
+      !/^# fail 0$/m.test(green.stdout) ||
       !/^# pass [1-9]/m.test(green.stdout) ||
       !/^# skipped 0$/m.test(green.stdout) ||
       !/^# todo 0$/m.test(green.stdout)
