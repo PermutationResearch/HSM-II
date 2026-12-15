@@ -79,7 +79,13 @@ async fn story_only_certifies_independent_omp_business_results(pool: PgPool) {
             ).bind(run).bind(eval).bind(*actor)
              .bind(json!([{"kind":"company_eval_run","id":eval}])).execute(&pool).await.unwrap();
         }
-        let mut tx = pool.begin().await.unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company)
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_company_readonly")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         let snapshot = load_story_snapshot(&mut tx, company, run).await.unwrap();
         tx.commit().await.unwrap();
         let story = build_story(company, snapshot).unwrap();

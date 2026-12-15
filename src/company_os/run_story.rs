@@ -313,6 +313,28 @@ WITH target_run AS (
       FROM agent_runs
      WHERE company_id=$1 AND id=$2
 ),
+run_effects AS (
+    -- The read-only role can read lifecycle events. Select only the newest
+    -- snapshot per execution, even when a later event deleted or rebound it.
+    SELECT event.execution_id AS id,
+           event.snapshot->>'tool_key' AS tool_key,
+           event.snapshot->>'status' AS status,
+           event.snapshot->'flow' AS flow,
+           event.snapshot->>'idempotency_key' AS idempotency_key,
+           (event.snapshot->>'created_at')::timestamptz AS created_at,
+           (event.snapshot->>'updated_at')::timestamptz AS updated_at
+      FROM company_tool_execution_events event
+     WHERE event.company_id=$1
+       AND event.snapshot #> '{flow,governed_effect}' IS NOT NULL
+       AND CASE WHEN event.snapshot #> '{flow,governed_effect,run_binding}' IS NOT NULL
+                THEN event.snapshot #>> '{flow,governed_effect,run_id}'
+                ELSE event.snapshot #>> '{flow,run_id}' END = $2::text
+       AND NOT EXISTS (
+           SELECT 1 FROM company_tool_execution_events newer
+            WHERE newer.company_id=event.company_id AND newer.execution_id=event.execution_id
+              AND newer.aggregate_version>event.aggregate_version
+       )
+),
 worker_usage_turns AS (
     -- Usage receipts are host-only and fenced to the running dispatch. Never
     -- account from the bounded event page or add these to gateway accounting.
@@ -895,20 +917,10 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                   ) AS value,
                   execution.created_at,
                   execution.id
-             FROM company_tool_executions execution
-            WHERE execution.company_id=$1
-              AND execution.flow->'governed_effect' IS NOT NULL
-              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
-                       THEN execution.flow->'governed_effect'->>'run_id'
-                       ELSE execution.flow->>'run_id' END = $2::text
+             FROM run_effects execution
             ORDER BY execution.created_at, execution.id LIMIT $5
        ) bounded_effects),'[]'::jsonb) AS effects,
-       (SELECT count(*) FROM company_tool_executions execution
-          WHERE execution.company_id=$1
-              AND execution.flow->'governed_effect' IS NOT NULL
-              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
-                       THEN execution.flow->'governed_effect'->>'run_id'
-                       ELSE execution.flow->>'run_id' END = $2::text) AS effect_total,
+       (SELECT count(*) FROM run_effects) AS effect_total,
        COALESCE((SELECT jsonb_agg(value ORDER BY seq) FROM (
            SELECT jsonb_build_object(
                     'id',event.id,
@@ -2596,6 +2608,60 @@ mod tests {
             .expect("the legacy effect is joined");
         assert_eq!(legacy["run_binding"], "caller_claimed_legacy");
         assert_eq!(story.projection.windows["effects"].authoritative_total, 2);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn readonly_story_reports_only_current_governed_effects(pool: PgPool) {
+        let (company, _, run) = seed_company_task_run(&pool, "story-ledger", "running").await;
+        let (other, _, other_run) = seed_company_task_run(&pool, "story-foreign", "running").await;
+        let flow = |bound| {
+            json!({
+                "run_id":run,
+                "governed_effect":{"run_id":bound,"run_binding":"agent_live_run","state":"committed"}
+            })
+        };
+        for (tenant, key) in [
+            (company, "kept"),
+            (company, "deleted"),
+            (company, "moved"),
+            (other, "foreign"),
+        ] {
+            sqlx::query(
+                "INSERT INTO company_tool_executions(company_id,tool_key,status,args,flow,idempotency_key)
+                 VALUES($1,'gmail.send','success','{\"opaque\":\"private-operand\"}',$2,$3)",
+            ).bind(tenant).bind(SqlxJson(flow(run))).bind(key).execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "UPDATE company_tool_executions SET flow=$2 WHERE company_id=$1 AND idempotency_key='moved'",
+        ).bind(company).bind(SqlxJson(flow(other_run))).execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE company_tool_executions SET flow=jsonb_set(flow,'{governed_effect,state}','\"corrected\"')
+             WHERE company_id=$1 AND idempotency_key='kept'",
+        ).bind(company).execute(&pool).await.unwrap();
+        sqlx::query(
+            "DELETE FROM company_tool_executions WHERE company_id=$1 AND idempotency_key='deleted'",
+        )
+        .bind(company)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company)
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_company_readonly")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company, run).await.unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company, snapshot).unwrap();
+        let effects = story.receipts["effects"].as_array().unwrap();
+        assert_eq!(story.projection.windows["effects"].authoritative_total, 1);
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0]["idempotency_key"], "kept");
+        assert_eq!(effects[0]["settlement"], "corrected");
+        assert!(!story.receipts.to_string().contains("private-operand"));
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
