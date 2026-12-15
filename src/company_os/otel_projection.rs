@@ -901,11 +901,14 @@ pub async fn list_finished_runs_since(
     sqlx::query_as::<_, ProjectedRun>(
         r#"SELECT r.id, r.company_id, r.task_id, r.company_agent_id,
                   a.name AS agent_name, r.status, r.started_at, r.finished_at,
-                  GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at))
-                      AS projection_updated_at,
+                  changes.updated_at AS projection_updated_at,
                   r.external_system,
-                  verdict.verdict_state AS quality_verdict,
-                  verdict.mean_score AS quality_score,
+                  CASE WHEN feedback.blocker THEN 'fail'
+                       WHEN feedback.latest IS NOT NULL AND verdict.verdict_state='pass'
+                           THEN 'needs_review'
+                       ELSE verdict.verdict_state END AS quality_verdict,
+                  CASE WHEN feedback.latest IS NOT NULL AND verdict.verdict_state='pass'
+                       THEN NULL ELSE verdict.mean_score END AS quality_score,
                   verdict.eval_run_id AS quality_eval_run_id,
                   verdict.scorer_version AS quality_scorer_version,
                   verdict.evaluated_at AS quality_evaluated_at,
@@ -926,12 +929,21 @@ pub async fn list_finished_runs_since(
                 ORDER BY quality.recorded_at DESC, quality.id DESC
                 LIMIT 1
            ) verdict ON TRUE
+           CROSS JOIN LATERAL (
+               SELECT max(created_at) AS latest, bool_or(kind='blocker') AS blocker
+                 FROM run_feedback_events
+                WHERE company_id=r.company_id AND run_id=r.id
+                  AND kind IN ('blocker','correction')
+           ) feedback
+           CROSS JOIN LATERAL (
+               SELECT GREATEST(r.finished_at,verdict.recorded_at,feedback.latest) AS updated_at
+           ) changes
            WHERE r.finished_at IS NOT NULL
              AND (
-                 GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) > $1
+                 changes.updated_at > $1
                  OR (
                      $2::uuid IS NOT NULL
-                     AND GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) = $1
+                     AND changes.updated_at = $1
                      AND r.id > $2
                  )
              )

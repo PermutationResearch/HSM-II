@@ -6,6 +6,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { pathToFileURL } from "node:url";
 import {
   subscriptionDefault,
   taskContext,
@@ -13,55 +14,35 @@ import {
   replyStatus,
   taskRuns,
 } from "./company-os-omp-task.mjs";
-import {
-  resolveCliClient,
-  defaultCliAuth,
-} from "../services/company-os-mcp-server/dist/cli-client.js";
-import { persistActiveCompanyBinding } from "../services/company-os-mcp-server/dist/active-company-binding.js";
-
-const require = createRequire(
-  new URL("../services/company-os-mcp-server/package.json", import.meta.url),
-);
-let WebSocket;
-try {
-  WebSocket = require("ws");
-} catch {
-  throw new Error("Install Company OS Node dependencies to use terminal chat.");
-}
-
-const args = process.argv.slice(2);
-let model = process.env.HSM_COMPANY_OS_TERN_MODEL;
-let task;
-let expectedCompany = process.env.HSM_COMPANY_ID || null;
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--model" && args[i + 1]) model = args[++i];
-  else if (args[i] === "--task" && args[i + 1]) task = args[++i];
-  else if (args[i] === "--company" && args[i + 1]) expectedCompany = args[++i];
-  else if (args[i] === "--help" || args[i] === "-h") {
-    console.log(
-      "Usage: companyos [--model MODEL] [--company COMPANY_ID] [--task TASK_ID]\nWith --task, use /runs then /feedback RUN_ID correction|blocker MESSAGE. Explicit models stay pinned.\n/exit leaves the governed OMP chat.",
-    );
-    process.exit(0);
-  } else throw new Error("Unknown terminal option: " + args[i]);
-}
-
-const dataDir = process.env.COMPANY_OS_DESKTOP_DATA_DIR || join(homedir(), ".company-os-desktop");
-const tokenPath = join(dataDir, "rpc-token");
-const stat = lstatSync(tokenPath);
-if (
-  !stat.isFile() ||
-  stat.isSymbolicLink() ||
-  (stat.mode & 0o077) !== 0 ||
-  (typeof process.getuid === "function" && stat.uid !== process.getuid())
-) {
-  throw new Error("Zeron's RPC credential must be a private file owned by this user.");
-}
-const token = readFileSync(tokenPath, "utf8").trim();
-if (!token || /\s/.test(token)) throw new Error("Zeron's RPC credential is invalid.");
-const port = Number(process.env.COMPANY_OS_DESKTOP_RPC_PORT || 27654);
-if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Zeron RPC port.");
 
 function connect() {
+  const require = createRequire(
+    new URL("../services/company-os-mcp-server/package.json", import.meta.url),
+  );
+  let WebSocket;
+  try {
+    WebSocket = require("ws");
+  } catch {
+    throw new Error("Install Company OS Node dependencies to use terminal chat.");
+  }
+
+  const dataDir = process.env.COMPANY_OS_DESKTOP_DATA_DIR || join(homedir(), ".company-os-desktop");
+  const tokenPath = join(dataDir, "rpc-token");
+  const stat = lstatSync(tokenPath);
+  if (
+    !stat.isFile() ||
+    stat.isSymbolicLink() ||
+    (stat.mode & 0o077) !== 0 ||
+    (typeof process.getuid === "function" && stat.uid !== process.getuid())
+  ) {
+    throw new Error("Zeron's RPC credential must be a private file owned by this user.");
+  }
+  const token = readFileSync(tokenPath, "utf8").trim();
+  if (!token || /\s/.test(token)) throw new Error("Zeron's RPC credential is invalid.");
+  const port = Number(process.env.COMPANY_OS_DESKTOP_RPC_PORT || 27654);
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("Invalid Zeron RPC port.");
+
   return new Promise((resolve, reject) => {
     const socket = new WebSocket("ws://127.0.0.1:" + port, {
       headers: { "x-company-os-rpc-token": token },
@@ -110,6 +91,9 @@ class Rpc {
       this.pending.clear();
     });
   }
+  close() {
+    this.socket.close();
+  }
   call(method, params = {}, onItem) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -144,26 +128,35 @@ function textOf(message) {
     .join("");
 }
 
-async function main() {
-  const socket = await connect();
-  const rpc = new Rpc(socket);
-  const input = createInterface({ input: process.stdin, output: process.stdout });
+export async function runTerminal({
+  open,
+  input,
+  task,
+  model: pin,
+  expectedCompany,
+  auth,
+  resolveCliClient,
+  persistActiveCompanyBinding,
+}) {
   const messages = new Map();
   let changed = () => {};
-  let closing = false;
+  let rpc;
+  let watch;
+  async function disconnect() {
+    const previous = rpc;
+    rpc = undefined;
+    previous?.close();
+    await watch;
+  }
   try {
-    const [engine, company, models] = await Promise.all([
-      rpc.call("EngineInfo"),
-      rpc.call("ReadCompanyIdentity"),
-      rpc.call("ListModels", { harness: "omp" }),
-    ]);
+    rpc = await open();
+    const company = await rpc.call("ReadCompanyIdentity");
     if (!company?.companyId || !company?.displayName) {
       throw new Error("Zeron has no verified active Company OS company.");
     }
     if (expectedCompany && company.companyId !== expectedCompany) {
       throw new Error("Zeron is bound to " + company.companyId + ", not " + expectedCompany + ".");
     }
-    const auth = defaultCliAuth(false);
     async function refreshBinding() {
       const access = await auth.access();
       if (access.companyId !== company.companyId || !access.scopes?.includes("company_os:tasks")) {
@@ -176,44 +169,83 @@ async function main() {
     const companyId = company.companyId;
     if (client && client.defaultCompanyId !== companyId) throw new Error("CLI company changed");
     const modelOptions = task ? { company_os_task_id: task } : {};
-    const initial = task ? await taskContext(client, companyId, task, models, model) : null;
-    if (initial?.learned) {
-      const e = initial.evidence;
-      console.error(
-        `Using ${initial.model} for task ${task} from ${e.wins} verified results and ${e.failures} failures. Mean ${e.mean_ms ?? "unknown"} ms, USD ${e.mean_usd ?? "unknown"}. Override with --model.`,
-      );
-    }
-    model ||= task ? initial.model : subscriptionDefault(models);
-    if (!model) {
-      throw new Error(
-        "No eligible OMP default. Review failures and choose a ready model explicitly with --model.",
-      );
-    }
-    const selected = models.find((candidate) => candidate.id === model);
-    if (!selected || selected.readiness?.status !== "ready") {
-      throw new Error("Governed OMP model " + model + " is unavailable in Zeron.");
-    }
-    const chatId = randomUUID();
     const cwd = process.cwd();
-    await rpc.call("Mutate", {
-      op: "createChat",
-      chatId,
-      deviceId: engine.deviceId,
-      cwd,
-      config: { harness: "omp", model, reasoning: null, modelOptions, sandbox: "workspace-write" },
-    });
-    // Subscribe before send so a quick reply cannot outrun the terminal.
-    void rpc
-      .call("WatchDocMessages", { chatId }, (frame) => {
-        applyFrame(messages, frame);
-        changed();
-      })
-      .catch((error) => {
-        if (!closing) console.error("\nTranscript stream failed: " + error.message);
-        socket.close();
+    let model;
+    let chatId;
+
+    async function selectChat() {
+      const models = await rpc.call("ListModels", { harness: "omp" });
+      const advice = task ? await taskContext(client, companyId, task, models, pin) : null;
+      const next = task ? advice.model : pin || subscriptionDefault(models);
+      if (!next) {
+        throw new Error(
+          "No eligible OMP default. Review failures and choose a ready model explicitly with --model.",
+        );
+      }
+      const selected = models.find((candidate) => candidate.id === next);
+      if (selected?.readiness?.status !== "ready") {
+        throw new Error("Governed OMP model " + next + " is unavailable in Zeron.");
+      }
+      if (next === model) return advice;
+
+      // A chat's signed model binding is immutable. Retire the old transcript
+      // subscription and let the desktop admit the replacement from scratch.
+      if (chatId) {
+        await disconnect();
+        rpc = await open();
+        const identity = await rpc.call("ReadCompanyIdentity");
+        if (identity?.companyId !== companyId || !identity.displayName) {
+          throw new Error("Desktop company changed while rerouting.");
+        }
+        await refreshBinding();
+        console.error(
+          `Switching from ${model} to ${next} in a new chat. Prior chat ${chatId} is preserved.`,
+        );
+        messages.clear();
+      }
+      model = next;
+      chatId = randomUUID();
+      const engine = await rpc.call("EngineInfo");
+      await rpc.call("Mutate", {
+        op: "createChat",
+        chatId,
+        deviceId: engine.deviceId,
+        cwd,
+        config: {
+          harness: "omp",
+          model,
+          reasoning: null,
+          modelOptions,
+          sandbox: "workspace-write",
+        },
       });
-    console.error("Company OS · " + company.displayName + " · governed OMP · " + selected.label);
-    console.error("Chat " + chatId + " · /exit to quit");
+      // Subscribe before send so a quick reply cannot outrun the terminal.
+      const active = rpc;
+      watch = active
+        .call("WatchDocMessages", { chatId }, (frame) => {
+          if (rpc !== active) return;
+          applyFrame(messages, frame);
+          changed();
+        })
+        .catch((error) => {
+          if (rpc !== active) return;
+          console.error("\nTranscript stream failed: " + error.message);
+          active.close();
+        });
+      if (advice?.learned) {
+        const e = advice.evidence;
+        console.error(
+          `Using ${model} for task ${task} from ${e.wins} verified results and ${e.failures} failures. Mean ${e.mean_ms ?? "unknown"} ms, USD ${e.mean_usd ?? "unknown"}. Override with --model.`,
+        );
+      }
+      console.error(
+        "Company OS · " + company.displayName + " · governed OMP · " + (selected.label || model),
+      );
+      console.error("Chat " + chatId + " · /exit to quit");
+      return advice;
+    }
+
+    await selectChat();
     while (true) {
       const prompt = (await input.question("\ncompanyos> ")).trim();
       if (!prompt || prompt === "/exit" || prompt === "/quit") break;
@@ -230,7 +262,7 @@ async function main() {
         console.error("Feedback recorded on run " + id);
         continue;
       }
-      const advice = task ? await taskContext(client, companyId, task, models, model) : null;
+      const advice = task ? await selectChat() : null;
       if (advice?.investigate)
         console.error("Review recent failures before reusing this approach.");
       const requestPrompt = advice?.context
@@ -313,13 +345,47 @@ async function main() {
       }
     }
   } finally {
-    closing = true;
     input.close();
-    socket.close();
+    await disconnect();
   }
 }
 
-main().catch((error) => {
-  console.error("companyos: " + error.message);
-  process.exitCode = 1;
-});
+async function main() {
+  const args = process.argv.slice(2);
+  let model = process.env.HSM_COMPANY_OS_TERN_MODEL;
+  let task;
+  let expectedCompany = process.env.HSM_COMPANY_ID || null;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--model" && args[i + 1]) model = args[++i];
+    else if (args[i] === "--task" && args[i + 1]) task = args[++i];
+    else if (args[i] === "--company" && args[i + 1]) expectedCompany = args[++i];
+    else if (args[i] === "--help" || args[i] === "-h") {
+      console.log(
+        "Usage: companyos [--model MODEL] [--company COMPANY_ID] [--task TASK_ID]\nWith --task, use /runs then /feedback RUN_ID correction|blocker MESSAGE. Explicit models stay pinned.\n/exit leaves the governed OMP chat.",
+      );
+      process.exit(0);
+    } else throw new Error("Unknown terminal option: " + args[i]);
+  }
+
+  const { resolveCliClient, defaultCliAuth } =
+    await import("../services/company-os-mcp-server/dist/cli-client.js");
+  const { persistActiveCompanyBinding } =
+    await import("../services/company-os-mcp-server/dist/active-company-binding.js");
+  return runTerminal({
+    open: async () => new Rpc(await connect()),
+    input: createInterface({ input: process.stdin, output: process.stdout }),
+    task,
+    model,
+    expectedCompany,
+    auth: defaultCliAuth(false),
+    resolveCliClient,
+    persistActiveCompanyBinding,
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error("companyos: " + error.message);
+    process.exitCode = 1;
+  });
+}

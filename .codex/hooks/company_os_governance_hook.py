@@ -765,7 +765,8 @@ def _active_wrapper_candidates(
 
 
 def _nested_parent_alias(
-    data: dict[str, Any], context: dict[str, Any], intent: dict[str, Any]
+    data: dict[str, Any], context: dict[str, Any], intent: dict[str, Any],
+    *, server_transport: bool = False,
 ) -> tuple[Path, dict[str, Any]] | None:
     tool_name = data.get("tool_name")
     tool_input = data.get("tool_input")
@@ -819,6 +820,8 @@ def _nested_parent_alias(
         "action_id": parent["action_id"],
         "call_action_id": intent["action_id"],
         "binding_digest": parent["binding_digest"],
+        "authorization_receipt_id": parent.get("authorization_receipt_id"),
+        "server_transport": server_transport,
         "tool_name": intent["tool_name"],
         "semantic_action_digest": semantic_digest,
         "alias_parent_state_file": parent_path.name,
@@ -835,6 +838,7 @@ def _nested_parent_alias(
                 **parent,
                 "wrapper_status": WRAPPER_TRANSPORT_AUTHORIZED,
                 "nested_alias_state_file": alias_path.name,
+                "server_transport": server_transport,
             },
         )
         _write_state(alias_path, alias)
@@ -857,7 +861,16 @@ def _is_local_only_omp_tool(data: dict[str, Any]) -> bool:
     )
 
 
-def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
+def run_capability_pre_tool(
+    data: dict[str, Any], *, server_transport: bool = False
+) -> dict[str, Any]:
+    if server_transport:
+        # This is a receipt link for an independently admitted MCP call.
+        # It must never create an authorization for an unmatched transport.
+        if not isinstance(data.get("tool_input"), dict) or not isinstance(
+            data.get("tool_name"), str
+        ) or _omp_xdev_company_os_call(data["tool_name"], data["tool_input"]) is None:
+            raise HookRefusal("server transport requires an exact Company OS MCP call")
     if _is_local_only_omp_tool(data):
         return {"allowed": True, "local_only": True}
     context = run_capability_context()
@@ -884,7 +897,7 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
         nested_transport=_omp_xdev_company_os_call(tool_name, tool_input) is not None,
         active_parent_count=len(_active_parent_tool_use_ids(data)),
     )
-    aliased = _nested_parent_alias(data, context, intent)
+    aliased = _nested_parent_alias(data, context, intent, server_transport=server_transport)
     if aliased is not None:
         alias_path, state = aliased
         _append_native_action_diagnostic(
@@ -903,6 +916,8 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
             "binding_digest": state["binding_digest"],
             "authorization_receipt_id": state.get("authorization_receipt_id"),
         }
+    if server_transport:
+        return {"passthrough": True}
     response = post_capability_json(_capability_endpoint(context), intent, context)
     decision = response.get("decision")
     digest = response.get("binding_digest")
@@ -1000,6 +1015,26 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
             "authorization_receipt_id": response.get("receipt_event_id")}
 
 
+def _settlement_result(state: dict[str, Any]) -> dict[str, Any]:
+    receipt = state.get("receipt_event_id")
+    outcome = state.get("outcome")
+    if not isinstance(receipt, str) or not receipt or outcome not in ("success", "error"):
+        raise HookRefusal("settled native action lacks its immutable receipt or outcome")
+    nested = bool(state.get("alias_parent_state_file") or state.get("nested_alias_state_file"))
+    if state.get("wrapper_kind") == OMP_BOUNDED_MCP_WRAPPER and not nested and outcome == "success":
+        raise HookRefusal("bounded wrapper lacks confirmed transport evidence")
+    return {
+        "settled": True,
+        "action_id": state["action_id"],
+        "tool_name": state["tool_name"],
+        "authorization_receipt_id": state.get("authorization_receipt_id"),
+        "receipt_event_id": receipt,
+        "outcome": outcome,
+        "nested_transport": nested,
+        "server_transport": state.get("server_transport") is True,
+    }
+
+
 def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
     if _is_local_only_omp_tool(data):
         return {"settled": True, "local_only": True}
@@ -1029,12 +1064,7 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
     ):
         raise HookRefusal("terminal tool result does not match the authorized action shape")
     if state.get("settled") is True:
-        receipt_event_id = state.get("receipt_event_id")
-        if not isinstance(receipt_event_id, str) or not receipt_event_id:
-            raise HookRefusal("settled native action lacks its immutable receipt identity")
-        return {"settled": True, "action_id": state["action_id"],
-                "authorization_receipt_id": state.get("authorization_receipt_id"),
-                "receipt_event_id": receipt_event_id}
+        return _settlement_result(state)
     parent_filename = state.get("alias_parent_state_file")
     parent_path = None
     parent = None
@@ -1061,6 +1091,11 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
         raise HookRefusal("bounded wrapper cannot settle before its nested transport")
     result = data.get("tool_response", data.get("tool_result", data.get("content")))
     failed = bool(data.get("is_error")) or data.get("tool_error") is not None
+    if state.get("wrapper_kind") == OMP_BOUNDED_MCP_WRAPPER:
+        # A wrapper can catch a transport exception. Only a settled alias above
+        # may supply success. Close an unexecuted wrapper with a failure receipt.
+        failed = True
+        result = {"error": "missing_nested_transport", "wrapper_result": result}
     outcome = "error" if failed else "success"
     settlement = {
         "schema": ACTION_SCHEMA,
@@ -1073,7 +1108,11 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
     response = post_capability_json(
         _capability_endpoint(context, state["action_id"]), settlement, context
     )
-    if response.get("settled") is not True or not response.get("receipt_event_id"):
+    if (
+        response.get("settled") is not True
+        or not response.get("receipt_event_id")
+        or response.get("outcome", outcome) != outcome
+    ):
         # Name the payload that failed confirmation — a bare refusal here has
         # already cost a full debugging session.
         summary = json.dumps(
@@ -1104,9 +1143,7 @@ def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
             },
         )
     _write_state(path, terminal_state)
-    return {"settled": True, "action_id": state["action_id"],
-            "authorization_receipt_id": state.get("authorization_receipt_id"),
-            "receipt_event_id": receipt_event_id}
+    return _settlement_result(terminal_state)
 
 
 def redact(value: Any, key: str = "") -> Any:
@@ -1534,7 +1571,7 @@ def post_tool(data: dict[str, Any], mode: str, harness: str = "") -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("phase", choices=("pre", "post", "session-end"))
+    parser.add_argument("phase", choices=("pre", "transport-pre", "post", "session-end"))
     parser.add_argument("--protocol", choices=("hook", "json"), default="hook")
     parser.add_argument(
         "--harness",
@@ -1549,15 +1586,24 @@ def main() -> int:
     mode = hook_mode()
     try:
         data = read_hook_input()
-        if os.environ.get("HSM_COMPANY_OS_RUN_GRANT", "").strip():
+        has_grant = bool(os.environ.get("HSM_COMPANY_OS_RUN_GRANT", "").strip())
+        if args.phase == "transport-pre" and (args.protocol != "json" or not has_grant):
+            raise HookRefusal("MCP transport linking requires a governed JSON request")
+        if has_grant:
             result = (
-                run_capability_pre_tool(data)
-                if args.phase == "pre"
-                else run_capability_post_tool(data)
+                run_capability_post_tool(data)
+                if args.phase == "post"
+                else run_capability_pre_tool(data, server_transport=args.phase == "transport-pre")
             )
             if args.protocol == "json":
                 print(json.dumps(result, separators=(",", ":")))
                 return 0
+            if (
+                args.phase == "post"
+                and result.get("outcome") == "error"
+                and _omp_eval_company_os_call(data["tool_name"], data["tool_input"]) is not None
+            ):
+                raise HookRefusal("Company OS wrapper has no successful transport settlement")
             if args.phase == "pre" and result.get("allowed") is False:
                 reason = str(result.get("reason") or "Company OS denied the native action")
                 denial_ref = result.get("denial_ref")

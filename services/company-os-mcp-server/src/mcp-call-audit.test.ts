@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { recordMcpCallAudit } from "./mcp-call-audit.js";
+import { withMcpCallAudit } from "./mcp-call-audit.js";
 
-test("governed MCP audit records only the exact run and tool identity", () => {
+test("governed MCP audit records only the exact run and tool identity", async () => {
   const root = mkdtempSync(join(tmpdir(), "company-os-mcp-audit-"));
   const runId = "00000000-0000-4000-8000-000000000002";
   const auditPath = join(root, `${runId}.mcp.jsonl`);
 
-  recordMcpCallAudit("company_os_health", {
+  await withMcpCallAudit("company_os_health", async () => "ok", {
     COMPANY_OS_BROKER_RUN_ID: runId,
     HSM_COMPANY_OS_MCP_AUDIT_PATH: auditPath,
     HSM_COMPANY_OS_MCP_AUDIT_REQUIRED: "1",

@@ -524,6 +524,24 @@ if (( mcp_mode == 1 )); then
   audit_root="${HSM_COMPANY_OS_AUTH_HOME:-$HOME/.hsmii}/company-os/runs"
   export HSM_COMPANY_OS_MCP_AUDIT_PATH="$audit_root/$run_id.mcp.jsonl"
   export HSM_COMPANY_OS_MCP_AUDIT_REQUIRED=1
+  unset HSM_COMPANY_OS_OMP_TRANSPORT_GUARD
+  if [[ "$provider" == omp && -n "${COMPANY_OS_BROKER_OMP_GUARD_STATE:-}" ]]; then
+    # Direct OMP namespace calls may skip the nested extension event. Match
+    # them to the private wrapper ledger, without bypassing MCP admission.
+    [[ "$COMPANY_OS_BROKER_OMP_GUARD_STATE" == /*/company-os-native-guard.*/state &&
+       -d "$COMPANY_OS_BROKER_OMP_GUARD_STATE" && ! -L "$COMPANY_OS_BROKER_OMP_GUARD_STATE" ]] \
+      || fail 'invalid OMP transport guard directory'
+    guard_python="$(command -v python3)" || fail 'OMP transport guard requires Python'
+    export HSM_COMPANY_OS_NATIVE_GUARD_PYTHON="$guard_python"
+    export HSM_COMPANY_OS_NATIVE_GUARD_HOOK="$ROOT/.codex/hooks/company_os_governance_hook.py"
+    export HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT="$grant_workspace_root"
+    export HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR="$COMPANY_OS_BROKER_OMP_GUARD_STATE"
+    export HSM_COMPANY_OS_RUN_GRANT="$run_grant"
+    export HSM_COMPANY_OS_RUN_GRANT_SIGNATURE="$run_grant_signature"
+    export HSM_COMPANY_OS_RUN_ID="$run_id"
+    export HSM_COMPANY_ID="$company_id"
+    export HSM_COMPANY_OS_OMP_TRANSPORT_GUARD=1
+  fi
   export HSM_COMPANY_OS_RUN_GRANT_REQUIRED=1
   export HSM_COMPANY_OS_MCP_RUN_GRANT="$run_grant"
   export HSM_COMPANY_OS_MCP_RUN_GRANT_SIGNATURE="$run_grant_signature"
@@ -2504,6 +2522,7 @@ if not tools or len(tools) > 40 or len(set(tools)) != len(tools):
 if not run_grant or not run_grant_signature:
     raise SystemExit("the governed OMP MCP runtime requires the admitted run grant")
 environment = {
+    "COMPANY_OS_BROKER_OMP_GUARD_STATE": os.environ["HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR"],
     "COMPANY_OS_BROKER_PROVIDER": provider,
     "COMPANY_OS_BROKER_COMPANY_ID": company_id,
     "COMPANY_OS_BROKER_PRINCIPAL": principal,

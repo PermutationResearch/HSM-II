@@ -18,8 +18,22 @@ WITH recent AS (
          (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
           AND q.evaluator<>'live_scoring' AND q.expires_at>now()
           AND EXISTS (
-            SELECT 1 FROM company_eval_runs v WHERE v.company_id=q.company_id
-             AND v.id=q.eval_run_id AND v.passed AND v.scorer_version=q.scorer_version
+            -- Only an independently measured business result for this run and
+            -- an enabled company pack can earn a win. A new verdict actor
+            -- cannot turn a live assessment into independent evidence.
+            SELECT 1 FROM company_eval_runs v
+            JOIN company_eval_packs p ON p.company_id=v.company_id AND p.enabled
+             AND p.label=v.summary->>'task_label' AND p.scorer=v.summary->>'scorer'
+           WHERE v.company_id=q.company_id AND v.id=q.eval_run_id
+             AND v.passed AND v.n_tasks>0 AND v.mean_score>=v.pass_threshold AND v.mean_score>=p.threshold
+             AND v.summary->>'evaluation_kind'='business_quality'
+             AND v.candidate<>'live-signals' AND v.scorer_version NOT LIKE 'live-signals%'
+             AND NOT EXISTS (
+               SELECT 1 FROM company_run_quality_verdicts origin
+                WHERE origin.company_id=q.company_id AND origin.run_id=q.run_id
+                  AND origin.eval_run_id=v.id AND origin.evaluator='live_scoring'
+             )
+             AND v.scorer_version=q.scorer_version
              AND v.dataset_content_hash=q.dataset_content_hash
              AND v.dataset_content_hash=company_eval_dataset_content_hash(q.company_id)
              AND v.summary #>> '{subject,kind}'='agent_run'
@@ -45,13 +59,21 @@ WITH recent AS (
        WHERE company_id=r.company_id AND run_id=r.id
          AND event_type IN ('runtime_turn_completed','runtime_turn_failed','runtime_turn_cancelled')
     ) e
+), outcomes AS (
+  SELECT *, verified AND NOT negative AS win FROM observations
 ), stats AS (
-  SELECT model, count(*) FILTER (WHERE verified AND NOT negative) AS wins,
+  SELECT model, count(*) FILTER (WHERE win) AS wins,
          count(*) FILTER (WHERE negative) AS failures,
          (array_agg(negative ORDER BY observed_at DESC,id DESC)
              FILTER (WHERE verified OR negative))[1] AS last_failed,
-         avg(elapsed) FILTER (WHERE verified AND NOT negative) AS mean_ms,
-         avg(cost) FILTER (WHERE verified AND NOT negative) AS mean_usd
-    FROM observations GROUP BY model
+         count(elapsed) FILTER (WHERE win) AS measured_ms_runs,
+         count(cost) FILTER (WHERE win) AS measured_usd_runs,
+         -- AVG alone silently drops unknowns. Compare only complete winning
+         -- samples, independently for latency and cost, preserving true zeros.
+         CASE WHEN bool_and(elapsed IS NOT NULL) FILTER (WHERE win)
+              THEN avg(elapsed) FILTER (WHERE win) END AS mean_ms,
+         CASE WHEN bool_and(cost IS NOT NULL) FILTER (WHERE win)
+              THEN avg(cost) FILTER (WHERE win) END AS mean_usd
+    FROM outcomes GROUP BY model
 )
 SELECT coalesce(jsonb_agg(to_jsonb(stats) ORDER BY model),'[]'::jsonb) FROM stats

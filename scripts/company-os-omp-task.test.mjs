@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { taskContext, postCorrection, replyStatus, taskRuns } from "./company-os-omp-task.mjs";
+import { runTerminal } from "./company-os-terminal.mjs";
 
 const company = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const task = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -144,4 +145,164 @@ test("cold starts stay with the subscription and avoid corrected models", async 
   const pinned = await taskContext(client, company, task, catalog, ids[2]);
   assert.equal(pinned.model, ids[2]);
   assert.equal(pinned.investigate, true);
+});
+
+const governedRun = {
+  id: run,
+  company_id: company,
+  task_id: task,
+  external_system: "zeron-desktop",
+  meta: { provider: "omp" },
+};
+
+test("run discovery finds older OMP calls behind a full page of other harnesses", async () => {
+  const records = [
+    ...Array.from({ length: 20 }, (_, n) => ({
+      ...governedRun,
+      id: String(n).padStart(8, "0") + run.slice(8),
+      meta: { provider: "pi" },
+    })),
+    { ...governedRun, company_id: task },
+    { ...governedRun, task_id: company },
+    governedRun,
+  ];
+  const client = {
+    async get(path) {
+      const query = new URL(path, "http://fixture").searchParams;
+      assert.equal(query.get("task_id"), task);
+      const offset = Number(query.get("offset"));
+      return { runs: records.slice(offset, offset + Number(query.get("limit"))) };
+    },
+  };
+  assert.deepEqual(
+    (await taskRuns(client, company, task)).map((r) => r.id),
+    [run],
+  );
+});
+
+test("run discovery rejects a server that repeats the same page", async () => {
+  let pages = 0;
+  const client = {
+    async get(path) {
+      assert.ok(++pages <= 2, "pagination must stop on a repeated page");
+      const size = Number(new URL(path, "http://fixture").searchParams.get("limit"));
+      return { runs: Array(size).fill({ ...governedRun, meta: { provider: "pi" } }) };
+    },
+  };
+  await assert.rejects(taskRuns(client, company, task), /no progress/);
+});
+
+function terminalFixture({ pin, alternate = true, nextCompany = company } = {}) {
+  const chats = [];
+  const requests = [];
+  const lines = ["First", `/feedback ${run} correction invalid`, "Again", "/exit"];
+  let corrected = false;
+  const client = {
+    defaultCompanyId: company,
+    async get(path) {
+      if (path.endsWith("/agent-runs/" + run)) return { run: governedRun };
+      const history = [row("a", corrected ? { failures: 1, last_failed: true } : {})];
+      if (alternate) history.push(row("b", { wins: 2 }));
+      return {
+        omp_advice: {
+          schema: "company_os.omp_task_advice.v1",
+          company_id: company,
+          task_id: task,
+          history,
+        },
+      };
+    },
+    async post(path, feedback) {
+      assert.ok(path.endsWith("/agent-runs/" + run + "/feedback"));
+      assert.equal(feedback.kind, "correction");
+      corrected = true;
+    },
+  };
+  const options = {
+    model: pin,
+    task,
+    input: { question: async () => lines.shift(), close() {} },
+    auth: { access: async () => ({ companyId: company, scopes: ["company_os:tasks"] }) },
+    resolveCliClient: async () => client,
+    persistActiveCompanyBinding: async () => {},
+    async open() {
+      let watch;
+      let close;
+      return {
+        async call(method, params, onItem) {
+          switch (method) {
+            case "EngineInfo":
+              return { deviceId: "test" };
+            case "ReadCompanyIdentity":
+              return { companyId: corrected ? nextCompany : company, displayName: "Example" };
+            case "ListModels":
+              return models;
+            case "Mutate":
+              assert.equal(params.op, "createChat");
+              chats.push(params);
+              return;
+            case "WatchDocMessages":
+              watch = onItem;
+              return new Promise((resolve) => {
+                close = resolve;
+              });
+            case "QueueCommand": {
+              const { request, messageId } = params.command;
+              requests.push({ ...request, chatId: params.chatId });
+              watch({ reset: [{ id: messageId, role: "assistant", status: "complete" }] });
+              return;
+            }
+            default:
+              assert.fail("Unexpected RPC " + method);
+          }
+        },
+        close() {
+          close?.();
+        },
+      };
+    },
+  };
+  return { runSession: () => runTerminal(options), requests, chats };
+}
+
+test("same-session correction switches automatic routing with a fresh governed chat", async () => {
+  const { runSession, requests, chats } = terminalFixture();
+  await runSession();
+  assert.deepEqual(
+    requests.map((r) => r.model),
+    ["a", "b"],
+  );
+  assert.equal(chats.length, 2);
+  assert.notEqual(chats[0].chatId, chats[1].chatId);
+  for (const [i, request] of requests.entries()) {
+    assert.equal(request.chatId, chats[i].chatId);
+    assert.equal(request.model, chats[i].config.model);
+    assert.equal(request.modelOptions.company_os_task_id, task);
+    assert.equal(request.resume, null);
+    assert.equal(request.autoApprove, false);
+  }
+});
+
+test("an explicit pin stays in the same chat with a correction warning", async () => {
+  const { runSession, requests, chats } = terminalFixture({ pin: "a" });
+  await runSession();
+  assert.equal(chats.length, 1);
+  assert.deepEqual(
+    requests.map((r) => r.model),
+    ["a", "a"],
+  );
+  assert.match(requests[1].prompt, /Investigate before repeating/);
+});
+
+test("automatic routing stops when the corrected model has no eligible replacement", async () => {
+  const { runSession, requests } = terminalFixture({ alternate: false });
+  await assert.rejects(runSession(), /No eligible OMP default/);
+  assert.equal(requests.length, 1);
+});
+
+test("rerouting refuses a new desktop connection bound to another company", async () => {
+  const { runSession, requests, chats } = terminalFixture({ nextCompany: task });
+  await assert.rejects(runSession(), /company/i);
+  assert.equal(requests.length, 1);
+  assert.equal(chats.length, 1);
 });

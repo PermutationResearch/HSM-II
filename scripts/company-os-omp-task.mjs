@@ -104,16 +104,28 @@ export function replyStatus(message) {
 }
 
 export async function taskRuns(client, company, task) {
-  const path = companyPath(company, task) + "/agent-runs?task_id=" + task + "&limit=20";
-  const { runs } = await client.get(path);
-  return runs
-    .filter(
-      (run) =>
+  const path = companyPath(company, task) + "/agent-runs?task_id=" + task;
+  const limit = 20;
+  const matches = new Map();
+  const pageEnds = new Set();
+  for (let offset = 0; ; offset += limit) {
+    const { runs } = await client.get(`${path}&limit=${limit}&offset=${offset}`);
+    for (const run of runs) {
+      if (
         run.company_id === company &&
         run.task_id === task &&
         run.external_system === "zeron-desktop" &&
         run.meta?.provider === "omp" &&
-        uuid.test(run.id),
-    )
-    .map(({ id, started_at, status }) => ({ id, started_at, status }));
+        uuid.test(run.id)
+      ) {
+        const { id, started_at, status } = run;
+        matches.set(id, { id, started_at, status });
+        if (matches.size === limit) break;
+      }
+    }
+    if (matches.size === limit || runs.length < limit) return [...matches.values()];
+    const last = runs.at(-1).id;
+    if (pageEnds.has(last)) throw new Error("Run history pagination made no progress.");
+    pageEnds.add(last);
+  }
 }

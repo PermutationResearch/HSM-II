@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { CompanyOsMcpClient } from "./client.js";
+import { beginOmpTransport } from "./omp-transport-guard.js";
 import { readRenewedRunGrant } from "./run-grant-file.js";
 
 const ACTION_SCHEMA = "hsm.company_os.run_capability_action.v1";
@@ -61,10 +62,42 @@ export async function withGovernedMcpCall<T>(
   declaredRisk?: number,
 ): Promise<T> {
   const binding = governedEnvironment();
-  if (!binding) return run(); // Manual CLI OMP profile remains read-only.
+  const bridge = process.env.HSM_COMPANY_OS_OMP_TRANSPORT_GUARD === "1";
+  if (!binding) {
+    if (bridge) throw new Error("OMP transport requires a signed run binding");
+    return run();
+  }
   if (client.defaultCompanyId !== binding.companyId) {
     throw new Error("governed MCP client company differs from the signed run company");
   }
+  const report = bridge ? await beginOmpTransport(tool, input) : undefined;
+  let value: T;
+  try {
+    value = await executeHostAction(client, tool, input, authority, run, declaredRisk, binding, bridge);
+  } catch (error) {
+    // A denied admission or an unconfirmed host receipt also fails the outer call.
+    if (report) await report("error", digest({ error: String(error) }));
+    throw error;
+  }
+  // Never retry a failed success report as a second (contradictory) settlement.
+  if (report) await report("success", digest(value));
+  return value;
+}
+
+function matchesHostReceipt(value: Record<string, unknown>, actionId: string): boolean {
+  return value.action_id === actionId && typeof value.receipt_event_id === "string" && UUID.test(value.receipt_event_id);
+}
+
+async function executeHostAction<T>(
+  client: CompanyOsMcpClient,
+  tool: string,
+  input: unknown,
+  authority: "read_only" | "governed" | "contextual",
+  run: () => Promise<T>,
+  declaredRisk: number | undefined,
+  binding: NonNullable<ReturnType<typeof governedEnvironment>>,
+  bridge: boolean,
+): Promise<T> {
   const actionId = randomUUID();
   const root = "/api/company/companies/" + binding.companyId + "/agent-runs/" + binding.runId
     + "/capability-actions";
@@ -81,7 +114,8 @@ export async function withGovernedMcpCall<T>(
   });
   const decision = authorized.value.decision;
   if (authorized.status !== 200 || decision !== "allow"
-      || typeof authorized.value.binding_digest !== "string") {
+      || typeof authorized.value.binding_digest !== "string"
+      || (bridge && !matchesHostReceipt(authorized.value, actionId))) {
     const receipt = typeof authorized.value.receipt_event_id === "string"
       ? " receipt " + authorized.value.receipt_event_id : "";
     throw new Error("Company OS refused " + tool + ": "
@@ -89,28 +123,33 @@ export async function withGovernedMcpCall<T>(
   }
   const bindingDigest = authorized.value.binding_digest;
   let result: T | undefined;
-  let failure: unknown;
+  let failure: { error: unknown } | undefined;
   client.bindGovernedRunAction({
     grant: binding.payload, signature: binding.signature, actionId, toolName: tool,
   });
   try {
     result = await run();
   } catch (error) {
-    failure = error;
+    failure = { error };
   } finally {
     client.bindGovernedRunAction();
   }
+  const outcome = failure ? "error" : "success";
   const settled = await postAction(client, root + "/" + actionId + "/settle", binding, {
     schema: ACTION_SCHEMA,
     grant_payload: binding.payload,
     grant_signature: binding.signature,
     binding_digest: bindingDigest,
-    outcome: failure ? "error" : "success",
-    result_digest: digest(failure ? { error: String(failure) } : result),
+    outcome,
+    result_digest: digest(failure ? { error: String(failure.error) } : result),
   });
-  if (settled.status !== 200 || settled.value.settled !== true) {
+  // A host replay returns the original receipt without repeating its outcome.
+  const matchesOutcome = settled.value.outcome === outcome
+    || (settled.value.idempotent === true && settled.value.outcome === undefined);
+  if (settled.status !== 200 || settled.value.settled !== true
+      || (bridge && (!matchesOutcome || !matchesHostReceipt(settled.value, actionId)))) {
     throw new Error("Company OS could not settle the host MCP receipt for " + tool);
   }
-  if (failure) throw failure;
+  if (failure) throw failure.error;
   return result as T;
 }

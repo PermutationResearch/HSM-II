@@ -31,7 +31,7 @@ import {
   assertCompanyOsMcpToolScopeSatisfied,
   parseCompanyOsMcpToolScope,
 } from "./tool-scope.js";
-import { recordMcpCallAudit } from "./mcp-call-audit.js";
+import { withMcpCallAudit } from "./mcp-call-audit.js";
 import { withGovernedMcpCall } from "./governed-mcp-call.js";
 import {
   previewCompanyOsQualityPromotion,
@@ -293,10 +293,12 @@ export function createCompanyOsMcpServer(
       try {
         return await withFreshClientAuth(async () => {
           const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
-          const value = await withGovernedMcpCall(client, name, input, definition.authority, async () => {
-            recordMcpCallAudit(name);
-            return client.withToolCall(name, () => definition.handler(input));
-          }, COMPANY_OS_MCP_TOOL_RISK[name]);
+          const value = await withMcpCallAudit(name, () =>
+            withGovernedMcpCall(client, name, rawInput, definition.authority, async () =>
+              client.withToolCall(name, () => definition.handler(input)),
+              COMPANY_OS_MCP_TOOL_RISK[name],
+            ),
+          );
           const completedCompanyOsRoundTrip =
             client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
           if (completedCompanyOsRoundTrip && !process.env.HSM_COMPANY_OS_MCP_RUN_GRANT) {

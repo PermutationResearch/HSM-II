@@ -9,7 +9,7 @@
 //! (`company_eval_dataset_content_hash`), exactly as a manually recorded
 //! verdict is, so a company without a quality pack gets no verdict and a
 //! pack change invalidates old ones. Verdicts are idempotent per run and
-//! scorer version. High-impact surfaces are never touched: this writes
+//! scorer version and feedback state. High-impact surfaces are never touched: this writes
 //! evidence, it promotes nothing.
 //!
 //! Enable with `HSM_LIVE_SCORING=1` on `hsm_console`.
@@ -31,7 +31,7 @@ pub const ENV_LOOKBACK_SECS: &str = "HSM_LIVE_SCORING_LOOKBACK_SECS";
 /// Per-run token budget. Defaults to the gateway's default completion cap so
 /// the two ceilings agree.
 pub const ENV_TOKEN_BUDGET: &str = "HSM_LIVE_SCORING_TOKEN_BUDGET";
-pub const SCORER_VERSION: &str = "live-signals-v2";
+pub const SCORER_VERSION: &str = "live-signals-v3";
 pub const EVALUATOR: &str = "live_scoring";
 const DEFAULT_INTERVAL_SECS: u64 = 300;
 const DEFAULT_LOOKBACK_SECS: i64 = 3600;
@@ -51,6 +51,7 @@ pub struct LiveSignals {
     pub failed_execution: bool,
     pub incomplete_tool: bool,
     pub desktop_turn: bool,
+    pub missing_desktop_turn: bool,
     pub terminal_receipt_id: Option<Uuid>,
     pub blocker: bool,
     pub correction: bool,
@@ -122,6 +123,7 @@ pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSi
             || matches!(
                 row.event_type.as_str(),
                 "runtime_turn_failed"
+                    | "runtime_turn_cancelled"
                     | "model_call_failed"
                     | "tool_error"
                     | "execution_error"
@@ -187,6 +189,17 @@ pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSi
     signals
 }
 
+/// Desktop origin belongs to the run, even when the turn event was lost.
+pub fn live_run_signals(
+    external_system: &str,
+    status: &str,
+    events: &[RunExecutionEventRow],
+) -> LiveSignals {
+    let mut signals = live_signals(status, events);
+    signals.missing_desktop_turn = external_system == "zeron-desktop" && !signals.desktop_turn;
+    signals
+}
+
 /// Deterministic verdict. Pure.
 pub fn classify(signals: &LiveSignals, token_budget: i64) -> LiveVerdict {
     let mut tags = Vec::new();
@@ -211,7 +224,10 @@ pub fn classify(signals: &LiveSignals, token_budget: i64) -> LiveVerdict {
     if signals.correction {
         tags.push("human_correction");
     }
-    if signals.status != "success" || (signals.chat_calls == 0 && signals.tool_calls == 0) {
+    if signals.missing_desktop_turn
+        || signals.status != "success"
+        || (signals.chat_calls == 0 && signals.tool_calls == 0)
+    {
         tags.push("missing_execution_evidence");
     } else if signals.tool_calls == 0 {
         tags.push("chat_without_tool");
@@ -282,7 +298,15 @@ pub async fn record_live_verdict(
     verdict: &LiveVerdict,
     token_budget: i64,
 ) -> anyhow::Result<bool> {
-    let idempotency_key = SCORER_VERSION.to_string();
+    // Feedback is append-only. A blocker supersedes a correction, and replay
+    // of the same effective feedback must not emit another verdict.
+    let idempotency_key = if signals.blocker {
+        format!("{SCORER_VERSION}:blocker")
+    } else if signals.correction {
+        format!("{SCORER_VERSION}:correction")
+    } else {
+        SCORER_VERSION.to_string()
+    };
     let already: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM company_run_quality_verdicts WHERE company_id=$1 AND run_id=$2 AND (idempotency_key=$3 OR evaluator<>$4) LIMIT 1",
     )
@@ -321,6 +345,7 @@ pub async fn record_live_verdict(
             "failed_execution": signals.failed_execution,
             "incomplete_tool": signals.incomplete_tool,
             "desktop_turn": signals.desktop_turn,
+            "missing_desktop_turn": signals.missing_desktop_turn,
             "terminal_receipt_id": signals.terminal_receipt_id,
             "blocker": signals.blocker,
             "correction": signals.correction,
@@ -415,7 +440,7 @@ pub async fn score_once(
     let (mut scored, mut skipped) = (0usize, 0usize);
     for run in &runs {
         let events = list_all_run_events(pool, run.id).await?;
-        let mut signals = live_signals(&run.status, &events);
+        let mut signals = live_run_signals(&run.external_system, &run.status, &events);
         add_run_evidence(pool, run, &mut signals).await?;
         let verdict = classify(&signals, token_budget);
         match record_live_verdict(pool, run, &signals, &verdict, token_budget).await {
@@ -473,4 +498,54 @@ pub fn start_live_scoring(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
         return None;
     }
     Some(tokio::spawn(run_scoring_loop(pool)))
+}
+
+#[cfg(test)]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn late_feedback_reprojects_and_rescores_once_per_effective_state(pool: PgPool) {
+    use super::otel_projection::RunProjectionCursor;
+    let company = Uuid::new_v4();
+    sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Scoring')")
+        .bind(company)
+        .bind(company.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO company_eval_packs(company_id,label,persona,prompt,scorer) VALUES($1,'review','reviewer','Check task','task_state')")
+        .bind(company).execute(&pool).await.unwrap();
+    let cursor = RunProjectionCursor::from_timestamp(Utc::now() - ChronoDuration::seconds(1));
+    let run: Uuid = sqlx::query_scalar("INSERT INTO agent_runs(company_id,status,finished_at) VALUES($1,'success',now()) RETURNING id")
+        .bind(company).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO run_execution_events(company_id,run_id,event_seq,event_type,tool_name)
+        VALUES($1,$2,1,'tool_start','review'),($1,$2,2,'tool_complete','review')",
+    )
+    .bind(company)
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (initial, _, mut cursor) = score_once(&pool, cursor, 100).await.unwrap();
+    assert_eq!(initial, 1);
+    for (kind, expected) in [("correction", "needs_review"), ("blocker", "fail")] {
+        // First consume the prior verdict so only new feedback can advance the cursor.
+        let (repeated, _, after) = score_once(&pool, cursor, 100).await.unwrap();
+        assert_eq!(repeated, 0);
+        sqlx::query("INSERT INTO run_feedback_events(company_id,run_id,actor,kind,body) VALUES($1,$2,'owner',$3,'Check again')")
+            .bind(company).bind(run).bind(kind).execute(&pool).await.unwrap();
+        let updates = list_finished_runs_since(&pool, &after, 10).await.unwrap();
+        let projected = updates
+            .iter()
+            .find(|item| item.id == run)
+            .expect("feedback must advance the cursor");
+        assert_eq!(projected.quality_verdict.as_deref(), Some(expected));
+        assert_ne!(projected.quality_score, Some(1.0));
+        let (written, _, next) = score_once(&pool, after.clone(), 100).await.unwrap();
+        assert_eq!(written, 1);
+        assert_eq!(score_once(&pool, after, 100).await.unwrap().0, 0);
+        cursor = next;
+    }
+    let states:Vec<String>=sqlx::query_scalar("SELECT verdict_state FROM company_run_quality_verdicts WHERE run_id=$1 ORDER BY recorded_at")
+        .bind(run).fetch_all(&pool).await.unwrap();
+    assert_eq!(states, ["pass", "needs_review", "fail"]);
 }

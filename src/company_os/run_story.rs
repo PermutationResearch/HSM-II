@@ -928,6 +928,12 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        ) bounded_terminal_receipts),'[]'::jsonb) AS terminal_run_receipts,
        (SELECT jsonb_build_object(
                    'event_id',quality.id,
+                   'feedback_kind',(
+                       SELECT f.kind FROM run_feedback_events f
+                        WHERE f.company_id=quality.company_id AND f.run_id=quality.run_id
+                          AND f.kind IN ('blocker','correction')
+                        ORDER BY (f.kind='blocker') DESC LIMIT 1
+                   ),
                    'payload',jsonb_build_object(
                        'schema','hsm.company_os.outcome_quality_verdict.v1',
                        'run_id',quality.run_id,
@@ -1178,6 +1184,27 @@ fn outcome_quality_axis(run_id: Uuid, verdict: Option<&Value>) -> TrustAxis {
             reason_codes: vec!["quality_verdict_invalid"],
             evidence_refs,
         };
+    }
+    // Keep the signed verdict payload intact, even when later feedback
+    // changes the effective quality shown to an operator.
+    match envelope.get("feedback_kind").and_then(Value::as_str) {
+        Some("blocker") => {
+            return TrustAxis {
+                state: "fail",
+                label: "A human reported a blocker on this run".into(),
+                reason_codes: vec!["human_blocker"],
+                evidence_refs,
+            }
+        }
+        Some("correction") if state == Some("pass") => {
+            return TrustAxis {
+                state: "needs_review",
+                label: "A human correction requires review".into(),
+                reason_codes: vec!["human_correction"],
+                evidence_refs,
+            }
+        }
+        _ => {}
     }
     if !instrument_is_verified {
         return TrustAxis {

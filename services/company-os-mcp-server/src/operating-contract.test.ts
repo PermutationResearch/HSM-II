@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -309,23 +309,29 @@ test("broker-scoped MCP initialization advertises the governed lifecycle surface
   }
 });
 
-test("a governed sidecar records the exact MCP name before executing the handler", async () => {
+test("a governed sidecar audits only successfully executed MCP tools", async () => {
   const root = mkdtempSync(join(tmpdir(), "company-os-mcp-sidecar-audit-"));
   const runId = "00000000-0000-4000-8000-000000000003";
   const auditPath = join(root, `${runId}.mcp.jsonl`);
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
-  Object.assign(env, {
+  const env = {
+    HOME: root,
     COMPANY_OS_BROKER_RUN_ID: runId,
-    HSM_COMPANY_OS_API_BASE: "http://127.0.0.1:1",
+    HSM_COMPANY_API_BASE: "http://127.0.0.1:1",
     HSM_COMPANY_OS_MCP_AUDIT_PATH: auditPath,
     HSM_COMPANY_OS_MCP_AUDIT_REQUIRED: "1",
     HSM_COMPANY_OS_MCP_TOOLS: "company_os_health",
-  });
+  };
+  const fixture = `
+    let allowed = false;
+    globalThis.fetch = async () => {
+      if (allowed) return Response.json({ok: true});
+      allowed = true;
+      return Response.json({error: "fixture failure"}, { status: 400 });
+    };
+  `;
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./entrypoint.js", import.meta.url))],
+    args: ["--import", "data:text/javascript," + encodeURIComponent(fixture), fileURLToPath(new URL("./entrypoint.js", import.meta.url))],
     env,
     stderr: "pipe",
   });
@@ -333,7 +339,14 @@ test("a governed sidecar records the exact MCP name before executing the handler
 
   try {
     await client.connect(transport);
-    await client.callTool({ name: "company_os_health", arguments: {} });
+    const call = () => client.callTool({ name: "company_os_health", arguments: {} });
+    writeFileSync(auditPath, "");
+    chmodSync(auditPath, 0o644);
+    assert.equal((await call()).isError, true, "invalid audit file must prevent execution");
+    chmodSync(auditPath, 0o600);
+    assert.equal((await call()).isError, true, "the first handler attempt must still fail");
+    assert.equal(readFileSync(auditPath, "utf8"), "", "failed calls cannot certify execution");
+    assert.notEqual((await call()).isError, true);
     assert.equal(
       JSON.parse(readFileSync(auditPath, "utf8").trim()).tool,
       "company_os_health",

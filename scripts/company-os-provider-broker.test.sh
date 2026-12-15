@@ -251,6 +251,8 @@ assert server["command"].endswith("/scripts/company-os-provider-broker"), server
 env = server["env"]
 assert env["COMPANY_OS_BROKER_MCP_TOOLS"] == sys.argv[2], env["COMPANY_OS_BROKER_MCP_TOOLS"]
 assert env["COMPANY_OS_BROKER_PROVIDER"] == "omp"
+assert env["COMPANY_OS_BROKER_OMP_GUARD_STATE"] == os.environ["HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR"]
+assert pathlib.Path(env["COMPANY_OS_BROKER_OMP_GUARD_STATE"]).is_dir()
 assert env["COMPANY_OS_BROKER_RUN_GRANT"] and env["COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE"]
 if sys.argv[3]:
     assert env["HSM_COMPANY_OS_AUTH_HOME"] == sys.argv[3], env["HSM_COMPANY_OS_AUTH_HOME"]

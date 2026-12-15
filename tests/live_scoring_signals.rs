@@ -1,7 +1,9 @@
 //! Pure tests for continuous live scoring: signal reduction and classification.
 
 use chrono::{DateTime, Utc};
-use hyper_stigmergy::company_os::live_scoring::{classify, live_signals, LiveSignals};
+use hyper_stigmergy::company_os::live_scoring::{
+    classify, live_run_signals, live_signals, LiveSignals,
+};
 use hyper_stigmergy::company_os::run_execution_events::RunExecutionEventRow;
 use serde_json::json;
 use sqlx::types::Json as SqlxJson;
@@ -196,4 +198,26 @@ fn desktop_tool_use_requires_settled_task_and_respects_human_feedback() {
     assert_eq!(classify(&signals, 100).state, "needs_review");
     signals.blocker = true;
     assert_eq!(classify(&signals, 100).state, "fail");
+}
+
+#[test]
+fn desktop_origin_requires_a_completed_turn_even_with_paired_tools_and_settlement() {
+    let mut start = event(1, "tool_start");
+    start.tool_name = Some("company_os_health".into());
+    let mut finish = event(2, "tool_complete");
+    finish.tool_name = start.tool_name.clone();
+    let events = [start, finish, event(3, "runtime_turn_completed")];
+    let control = live_run_signals("worker", "success", &events[..2]);
+    assert_eq!(classify(&control, 100).state, "pass");
+    for slice in [&events[..2], &events[..]] {
+        let mut signals = live_run_signals("zeron-desktop", "success", slice);
+        assert_eq!(classify(&signals, 100).state, "needs_review");
+        signals.terminal_receipt_id = Some(Uuid::from_u128(9));
+        let expected = if slice.len() == 3 {
+            "pass"
+        } else {
+            "needs_review"
+        };
+        assert_eq!(classify(&signals, 100).state, expected);
+    }
 }

@@ -8,7 +8,7 @@ import os
 import base64
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -723,9 +723,118 @@ class GovernanceHookTests(unittest.TestCase):
             authority.assert_not_called()
             self.assertEqual(list(Path(state_dir).iterdir()), [])
 
+    def test_omp_caught_exception_without_transport_cannot_settle_success(self):
+        outer = self.dashboard_outer_call()
+        statement, display = outer["tool_input"]["code"].splitlines()
+        outer["tool_input"]["code"] = "\n".join([
+            "try:",
+            f"    {statement}",
+            f"    {display}",
+            "except Exception as e:",
+            '    print("mcp__company_os_dashboard unavailable:", type(e).__name__, str(e)[:300])',
+        ])
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json", side_effect=[
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+            {"settled": True, "receipt_event_id": "receipt-missing"},
+        ]) as authority:
+            hook.run_capability_pre_tool(outer)
+            result = hook.run_capability_post_tool(
+                {**outer, "is_error": False, "tool_response": "unavailable"}
+            )
+            self.assertEqual(authority.call_args.args[1]["outcome"], "error")
+            self.assertEqual(result["outcome"], "error")
+            self.assertFalse(result["nested_transport"])
+            self.assertEqual(hook.run_capability_post_tool(outer), result)
+            self.assertEqual(authority.call_count, 2)
+
+    def test_hook_protocol_signals_missing_omp_transport(self):
+        outer = self.dashboard_outer_call()
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json", side_effect=[
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+            {"settled": True, "receipt_event_id": "receipt-missing"},
+        ]), patch("sys.argv", ["guard", "post"]), patch(
+            "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(outer).encode()))
+        ), redirect_stderr(io.StringIO()) as errors:
+            hook.run_capability_pre_tool(outer)
+            self.assertEqual(hook.main(), 2)
+            self.assertIn("transport", errors.getvalue())
+
+    def test_omp_interrupted_nested_transport_prevents_outer_settlement(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json", side_effect=[
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+        ]) as authority:
+            outer = self.dashboard_outer_call()
+            hook.run_capability_pre_tool(outer)
+            hook.run_capability_pre_tool(self.dashboard_inner_call(parent_ids=[outer["tool_use_id"]]))
+            with self.assertRaisesRegex(hook.HookRefusal, "before its nested transport"):
+                hook.run_capability_post_tool(outer)
+            self.assertEqual(authority.call_count, 1)
+
+    def test_omp_nested_error_survives_outer_success_and_replay(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json", side_effect=[
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+            {"settled": True, "receipt_event_id": "receipt-error"},
+        ]) as authority:
+            outer = self.dashboard_outer_call()
+            inner = self.dashboard_inner_call(parent_ids=[outer["tool_use_id"]])
+            hook.run_capability_pre_tool(outer)
+            hook.run_capability_pre_tool(inner)
+            failed = hook.run_capability_post_tool({**inner, "is_error": True})
+            self.assertEqual(authority.call_args.args[1]["outcome"], "error")
+            for event in (outer, inner, outer):
+                replay = hook.run_capability_post_tool({**event, "is_error": False})
+                self.assertEqual(replay, failed)
+                self.assertEqual(replay["outcome"], "error")
+                self.assertTrue(replay["nested_transport"])
+            self.assertEqual(authority.call_count, 2)
+
+    def test_omp_server_transport_only_binds_matching_pending_wrapper(self):
+        def invoke(phase, event):
+            output = io.StringIO()
+            with patch("sys.argv", ["guard", phase, "--protocol", "json"]), patch(
+                "sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()))
+            ), redirect_stdout(output):
+                self.assertEqual(hook.main(), 0)
+            return json.loads(output.getvalue())
+
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json", side_effect=[
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64,
+             "receipt_event_id": "authorization-mcp"},
+            {"settled": True, "receipt_event_id": "receipt-mcp"},
+        ]) as authority:
+            outer = self.dashboard_outer_call()
+            server = self.dashboard_inner_call()
+            passthrough = {"passthrough": True}
+            self.assertEqual(invoke("transport-pre", server), passthrough)
+            auth = invoke("pre", outer)
+            other = self.dashboard_inner_call(tool_use_id="other", company_id="another")
+            self.assertEqual(invoke("transport-pre", other), passthrough)
+            linked = invoke("transport-pre", server)
+            self.assertTrue(linked["allowed"])
+            self.assertEqual(linked["action_id"], auth["action_id"])
+            self.assertEqual(linked["authorization_receipt_id"], "authorization-mcp")
+            self.assertEqual(invoke("transport-pre", server), passthrough)
+            nested = invoke("post", {**server, "tool_response": {"ok": True}})
+            self.assertEqual(nested["outcome"], "success")
+            self.assertTrue(nested["server_transport"])
+            self.assertEqual(invoke("post", outer), nested)
+            self.assertEqual(invoke("transport-pre", server), passthrough)
+            self.assertEqual(authority.call_count, 2)
+
     def test_nested_omp_transport_uses_one_authorization_and_one_settlement(self):
         responses = [
-            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64,
+             "receipt_event_id": "authorization-nested-1"},
             {"settled": True, "receipt_event_id": "receipt-nested-1"},
         ]
         with tempfile.TemporaryDirectory() as state_dir, patch.dict(
@@ -746,6 +855,10 @@ class GovernanceHookTests(unittest.TestCase):
             )
 
             self.assertEqual(inner_authorization["action_id"], outer_authorization["action_id"])
+            self.assertEqual(inner_authorization["authorization_receipt_id"], "authorization-nested-1")
+            self.assertEqual(inner_settlement["tool_name"], "company_os_dashboard")
+            self.assertEqual(inner_settlement["outcome"], "success")
+            self.assertTrue(inner_settlement["nested_transport"])
             self.assertEqual(inner_settlement, outer_settlement)
             self.assertEqual(authority.call_count, 2)
             self.assertEqual(len(list(Path(state_dir).glob("*.json"))), 2)

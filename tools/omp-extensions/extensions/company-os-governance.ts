@@ -13,6 +13,10 @@ const MAX_OUTPUT_BYTES = 1_048_576;
 type GuardResult = {
   allowed?: boolean;
   settled?: boolean;
+  outcome?: "success" | "error";
+  tool_name?: string;
+  nested_transport?: boolean;
+  server_transport?: boolean;
   reason?: string;
   denial_ref?: unknown;
   local_only?: boolean;
@@ -241,20 +245,38 @@ export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
       try {
         const result = await invokeGuard("post", resultPayload(event));
         if (result.settled === true) {
+          const wrapper = activeBoundedWrappers.has(event.toolCallId);
+          if (
+            wrapper &&
+            result.outcome !== "error" &&
+            (result.outcome !== "success" || !result.nested_transport)
+          ) {
+            throw new Error("Company OS wrapper lacks confirmed transport evidence");
+          }
           const link = authorized.get(event.toolCallId);
-          if (link) {
+          // Nested extension calls already emitted the one tool event. A direct
+          // MCP server transport instead returns its receipt through the wrapper.
+          const alreadyRecorded = wrapper && result.nested_transport && !result.server_transport;
+          if (link && !alreadyRecorded) {
             if (!result.receipt_event_id || result.action_id !== link.actionId) {
               throw new Error("governed tool settlement lacks the matching host receipt");
             }
             await recordToolEvidence({
-              phase: event.isError ? "failed" : "completed",
-              name: hostToolName(event.toolName),
+              phase: event.isError || result.outcome === "error" ? "failed" : "completed",
+              name: result.tool_name ?? hostToolName(event.toolName),
               actionId: link.actionId,
               authorizationReceiptId: link.receiptId,
               settlementReceiptId: result.receipt_event_id,
               toolInput: event.input,
               toolOutput: { content: event.content, details: event.details },
             });
+          }
+          if (result.outcome === "error" && !event.isError) {
+            throw new Error(
+              result.nested_transport
+                ? "Company OS nested transport failed"
+                : "Company OS action did not complete through an authorized transport",
+            );
           }
           return undefined;
         }
