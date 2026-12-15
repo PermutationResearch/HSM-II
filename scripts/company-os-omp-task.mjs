@@ -21,6 +21,18 @@ function compare(a, b) {
   );
 }
 
+// With no verified winner, keep the existing subscription boundary. A model
+// that has failed needs a fresh verified result or an explicit operator pin.
+export function subscriptionDefault(models, history = []) {
+  const failed = new Set(
+    history.filter((r) => r.failures > 0 || r.last_failed).map((r) => r.model),
+  );
+  const ready = models.filter(
+    (m) => m.readiness?.status === "ready" && m.id.startsWith("openai-codex/") && !failed.has(m.id),
+  );
+  return (ready.find((m) => m.id === "openai-codex/gpt-5.6-sol") ?? ready[0])?.id;
+}
+
 export async function taskContext(client, company, task, models, pin) {
   const path = companyPath(company, task) + "/tasks/" + task + "?omp_advice=true";
   const { omp_advice: advice } = await client.get(path);
@@ -45,7 +57,7 @@ export async function taskContext(client, company, task, models, pin) {
         confidence(row) > 0.5,
     )
     .sort(compare)[0];
-  const model = pin || best?.model;
+  const model = pin || best?.model || subscriptionDefault(models, advice.history);
   const selected = advice.history.find((row) => row.model === model);
   const investigate =
     selected?.last_failed === true || (selected?.failures > 0 && confidence(selected) <= 0.5);
@@ -58,7 +70,13 @@ export async function taskContext(client, company, task, models, pin) {
   } else if (advice.guidance && Array.isArray(advice.skills) && advice.skills.length) {
     context.push(advice.guidance);
   }
-  return { model, context: context.join("\n"), evidence: selected, investigate };
+  return {
+    model,
+    learned: !pin && !!best,
+    context: context.join("\n"),
+    evidence: selected,
+    investigate,
+  };
 }
 
 export async function postCorrection(client, company, task, id, kind, body) {

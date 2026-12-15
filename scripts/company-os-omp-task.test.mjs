@@ -119,3 +119,29 @@ test("only matching OMP runs are listed for human feedback", async () => {
     [run],
   );
 });
+
+test("cold starts stay with the subscription and avoid corrected models", async () => {
+  const ids = ["other/model", "openai-codex/offline", "openai-codex/failed", "openai-codex/ready"];
+  const catalog = ids.map((id, i) => ({
+    id,
+    readiness: { status: i === 1 ? "offline" : "ready" },
+  }));
+  const history = [row(ids[2], { failures: 1, last_failed: true })];
+  const client = {
+    get: async () => ({
+      omp_advice: {
+        schema: "company_os.omp_task_advice.v1",
+        company_id: company,
+        task_id: task,
+        history,
+      },
+    }),
+  };
+  const choice = await taskContext(client, company, task, catalog);
+  assert.equal(choice.model, ids[3]);
+  assert.equal(choice.evidence, undefined);
+  assert.equal((await taskContext(client, company, task, catalog.slice(0, 3))).model, undefined);
+  const pinned = await taskContext(client, company, task, catalog, ids[2]);
+  assert.equal(pinned.model, ids[2]);
+  assert.equal(pinned.investigate, true);
+});

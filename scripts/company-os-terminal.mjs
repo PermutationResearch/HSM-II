@@ -6,7 +6,13 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { taskContext, postCorrection, replyStatus, taskRuns } from "./company-os-omp-task.mjs";
+import {
+  subscriptionDefault,
+  taskContext,
+  postCorrection,
+  replyStatus,
+  taskRuns,
+} from "./company-os-omp-task.mjs";
 import {
   resolveCliClient,
   defaultCliAuth,
@@ -171,13 +177,18 @@ async function main() {
     if (client && client.defaultCompanyId !== companyId) throw new Error("CLI company changed");
     const modelOptions = task ? { company_os_task_id: task } : {};
     const initial = task ? await taskContext(client, companyId, task, models, model) : null;
-    if (!model && initial?.model) {
+    if (initial?.learned) {
       const e = initial.evidence;
       console.error(
         `Using ${initial.model} for task ${task} from ${e.wins} verified results and ${e.failures} failures. Mean ${e.mean_ms ?? "unknown"} ms, USD ${e.mean_usd ?? "unknown"}. Override with --model.`,
       );
     }
-    model ||= initial?.model || "openai-codex/gpt-5.6-sol";
+    model ||= task ? initial.model : subscriptionDefault(models);
+    if (!model) {
+      throw new Error(
+        "No eligible OMP default. Review failures and choose a ready model explicitly with --model.",
+      );
+    }
     const selected = models.find((candidate) => candidate.id === model);
     if (!selected || selected.readiness?.status !== "ready") {
       throw new Error("Governed OMP model " + model + " is unavailable in Zeron.");
@@ -296,8 +307,10 @@ async function main() {
         console.error("Governed OMP turn failed. Check the desktop receipt.");
         process.exitCode = 1;
       }
-      if (status === "aborted")
+      if (status === "aborted") {
         console.error("The governed run was aborted. Check Zeron for the error.");
+        process.exitCode = 1;
+      }
     }
   } finally {
     closing = true;

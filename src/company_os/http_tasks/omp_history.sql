@@ -12,10 +12,9 @@ WITH recent AS (
    ORDER BY r.finished_at DESC,r.id DESC LIMIT 100
 ), observations AS (
   SELECT r.*,e.elapsed,e.cost,
-         (r.status='error' OR e.failed OR q.verdict_state='fail' OR EXISTS(
-            SELECT 1 FROM run_feedback_events f WHERE f.company_id=r.company_id
-              AND f.run_id=r.id AND f.kind IN ('blocker','correction')
-         )) IS TRUE AS negative,
+         greatest(r.finished_at,f.corrected_at) AS observed_at,
+         (r.status='error' OR e.failed OR q.verdict_state='fail'
+          OR f.corrected_at IS NOT NULL) IS TRUE AS negative,
          (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
           AND q.evaluator<>'live_scoring' AND q.expires_at>now()
           AND EXISTS (
@@ -27,6 +26,10 @@ WITH recent AS (
              AND v.summary #>> '{subject,run_id}'=r.id::text
           )) AS verified
     FROM recent r
+    CROSS JOIN LATERAL (
+      SELECT max(created_at) AS corrected_at FROM run_feedback_events
+       WHERE company_id=r.company_id AND run_id=r.id AND kind IN ('blocker','correction')
+    ) f
     LEFT JOIN LATERAL (
       SELECT * FROM company_run_quality_verdicts v
        WHERE v.company_id=r.company_id AND v.run_id=r.id
@@ -45,7 +48,7 @@ WITH recent AS (
 ), stats AS (
   SELECT model, count(*) FILTER (WHERE verified AND NOT negative) AS wins,
          count(*) FILTER (WHERE negative) AS failures,
-         (array_agg(negative ORDER BY finished_at DESC,id DESC)
+         (array_agg(negative ORDER BY observed_at DESC,id DESC)
              FILTER (WHERE verified OR negative))[1] AS last_failed,
          avg(elapsed) FILTER (WHERE verified AND NOT negative) AS mean_ms,
          avg(cost) FILTER (WHERE verified AND NOT negative) AS mean_usd
