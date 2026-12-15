@@ -264,13 +264,22 @@ async fn add_run_evidence(
     run: &ProjectedRun,
     signals: &mut LiveSignals,
 ) -> Result<(), sqlx::Error> {
-    let (blocker, correction, failed_action, receipt): (bool, bool, bool, Option<Uuid>) = sqlx::query_as(
-        r#"SELECT EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='blocker'),
+    let (blocker, correction, failed_action, pending_action, receipt): (bool, bool, bool, bool, Option<Uuid>) = sqlx::query_as(
+        r#"WITH actions AS (
+                SELECT bool_or(g.action='run_capability_action_settled'
+                               AND g.payload->>'outcome' IN ('error','cancelled')) AS failed,
+                       bool_and(g.action='run_capability_action_allowed') AS pending
+                  FROM governance_events g
+                 WHERE $4 AND g.company_id=$1 AND g.origin='system'
+                   AND g.subject_type='run_capability_action'
+                   AND g.action IN ('run_capability_action_allowed','run_capability_action_settled')
+                   AND g.payload->>'run_id'=($2::uuid)::text
+                 GROUP BY g.subject_id,g.payload->>'binding_digest'
+           )
+           SELECT EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='blocker'),
                   EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='correction'),
-                  EXISTS(SELECT 1 FROM governance_events g
-                          WHERE $4 AND g.company_id=$1 AND g.origin='system'
-                            AND g.subject_type='run_capability_action' AND g.action='run_capability_action_settled'
-                            AND g.payload->>'run_id'=($2::uuid)::text AND g.payload->>'outcome' IN ('error','cancelled')),
+                  EXISTS(SELECT 1 FROM actions WHERE failed),
+                  EXISTS(SELECT 1 FROM actions WHERE pending),
                   (SELECT terminal.id
                      FROM tasks task
                      JOIN company_terminal_receipts terminal
@@ -291,6 +300,8 @@ async fn add_run_evidence(
     signals.correction = correction;
     // An OMP wrapper can catch an inner error and still finish its turn.
     signals.failed_execution |= failed_action;
+    // A successful sibling cannot prove that an interrupted action settled.
+    signals.incomplete_tool |= pending_action;
     signals.terminal_receipt_id = receipt;
     Ok(())
 }
@@ -582,6 +593,7 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
         (3, true, true, "success", "pass"),
         (4, true, true, "error", "fail"),
         (5, true, true, "cancelled", "fail"),
+        (6, true, true, "unconfirmed", "needs_review"),
     ] {
         let task: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,display_number)
@@ -619,14 +631,31 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
             .unwrap();
         }
         let action = Uuid::new_v4();
-        let payload = json!({
+        let allowed = json!({
+            "schema": "hsm.company_os.run_capability_action_receipt.v1",
+            "run_id": run, "action_id": action, "binding_digest": "test-binding"
+        });
+        let settled = json!({
             "schema": "hsm.company_os.run_capability_action_settlement.v1",
-            "run_id": run, "action_id": action, "outcome": action_outcome
+            "run_id": run, "action_id": action, "binding_digest": "test-binding",
+            "outcome": if action_outcome == "unconfirmed" { "success" } else { action_outcome }
         });
         sqlx::query(
             "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin)
-             VALUES($1,'owner','run_capability_action_settled','run_capability_action',$2,$3,'system')",
-        ).bind(company).bind(action.to_string()).bind(SqlxJson(payload)).execute(&pool).await.unwrap();
+             VALUES($1,'owner','run_capability_action_allowed','run_capability_action',$2,$3,'system'),
+                   ($1,'owner','run_capability_action_settled','run_capability_action',$2,$4,'system')",
+        ).bind(company).bind(action.to_string()).bind(SqlxJson(allowed)).bind(SqlxJson(settled)).execute(&pool).await.unwrap();
+        if action_outcome == "unconfirmed" {
+            let other = Uuid::new_v4();
+            let pending = json!({
+                "schema": "hsm.company_os.run_capability_action_receipt.v1",
+                "run_id": run, "action_id": other, "binding_digest": "other-binding"
+            });
+            sqlx::query(
+                "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin)
+                 VALUES($1,'owner','run_capability_action_allowed','run_capability_action',$2,$3,'system')",
+            ).bind(company).bind(other.to_string()).bind(SqlxJson(pending)).execute(&pool).await.unwrap();
+        }
         if settle {
             use super::task_state::{apply_change_tx, transition_tx, TaskChange, TaskState};
 

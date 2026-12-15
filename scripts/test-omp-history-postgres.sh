@@ -17,7 +17,7 @@ initdb --no-locale -E UTF8 -D "$base/pg" -A trust > "$base/init"
 pg_ctl -D "$base/pg" -l "$base/pglog" -o "-h '' -k '$base' -p 55432" -w start
 {
 cat <<'SQL'
-CREATE TABLE governance_events(company_id uuid,origin text,subject_type text,action text,payload jsonb);
+CREATE TABLE governance_events(company_id uuid,origin text,subject_type text,action text,payload jsonb,subject_id text);
 CREATE TABLE tasks(id uuid,company_id uuid,project_id uuid,task_type_key text);
 CREATE TABLE agent_runs(id uuid,company_id uuid,task_id uuid,status text,external_system text,finished_at timestamptz,meta jsonb);
 CREATE TABLE company_eval_packs(company_id uuid,label text,scorer text,threshold numeric,enabled bool);
@@ -56,6 +56,28 @@ INSERT INTO governance_events VALUES
 h:=history(c,t)->0;
 ASSERT (h->>'wins')::int=2 AND (h->>'failures')::int=1 AND (h->>'last_failed')::boolean,
        'failed action hidden by successful final turn';
+END $$;
+ROLLBACK;
+
+-- One completed operation cannot cover a second outstanding authorization.
+BEGIN;
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
+        allow_action text:='run_capability_action_allowed';
+        settled text:='run_capability_action_settled';
+        binding jsonb:=jsonb_build_object('run_id',t,'binding_digest','second');
+        receipt jsonb:=binding||'{"outcome":"success"}';
+BEGIN
+INSERT INTO governance_events VALUES
+(c,'system','run_capability_action',allow_action,binding,'pending'),
+(c,'system','run_capability_action',settled,receipt,'different-action'),
+(c,'system','run_capability_action',settled,receipt||'{"binding_digest":"different"}','pending'),
+(c,'system','run_capability_action',settled,receipt||'{"run_id":"different"}','pending'),
+(gen_random_uuid(),'system','run_capability_action',settled,receipt,'pending');
+h:=history(c,t)->0;
+ASSERT (h->>'wins')::int=2 AND (h->>'failures')::int=0, 'unconfirmed action credited as a win or counted as a known failure';
+INSERT INTO governance_events VALUES(c,'system','run_capability_action',settled,receipt,'pending');
+ASSERT (history(c,t)->0->>'wins')::int=3, 'matching confirmation did not restore the verified win';
 END $$;
 ROLLBACK;
 

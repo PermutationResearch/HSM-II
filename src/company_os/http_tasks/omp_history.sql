@@ -10,18 +10,26 @@ WITH recent AS (
      AND r.status IN ('success','error') AND r.finished_at>now()-interval '7 days'
      AND NULLIF(r.meta->>'model','') IS NOT NULL
    ORDER BY r.finished_at DESC,r.id DESC LIMIT 100
+), actions AS (
+  -- Match each system authorization to its own settlement. Missing evidence
+  -- withholds a win without claiming that the operation failed.
+  SELECT r.id AS run_id,
+         bool_or(g.action='run_capability_action_settled'
+                 AND g.payload->>'outcome' IN ('error','cancelled')) AS failed,
+         bool_and(g.action='run_capability_action_allowed') AS pending
+    FROM recent r JOIN governance_events g
+      ON g.company_id=r.company_id AND g.payload->>'run_id'=r.id::text
+   WHERE g.origin='system' AND g.subject_type='run_capability_action'
+     AND g.action IN ('run_capability_action_allowed','run_capability_action_settled')
+   GROUP BY r.id,g.subject_id,g.payload->>'binding_digest'
 ), observations AS (
   SELECT r.*,e.elapsed,e.cost,
          greatest(r.finished_at,f.corrected_at) AS observed_at,
          (r.status='error' OR e.failed OR q.verdict_state='fail'
-          OR EXISTS (
-            SELECT 1 FROM governance_events g
-             WHERE g.company_id=r.company_id AND g.origin='system'
-               AND g.subject_type='run_capability_action' AND g.action='run_capability_action_settled'
-               AND g.payload->>'run_id'=r.id::text AND g.payload->>'outcome' IN ('error','cancelled')
-          )
+          OR EXISTS (SELECT 1 FROM actions WHERE run_id=r.id AND failed)
           OR f.corrected_at IS NOT NULL) IS TRUE AS negative,
          (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
+          AND NOT EXISTS (SELECT 1 FROM actions WHERE run_id=r.id AND pending)
           AND q.evaluator<>'live_scoring' AND q.expires_at>now()
           AND EXISTS (
             -- Only an independently measured business result for this run and
