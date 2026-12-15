@@ -585,7 +585,7 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
     ] {
         let task: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,display_number)
-             VALUES($1,'Synthetic','open',$2) RETURNING id",
+             VALUES($1,'Synthetic','in_progress',$2) RETURNING id",
         )
         .bind(company)
         .bind(i)
@@ -628,17 +628,32 @@ async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_act
              VALUES($1,'owner','run_capability_action_settled','run_capability_action',$2,$3,'system')",
         ).bind(company).bind(action.to_string()).bind(SqlxJson(payload)).execute(&pool).await.unwrap();
         if settle {
-            sqlx::query("UPDATE tasks SET state='close_pending',terminal_run_id=$2 where id=$1")
-                .bind(task)
-                .bind(run)
-                .execute(&pool)
-                .await
-                .unwrap();
-            sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
-                .bind(task)
-                .execute(&pool)
-                .await
-                .unwrap();
+            use super::task_state::{apply_change_tx, transition_tx, TaskChange, TaskState};
+
+            let mut tx = pool.begin().await.unwrap();
+            apply_change_tx(
+                &mut tx,
+                task,
+                company,
+                TaskChange::StageVerification(run),
+                "owner",
+                "Stage the desktop run for verification",
+            )
+            .await
+            .unwrap()
+            .expect("run must be staged before settlement");
+            transition_tx(
+                &mut tx,
+                task,
+                company,
+                Some(TaskState::ClosePending),
+                TaskState::Done,
+                "owner",
+                "Settle the verified run",
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
         } else {
             sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
                 .bind(run)
