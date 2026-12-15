@@ -176,3 +176,68 @@ test("recovery without a new patch does not replay a stale failure", () => {
   assert.equal(report.action, "observe");
   assert.equal(report.confidence, 0.5);
 });
+test("verified observations track matching environments and keep timing distinct from savings", () => {
+  const epoch = new Date("2026-12-01T00:00:00Z").getTime();
+  function observed(n, result, duration, env = "ubuntu-latest") {
+    const sha = String(n).repeat(40);
+    return observe(
+      {
+        id: n,
+        run_attempt: 1,
+        head_repository: { id: 7 },
+        head_sha: sha,
+        event: "push",
+        head_branch: "main",
+        path: ".github/workflows/full-suite.yml",
+      },
+      {
+        total_count: 1,
+        jobs: [
+          {
+            name,
+            labels: [env, "private-runner-name"],
+            head_sha: sha,
+            status: "completed",
+            conclusion: result,
+            steps: [
+              {
+                name: step,
+                conclusion: result,
+                started_at: new Date(epoch).toISOString(),
+                completed_at: new Date(epoch + duration).toISOString(),
+              },
+            ],
+          },
+        ],
+      },
+      7,
+    );
+  }
+  const broken = observed(1, "failure", 5000),
+    green = observed(2, "success", 3000);
+  const [entry] = learn([broken, green, observed(3, "success", 2000)]);
+  assert.equal(entry.attempts[0].durationChangeMs, -2000);
+  assert.equal(entry.confirmations, 2);
+  assert.equal(entry.attempts[0].environment, "ubuntu-latest");
+  assert.ok(!JSON.stringify(entry).includes("private-runner-name"));
+  assert.equal(
+    learn([broken, green, observed(3, "failure", 100, "macos-latest")])[0].action,
+    "investigate",
+  );
+  assert.equal(learn([broken, green], [])[0].confidence, 0);
+});
+test("a repeated regression retires replay even after an unrelated green run", () => {
+  const [entry] = learn([
+    fail,
+    pass,
+    again,
+    result(4, "success"),
+    result(5, "failure"),
+    result(6, "failure"),
+    result(7, "success"),
+  ]);
+  assert.equal(entry.action, "investigate");
+  assert.equal(entry.retired, true);
+  assert.equal(entry.confidence, 0);
+  assert.equal(entry.recurrences, 3);
+});
