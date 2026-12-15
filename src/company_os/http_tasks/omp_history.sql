@@ -1,0 +1,54 @@
+WITH recent AS (
+  SELECT r.id,r.company_id,r.status,r.finished_at,r.meta->>'model' AS model
+    FROM tasks target
+    JOIN tasks peer ON peer.company_id=target.company_id
+     AND (peer.id=target.id OR (peer.project_id=target.project_id
+          AND peer.task_type_key=target.task_type_key AND target.task_type_key<>''))
+    JOIN agent_runs r ON r.company_id=peer.company_id AND r.task_id=peer.id
+   WHERE target.company_id=$1 AND target.id=$2
+     AND r.external_system='zeron-desktop' AND r.meta->>'provider'='omp'
+     AND r.status IN ('success','error') AND r.finished_at>now()-interval '7 days'
+     AND NULLIF(r.meta->>'model','') IS NOT NULL
+   ORDER BY r.finished_at DESC,r.id DESC LIMIT 100
+), observations AS (
+  SELECT r.*,e.elapsed,e.cost,
+         (r.status='error' OR e.failed OR q.verdict_state='fail' OR EXISTS(
+            SELECT 1 FROM run_feedback_events f WHERE f.company_id=r.company_id
+              AND f.run_id=r.id AND f.kind IN ('blocker','correction')
+         )) IS TRUE AS negative,
+         (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
+          AND q.evaluator<>'live_scoring' AND q.expires_at>now()
+          AND EXISTS (
+            SELECT 1 FROM company_eval_runs v WHERE v.company_id=q.company_id
+             AND v.id=q.eval_run_id AND v.passed AND v.scorer_version=q.scorer_version
+             AND v.dataset_content_hash=q.dataset_content_hash
+             AND v.dataset_content_hash=company_eval_dataset_content_hash(q.company_id)
+             AND v.summary #>> '{subject,kind}'='agent_run'
+             AND v.summary #>> '{subject,run_id}'=r.id::text
+          )) AS verified
+    FROM recent r
+    LEFT JOIN LATERAL (
+      SELECT * FROM company_run_quality_verdicts v
+       WHERE v.company_id=r.company_id AND v.run_id=r.id
+       ORDER BY v.recorded_at DESC,v.id DESC LIMIT 1
+    ) q ON true
+    CROSS JOIN LATERAL (
+      SELECT count(*) AS turns,
+             bool_or(event_type<>'runtime_turn_completed' OR error_code IS NOT NULL
+                     OR effective_model IS DISTINCT FROM r.model) AS failed,
+             CASE WHEN count(duration_ms)=count(*) THEN sum(duration_ms) END AS elapsed,
+             CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) END AS cost
+        FROM run_execution_events
+       WHERE company_id=r.company_id AND run_id=r.id
+         AND event_type IN ('runtime_turn_completed','runtime_turn_failed','runtime_turn_cancelled')
+    ) e
+), stats AS (
+  SELECT model, count(*) FILTER (WHERE verified AND NOT negative) AS wins,
+         count(*) FILTER (WHERE negative) AS failures,
+         (array_agg(negative ORDER BY finished_at DESC,id DESC)
+             FILTER (WHERE verified OR negative))[1] AS last_failed,
+         avg(elapsed) FILTER (WHERE verified AND NOT negative) AS mean_ms,
+         avg(cost) FILTER (WHERE verified AND NOT negative) AS mean_usd
+    FROM observations GROUP BY model
+)
+SELECT coalesce(jsonb_agg(to_jsonb(stats) ORDER BY model),'[]'::jsonb) FROM stats

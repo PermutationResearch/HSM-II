@@ -38,6 +38,7 @@ use super::work_package_governance::{
     redact_text, redact_value, resolve_principal_tx, with_governance, PRINCIPAL_TOKEN_HEADER,
 };
 
+mod omp_advice;
 mod terminal_break_glass;
 use terminal_break_glass::post_task_terminal_break_glass;
 #[cfg(test)]
@@ -1899,13 +1900,24 @@ fn normalize_list_tasks_query(
     Ok((state, agent, limit, offset))
 }
 
+#[derive(Deserialize, Default)]
+struct TaskReadOptions {
+    #[serde(default)]
+    omp_advice: bool,
+}
+
 async fn get_task(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Query(options): Query<TaskReadOptions>,
     Path((company_id, task_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    if options.omp_advice {
+        super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
+    }
     let task = sqlx::query_as::<_, TaskRow>(
         r#"SELECT id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
                   owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, due_at, blocked_by_task_id, created_at::text,
@@ -1923,6 +1935,10 @@ async fn get_task(
             Json(json!({ "error": "task not found" })),
         )
     })?;
+    if options.omp_advice {
+        let advice = omp_advice::advice(pool, &task).await?;
+        return Ok(Json(redact_value(&json!({ "omp_advice": advice }))));
+    }
     let snapshot = sqlx::query_as::<_, TaskRunSnapRow>(
         r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
                   CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
