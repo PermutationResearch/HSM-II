@@ -45,7 +45,10 @@ export function TaskId({ id, className }: { id: string; className?: string }) {
 
 export function HolderMark({ name }: { name: string | null }) {
   return (
-    <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-[5px] border border-admin-border bg-background font-mono text-[10px] uppercase text-foreground">
+    <span
+      aria-hidden
+      className="flex size-5 shrink-0 items-center justify-center rounded-[5px] border border-admin-border bg-background font-mono text-[10px] uppercase text-foreground"
+    >
       {(name ?? "–").slice(0, 1)}
     </span>
   );
@@ -61,7 +64,9 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 export function SectionLabel({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <h3 className={cn("font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground", className)}>{children}</h3>
+    <h3 className={cn("font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground", className)}>
+      {children}
+    </h3>
   );
 }
 

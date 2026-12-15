@@ -27,7 +27,7 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
   const focusConnector = searchParams.get("connector")?.trim() || undefined;
   const requestedTab = searchParams.get("tab");
   const initialTab = ["secrets", "integrations", "mcp", "executor", "discovery", "plugins"].includes(requestedTab ?? "")
-    ? requestedTab ?? "secrets"
+    ? (requestedTab ?? "secrets")
     : "secrets";
   const { data: credentials = [], isLoading, error } = useCompanyCredentials(apiBase, companyId);
 
@@ -49,8 +49,8 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
         <p className="pc-page-eyebrow">Workspace</p>
         <h1 className="pc-page-title">Connectors</h1>
         <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-          API secrets, OAuth-linked accounts, session templates, triggers, and discovery — one place
-          for integration control.
+          API secrets, OAuth-linked accounts, session templates, triggers, and discovery — one place for integration
+          control.
         </p>
       </div>
 
@@ -71,11 +71,7 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
           )}
         </TabsContent>
         <TabsContent value="integrations">
-          <CompanyConnectorIntegrationsPanel
-            apiBase={apiBase}
-            companyId={companyId}
-            focusConnector={focusConnector}
-          />
+          <CompanyConnectorIntegrationsPanel apiBase={apiBase} companyId={companyId} focusConnector={focusConnector} />
         </TabsContent>
         <TabsContent value="mcp">
           <McpRegistryTrustPanel apiBase={apiBase} companyId={companyId} />

@@ -30,7 +30,11 @@ async function firstTurnEvent(t, activeModelResponse) {
   });
   globalThis.fetch = async (input) => {
     const url = String(input instanceof Request ? input.url : input);
-    assert.match(url, new RegExp(`/api/company/companies/${companyId}/models/active$`), `unexpected upstream call ${url}`);
+    assert.match(
+      url,
+      new RegExp(`/api/company/companies/${companyId}/models/active$`),
+      `unexpected upstream call ${url}`,
+    );
     return activeModelResponse();
   };
   const events = [];
@@ -60,7 +64,11 @@ test("a refused active-model read reports the upstream status, not a model contr
   );
   assert.equal(event.type, "error");
   assert.equal(event.http_status, 401, "a refused principal must reach the caller as 401, not 409");
-  assert.match(event.message, /returned HTTP 401 \(principal_token_invalid\)/, `message should name the refusal: ${event.message}`);
+  assert.match(
+    event.message,
+    /returned HTTP 401 \(principal_token_invalid\)/,
+    `message should name the refusal: ${event.message}`,
+  );
   assert.doesNotMatch(event.message, /contradiction/, "a failed read is not evidence of a model mismatch");
 });
 

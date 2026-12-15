@@ -74,7 +74,11 @@ function Stat({ label, value, detail }: { label: string; value: number | undefin
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="rounded-lg border border-dashed border-admin-border px-5 py-10 text-sm text-muted-foreground">{children}</p>;
+  return (
+    <p className="rounded-lg border border-dashed border-admin-border px-5 py-10 text-sm text-muted-foreground">
+      {children}
+    </p>
+  );
 }
 
 function Shortened({ shown, total, noun }: { shown: number; total: number; noun: string }) {
@@ -82,7 +86,9 @@ function Shortened({ shown, total, noun }: { shown: number; total: number; noun:
   return (
     <p className="mt-3 text-xs text-muted-foreground">
       Showing {shown} of {total} {noun}. The{" "}
-      <Link href="/workspace/beads" className="text-primary underline-offset-4 hover:underline">Ledger</Link>{" "}
+      <Link href="/workspace/beads" className="text-primary underline-offset-4 hover:underline">
+        Ledger
+      </Link>{" "}
       has the rest.
     </p>
   );
@@ -92,7 +98,10 @@ function HeldDetail({ task }: { task: HeldTask }) {
   const facts: Array<[string, string]> = [
     ["Held by", task.holder ?? "Nobody assigned"],
     ["Status", words(task.status) ?? "unknown"],
-    ["Last update", task.updatedAt ? `${stamp(task.updatedAt)} (${formatMinutes(task.ageMinutes)} ago)` : "not recorded"],
+    [
+      "Last update",
+      task.updatedAt ? `${stamp(task.updatedAt)} (${formatMinutes(task.ageMinutes)} ago)` : "not recorded",
+    ],
     ["Waits on", plural(task.dependsOn, "task")],
     ["Waiting on this", plural(task.blocks, "task")],
   ];
@@ -112,7 +121,11 @@ function HeldDetail({ task }: { task: HeldTask }) {
 
       {task.labels.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
-          {task.labels.map((label) => <Badge key={label} variant="outline" className="font-normal">{label}</Badge>)}
+          {task.labels.map((label) => (
+            <Badge key={label} variant="outline" className="font-normal">
+              {label}
+            </Badge>
+          ))}
         </div>
       ) : null}
 
@@ -172,13 +185,17 @@ export default function AgentWorkPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const groups = useMemo(() => groupByHolder(snapshot?.held ?? []), [snapshot]);
   const held = snapshot?.held ?? [];
   const stalled = held.filter((task) => task.pace === "stalled").length;
   const quiet = held.filter((task) => task.pace === "quiet").length;
-  const thresholds = held.find((task) => task.quietAfterMinutes !== undefined && task.stalledAfterMinutes !== undefined);
+  const thresholds = held.find(
+    (task) => task.quietAfterMinutes !== undefined && task.stalledAfterMinutes !== undefined,
+  );
   const ready = snapshot?.ready.slice(0, LIST_LIMIT) ?? [];
   const blocked = snapshot?.blocked.slice(0, LIST_LIMIT) ?? [];
   const closed = snapshot?.closed ?? [];
@@ -189,20 +206,39 @@ export default function AgentWorkPage() {
         <div className="max-w-2xl">
           <p className="pc-page-eyebrow">Team</p>
           <h1 className="pc-page-title">Agent work</h1>
-          <p className="pc-page-desc">Who holds each task in the ledger, how long since it last moved, and what finished recently.</p>
+          <p className="pc-page-desc">
+            Who holds each task in the ledger, how long since it last moved, and what finished recently.
+          </p>
         </div>
         <div className="flex items-center gap-3">
-          {snapshot?.generatedAt ? <span className="text-xs text-muted-foreground">Read {stamp(snapshot.generatedAt)}</span> : null}
-          <Button type="button" variant="outline" size="sm" onClick={() => void load()} disabled={loading} title="Reads the ledger again. It does not start or change any work.">
+          {snapshot?.generatedAt ? (
+            <span className="text-xs text-muted-foreground">Read {stamp(snapshot.generatedAt)}</span>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void load()}
+            disabled={loading}
+            title="Reads the ledger again. It does not start or change any work."
+          >
             <RefreshCw aria-hidden className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             {loading ? "Reading" : "Refresh"}
           </Button>
         </div>
       </header>
 
-      {error ? <p role="alert" className="mt-5 border-l-2 border-red-400 bg-red-400/5 px-3 py-2 text-sm text-red-200">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="mt-5 border-l-2 border-red-400 bg-red-400/5 px-3 py-2 text-sm text-red-200">
+          {error}
+        </p>
+      ) : null}
       {snapshot?.problems.map((problem) => (
-        <p key={problem.source} role="alert" className="mt-5 border-l-2 border-amber-400 bg-amber-400/5 px-3 py-2 text-sm text-amber-100">
+        <p
+          key={problem.source}
+          role="alert"
+          className="mt-5 border-l-2 border-amber-400 bg-amber-400/5 px-3 py-2 text-sm text-amber-100"
+        >
           {problem.source} is missing: {problem.message}
         </p>
       ))}
@@ -218,7 +254,11 @@ export default function AgentWorkPage() {
       {snapshot ? (
         <>
           <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-admin-border bg-admin-border lg:grid-cols-4">
-            <Stat label="Held" value={held.length} detail={held.length > 0 ? `${stalled} stalled · ${quiet} quiet` : "nothing claimed"} />
+            <Stat
+              label="Held"
+              value={held.length}
+              detail={held.length > 0 ? `${stalled} stalled · ${quiet} quiet` : "nothing claimed"}
+            />
             <Stat label="Ready to pick up" value={snapshot.counts.ready ?? snapshot.readyTotal} />
             <Stat label="Blocked" value={snapshot.counts.blocked ?? snapshot.blockedTotal} />
             <Stat label="Closed" value={snapshot.counts.closed} detail="all time" />
@@ -241,13 +281,21 @@ export default function AgentWorkPage() {
                 <div className="space-y-5">
                   {thresholds ? (
                     <p className="text-xs text-muted-foreground">
-                      A task counts as quiet after {formatMinutes(thresholds.quietAfterMinutes)} without an update and stalled after {formatMinutes(thresholds.stalledAfterMinutes)}. Those limits come from the ledger.
+                      A task counts as quiet after {formatMinutes(thresholds.quietAfterMinutes)} without an update and
+                      stalled after {formatMinutes(thresholds.stalledAfterMinutes)}. Those limits come from the ledger.
                     </p>
                   ) : null}
                   {groups.map((group) => (
-                    <section key={group.holder ?? "unassigned"} data-testid="agent-work-holder" className="overflow-hidden rounded-lg border border-admin-border bg-card">
+                    <section
+                      key={group.holder ?? "unassigned"}
+                      data-testid="agent-work-holder"
+                      className="overflow-hidden rounded-lg border border-admin-border bg-card"
+                    >
                       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-admin-border px-4 py-2.5">
-                        <span aria-hidden className="flex size-6 items-center justify-center rounded-full bg-muted text-[11px] font-medium uppercase text-foreground">
+                        <span
+                          aria-hidden
+                          className="flex size-6 items-center justify-center rounded-full bg-muted text-[11px] font-medium uppercase text-foreground"
+                        >
                           {(group.holder ?? "?").slice(0, 1)}
                         </span>
                         <h2 className="text-sm font-medium text-foreground">{group.holder ?? "Nobody assigned"}</h2>
@@ -260,12 +308,22 @@ export default function AgentWorkPage() {
                       <ul className="divide-y divide-admin-border">
                         {group.tasks.map((task) => (
                           <li key={task.id}>
-                            <button type="button" onClick={() => setSelected(task)} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none">
+                            <button
+                              type="button"
+                              onClick={() => setSelected(task)}
+                              className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
+                            >
                               <PaceMark pace={task.pace} />
                               <TaskId id={task.id} />
-                              <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
-                              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatMinutes(task.ageMinutes)} since update</span>
-                              <Badge variant="outline" className="shrink-0 font-normal">{words(task.status)}</Badge>
+                              <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">
+                                {task.title}
+                              </span>
+                              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                                {formatMinutes(task.ageMinutes)} since update
+                              </span>
+                              <Badge variant="outline" className="shrink-0 font-normal">
+                                {words(task.status)}
+                              </Badge>
                             </button>
                           </li>
                         ))}
@@ -277,13 +335,17 @@ export default function AgentWorkPage() {
             </TabsContent>
 
             <TabsContent value="ready" className="mt-4">
-              {ready.length === 0 ? <Empty>Nothing is ready to pick up. Tasks appear here once everything they wait on is closed.</Empty> : (
+              {ready.length === 0 ? (
+                <Empty>Nothing is ready to pick up. Tasks appear here once everything they wait on is closed.</Empty>
+              ) : (
                 <ul className="divide-y divide-admin-border overflow-hidden rounded-lg border border-admin-border bg-card">
                   {ready.map((task) => (
                     <li key={task.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
                       <TaskId id={task.id} />
                       <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
-                      {task.priority !== undefined ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">P{task.priority}</span> : null}
+                      {task.priority !== undefined ? (
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">P{task.priority}</span>
+                      ) : null}
                       <span className="shrink-0 text-xs text-muted-foreground">{task.assignee ?? "Unclaimed"}</span>
                     </li>
                   ))}
@@ -293,18 +355,26 @@ export default function AgentWorkPage() {
             </TabsContent>
 
             <TabsContent value="blocked" className="mt-4">
-              {blocked.length === 0 ? <Empty>Nothing is blocked.</Empty> : (
+              {blocked.length === 0 ? (
+                <Empty>Nothing is blocked.</Empty>
+              ) : (
                 <ul className="divide-y divide-admin-border overflow-hidden rounded-lg border border-admin-border bg-card">
                   {blocked.map((task) => (
                     <li key={task.id} className="px-4 py-2.5">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <TaskId id={task.id} />
                         <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
-                        {task.priority !== undefined ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">P{task.priority}</span> : null}
+                        {task.priority !== undefined ? (
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">P{task.priority}</span>
+                        ) : null}
                       </div>
                       <p className="mt-1 break-words text-xs text-muted-foreground">
                         Waiting on {plural(task.blockedByCount, "task")}
-                        {task.blockedBy.length > 0 ? <>: <span className="font-mono">{task.blockedBy.slice(0, 3).join(", ")}</span></> : null}
+                        {task.blockedBy.length > 0 ? (
+                          <>
+                            : <span className="font-mono">{task.blockedBy.slice(0, 3).join(", ")}</span>
+                          </>
+                        ) : null}
                         {task.blockedByCount > 3 ? ` and ${task.blockedByCount - 3} more` : ""}
                       </p>
                     </li>
@@ -315,17 +385,30 @@ export default function AgentWorkPage() {
             </TabsContent>
 
             <TabsContent value="closed" className="mt-4">
-              {closed.length === 0 ? <Empty>No task has been closed yet.</Empty> : (
+              {closed.length === 0 ? (
+                <Empty>No task has been closed yet.</Empty>
+              ) : (
                 <ul className="divide-y divide-admin-border overflow-hidden rounded-lg border border-admin-border bg-card">
                   {closed.map((task) => (
                     <li key={task.id} className="px-4 py-2.5">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <TaskId id={task.id} />
                         <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground">{task.assignee ?? "No holder recorded"}</span>
-                        <time className="shrink-0 text-xs tabular-nums text-muted-foreground">{stamp(task.closedAt)}</time>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {task.assignee ?? "No holder recorded"}
+                        </span>
+                        <time className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                          {stamp(task.closedAt)}
+                        </time>
                       </div>
-                      {task.closeReason ? <p className="mt-1 line-clamp-2 break-words text-xs text-muted-foreground" title={task.closeReason}>{task.closeReason}</p> : null}
+                      {task.closeReason ? (
+                        <p
+                          className="mt-1 line-clamp-2 break-words text-xs text-muted-foreground"
+                          title={task.closeReason}
+                        >
+                          {task.closeReason}
+                        </p>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
@@ -335,7 +418,12 @@ export default function AgentWorkPage() {
         </>
       ) : null}
 
-      <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}>
+      <Sheet
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null);
+        }}
+      >
         <SheetContent className="w-full gap-0 sm:max-w-lg">
           {selected ? (
             <>

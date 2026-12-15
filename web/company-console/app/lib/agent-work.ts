@@ -211,14 +211,16 @@ export function parseAgentWork(payload: JsonValue): AgentWorkSnapshot {
     ready: ready.items.flatMap((item) => {
       const id = str(item.id);
       return id
-        ? [{
-            id,
-            title: str(item.title) ?? id,
-            priority: num(item.priority),
-            issueType: str(item.issue_type),
-            assignee: str(item.assignee) ?? null,
-            updatedAt: str(item.updated_at),
-          }]
+        ? [
+            {
+              id,
+              title: str(item.title) ?? id,
+              priority: num(item.priority),
+              issueType: str(item.issue_type),
+              assignee: str(item.assignee) ?? null,
+              updatedAt: str(item.updated_at),
+            },
+          ]
         : [];
     }),
     readyTotal: ready.total,
@@ -226,27 +228,31 @@ export function parseAgentWork(payload: JsonValue): AgentWorkSnapshot {
       const id = str(item.id);
       const blockedBy = strings(item.blocked_by);
       return id
-        ? [{
-            id,
-            title: str(item.title) ?? id,
-            priority: num(item.priority),
-            issueType: str(item.issue_type),
-            blockedBy,
-            blockedByCount: num(item.blocked_by_count) ?? blockedBy.length,
-          }]
+        ? [
+            {
+              id,
+              title: str(item.title) ?? id,
+              priority: num(item.priority),
+              issueType: str(item.issue_type),
+              blockedBy,
+              blockedByCount: num(item.blocked_by_count) ?? blockedBy.length,
+            },
+          ]
         : [];
     }),
     blockedTotal: blocked.total,
     closed: closed.items.flatMap((item) => {
       const id = str(item.id);
       return id
-        ? [{
-            id,
-            title: str(item.title) ?? id,
-            assignee: str(item.assignee) ?? null,
-            closedAt: str(item.closed_at) ?? str(item.updated_at),
-            closeReason: str(item.close_reason),
-          }]
+        ? [
+            {
+              id,
+              title: str(item.title) ?? id,
+              assignee: str(item.assignee) ?? null,
+              closedAt: str(item.closed_at) ?? str(item.updated_at),
+              closeReason: str(item.close_reason),
+            },
+          ]
         : [];
     }),
     problems,
@@ -267,7 +273,10 @@ export function groupByHolder(held: HeldTask[]): HolderGroup[] {
     .map(([holder, tasks]) => ({
       holder,
       tasks: [...tasks].sort(
-        (a, b) => PACE_ORDER[a.pace] - PACE_ORDER[b.pace] || (a.priority ?? 99) - (b.priority ?? 99) || a.id.localeCompare(b.id),
+        (a, b) =>
+          PACE_ORDER[a.pace] - PACE_ORDER[b.pace] ||
+          (a.priority ?? 99) - (b.priority ?? 99) ||
+          a.id.localeCompare(b.id),
       ),
       stalled: tasks.filter((task) => task.pace === "stalled").length,
       quiet: tasks.filter((task) => task.pace === "quiet").length,
@@ -282,7 +291,10 @@ export type PaceFilter = Pace | "all";
 
 /** Held tasks whose id, title, holder or labels contain every word of the query. */
 export function filterHeld(held: HeldTask[], query: string, pace: PaceFilter): HeldTask[] {
-  const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0);
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word.length > 0);
   return held.filter((task) => {
     if (pace !== "all" && task.pace !== pace) return false;
     const haystack = [task.id, task.title, task.holder ?? "unassigned", ...task.labels].join(" ").toLowerCase();
@@ -292,8 +304,14 @@ export function filterHeld(held: HeldTask[], query: string, pace: PaceFilter): H
 
 /** The same word match for the plain lists, over whatever text a row shows. */
 export function matchesQuery(fields: Array<string | null | undefined>, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter((word) => word.length > 0);
-  const haystack = fields.filter((field) => field !== null && field !== undefined).join(" ").toLowerCase();
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word.length > 0);
+  const haystack = fields
+    .filter((field) => field !== null && field !== undefined)
+    .join(" ")
+    .toLowerCase();
   return words.every((word) => haystack.includes(word));
 }
 

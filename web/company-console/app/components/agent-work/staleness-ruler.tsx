@@ -56,16 +56,32 @@ export function StalenessRuler({
       <div className="mx-1.5 mt-3">
         <div className="relative" style={{ height: plotHeight }}>
           {stalledAt !== undefined ? (
-            <div aria-hidden className="absolute inset-y-0 right-[-6px] rounded-sm bg-destructive/[0.05]" style={{ left: percent(stalledAt) }} />
+            <div
+              aria-hidden
+              className="absolute inset-y-0 right-[-6px] rounded-sm bg-destructive/[0.05]"
+              style={{ left: percent(stalledAt) }}
+            />
           ) : null}
           {quietAt !== undefined && quietAfter !== undefined ? (
-            <div aria-hidden className="absolute inset-y-0 border-l border-dashed border-admin-border" style={{ left: percent(quietAt) }}>
-              <span className="absolute left-1.5 top-0 whitespace-nowrap font-mono text-[10px] text-muted-foreground">quiet {formatMinutes(quietAfter)}</span>
+            <div
+              aria-hidden
+              className="absolute inset-y-0 border-l border-dashed border-admin-border"
+              style={{ left: percent(quietAt) }}
+            >
+              <span className="absolute left-1.5 top-0 whitespace-nowrap font-mono text-[10px] text-muted-foreground">
+                quiet {formatMinutes(quietAfter)}
+              </span>
             </div>
           ) : null}
           {stalledAt !== undefined && stalledAfter !== undefined ? (
-            <div aria-hidden className="absolute inset-y-0 border-l border-dashed border-destructive/50" style={{ left: percent(stalledAt) }}>
-              <span className="absolute left-1.5 top-3.5 whitespace-nowrap font-mono text-[10px] text-muted-foreground sm:top-0">stalled {formatMinutes(stalledAfter)}</span>
+            <div
+              aria-hidden
+              className="absolute inset-y-0 border-l border-dashed border-destructive/50"
+              style={{ left: percent(stalledAt) }}
+            >
+              <span className="absolute left-1.5 top-3.5 whitespace-nowrap font-mono text-[10px] text-muted-foreground sm:top-0">
+                stalled {formatMinutes(stalledAfter)}
+              </span>
             </div>
           ) : null}
 
@@ -92,9 +108,15 @@ export function StalenessRuler({
 
         <div className="relative h-5 border-t border-admin-border">
           {AXIS.map((tick) => (
-            <span key={tick.label} className="absolute top-0 -translate-x-1/2" style={{ left: percent(rulerPosition(tick.minutes)) }}>
+            <span
+              key={tick.label}
+              className="absolute top-0 -translate-x-1/2"
+              style={{ left: percent(rulerPosition(tick.minutes)) }}
+            >
               <span aria-hidden className="mx-auto block h-1 w-px bg-admin-border" />
-              <span className="mt-0.5 block whitespace-nowrap font-mono text-[10px] tabular-nums text-muted-foreground">{tick.label}</span>
+              <span className="mt-0.5 block whitespace-nowrap font-mono text-[10px] tabular-nums text-muted-foreground">
+                {tick.label}
+              </span>
             </span>
           ))}
         </div>

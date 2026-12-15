@@ -4,11 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import {
-  fetchRegistryConnectors,
-  launchLine,
-  trustRegistryConnector,
-} from "../app/lib/mcp-registry-trust.ts";
+import { fetchRegistryConnectors, launchLine, trustRegistryConnector } from "../app/lib/mcp-registry-trust.ts";
 import { McpConnectorTrustCard } from "../app/components/workspace/McpRegistryTrustPanel.tsx";
 
 const companyId = "083b7e62-ff0b-47aa-9c89-bf9e09ffd883";
@@ -44,7 +40,12 @@ function recordingFetch(response) {
 }
 
 test("trust posts exactly the reviewed digest to that connector's trust route", async () => {
-  const trustedRow = { ...markitdownRow, trust_state: "trusted", trusted_by: "alice", trusted_at: "2026-10-15T15:20:00Z" };
+  const trustedRow = {
+    ...markitdownRow,
+    trust_state: "trusted",
+    trusted_by: "alice",
+    trusted_at: "2026-10-15T15:20:00Z",
+  };
   const { calls, fetchImpl } = recordingFetch(jsonResponse(200, { connector: trustedRow }));
 
   const result = await trustRegistryConnector(fetchImpl, "", companyId, { key: "markitdown", sourceDigest: digest });
@@ -59,7 +60,10 @@ test("trust posts exactly the reviewed digest to that connector's trust route", 
 
 test("a refused trust reports the server's own reason", async () => {
   const refusals = [
-    [403, "the principal that registered this connector cannot also trust it; another principal with connector authority must review and trust it"],
+    [
+      403,
+      "the principal that registered this connector cannot also trust it; another principal with connector authority must review and trust it",
+    ],
     [403, "an agent cannot trust an MCP connector; a person must review and trust it"],
     [409, "connector source changed; refresh and trust the current source_digest"],
   ];
@@ -72,12 +76,21 @@ test("a refused trust reports the server's own reason", async () => {
 
 test("the registry list offers only company-registered servers for trust", async () => {
   const builtin = { ...markitdownRow, key: "browser", builtin: true };
-  const http = { ...markitdownRow, key: "crm", transport: "http", command: null, endpoint_url: "https://crm.example/mcp" };
+  const http = {
+    ...markitdownRow,
+    key: "crm",
+    transport: "http",
+    command: null,
+    endpoint_url: "https://crm.example/mcp",
+  };
   const { fetchImpl } = recordingFetch(jsonResponse(200, { connectors: [builtin, markitdownRow, http] }));
 
   const rows = await fetchRegistryConnectors(fetchImpl, "", companyId);
 
-  assert.deepEqual(rows.map((row) => row.key), ["markitdown", "crm"]);
+  assert.deepEqual(
+    rows.map((row) => row.key),
+    ["markitdown", "crm"],
+  );
   assert.equal(launchLine(rows[0]), "/Users/me/.local/bin/markitdown-mcp");
   assert.equal(launchLine(rows[1]), "https://crm.example/mcp");
 });
@@ -122,14 +135,21 @@ test("an untrusted server shows what it runs and keeps Trust disabled until revi
 });
 
 test("a trusted server shows who trusted it and offers no Trust action", () => {
-  const html = renderCard({ ...markitdownRow, trust_state: "trusted", trusted_by: "alice", trusted_at: "2026-10-15T15:20:00Z" });
+  const html = renderCard({
+    ...markitdownRow,
+    trust_state: "trusted",
+    trusted_by: "alice",
+    trusted_at: "2026-10-15T15:20:00Z",
+  });
   assert.match(html, /Trusted by alice at 2026-10-15T15:20:00Z/);
   assert.doesNotMatch(html, /type="checkbox"/);
   assert.doesNotMatch(html, />Trust<\/button>/);
 });
 
 test("a refusal is shown on the card as an alert", () => {
-  const html = renderCard(markitdownRow, { error: "connector source changed; refresh and trust the current source_digest" });
+  const html = renderCard(markitdownRow, {
+    error: "connector source changed; refresh and trust the current source_digest",
+  });
   assert.match(html, /role="alert"[^>]*>connector source changed; refresh and trust the current source_digest</);
 });
 
