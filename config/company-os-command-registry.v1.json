@@ -291,6 +291,16 @@
           "evidence": [
             "scripts/company-os-five-loop-artifact.test.mjs"
           ]
+        },
+        {
+          "kind": "parity",
+          "argv": [
+            "bash",
+            "scripts/claude-harness-parity-audit.sh"
+          ],
+          "evidence": [
+            "scripts/claude-harness-parity-audit.sh"
+          ]
         }
       ]
     },

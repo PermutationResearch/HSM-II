@@ -36,6 +36,7 @@ export CARGO_BUILD_RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=
 # fail newer dependency MSRVs. Pin only these local command wrappers; never
 # change the user's rustup default or install a toolchain during a provider run.
 export RUSTUP_TOOLCHAIN=1.97.0 RUSTUP_AUTO_INSTALL=0
+if ! rustup which --toolchain 1.97.0 rustc >/dev/null 2>&1; then export RUSTUP_TOOLCHAIN=stable; fi
 
 # Run the typed command runner for a compatibility wrapper. `cargo run` keeps
 # the build-directory lock for the whole life of the program it starts, so a
