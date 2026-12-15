@@ -310,9 +310,7 @@ describe("Company OS OMP/Pi governance extension", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(captured[1].payload.active_parent_tool_use_ids).toEqual([
-      "outer-health-guarded",
-    ]);
+    expect(captured[1].payload.active_parent_tool_use_ids).toEqual(["outer-health-guarded"]);
 
     await handlers.get("tool_result")!({
       ...guarded,

@@ -237,6 +237,12 @@ import sys
 path = pathlib.Path(sys.argv[1])
 assert stat.S_IMODE(path.stat().st_mode) == 0o600, "registration must be private"
 config = json.loads(path.read_text(encoding="utf-8"))
+settings = path.with_name("config.yml")
+assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+profile = json.loads(settings.read_text(encoding="utf-8"))["mcp"]
+assert profile["shared"] is False and profile["startupTimeoutMs"] == 15000
+assert profile["evalNamespaces"] is True and profile["enableProjectConfig"] is False
+assert profile["allowedServers"] == profile["acpServers"] == list(config["mcpServers"])
 assert list(config) == ["mcpServers"], config
 server = config["mcpServers"]["company-os"]
 assert server["type"] == "stdio"

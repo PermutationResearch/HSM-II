@@ -59,7 +59,8 @@ function boundedDenialReason(result: GuardResult): string {
     !normalized.action_id ||
     !normalized.binding_digest?.match(/^sha256:[a-f0-9]{64}$/) ||
     !normalized.receipt_event_id
-  ) return fallback;
+  )
+    return fallback;
   const encoded = JSON.stringify(normalized);
   if (encoded.length > 1024) return fallback;
   return `${fallback.slice(0, 2048)}\n${DENIAL_REF_PREFIX}${encoded}`;
@@ -93,13 +94,16 @@ function isBoundedCompanyOsEval(event: ToolCallEvent): boolean {
     !lines[1].startsWith("    ") ||
     !lines[2].startsWith("    ") ||
     !lines[4].startsWith("    ")
-  ) return false;
+  )
+    return false;
   const parsed = invocation(lines[1].slice(4), lines[2].slice(4));
   const exception = lines[3].match(/^except Exception as ([A-Za-z_][A-Za-z0-9_]*):$/);
   if (!parsed || !exception) return false;
   const errorVariable = exception[1];
-  return lines[4].slice(4) ===
-    `print("${parsed.rawTool} unavailable:", type(${errorVariable}).__name__, str(${errorVariable})[:300])`;
+  return (
+    lines[4].slice(4) ===
+    `print("${parsed.rawTool} unavailable:", type(${errorVariable}).__name__, str(${errorVariable})[:300])`
+  );
 }
 
 function requiredEnvironment(name: string): string {
@@ -108,7 +112,10 @@ function requiredEnvironment(name: string): string {
   return value;
 }
 
-async function invokeGuard(phase: "pre" | "post", payload: Record<string, unknown>): Promise<GuardResult> {
+async function invokeGuard(
+  phase: "pre" | "post",
+  payload: Record<string, unknown>,
+): Promise<GuardResult> {
   const python = process.env.HSM_COMPANY_OS_NATIVE_GUARD_PYTHON?.trim() || "python3";
   const hook = requiredEnvironment("HSM_COMPANY_OS_NATIVE_GUARD_HOOK");
   return await new Promise<GuardResult>((resolve, reject) => {
@@ -139,7 +146,8 @@ async function invokeGuard(phase: "pre" | "post", payload: Record<string, unknow
       }
       try {
         const result = JSON.parse(Buffer.concat(stdout).toString("utf8"));
-        if (!result || typeof result !== "object") throw new Error("guard response is not an object");
+        if (!result || typeof result !== "object")
+          throw new Error("guard response is not an object");
         resolve(result as GuardResult);
       } catch (error) {
         reject(new Error(`Company OS native-action guard returned invalid JSON: ${String(error)}`));
@@ -195,13 +203,19 @@ export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
         return undefined;
       }
       blockedBeforeExecution.add(event.toolCallId);
-      if (process.env.HSM_COMPANY_OS_TUI_EVIDENCE === "1" && result.denial_ref
-          && typeof result.denial_ref === "object" && !Array.isArray(result.denial_ref)) {
+      if (
+        process.env.HSM_COMPANY_OS_TUI_EVIDENCE === "1" &&
+        result.denial_ref &&
+        typeof result.denial_ref === "object" &&
+        !Array.isArray(result.denial_ref)
+      ) {
         const ref = result.denial_ref as Record<string, unknown>;
         if (typeof ref.action_id === "string" && typeof ref.receipt_event_id === "string") {
           await recordToolEvidence({
-            phase: "denied", name: hostToolName(event.toolName),
-            actionId: ref.action_id, authorizationReceiptId: ref.receipt_event_id,
+            phase: "denied",
+            name: hostToolName(event.toolName),
+            actionId: ref.action_id,
+            authorizationReceiptId: ref.receipt_event_id,
             toolInput: event.input,
           });
         }
@@ -216,43 +230,49 @@ export default function companyOsGovernanceExtension(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("tool_result", async (event: ToolResultEvent): Promise<ToolResultEventResult | undefined> => {
-    if (blockedBeforeExecution.delete(event.toolCallId)) {
-      activeBoundedWrappers.delete(event.toolCallId);
-      authorized.delete(event.toolCallId);
-      return undefined;
-    }
-    try {
-      const result = await invokeGuard("post", resultPayload(event));
-      if (result.settled === true) {
-        const link = authorized.get(event.toolCallId);
-        if (link) {
-          if (!result.receipt_event_id || result.action_id !== link.actionId) {
-            throw new Error("governed tool settlement lacks the matching host receipt");
-          }
-          await recordToolEvidence({
-            phase: event.isError ? "failed" : "completed", name: hostToolName(event.toolName),
-            actionId: link.actionId, authorizationReceiptId: link.receiptId,
-            settlementReceiptId: result.receipt_event_id,
-            toolInput: event.input, toolOutput: { content: event.content, details: event.details },
-          });
-        }
+  pi.on(
+    "tool_result",
+    async (event: ToolResultEvent): Promise<ToolResultEventResult | undefined> => {
+      if (blockedBeforeExecution.delete(event.toolCallId)) {
+        activeBoundedWrappers.delete(event.toolCallId);
+        authorized.delete(event.toolCallId);
         return undefined;
       }
-      throw new Error(result.reason || "Company OS did not settle the exact native action");
-    } catch (error) {
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: `Company OS governance settlement failed closed: ${String(error)}`,
-          },
-        ],
-      };
-    } finally {
-      activeBoundedWrappers.delete(event.toolCallId);
-      authorized.delete(event.toolCallId);
-    }
-  });
+      try {
+        const result = await invokeGuard("post", resultPayload(event));
+        if (result.settled === true) {
+          const link = authorized.get(event.toolCallId);
+          if (link) {
+            if (!result.receipt_event_id || result.action_id !== link.actionId) {
+              throw new Error("governed tool settlement lacks the matching host receipt");
+            }
+            await recordToolEvidence({
+              phase: event.isError ? "failed" : "completed",
+              name: hostToolName(event.toolName),
+              actionId: link.actionId,
+              authorizationReceiptId: link.receiptId,
+              settlementReceiptId: result.receipt_event_id,
+              toolInput: event.input,
+              toolOutput: { content: event.content, details: event.details },
+            });
+          }
+          return undefined;
+        }
+        throw new Error(result.reason || "Company OS did not settle the exact native action");
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Company OS governance settlement failed closed: ${String(error)}`,
+            },
+          ],
+        };
+      } finally {
+        activeBoundedWrappers.delete(event.toolCallId);
+        authorized.delete(event.toolCallId);
+      }
+    },
+  );
 }

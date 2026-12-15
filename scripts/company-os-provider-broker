@@ -29,9 +29,9 @@ case "${1:-}" in
   --provider|--mcp)
     if [[ -z "${HSM_COMMAND_IDEMPOTENCY_KEY:-}" && -n "${COMPANY_OS_BROKER_RUN_ID:-}" ]]; then
       invocation_digest="$(
-        node - "$@" <<'JS'
+        node - "$@" 3<&0 <<'JS'
 const { createHash } = require("node:crypto");
-const { readFileSync } = require("node:fs");
+const { fstatSync, readFileSync } = require("node:fs");
 const { homedir } = require("node:os");
 const { join } = require("node:path");
 
@@ -84,6 +84,17 @@ if (verifyingKey === "") {
   }
 }
 field(verifyingKey);
+
+// The MCP server owns a particular bidirectional stream. A successful
+// connection receipt cannot serve a fresh pipe after a client reconnect.
+if (process.argv[2] === "--mcp") {
+  const stream = fstatSync(3, { bigint: true });
+  if (stream.isFIFO() || stream.isSocket()) {
+    field("mcp-stdio");
+    field(stream.dev);
+    field(stream.ino);
+  }
+}
 
 process.stdout.write(digest.digest("hex"));
 JS
