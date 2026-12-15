@@ -239,19 +239,23 @@ describe("Company OS OMP/Pi governance extension", () => {
     }
   });
 
-  test("propagates an active parent only for a bounded awaited OMP namespace call", async () => {
-    delete process.env.MOCK_GUARD_DECISION;
-    const health = "result = await company_os.health({})\nprint(result)";
-    for (const [code, expected, extra] of [
-      [health, ["outer-health"]],
-      [health, [], { cells: [{ language: "py", code: "print('other')" }] }],
-      ["result = company_os.health({})\nprint(result)", []],
-      ["result = await other.health({})\nprint(result)", []],
-      ["result = await company_os.health(dict())\nprint(result)", []],
-      ["result = await company_os.health({})\nprint(other)", []],
-      ["result = await company_os.health({})\nprint(result)\nprint('extra')", []],
-      ["result = await company_os.__dir__({})\nprint(result)", []],
-    ] as const) {
+  const health = "result = await company_os.health({})\nprint(result)";
+  for (const [name, code, expected, extra] of [
+    ["awaited company health call", health, ["outer-health"]],
+    ["additional cell", health, [], { cells: [{ language: "py", code: "print('other')" }] }],
+    ["missing await", "result = company_os.health({})\nprint(result)", []],
+    ["foreign namespace", "result = await other.health({})\nprint(result)", []],
+    ["dynamic arguments", "result = await company_os.health(dict())\nprint(result)", []],
+    ["unrelated output", "result = await company_os.health({})\nprint(other)", []],
+    [
+      "additional statement",
+      "result = await company_os.health({})\nprint(result)\nprint('extra')",
+      [],
+    ],
+    ["private attribute", "result = await company_os.__dir__({})\nprint(result)", []],
+  ] as const) {
+    test("OMP parent propagation for " + name, async () => {
+      delete process.env.MOCK_GUARD_DECISION;
       writeFileSync(capture, "");
       const outer = {
         type: "tool_call",
@@ -277,8 +281,8 @@ describe("Company OS OMP/Pi governance extension", () => {
         });
       }
       expect(nested.payload.active_parent_tool_use_ids).toEqual(expected);
-    }
-  });
+    });
+  }
 
   test("tracks only the exact generated guarded Company OS wrapper", async () => {
     delete process.env.MOCK_GUARD_DECISION;
