@@ -43,6 +43,59 @@ function ok(result) {
   assert.equal(result.status, 0, result.stderr || result.stdout);
 }
 
+function releaseFixture(t, { status = 'integration_verified', picks = [] } = {}) {
+  const f = fixture(t);
+  const selected = picks.map(content => commit(f.source, 'app.txt', content));
+  ok(prepare(f, selected));
+  const { base, tree } = JSON.parse(readFileSync(join(f.out, 'candidate.json')));
+  const receipt = { schema: 'hsm.integration_verification.v1', base, tree, picks: selected, status };
+  writeFileSync(join(f.out, 'verification.json'), JSON.stringify(receipt));
+  const checkout = join(f.out, 'checkout');
+  git(checkout, 'config', 'user.name', 'Release Test');
+  git(checkout, 'config', 'user.email', 'release@example.invalid');
+  return { ...f, checkout, pin: () => f.run('release-pin', '--candidate', f.out) };
+}
+
+test('release-pin refuses a schema-only receipt', t => {
+  const f = releaseFixture(t, { status: 'schema_verified' });
+  const result = f.pin();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /integration_verified/);
+});
+
+test('release-pin refuses a committed tree that differs from the tested tree', t => {
+  const f = releaseFixture(t);
+  commit(f.checkout, 'app.txt', 'untested\n');
+  const result = f.pin();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /tree differs/);
+});
+
+test('release-pin refuses the tested tree on a different parent', t => {
+  const f = releaseFixture(t, { picks: ['picked\n'] });
+  commit(f.checkout, 'app.txt', 'intermediate\n');
+  commit(f.checkout, 'app.txt', 'picked\n');
+  const result = f.pin();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /parent/);
+});
+
+test('release-pin binds the final candidate commit and rejects substitution via Git Bolt', {
+  skip: spawnSync('git-bolt', ['--version']).status !== 0 && 'git-bolt unavailable',
+}, t => {
+  const f = releaseFixture(t, { picks: ['picked\n'] });
+  git(f.checkout, 'commit', '-qm', 'release');
+  const result = f.pin();
+  ok(result);
+  const pin = JSON.parse(result.stdout);
+  assert.equal(pin.commit, git(f.checkout, 'rev-parse', 'HEAD'));
+  assert.equal(pin.blake3, git(f.checkout, 'bolt', 'id', 'HEAD'));
+  git(f.checkout, 'bolt', 'check', 'HEAD', '--expect', pin.blake3, '--no-shallow');
+  const changed = spawnSync('git', ['bolt', 'check', f.base, '--expect', pin.blake3], { cwd: f.checkout, encoding: 'utf8' });
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.stderr, /digest mismatch/i);
+});
+
 test('prepare combines explicit commits while preserving source edits and index', t => {
   const f = fixture(t);
   const first = commit(f.source, 'app.txt', 'session one\n');

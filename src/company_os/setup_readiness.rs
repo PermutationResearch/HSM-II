@@ -333,13 +333,22 @@ async fn get_setup_readiness(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| super::db_err("setup readiness model gateway evidence", error))?;
+    // A newer observation supersedes only that provider. Keep another
+    // provider's fresh, usable route ahead of a blocked or unknown account.
     let provider: Option<(String, String, DateTime<Utc>)> = sqlx::query_as(
-        r#"SELECT provider_key,health,evidence_as_of
-             FROM company_provider_observations
-            WHERE company_id=$1
-            ORDER BY evidence_as_of DESC,recorded_at DESC,id DESC LIMIT 1"#,
+        r#"SELECT provider_key, health, evidence_as_of
+             FROM (
+                 SELECT DISTINCT ON (provider_key) provider_key, health, evidence_as_of
+                   FROM company_provider_observations
+                  WHERE company_id=$1 AND evidence_as_of <= $2
+                  ORDER BY provider_key, evidence_as_of DESC, recorded_at DESC, id DESC
+             ) AS latest
+            ORDER BY (health='healthy' AND evidence_as_of >= $3) DESC,
+                     evidence_as_of DESC, provider_key LIMIT 1"#,
     )
     .bind(company_id)
+    .bind(now)
+    .bind(now - Duration::minutes(FRESHNESS_MINUTES))
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| super::db_err("setup readiness provider evidence", error))?;

@@ -400,7 +400,7 @@ async fn list_approvals(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).clamp(0, 10_000);
     let mut tx = begin_read(&state, company_id).await?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    super::http_ops::require_workflow_inbox_reader_tx(&mut tx, company_id, &headers).await?;
     let total: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM company_approval_requests
            WHERE company_id=$1 AND ($2::text IS NULL OR status=$2)"#,

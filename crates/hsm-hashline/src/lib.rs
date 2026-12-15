@@ -18,20 +18,20 @@
 //! ## Boundary
 //!
 //! This crate is pure — no I/O, no Postgres, no lease acquisition. It
-//! complements, never replaces, the VCS broker and Company OS file leases:
-//! the governed integration (bead `hsm-agent-file-leases-vnz`, currently
-//! blocked on the `hsm-native-vcs-git-jj-m0z` security gate) supplies real
-//! `generation`/`fence` values, reopens files through the governed workspace
-//! boundary, publishes atomically, and authors governance receipts from
-//! [`ChangedFileProof`]. Nothing here is wired to live agent tools until
-//! those gates close.
+//! receives the current generation, fence and file bytes from the workspace
+//! boundary. Use [`apply_edit`] for a fresh snapshot or [`apply_edit_for_publish`]
+//! for just the bytes and [`ChangedFileProof`]. Publication and governance
+//! receipts remain the caller's responsibility.
 
 mod edit;
+mod shared;
 mod snapshot;
 
 pub use edit::{
-    apply_edit, AnchorRef, ApplyOutcome, ChangedFileProof, EditOp, EditPolicy, EditRequest,
+    apply_edit, apply_edit_for_publish, AnchorRef, ApplyOutcome, ChangedFileProof, EditOp,
+    EditPolicy, EditRequest, PublishOutcome,
 };
+pub use shared::{apply_edit_shared, SharedSnapshot};
 pub use snapshot::{
     file_digest, line_hash, take_snapshot, validate_path, LineAnchor, NewlineKind, Snapshot,
     SnapshotPolicy,

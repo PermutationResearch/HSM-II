@@ -192,6 +192,34 @@ async function verify(options) {
   }
 }
 
+// Verification happens on a staged tree. Only the final commit has a Bolt ID.
+function releasePin(options) {
+  if (!options.candidate) throw new Error('release-pin requires --candidate DIRECTORY');
+  const out = resolve(options.candidate);
+  const manifest = JSON.parse(readFileSync(join(out, 'candidate.json'), 'utf8'));
+  const receipt = JSON.parse(readFileSync(join(out, 'verification.json'), 'utf8'));
+  if (manifest.schema !== 'hsm.integration_candidate.v1' || manifest.status !== 'prepared'
+      || receipt.schema !== 'hsm.integration_verification.v1' || receipt.status !== 'integration_verified'
+      || receipt.base !== manifest.base || receipt.tree !== manifest.tree
+      || !Array.isArray(manifest.picks) || json(receipt.picks) !== json(manifest.picks)) {
+    throw new Error('release-pin requires a matching integration_verified receipt');
+  }
+  const checkout = join(out, 'checkout');
+  const commit = commitRef(checkout, 'HEAD');
+  if (git(checkout, 'rev-parse', `${commit}^{tree}`) !== receipt.tree) {
+    throw new Error('release commit tree differs from the verified tree');
+  }
+  const base = manifest.picks.length ? git(checkout, 'show', '-s', '--format=%P', commit) : commit;
+  if (base !== receipt.base) throw new Error('release commit or its parent differs from the verified base');
+  const bolt = JSON.parse(run(['git-bolt', 'check', commit, '--no-shallow', '--json'], { cwd: checkout, timeout: 600000 }));
+  if (bolt.profile !== 'git-bolt-blake3-v1' || !/^[a-f0-9]{64}$/.test(bolt.blake3)
+      || bolt.ancestry?.kind !== 'complete_to_roots') {
+    throw new Error('Git Bolt did not return a full-history BLAKE3 fingerprint');
+  }
+  return { schema: 'hsm.release_pin.v1', commit, tree: receipt.tree, base: receipt.base, picks: receipt.picks,
+    profile: bolt.profile, blake3: bolt.blake3, header_status: bolt.status, submodules: bolt.submodules };
+}
+
 function parse(argv) {
   const [command, ...args] = argv;
   const options = { picks: [] };
@@ -204,7 +232,7 @@ function parse(argv) {
       if (name === '--pick') options.picks.push(value); else options[names[name]] = value;
     } else throw new Error(`unknown argument: ${args[i]}`);
   }
-  const allowed = { doctor: [], prepare: ['base', 'out', 'picks'], verify: ['candidate', 'checks', 'schemaOnly'] };
+  const allowed = { doctor: [], prepare: ['base', 'out', 'picks'], verify: ['candidate', 'checks', 'schemaOnly'], 'release-pin': ['candidate'] };
   if (allowed[command]) for (const name of Object.keys(options)) {
     if (name === 'picks' && !options.picks.length) continue;
     if (!allowed[command].includes(name)) throw new Error(`${command} does not accept ${name}`);
@@ -214,13 +242,22 @@ function parse(argv) {
 
 export async function main(argv = process.argv.slice(2)) {
   if (!argv.length || argv[0] === '--help') {
-    console.log('Usage:\n  node scripts/company-os-integrate.mjs doctor\n  node scripts/company-os-integrate.mjs prepare --base REF [--pick COMMIT ...] --out NEW_DIRECTORY\n  node scripts/company-os-integrate.mjs verify --candidate DIRECTORY (--schema-only | --checks FILE)\nSee docs/company-os/SESSION_INTEGRATION.md.');
+    console.log(`Usage:
+  node scripts/company-os-integrate.mjs doctor
+  node scripts/company-os-integrate.mjs prepare --base REF [--pick COMMIT ...] --out NEW_DIRECTORY
+  node scripts/company-os-integrate.mjs verify --candidate DIRECTORY (--schema-only | --checks FILE)
+  node scripts/company-os-integrate.mjs release-pin --candidate DIRECTORY
+See docs/company-os/SESSION_INTEGRATION.md.`);
     return;
   }
   const { command, options } = parse(argv);
-  const result = command === 'doctor' ? doctor() : command === 'prepare' ? prepare(options) : command === 'verify' ? await verify(options) : null;
-  if (!result) throw new Error(`unknown command: ${command}`);
-  console.log(json(result));
+  switch (command) {
+    case 'doctor': return console.log(json(doctor()));
+    case 'prepare': return console.log(json(prepare(options)));
+    case 'verify': return console.log(json(await verify(options)));
+    case 'release-pin': return console.log(json(releasePin(options)));
+    default: throw new Error(`unknown command: ${command}`);
+  }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch(error => { console.error(`integration: ${error.message}`); process.exitCode = 1; });

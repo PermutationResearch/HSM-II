@@ -399,6 +399,16 @@ pub(crate) async fn require_company_surface_read_principal_tx(
         .await
 }
 
+/// Read the sanitized approval list on the same tenant snapshot as the
+/// role check. Individual decisions still need their own authority and envelope.
+pub(crate) async fn require_workflow_inbox_reader_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
+}
+
 /// The Console CRM is shared with the company's owners and admins signed in on
 /// an authorized device: deal records and the order, invoice and ticket
 /// activity lists. Members and viewers are refused, and only those reads use

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     snapshot::{
-        file_digest, line_hash, split_lines, take_snapshot, NewlineKind, RawLine, Snapshot,
+        file_digest, line_hash, snapshot_from_lines, split_lines, NewlineKind, RawLine, Snapshot,
         SnapshotPolicy, Terminator,
     },
     HashlineError,
@@ -99,6 +99,13 @@ pub struct ApplyOutcome {
     pub new_snapshot: Snapshot,
 }
 
+/// Validated bytes and receipt data for a caller that handles publication.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishOutcome {
+    pub new_bytes: Vec<u8>,
+    pub proof: ChangedFileProof,
+}
+
 /// Applies `request` to `current_bytes`, revalidating all authority inputs.
 ///
 /// `current_generation` and `current_fence` are what the governed workspace
@@ -117,6 +124,60 @@ pub fn apply_edit(
     request: &EditRequest,
     policy: &EditPolicy,
 ) -> Result<ApplyOutcome, HashlineError> {
+    let (outcome, lines) = prepare_edit(
+        current_bytes,
+        current_generation,
+        current_fence,
+        request,
+        policy,
+        None,
+    )?;
+    let new_snapshot = snapshot_from_lines(
+        &request.path,
+        outcome.proof.new_file_digest.clone(),
+        &lines,
+        current_generation,
+        current_fence,
+    );
+    Ok(ApplyOutcome {
+        new_bytes: outcome.new_bytes,
+        proof: outcome.proof,
+        new_snapshot,
+    })
+}
+
+/// Apply an edit without generating anchors for the resulting file.
+/// This performs no I/O. The caller publishes the bytes and records the proof.
+///
+/// # Errors
+///
+/// Returns the same validation errors, in the same order, as [`apply_edit`].
+pub fn apply_edit_for_publish(
+    current_bytes: &[u8],
+    current_generation: u64,
+    current_fence: &str,
+    request: &EditRequest,
+    policy: &EditPolicy,
+) -> Result<PublishOutcome, HashlineError> {
+    prepare_edit(
+        current_bytes,
+        current_generation,
+        current_fence,
+        request,
+        policy,
+        None,
+    )
+    .map(|(outcome, _)| outcome)
+}
+
+pub(crate) fn prepare_edit<'a>(
+    current_bytes: &'a [u8],
+    current_generation: u64,
+    current_fence: &str,
+    request: &'a EditRequest,
+    policy: &EditPolicy,
+    previous: Option<&'a crate::SharedSnapshot>,
+) -> Result<(PublishOutcome, Vec<RawLine<'a>>), HashlineError> {
     crate::snapshot::validate_path(&request.path)?;
     if request.ops.is_empty() {
         return Err(HashlineError::EmptyRequest);
@@ -147,7 +208,13 @@ pub fn apply_edit(
         });
     }
 
-    let lines = split_lines(current_bytes)?;
+    // Only an immutable version of the authenticated bytes can supply the
+    // parsed lines. A different version is still safe as a storage hint.
+    let lines = match previous {
+        Some(version) if version.file_digest() == actual_digest => version.raw_lines(),
+        _ => split_lines(current_bytes)?,
+    };
+    let old_line_count = lines.len();
     let inserted: usize = request.ops.iter().map(inserted_line_count).sum();
     if inserted > policy.max_inserted_lines {
         return Err(HashlineError::TooLarge {
@@ -163,7 +230,7 @@ pub fn apply_edit(
     // Resolve every anchor against the CURRENT content. With the digest
     // already proven equal this catches caller-side corruption: fabricated
     // anchors, transposed line numbers, prefix/content drift.
-    let mut spans: Vec<Span> = request
+    let mut spans: Vec<Span<'_>> = request
         .ops
         .iter()
         .map(|op| resolve_span(op, &lines))
@@ -180,7 +247,7 @@ pub fn apply_edit(
 
     // Apply back-to-front so earlier spans keep their indices.
     let newline = crate::snapshot::newline_kind(&lines);
-    let mut out: Vec<RawLine> = lines;
+    let mut out = lines;
     for span in spans.iter().rev() {
         splice(&mut out, span, newline);
     }
@@ -192,6 +259,13 @@ pub fn apply_edit(
     for (index, line) in out.iter_mut().enumerate() {
         if index != last_index && line.terminator == Terminator::None {
             line.terminator = default_terminator(newline);
+            // Adding LF after a bare CR turns the two bytes into one CRLF.
+            if let (Terminator::Lf, Some(content)) =
+                (line.terminator, line.content.strip_suffix('\r'))
+            {
+                line.content = content;
+                line.terminator = Terminator::Crlf;
+            }
         }
     }
     // Preserve the EOF-newline property of the original file.
@@ -201,54 +275,52 @@ pub fn apply_edit(
             last.terminator = default_terminator(newline);
         } else if !had_trailing {
             last.terminator = Terminator::None;
+            // An empty unterminated line contributes no bytes to the file.
+            if last.content.is_empty() {
+                out.pop();
+            }
         }
     }
 
-    let mut new_bytes = Vec::with_capacity(current_bytes.len());
+    let byte_count = out
+        .iter()
+        .map(|line| line.content.len() + line.terminator.as_str().len())
+        .sum();
+    if byte_count > policy.snapshot.max_bytes {
+        return Err(HashlineError::TooLarge {
+            what: "resulting file bytes",
+            actual: byte_count,
+            limit: policy.snapshot.max_bytes,
+        });
+    }
+    policy.snapshot.check_line_count(out.len())?;
+    let mut new_bytes = Vec::with_capacity(byte_count);
     for line in &out {
         new_bytes.extend_from_slice(line.content.as_bytes());
         new_bytes.extend_from_slice(line.terminator.as_str().as_bytes());
     }
-    if new_bytes.len() > policy.snapshot.max_bytes {
-        return Err(HashlineError::TooLarge {
-            what: "resulting file bytes",
-            actual: new_bytes.len(),
-            limit: policy.snapshot.max_bytes,
-        });
-    }
 
-    let new_snapshot = take_snapshot(
-        &request.path,
-        &new_bytes,
-        current_generation,
-        current_fence,
-        &policy.snapshot,
-    )?;
     let proof = ChangedFileProof {
         path: request.path.clone(),
         old_file_digest: actual_digest,
-        new_file_digest: new_snapshot.file_digest.clone(),
-        old_line_count: split_lines(current_bytes)?.len(),
-        new_line_count: new_snapshot.lines.len(),
+        new_file_digest: file_digest(&new_bytes),
+        old_line_count,
+        new_line_count: out.len(),
         ops_applied: request.ops.len(),
     };
-    Ok(ApplyOutcome {
-        new_bytes,
-        proof,
-        new_snapshot,
-    })
+    Ok((PublishOutcome { new_bytes, proof }, out))
 }
 
 /// Resolved operation: 0-based inclusive-exclusive replacement span plus the
 /// lines that replace it. Inserts are zero-width spans.
-struct Span {
+struct Span<'a> {
     start: usize,
     end: usize,
-    replacement: Vec<String>,
+    replacement: &'a [String],
     kind: &'static str,
 }
 
-impl Span {
+impl Span<'_> {
     fn overlaps(&self, earlier: &Self) -> bool {
         // Sorted by (start, end): overlap when this op starts before the
         // earlier one ends. Two zero-width inserts at the same point are
@@ -297,7 +369,7 @@ fn validate_inserted_lines(op: &EditOp) -> Result<(), HashlineError> {
 }
 
 /// Verifies one anchor against current content and returns its 0-based index.
-fn resolve_anchor(anchor: &AnchorRef, lines: &[RawLine]) -> Result<usize, HashlineError> {
+fn resolve_anchor(anchor: &AnchorRef, lines: &[RawLine<'_>]) -> Result<usize, HashlineError> {
     if anchor.line == 0 {
         return Err(HashlineError::MissingAnchor {
             line: anchor.line,
@@ -317,7 +389,7 @@ fn resolve_anchor(anchor: &AnchorRef, lines: &[RawLine]) -> Result<usize, Hashli
             reason: "empty anchor".to_owned(),
         });
     }
-    let full = line_hash(&line.content);
+    let full = line_hash(line.content);
     if !full.starts_with(&anchor.anchor) {
         return Err(HashlineError::AnchorMismatch {
             line: anchor.line,
@@ -327,7 +399,7 @@ fn resolve_anchor(anchor: &AnchorRef, lines: &[RawLine]) -> Result<usize, Hashli
     Ok(index)
 }
 
-fn resolve_span(op: &EditOp, lines: &[RawLine]) -> Result<Span, HashlineError> {
+fn resolve_span<'a>(op: &'a EditOp, lines: &[RawLine<'_>]) -> Result<Span<'a>, HashlineError> {
     match op {
         EditOp::ReplaceRange {
             start,
@@ -345,7 +417,7 @@ fn resolve_span(op: &EditOp, lines: &[RawLine]) -> Result<Span, HashlineError> {
             Ok(Span {
                 start: start_index,
                 end: end_index + 1,
-                replacement: replacement.clone(),
+                replacement,
                 kind: "replace_range",
             })
         }
@@ -361,7 +433,7 @@ fn resolve_span(op: &EditOp, lines: &[RawLine]) -> Result<Span, HashlineError> {
             Ok(Span {
                 start: start_index,
                 end: end_index + 1,
-                replacement: Vec::new(),
+                replacement: &[],
                 kind: "delete_range",
             })
         }
@@ -370,7 +442,7 @@ fn resolve_span(op: &EditOp, lines: &[RawLine]) -> Result<Span, HashlineError> {
             Ok(Span {
                 start: index,
                 end: index,
-                replacement: insert.clone(),
+                replacement: insert,
                 kind: "insert_before",
             })
         }
@@ -379,14 +451,14 @@ fn resolve_span(op: &EditOp, lines: &[RawLine]) -> Result<Span, HashlineError> {
             Ok(Span {
                 start: index + 1,
                 end: index + 1,
-                replacement: insert.clone(),
+                replacement: insert,
                 kind: "insert_after",
             })
         }
         EditOp::Append { lines: insert } => Ok(Span {
             start: lines.len(),
             end: lines.len(),
-            replacement: insert.clone(),
+            replacement: insert,
             kind: "append",
         }),
     }
@@ -401,15 +473,11 @@ fn default_terminator(newline: NewlineKind) -> Terminator {
 
 /// Replaces `span` in `lines` with its replacement, giving inserted lines
 /// the file's terminator convention.
-fn splice(lines: &mut Vec<RawLine>, span: &Span, newline: NewlineKind) {
+fn splice<'a>(lines: &mut Vec<RawLine<'a>>, span: &Span<'a>, newline: NewlineKind) {
     let terminator = default_terminator(newline);
-    let replacement: Vec<RawLine> = span
-        .replacement
-        .iter()
-        .map(|content| RawLine {
-            content: content.clone(),
-            terminator,
-        })
-        .collect();
+    let replacement = span.replacement.iter().map(|content| RawLine {
+        content,
+        terminator,
+    });
     lines.splice(span.start..span.end, replacement);
 }
