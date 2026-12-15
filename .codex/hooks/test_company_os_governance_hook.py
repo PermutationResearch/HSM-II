@@ -791,6 +791,47 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertEqual(authorization_count, 1)
             self.assertEqual(settlement_count, 1)
 
+    def test_awaited_omp_namespace_binds_one_health_call_and_receipt(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            side_effect=[
+                {"decision": "allow", "binding_digest": "sha256:" + "1" * 64},
+                {"settled": True, "receipt_event_id": "health-receipt"},
+            ],
+        ) as authority:
+            outer = {
+                "tool_use_id": "outer-health",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "code": "result = await company_os.health({})\nprint(result)",
+                },
+            }
+            inner = {
+                "tool_use_id": "inner-health",
+                "tool_name": "mcp__company_os_health",
+                "tool_input": {},
+                "active_parent_tool_use_ids": [outer["tool_use_id"]],
+            }
+            authorization = hook.run_capability_pre_tool(outer)
+            intent = authority.call_args.args[1]
+            self.assertEqual(intent["kind"], "mcp")
+            self.assertEqual(intent["tool_name"], "company_os_health")
+            self.assertEqual(intent["command"], hook.canonical_digest({}))
+            with self.assertRaisesRegex(hook.HookRefusal, "does not match active parent"):
+                hook.run_capability_pre_tool({**inner, "tool_input": {"company_id": "other"}})
+            nested = hook.run_capability_pre_tool(inner)
+            self.assertEqual(nested["action_id"], authorization["action_id"])
+            receipt = hook.run_capability_post_tool({**inner, "tool_response": {"ok": True}})
+            self.assertEqual(
+                hook.run_capability_post_tool({**outer, "tool_response": {"ok": True}}),
+                receipt,
+            )
+            self.assertEqual(authority.call_count, 2)
+
     def test_nested_direct_omp_mcp_transport_ignores_intent_annotation(self):
         authorization_count = 0
         settlement_count = 0
@@ -1034,6 +1075,12 @@ class GovernanceHookTests(unittest.TestCase):
             "signature": "signature",
         }
         for code in (
+            'result = company_os.health({})\nprint(result)',
+            'result = await other.health({})\nprint(result)',
+            'result = await company_os.health(dict())\nprint(result)',
+            'result = await company_os.health({})\nprint(other)',
+            'result = await company_os.health({})\nprint(result)\nprint("extra")',
+            'result = await company_os.__dir__({})\nprint(result)',
             'result = tool.mcp__company_os_dashboard({})\ndisplay(other)',
             'result = tool.mcp__company_os_dashboard({})\ndisplay(result)\nprint("extra")',
             'result = tool.mcp__company_os_dashboard(dict())\ndisplay(result)',
@@ -1080,6 +1127,26 @@ class GovernanceHookTests(unittest.TestCase):
                     context,
                 )
                 self.assertNotEqual(intent["kind"], "mcp")
+
+    def test_omp_eval_cells_cannot_borrow_a_single_health_call_grant(self):
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "omp-eval-mixed-input",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "code": "result = await company_os.health({})\nprint(result)",
+                    "cells": [{"language": "py", "code": "print('other')"}],
+                },
+            },
+            {
+                "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "payload": "payload",
+                "signature": "signature",
+            },
+        )
+        self.assertEqual(intent["kind"], "shell")
+        self.assertEqual(intent["command"], "[py]\nprint('other')")
 
     def test_run_capability_binds_programmable_omp_eval_to_its_acp_command(self):
         context = {

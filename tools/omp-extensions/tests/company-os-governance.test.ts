@@ -239,6 +239,47 @@ describe("Company OS OMP/Pi governance extension", () => {
     }
   });
 
+  test("propagates an active parent only for a bounded awaited OMP namespace call", async () => {
+    delete process.env.MOCK_GUARD_DECISION;
+    const health = "result = await company_os.health({})\nprint(result)";
+    for (const [code, expected, extra] of [
+      [health, ["outer-health"]],
+      [health, [], { cells: [{ language: "py", code: "print('other')" }] }],
+      ["result = company_os.health({})\nprint(result)", []],
+      ["result = await other.health({})\nprint(result)", []],
+      ["result = await company_os.health(dict())\nprint(result)", []],
+      ["result = await company_os.health({})\nprint(other)", []],
+      ["result = await company_os.health({})\nprint(result)\nprint('extra')", []],
+      ["result = await company_os.__dir__({})\nprint(result)", []],
+    ] as const) {
+      writeFileSync(capture, "");
+      const outer = {
+        type: "tool_call",
+        toolCallId: "outer-health",
+        toolName: "eval",
+        input: { language: "py", code, ...extra },
+      };
+      const inner = {
+        type: "tool_call",
+        toolCallId: "inner-health",
+        toolName: "mcp__company_os_health",
+        input: {},
+      };
+      await handlers.get("tool_call")!(outer);
+      await handlers.get("tool_call")!(inner);
+      const nested = JSON.parse(readFileSync(capture, "utf8").trim().split("\n")[1]);
+      for (const event of [inner, outer]) {
+        await handlers.get("tool_result")!({
+          ...event,
+          type: "tool_result",
+          content: [],
+          isError: false,
+        });
+      }
+      expect(nested.payload.active_parent_tool_use_ids).toEqual(expected);
+    }
+  });
+
   test("tracks only the exact generated guarded Company OS wrapper", async () => {
     delete process.env.MOCK_GUARD_DECISION;
     writeFileSync(capture, "");

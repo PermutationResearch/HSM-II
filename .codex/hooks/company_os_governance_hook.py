@@ -368,22 +368,24 @@ def _omp_eval_company_os_call(
     if tool_name.strip().lower() != "eval" or tool_input.get("language") != "py":
         return None
     code = tool_input.get("code")
-    if not isinstance(code, str):
+    if not isinstance(code, str) or "cells" in tool_input:
         return None
 
     def invocation(
         assignment_line: str, sink_line: str
     ) -> tuple[str, dict[str, Any], str] | None:
+        # OMP 19.6 exposes MCP methods in eval as async server namespaces.
         assignment = re.fullmatch(
-            r"([A-Za-z_][A-Za-z0-9_]*) = tool\."
-            r"((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)\((.*)\)",
+            r"([A-Za-z_][A-Za-z0-9_]*) = "
+            r"(?:tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)"
+            r"|await company_os\.([a-z][a-z0-9_]*))\((.*)\)",
             assignment_line,
         )
         sink = re.fullmatch(r"(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)", sink_line)
         if assignment is None or sink is None or assignment.group(1) != sink.group(1):
             return None
-        raw_tool = assignment.group(2)
-        argument_source = assignment.group(3)
+        raw_tool = assignment.group(2) or "company_os_" + assignment.group(3)
+        argument_source = assignment.group(4)
         try:
             arguments = {} if not argument_source else json.loads(argument_source)
         except json.JSONDecodeError:

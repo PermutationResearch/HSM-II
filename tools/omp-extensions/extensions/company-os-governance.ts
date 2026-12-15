@@ -69,17 +69,18 @@ function isBoundedCompanyOsEval(event: ToolCallEvent): boolean {
   if (event.toolName.trim().toLowerCase() !== "eval") return false;
   if (!event.input || typeof event.input !== "object" || Array.isArray(event.input)) return false;
   const input = event.input as Record<string, unknown>;
-  if (input.language !== "py" || typeof input.code !== "string") return false;
+  if (input.language !== "py" || typeof input.code !== "string" || "cells" in input) return false;
   const invocation = (assignmentLine: string, sinkLine: string) => {
+    // Mirror the Python guard, including OMP's async MCP eval namespace.
     const assignment = assignmentLine.match(
-      /^([A-Za-z_][A-Za-z0-9_]*) = tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)\((.*)\)$/,
+      /^([A-Za-z_][A-Za-z0-9_]*) = (?:tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)|await company_os\.([a-z][a-z0-9_]*))\((.*)\)$/,
     );
     const sink = sinkLine.match(/^(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)$/);
     if (!assignment || !sink || assignment[1] !== sink[1]) return undefined;
     try {
-      const args = JSON.parse(assignment[3] || "{}");
+      const args = JSON.parse(assignment[4] || "{}");
       if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
-      return { rawTool: assignment[2] };
+      return { rawTool: assignment[2] ?? "company_os_" + assignment[3] };
     } catch {
       return undefined;
     }
