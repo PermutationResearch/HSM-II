@@ -377,7 +377,7 @@ def _omp_eval_company_os_call(
         # OMP 19.6 exposes MCP methods in eval as async server namespaces.
         assignment = re.fullmatch(
             r"([A-Za-z_][A-Za-z0-9_]*) = "
-            r"(?:tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)"
+            r"(?:(?:await )?tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)"
             r"|await company_os\.([a-z][a-z0-9_]*))\((.*)\)",
             assignment_line,
         )

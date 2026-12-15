@@ -314,6 +314,16 @@ describe("Company OS OMP/Pi governance extension", () => {
 
   for (const [name, code, expected, extra] of [
     ["awaited company health call", health, ["outer-health"]],
+    [
+      "awaited session tool",
+      "result = await tool.mcp__company_os_health({})\nprint(result)",
+      ["outer-health"],
+    ],
+    [
+      "dynamic session arguments",
+      "result = await tool.mcp__company_os_health(dict())\nprint(result)",
+      [],
+    ],
     ["additional cell", health, [], { cells: [{ language: "py", code: "print('other')" }] }],
     ["missing await", "result = company_os.health({})\nprint(result)", []],
     ["foreign namespace", "result = await other.health({})\nprint(result)", []],

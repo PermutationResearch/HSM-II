@@ -14,6 +14,12 @@ WITH recent AS (
   SELECT r.*,e.elapsed,e.cost,
          greatest(r.finished_at,f.corrected_at) AS observed_at,
          (r.status='error' OR e.failed OR q.verdict_state='fail'
+          OR EXISTS (
+            SELECT 1 FROM governance_events g
+             WHERE g.company_id=r.company_id AND g.origin='system'
+               AND g.subject_type='run_capability_action' AND g.action='run_capability_action_settled'
+               AND g.payload->>'run_id'=r.id::text AND g.payload->>'outcome' IN ('error','cancelled')
+          )
           OR f.corrected_at IS NOT NULL) IS TRUE AS negative,
          (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
           AND q.evaluator<>'live_scoring' AND q.expires_at>now()

@@ -723,6 +723,39 @@ class GovernanceHookTests(unittest.TestCase):
             authority.assert_not_called()
             self.assertEqual(list(Path(state_dir).iterdir()), [])
 
+    def test_awaited_session_tool_preserves_caught_health_failure(self):
+        outer = {
+            "tool_use_id": "omp-session-health",
+            "tool_name": "eval",
+            "tool_input": {"language": "py", "code": (
+                "try:\n"
+                "    result = await tool.mcp__company_os_health({})\n"
+                "    print(result)\n"
+                "except Exception as err:\n"
+                '    print("mcp__company_os_health unavailable:", type(err).__name__, str(err)[:300])'
+            )},
+        }
+        inner = {
+            "tool_use_id": "omp-health",
+            "tool_name": "mcp__company_os_health",
+            "tool_input": {},
+            "active_parent_tool_use_ids": [outer["tool_use_id"]],
+        }
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(hook, "post_capability_json", side_effect=[
+            {"decision": "allow", "binding_digest": "sha256:" + "4" * 64},
+            {"settled": True, "receipt_event_id": "receipt-health"},
+        ]) as authority:
+            hook.run_capability_pre_tool(outer)
+            self.assertEqual(authority.call_args.args[1]["tool_name"], "company_os_health")
+            hook.run_capability_pre_tool(inner)
+            failed = hook.run_capability_post_tool({**inner, "is_error": True})
+            replay = hook.run_capability_post_tool({**outer, "is_error": False})
+            self.assertEqual(replay["outcome"], "error")
+            self.assertEqual(replay, failed)
+            self.assertEqual(authority.call_count, 2)
+
     def test_omp_caught_exception_without_transport_cannot_settle_success(self):
         outer = self.dashboard_outer_call()
         statement, display = outer["tool_input"]["code"].splitlines()
@@ -1191,6 +1224,7 @@ class GovernanceHookTests(unittest.TestCase):
             'result = company_os.health({})\nprint(result)',
             'result = await other.health({})\nprint(result)',
             'result = await company_os.health(dict())\nprint(result)',
+            'result = await tool.mcp__company_os_health(dict())\nprint(result)',
             'result = await company_os.health({})\nprint(other)',
             'result = await company_os.health({})\nprint(result)\nprint("extra")',
             'result = await company_os.__dir__({})\nprint(result)',

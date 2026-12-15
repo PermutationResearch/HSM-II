@@ -264,9 +264,13 @@ async fn add_run_evidence(
     run: &ProjectedRun,
     signals: &mut LiveSignals,
 ) -> Result<(), sqlx::Error> {
-    let (blocker, correction, receipt): (bool, bool, Option<Uuid>) = sqlx::query_as(
+    let (blocker, correction, failed_action, receipt): (bool, bool, bool, Option<Uuid>) = sqlx::query_as(
         r#"SELECT EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='blocker'),
                   EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='correction'),
+                  EXISTS(SELECT 1 FROM governance_events g
+                          WHERE $4 AND g.company_id=$1 AND g.origin='system'
+                            AND g.subject_type='run_capability_action' AND g.action='run_capability_action_settled'
+                            AND g.payload->>'run_id'=($2::uuid)::text AND g.payload->>'outcome' IN ('error','cancelled')),
                   (SELECT terminal.id
                      FROM tasks task
                      JOIN company_terminal_receipts terminal
@@ -281,9 +285,12 @@ async fn add_run_evidence(
         .bind(run.company_id)
         .bind(run.id)
         .bind(if signals.desktop_turn {run.task_id} else {None})
+        .bind(run.external_system == "zeron-desktop")
         .fetch_one(pool).await?;
     signals.blocker = blocker;
     signals.correction = correction;
+    // An OMP wrapper can catch an inner error and still finish its turn.
+    signals.failed_execution |= failed_action;
     signals.terminal_receipt_id = receipt;
     Ok(())
 }
@@ -548,4 +555,109 @@ async fn late_feedback_reprojects_and_rescores_once_per_effective_state(pool: Pg
     let states:Vec<String>=sqlx::query_scalar("SELECT verdict_state FROM company_run_quality_verdicts WHERE run_id=$1 ORDER BY recorded_at")
         .bind(run).fetch_all(&pool).await.unwrap();
     assert_eq!(states, ["pass", "needs_review", "fail"]);
+}
+
+#[cfg(test)]
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn desktop_scoring_requires_the_turn_and_settlement_and_rejects_failed_actions(pool: PgPool) {
+    use super::otel_projection::RunProjectionCursor;
+    let company = Uuid::new_v4();
+    sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Synthetic')")
+        .bind(company)
+        .bind(company.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO company_eval_packs(company_id,label,persona,prompt,scorer)
+         VALUES($1,'review','reviewer','Check task','task_state')",
+    )
+    .bind(company)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (i, turn, settle, action_outcome, expected) in [
+        (1, false, true, "success", "needs_review"),
+        (2, true, false, "success", "needs_review"),
+        (3, true, true, "success", "pass"),
+        (4, true, true, "error", "fail"),
+        (5, true, true, "cancelled", "fail"),
+    ] {
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number)
+             VALUES($1,'Synthetic','open',$2) RETURNING id",
+        )
+        .bind(company)
+        .bind(i)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system,external_run_id)
+             VALUES($1,$2,'settlement_pending','zeron-desktop',$3) RETURNING id",
+        )
+        .bind(company)
+        .bind(task)
+        .bind(format!("zeron-desktop:{i}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO run_execution_events(company_id,run_id,task_id,event_seq,event_type,tool_name)
+             VALUES($1,$2,$3,1,'tool_start','review'),($1,$2,$3,2,'tool_complete','review')",
+        ).bind(company).bind(run).bind(task).execute(&pool).await.unwrap();
+        if turn {
+            sqlx::query(
+                "INSERT INTO run_execution_events(company_id,run_id,task_id,event_seq,event_type)
+                 VALUES($1,$2,$3,3,'runtime_turn_completed')",
+            )
+            .bind(company)
+            .bind(run)
+            .bind(task)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let action = Uuid::new_v4();
+        let payload = json!({
+            "schema": "hsm.company_os.run_capability_action_settlement.v1",
+            "run_id": run, "action_id": action, "outcome": action_outcome
+        });
+        sqlx::query(
+            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin)
+             VALUES($1,'owner','run_capability_action_settled','run_capability_action',$2,$3,'system')",
+        ).bind(company).bind(action.to_string()).bind(SqlxJson(payload)).execute(&pool).await.unwrap();
+        if settle {
+            sqlx::query("UPDATE tasks SET state='close_pending',terminal_run_id=$2 where id=$1")
+                .bind(task)
+                .bind(run)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
+                .bind(task)
+                .execute(&pool)
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
+                .bind(run)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let cursor = RunProjectionCursor::from_timestamp(Utc::now() - ChronoDuration::seconds(120));
+        assert_eq!(score_once(&pool, cursor, 100).await.unwrap().0, 1);
+        let state: String = sqlx::query_scalar(
+            "SELECT verdict_state FROM company_run_quality_verdicts WHERE run_id=$1",
+        )
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            state, expected,
+            "turn={turn} settlement={settle} outcome={action_outcome}"
+        );
+    }
 }

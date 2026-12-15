@@ -78,7 +78,7 @@ function isBoundedCompanyOsEval(event: ToolCallEvent): boolean {
   const invocation = (assignmentLine: string, sinkLine: string) => {
     // Mirror the Python guard, including OMP's async MCP eval namespace.
     const assignment = assignmentLine.match(
-      /^([A-Za-z_][A-Za-z0-9_]*) = (?:tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)|await company_os\.([a-z][a-z0-9_]*))\((.*)\)$/,
+      /^([A-Za-z_][A-Za-z0-9_]*) = (?:(?:await )?tool\.((?:mcp__company_os_|company_os_)[A-Za-z0-9_]+)|await company_os\.([a-z][a-z0-9_]*))\((.*)\)$/,
     );
     const sink = sinkLine.match(/^(?:display|print)\(([A-Za-z_][A-Za-z0-9_]*)\)$/);
     if (!assignment || !sink || assignment[1] !== sink[1]) return undefined;

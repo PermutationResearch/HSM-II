@@ -17,6 +17,7 @@ initdb --no-locale -E UTF8 -D "$base/pg" -A trust > "$base/init"
 pg_ctl -D "$base/pg" -l "$base/pglog" -o "-h '' -k '$base' -p 55432" -w start
 {
 cat <<'SQL'
+CREATE TABLE governance_events(company_id uuid,origin text,subject_type text,action text,payload jsonb);
 CREATE TABLE tasks(id uuid,company_id uuid,project_id uuid,task_type_key text);
 CREATE TABLE agent_runs(id uuid,company_id uuid,task_id uuid,status text,external_system text,finished_at timestamptz,meta jsonb);
 CREATE TABLE company_eval_packs(company_id uuid,label text,scorer text,threshold numeric,enabled bool);
@@ -41,6 +42,23 @@ SQL
 cat "$root/src/company_os/http_tasks/omp_history.sql"
 cat <<'SQL'
 $history$;
+BEGIN;
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
+BEGIN
+UPDATE agent_runs SET finished_at=now()+interval '1 second' WHERE id=t;
+INSERT INTO governance_events VALUES
+(md5('foreign')::uuid,'system','run_capability_action','run_capability_action_settled',jsonb_build_object('run_id',t,'outcome','error')),
+(c,'system','run_capability_action','run_capability_action_settled',jsonb_build_object('run_id',t,'outcome','success'));
+ASSERT (history(c,t)->0->>'wins')::int=3, 'foreign failed action affected a successful run';
+INSERT INTO governance_events VALUES
+(c,'system','run_capability_action','run_capability_action_settled',jsonb_build_object('run_id',t,'outcome','error'));
+h:=history(c,t)->0;
+ASSERT (h->>'wins')::int=2 AND (h->>'failures')::int=1 AND (h->>'last_failed')::boolean,
+       'failed action hidden by successful final turn';
+END $$;
+ROLLBACK;
+
 -- A reviewer cannot upgrade a live instrument into an independent evaluation.
 BEGIN;
 UPDATE company_eval_runs SET candidate='live-signals',scorer_version='live-signals-v2',
