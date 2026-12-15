@@ -51,6 +51,24 @@ jobs:
           path: inventory.json
           if-no-files-found: error
 
+  verification-contracts:
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - name: Exercise verification and isolated repair with no skips
+        run: node scripts/ci-budget.mjs --seconds 60 --label verification -- node --test --test-randomize --test-reporter=./scripts/ci-no-skips-reporter.mjs scripts/ci-verification*.test.mjs scripts/ci-repair-learning.test.mjs
+
   suites:
     name: full / ${{ matrix.suite.id }}
     needs: inventory
