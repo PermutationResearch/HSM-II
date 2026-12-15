@@ -488,6 +488,84 @@ def evaluate_job(args):
     }
 
 
+def experience_cycle(args):
+    """Fit a candidate only from the tenant's current, reviewed dataset."""
+    from http.client import HTTPConnection, HTTPSConnection
+    from urllib.parse import urlsplit
+    from uuid import UUID
+
+    company, dataset = str(UUID(args.company)), str(UUID(args.dataset))
+    base = urlsplit(os.environ.get("HSM_COMPANY_API_BASE", ""))
+    token = os.environ.pop("HSM_TRAINING_READ_TOKEN", "")
+    require(base.scheme in ("http", "https") and base.hostname in ("127.0.0.1", "::1")
+            and not base.username and not base.password and token.strip()
+            and not os.environ.get("GITHUB_ACTIONS"), "local training admission required")
+    require(not args.output.exists(), "candidate output already exists")
+    require(digest_string(args.manifest_digest), "expected approved manifest digest")
+    endpoint = f"/api/company/companies/{company}/model-training/datasets/{dataset}"
+
+    def get(suffix):
+        client = HTTPSConnection if base.scheme == "https" else HTTPConnection
+        connection = client(base.hostname, base.port, timeout=15)
+        try:
+            connection.request("GET", endpoint + suffix, headers={"Authorization": "Bearer " + token})
+            response = connection.getresponse()
+            require(response.status == 200, f"training admission HTTP {response.status}")
+            return read_json_object(response)
+        finally:
+            connection.close()
+
+    preview = get("")
+    require(preview.get("dataset_id") == dataset and preview.get("decision") == "approve"
+            and preview.get("reviewed_by") and preview["manifest"]["company_id"] == company
+            and preview.get("manifest_digest") == args.manifest_digest
+            and canonical_digest(preview["manifest"]) == args.manifest_digest,
+            "current tenant dataset approval required")
+    check_disjoint_splits(preview["manifest"])
+    with tempfile.TemporaryDirectory(prefix="company-experience-", dir=args.output.parent) as root:
+        root = Path(root)
+        manifest = root / "manifest.json"
+        exclusive_json(manifest, preview["manifest"])
+        splits = {}
+        for split in ("train", "held_out"):
+            splits[split] = root / f"{split}.json"
+            exclusive_json(splits[split], get("/shards/" + split))
+            load_shard(manifest, args.manifest_digest, splits[split], split)
+        adapter = root / "candidate"
+        shared = dict(manifest=manifest, manifest_digest=args.manifest_digest, base=args.base,
+                      base_digest=args.base_digest)
+        training = train_job(argparse.Namespace(**shared, shard=splits["train"], output=adapter,
+                             steps=args.steps, seed=42, max_seq_length=2048))
+        exclusive_json(adapter / "training_receipt.json", training)
+        reports = []
+        for command, name in (("evaluate", "evaluation.json"), ("evaluate-outcomes", "outcomes.json")):
+            path = adapter / name
+            report = evaluate_job(argparse.Namespace(**shared, command=command, shard=splits["held_out"],
+                                  adapter_dir=adapter, max_tokens=args.max_tokens, output=path))
+            exclusive_json(path, report)
+            reports.append(report)
+        # Shard reads recheck current ontology and curation heads on the server.
+        for split in splits:
+            require(get("/shards/" + split) == read_json(splits[split]), "stale experience")
+        evaluation, outcomes = reports
+        improved = (outcomes["independent_groups"] >= 2 and not outcomes["regressions"]
+                    and outcomes["adapter_groups_exact"] > outcomes["base_groups_exact"]
+                    and evaluation["adapter_loss"] <= 0.95 * evaluation["base_loss"]
+                    and all(case["adapter_loss"] <= case["base_loss"] for case in evaluation["cases"]))
+        summary = {"schema": "hsm.company_os.experience_cycle.v1", "company_id": company,
+                   "dataset_id": dataset, "manifest_digest": args.manifest_digest,
+                   "checkpoint_digest": outcomes["checkpoint_digest"],
+                   "evaluation_digest": canonical_digest(evaluation),
+                   "outcome_digest": canonical_digest(outcomes),
+                   "recommendation": "review" if improved else "investigate",
+                   "release_authority": "none"}
+        exclusive_json(adapter / "experience.json", summary)
+        require(not args.output.exists(), "candidate output already exists")
+        adapter.rename(args.output)
+        return summary
+
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -513,9 +591,21 @@ def main(argv=None):
     inference.add_argument("--adapter-dir", type=Path, required=True)
     inference.add_argument("--checkpoint-digest", required=True)
     inference.add_argument("--max-tokens", type=int, required=True)
+    cycle = commands.add_parser("cycle", help="Fit and evaluate a candidate from a reviewed local dataset")
+    for name in ("company", "dataset", "manifest-digest", "base-digest"):
+        cycle.add_argument("--" + name, required=True)
+    for name in ("base", "output"):
+        cycle.add_argument("--" + name, type=Path, required=True)
+    cycle.add_argument("--steps", type=int, default=20)
+    cycle.add_argument("--max-tokens", type=int, default=64)
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
+        if args.command == "cycle":
+            with redirect_stdout(sys.stderr):
+                summary = experience_cycle(args)
+            print(json.dumps(summary))
+            return 0 if summary["recommendation"] == "review" else 1
         if args.command == "base-digest":
             print(canonical_digest(describe_base(args.base)[1]))
             return 0
