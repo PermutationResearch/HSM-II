@@ -50,7 +50,9 @@ fn native_worker_chat_and_tool_counts_with_typed_usage() {
     call.completion_tokens = Some(200);
     let mut tool = event(2, "tool_start");
     tool.tool_name = Some("validate-delivery".into());
-    let signals = live_signals("success", &[call, tool, event(3, "tool_complete")]);
+    let mut receipt = event(3, "tool_complete");
+    receipt.tool_name = tool.tool_name.clone();
+    let signals = live_signals("success", &[call, tool, receipt]);
     assert_eq!(signals.chat_calls, 1);
     assert_eq!(signals.tool_calls, 1);
     assert_eq!(signals.total_tokens, Some(1200));
@@ -69,7 +71,7 @@ fn desktop_turn_summary_supplies_tools_and_usage() {
         "tool names inside the summary string count"
     );
     assert_eq!(signals.total_tokens, Some(1000));
-    assert_eq!(classify(&signals, 200_000).state, "pass");
+    assert_eq!(classify(&signals, 200_000).state, "needs_review");
 }
 
 #[test]
@@ -125,12 +127,73 @@ fn terminal_receipt_usage_is_the_run_total_when_calls_carry_none() {
 }
 
 #[test]
-fn no_model_calls_and_no_error_passes() {
-    let signals = live_signals("success", &[event(1, "state_change")]);
-    assert_eq!(signals.chat_calls, 0);
+fn empty_or_unrelated_events_do_not_prove_work() {
+    for events in [vec![], vec![event(1, "state_change")]] {
+        let signals = live_signals("success", &events);
+        assert_eq!(classify(&signals, 10).state, "needs_review");
+    }
+}
+
+#[test]
+fn unfinished_and_mismatched_tools_are_not_success() {
+    let mut start = event(1, "tool_start");
+    start.payload = SqlxJson(json!({"call_id":"a"}));
+    let mut events = vec![start];
+    let mut wrong = event(2, "tool_complete");
+    wrong.payload = SqlxJson(json!({"call_id":"b"}));
     assert_eq!(
-        classify(&signals, 10).state,
-        "pass",
-        "nothing spoke to a model, nothing to review"
+        classify(&live_signals("success", &events), 10).state,
+        "needs_review"
     );
+    events.push(wrong);
+    assert_eq!(
+        classify(&live_signals("success", &events), 10).state,
+        "needs_review"
+    );
+}
+
+#[test]
+fn explicit_failure_overrides_success_status() {
+    for kind in [
+        "runtime_turn_failed",
+        "tool_error",
+        "execution_error",
+        "model_call_failed",
+        "dispatch_refused",
+    ] {
+        let mut receipt = event(1, kind);
+        receipt.payload = SqlxJson(json!({"receipt":{"tool_calls":["company_os_why"]}}));
+        let verdict = classify(&live_signals("success", &[receipt]), 10);
+        assert_eq!(verdict.state, "fail", "{kind}");
+    }
+}
+
+#[test]
+fn negative_tool_result_cannot_attest_completion() {
+    let mut start = event(1, "tool_start");
+    start.tool_name = Some("validate-delivery".into());
+    let mut receipt = event(2, "tool_complete");
+    receipt.tool_name = start.tool_name.clone();
+    receipt.payload = SqlxJson(json!({"success":false}));
+    assert_eq!(
+        classify(&live_signals("success", &[start, receipt]), 10).state,
+        "fail"
+    );
+}
+
+#[test]
+fn desktop_tool_use_requires_settled_task_and_respects_human_feedback() {
+    let mut turn = event(1, "runtime_turn_completed");
+    turn.payload = SqlxJson(json!({"receipt": {"tool_calls": ["company_os_why"]}}));
+    let mut signals = live_signals("success", &[turn]);
+    assert_eq!(
+        classify(&signals, 100).failure_tags,
+        vec!["unverified_task_completion"]
+    );
+    signals.terminal_receipt_id = Some(Uuid::from_u128(9));
+    assert_eq!(classify(&signals, 100).state, "pass");
+    signals.correction = true;
+    assert_eq!(classify(&signals, 100).state, "needs_review");
+    signals.blocker = true;
+    assert_eq!(classify(&signals, 100).state, "fail");
 }

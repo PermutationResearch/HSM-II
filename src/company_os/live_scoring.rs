@@ -1,15 +1,9 @@
 //! Continuous scoring of live runs.
 //!
-//! Every finished run is scored against three deterministic signals that do
-//! not need a golden dataset, and the result is recorded as a quality verdict
-//! through the same instrument contract the eval packs use:
-//!
-//! - `run_error`: the run ended in `error` or `cancelled`.
-//! - `tokens_over_budget`: prompt+completion tokens above the per-run budget
-//!   ("right answer, double the tokens").
-//! - `chat_without_tool`: the agent talked to a model at least once and never
-//!   ran a tool ("confidently wrong" shape) → `needs_review`, not `fail`,
-//!   because some tasks legitimately need no tool.
+//! Failed execution, refusals, blockers and overruns are negative evidence.
+//! Incomplete receipts and human corrections need review. Desktop tool names
+//! are observations, so only a verified task settlement can corroborate them.
+//! The live scorer never replaces an independent quality verdict.
 //!
 //! The verdict is bound to the company's *current* eval-pack dataset hash
 //! (`company_eval_dataset_content_hash`), exactly as a manually recorded
@@ -37,7 +31,7 @@ pub const ENV_LOOKBACK_SECS: &str = "HSM_LIVE_SCORING_LOOKBACK_SECS";
 /// Per-run token budget. Defaults to the gateway's default completion cap so
 /// the two ceilings agree.
 pub const ENV_TOKEN_BUDGET: &str = "HSM_LIVE_SCORING_TOKEN_BUDGET";
-pub const SCORER_VERSION: &str = "live-signals-v1";
+pub const SCORER_VERSION: &str = "live-signals-v2";
 pub const EVALUATOR: &str = "live_scoring";
 const DEFAULT_INTERVAL_SECS: u64 = 300;
 const DEFAULT_LOOKBACK_SECS: i64 = 3600;
@@ -45,7 +39,7 @@ const DEFAULT_TOKEN_BUDGET: i64 = 200_000;
 const VERDICT_TTL_HOURS: i64 = 168;
 const RUN_BATCH: i64 = 100;
 
-/// What the ledger says about one finished run, reduced to the three signals.
+/// What the ledger says about one finished run, including server-side evidence.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveSignals {
     pub status: String,
@@ -54,6 +48,12 @@ pub struct LiveSignals {
     pub total_tokens: Option<i64>,
     pub error_code: Option<String>,
     pub refusals: i64,
+    pub failed_execution: bool,
+    pub incomplete_tool: bool,
+    pub desktop_turn: bool,
+    pub terminal_receipt_id: Option<Uuid>,
+    pub blocker: bool,
+    pub correction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,24 @@ fn usage_total(row: &RunExecutionEventRow) -> Option<i64> {
     }
 }
 
-/// Reduce a run's ledger events to the three signals. Pure.
+// Match the call identity used by the trace projection, including concurrent
+// invocations of the same tool when the producer supplied no call id.
+fn tool_identity(row: &RunExecutionEventRow) -> Option<(bool, &str)> {
+    row.payload
+        .0
+        .get("call_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| (true, id))
+        .or_else(|| {
+            row.tool_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| (false, name))
+        })
+}
+
+/// Reduce a run's ledger events before adding server-side evidence.
 pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSignals {
     let mut signals = LiveSignals {
         status: run_status.to_string(),
@@ -99,7 +116,19 @@ pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSi
     let mut tokens_seen = false;
     let mut tokens: i64 = 0;
     let mut terminal_total: Option<i64> = None;
+    let mut pending = std::collections::HashMap::new();
     for row in events {
+        signals.failed_execution |= row.error_code.is_some()
+            || matches!(
+                row.event_type.as_str(),
+                "runtime_turn_failed"
+                    | "model_call_failed"
+                    | "tool_error"
+                    | "execution_error"
+                    | "run_failed"
+                    | "run_error"
+            )
+            || row.payload.0.get("success").and_then(Value::as_bool) == Some(false);
         match row.event_type.as_str() {
             "model_call_completed"
             | "model_call_failed"
@@ -110,11 +139,32 @@ pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSi
                     tokens_seen = true;
                     tokens += t;
                 }
-                if row.event_type.starts_with("runtime_turn") {
+                if matches!(
+                    row.event_type.as_str(),
+                    "runtime_turn_completed" | "runtime_turn_failed"
+                ) {
+                    signals.desktop_turn = true;
                     signals.tool_calls += parse_turn_summary(&row.payload.0).mcp_tools.len() as i64;
                 }
             }
-            "tool_start" => signals.tool_calls += 1,
+            "tool_start" => {
+                signals.tool_calls += 1;
+                if let Some(key) = tool_identity(row) {
+                    *pending.entry(key).or_insert(0usize) += 1;
+                } else {
+                    signals.incomplete_tool = true;
+                }
+            }
+            "tool_complete" => {
+                if let Some(count) = tool_identity(row)
+                    .and_then(|key| pending.get_mut(&key))
+                    .filter(|count| **count > 0)
+                {
+                    *count -= 1;
+                } else {
+                    signals.incomplete_tool = true;
+                }
+            }
             "execution_complete" | "execution_error" | "run_failed" | "run_error" => {
                 if let Some(t) = usage_total(row) {
                     terminal_total = Some(t);
@@ -127,6 +177,7 @@ pub fn live_signals(run_status: &str, events: &[RunExecutionEventRow]) -> LiveSi
             _ => {}
         }
     }
+    signals.incomplete_tool |= pending.values().any(|count| *count != 0);
     // A terminal receipt's usage is the run total when per-call usage is absent.
     signals.total_tokens = if tokens_seen {
         Some(tokens.max(terminal_total.unwrap_or(0)))
@@ -145,17 +196,35 @@ pub fn classify(signals: &LiveSignals, token_budget: i64) -> LiveVerdict {
     if signals.total_tokens.is_some_and(|t| t > token_budget) {
         tags.push("tokens_over_budget");
     }
-    let chat_without_tool = signals.chat_calls >= 1 && signals.tool_calls == 0;
+    if signals.failed_execution || signals.refusals > 0 {
+        tags.push("execution_failed");
+    }
+    if signals.blocker {
+        tags.push("human_blocker");
+    }
     if !tags.is_empty() {
         return LiveVerdict {
             state: "fail",
             failure_tags: tags,
         };
     }
-    if chat_without_tool {
+    if signals.correction {
+        tags.push("human_correction");
+    }
+    if signals.status != "success" || (signals.chat_calls == 0 && signals.tool_calls == 0) {
+        tags.push("missing_execution_evidence");
+    } else if signals.tool_calls == 0 {
+        tags.push("chat_without_tool");
+    } else if signals.desktop_turn && signals.terminal_receipt_id.is_none() {
+        tags.push("unverified_task_completion");
+    }
+    if signals.incomplete_tool {
+        tags.push("incomplete_tool");
+    }
+    if !tags.is_empty() {
         return LiveVerdict {
             state: "needs_review",
-            failure_tags: vec!["chat_without_tool"],
+            failure_tags: tags,
         };
     }
     LiveVerdict {
@@ -172,6 +241,37 @@ fn env_i64(key: &str, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
+// A client-submitted turn, even one that lists successful tools, cannot
+// certify its own task. Match the exact current generation and receipt chain.
+async fn add_run_evidence(
+    pool: &PgPool,
+    run: &ProjectedRun,
+    signals: &mut LiveSignals,
+) -> Result<(), sqlx::Error> {
+    let (blocker, correction, receipt): (bool, bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='blocker'),
+                  EXISTS(SELECT 1 FROM run_feedback_events WHERE company_id=$1 AND run_id=$2 AND kind='correction'),
+                  (SELECT terminal.id
+                     FROM tasks task
+                     JOIN company_terminal_receipts terminal
+                       ON terminal.company_id=task.company_id AND terminal.task_id=task.id
+                      AND terminal.run_id=task.terminal_run_id
+                      AND terminal.terminal_generation=task.terminal_generation
+                      AND terminal.terminal_state=task.state
+                    WHERE task.company_id=$1 AND task.terminal_run_id=$2 AND task.id=$3
+                      AND task.state IN ('done','closed') AND terminal.receipt_kind='terminal_settled'
+                      AND company_flywheel_verify_terminal_receipt_prefix(terminal.company_id,terminal.sequence)
+                    ORDER BY terminal.sequence DESC LIMIT 1)"#)
+        .bind(run.company_id)
+        .bind(run.id)
+        .bind(if signals.desktop_turn {run.task_id} else {None})
+        .fetch_one(pool).await?;
+    signals.blocker = blocker;
+    signals.correction = correction;
+    signals.terminal_receipt_id = receipt;
+    Ok(())
+}
+
 /// Record one verdict in a transaction: eval-run instrument row, verdict row,
 /// governed receipt. Returns `Ok(false)` when the company has no eval pack
 /// (no instrument, so no verdict) or the run already carries this verdict.
@@ -184,20 +284,21 @@ pub async fn record_live_verdict(
 ) -> anyhow::Result<bool> {
     let idempotency_key = SCORER_VERSION.to_string();
     let already: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM company_run_quality_verdicts WHERE company_id=$1 AND run_id=$2 AND idempotency_key=$3 LIMIT 1",
+        "SELECT 1 FROM company_run_quality_verdicts WHERE company_id=$1 AND run_id=$2 AND (idempotency_key=$3 OR evaluator<>$4) LIMIT 1",
     )
     .bind(run.company_id)
     .bind(run.id)
     .bind(&idempotency_key)
+    .bind(EVALUATOR)
     .fetch_optional(pool)
     .await?;
     if already.is_some() {
         return Ok(false);
     }
     let dataset_hash: Option<String> =
-        sqlx::query_scalar("SELECT public.company_eval_dataset_content_hash($1)")
+        sqlx::query_scalar("SELECT public.company_eval_dataset_content_hash($1) WHERE EXISTS (SELECT 1 FROM company_eval_packs WHERE company_id=$1 AND enabled)")
             .bind(run.company_id)
-            .fetch_one(pool)
+            .fetch_optional(pool)
             .await?;
     let Some(dataset_hash) = dataset_hash else {
         return Ok(false);
@@ -206,6 +307,7 @@ pub async fn record_live_verdict(
     let expires_at = now + ChronoDuration::hours(VERDICT_TTL_HOURS);
     let passed = verdict.state == "pass";
     let summary = json!({
+        "subject": {"kind":"agent_run","run_id":run.id},
         "scorer": SCORER_VERSION,
         "state": verdict.state,
         "failure_tags": verdict.failure_tags,
@@ -216,6 +318,12 @@ pub async fn record_live_verdict(
             "total_tokens": signals.total_tokens,
             "error_code": signals.error_code,
             "dispatch_refusals": signals.refusals,
+            "failed_execution": signals.failed_execution,
+            "incomplete_tool": signals.incomplete_tool,
+            "desktop_turn": signals.desktop_turn,
+            "terminal_receipt_id": signals.terminal_receipt_id,
+            "blocker": signals.blocker,
+            "correction": signals.correction,
         },
         "token_budget": token_budget,
         "run_id": run.id,
@@ -251,7 +359,7 @@ pub async fn record_live_verdict(
     .fetch_one(&mut *tx)
     .await?;
     let evidence_refs = json!([
-        {"kind": "eval_run", "id": eval_run_id.to_string()},
+        {"kind": "company_eval_run", "id": eval_run_id.to_string()},
         {"kind": "agent_run", "id": run.id.to_string()},
     ]);
     sqlx::query(
@@ -307,7 +415,8 @@ pub async fn score_once(
     let (mut scored, mut skipped) = (0usize, 0usize);
     for run in &runs {
         let events = list_all_run_events(pool, run.id).await?;
-        let signals = live_signals(&run.status, &events);
+        let mut signals = live_signals(&run.status, &events);
+        add_run_evidence(pool, run, &mut signals).await?;
         let verdict = classify(&signals, token_budget);
         match record_live_verdict(pool, run, &signals, &verdict, token_budget).await {
             Ok(true) => scored += 1,
