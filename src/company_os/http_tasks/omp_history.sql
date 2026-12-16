@@ -1,16 +1,26 @@
 WITH recent AS (
-  SELECT r.id,r.company_id,r.status,r.finished_at,r.meta->>'model' AS model,
+  SELECT r.id,r.company_id,r.status,r.meta->>'model' AS model,
+         greatest(r.finished_at,f.latest) AS observed_at,
          peer.id AS task_id,peer.state,peer.terminal_generation,peer.terminal_run_id
     FROM tasks target
     JOIN tasks peer ON peer.company_id=target.company_id
      AND (peer.id=target.id OR (peer.project_id=target.project_id
           AND peer.task_type_key=target.task_type_key AND target.task_type_key<>''))
     JOIN agent_runs r ON r.company_id=peer.company_id AND r.task_id=peer.id
+    -- Rank recent human evidence before truncating the sample. Aggregate by
+    -- run so a correction followed by a blocker still consumes just one slot.
+    LEFT JOIN (
+      SELECT run_id,max(created_at) AS latest FROM run_feedback_events
+       WHERE company_id=$1 AND kind IN ('correction','blocker')
+         AND created_at>now()-interval '7 days'
+       GROUP BY run_id
+    ) f ON f.run_id=r.id
    WHERE target.company_id=$1 AND target.id=$2
      AND r.external_system='zeron-desktop' AND r.meta->>'provider'='omp'
-     AND r.status IN ('success','error') AND r.finished_at>now()-interval '7 days'
+     AND r.status IN ('success','error') AND r.finished_at IS NOT NULL
+     AND (r.finished_at>now()-interval '7 days' OR f.latest IS NOT NULL)
      AND NULLIF(r.meta->>'model','') IS NOT NULL
-   ORDER BY r.finished_at DESC,r.id DESC LIMIT 100
+   ORDER BY observed_at DESC,r.id DESC LIMIT 100
 ), settled AS (
   SELECT r.id,terminal.sequence
     FROM recent r JOIN company_terminal_receipts terminal
@@ -32,10 +42,13 @@ WITH recent AS (
    GROUP BY r.id,g.subject_id,g.payload->>'binding_digest'
 ), observations AS (
   SELECT r.*,e.elapsed,e.cost,
-         greatest(r.finished_at,f.corrected_at) AS observed_at,
          (r.status='error' OR e.failed OR q.verdict_state='fail'
           OR EXISTS (SELECT 1 FROM actions WHERE run_id=r.id AND failed)
-          OR f.corrected_at IS NOT NULL) IS TRUE AS negative,
+          -- A correction made before this window still counts if the run
+          -- itself finished recently.
+          OR EXISTS (SELECT 1 FROM run_feedback_events f
+                      WHERE f.company_id=r.company_id AND f.run_id=r.id
+                        AND f.kind IN ('blocker','correction'))) IS TRUE AS negative,
          (r.status='success' AND e.turns>0 AND q.verdict_state='pass'
           AND EXISTS (SELECT 1 FROM settled WHERE id=r.id)
           -- One company prefix check covers every matched receipt in this snapshot.
@@ -66,10 +79,6 @@ WITH recent AS (
              AND v.summary #>> '{subject,run_id}'=r.id::text
           )) AS verified
     FROM recent r
-    CROSS JOIN LATERAL (
-      SELECT max(created_at) AS corrected_at FROM run_feedback_events
-       WHERE company_id=r.company_id AND run_id=r.id AND kind IN ('blocker','correction')
-    ) f
     LEFT JOIN LATERAL (
       SELECT * FROM company_run_quality_verdicts v
        WHERE v.company_id=r.company_id AND v.run_id=r.id

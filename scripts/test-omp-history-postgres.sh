@@ -66,6 +66,41 @@ SQL
 cat "$root/src/company_os/http_tasks/omp_history.sql"
 cat <<'SQL'
 $history$;
+-- The evidence window follows feedback time as well as completion time.
+BEGIN;
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
+BEGIN
+UPDATE agent_runs SET finished_at=now()-interval '1 day';
+UPDATE agent_runs SET finished_at=now()-interval '9 days' WHERE id=t;
+INSERT INTO run_feedback_events VALUES
+  (c,t,'correction',now()-interval '8 days'),(c,t,'praise',now()),
+  (gen_random_uuid(),t,'blocker',now());
+h:=history(c,t)->0;
+ASSERT (h->>'wins')::int=2 AND (h->>'failures')::int=0, 'expired or foreign feedback revived an old run';
+INSERT INTO run_feedback_events VALUES(c,t,'correction',now()),(c,t,'blocker',now());
+h:=history(c,t)->0;
+ASSERT (h->>'wins')::int=2 AND (h->>'failures')::int=1 AND (h->>'last_failed')::boolean,
+       'fresh feedback on an old run must suspend reuse exactly once';
+END $$;
+ROLLBACK;
+
+BEGIN;
+DO $$
+DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
+BEGIN
+UPDATE agent_runs SET finished_at=now()-interval '1 hour';
+UPDATE agent_runs SET finished_at=now()-interval '2 days' WHERE id=t;
+INSERT INTO agent_runs
+SELECT gen_random_uuid(),c,t,'success','zeron-desktop',now()-interval '1 day',
+       '{"provider":"omp","model":"pinned"}'::jsonb FROM generate_series(1,100);
+INSERT INTO run_feedback_events VALUES(c,t,'correction',now());
+h:=history(c,t)->0;
+ASSERT (h->>'wins')::int=2 AND (h->>'failures')::int=1 AND (h->>'last_failed')::boolean,
+       'the 100-run cutoff hid a newer correction';
+END $$;
+ROLLBACK;
+
 BEGIN;
 DO $$
 DECLARE c uuid:=md5('0')::uuid; t uuid:=md5('1')::uuid; h jsonb;
