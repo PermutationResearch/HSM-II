@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -43,7 +43,10 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   ]) {
     assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, new RegExp(`\\b${phase}\\b`));
   }
-  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /confirm=true only after explicit operator approval/);
+  assert.match(
+    COMPANY_OS_MCP_OPERATING_CONTRACT,
+    /confirm=true only after explicit operator approval/,
+  );
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /independently re-read/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_append_task_evidence/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /For read-only questions/);
@@ -58,8 +61,14 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_world_propose/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /You can never accept a definition/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /share no state, grants or approvals/);
-  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /instead of building or installing a separate CRM application/);
-  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /never accept, dismiss, or mark them won or lost on a person's behalf/);
+  assert.match(
+    COMPANY_OS_MCP_OPERATING_CONTRACT,
+    /instead of building or installing a separate CRM application/,
+  );
+  assert.match(
+    COMPANY_OS_MCP_OPERATING_CONTRACT,
+    /never accept, dismiss, or mark them won or lost on a person's behalf/,
+  );
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Never infer either confirmation/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_pack/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_context/);
@@ -90,7 +99,9 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(qualityPackTool, "read-only harness quality pack must be advertised");
     assert.match(qualityPackTool.description ?? "", /never promotes/);
     assert.deepEqual(qualityPackTool.inputSchema.required ?? [], []);
-    const documentProfileTool = tools.tools.find((tool) => tool.name === "company_os_get_document_profile");
+    const documentProfileTool = tools.tools.find(
+      (tool) => tool.name === "company_os_get_document_profile",
+    );
     assert.ok(documentProfileTool, "active company document profile must be advertised");
     assert.match(documentProfileTool.description ?? "", /Gestion Velora/);
     assert.deepEqual(documentProfileTool.inputSchema.required ?? [], []);
@@ -107,7 +118,9 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       arguments: { section: "evals" },
     });
     assert.notEqual(qualityPackResult.isError, true);
-    const qualityPackContent = (qualityPackResult.content as Array<{ type: string; text?: string }>)[0];
+    const qualityPackContent = (
+      qualityPackResult.content as Array<{ type: string; text?: string }>
+    )[0];
     assert.equal(qualityPackContent?.type, "text");
     assert.match(qualityPackContent?.text ?? "", /^# Quality Pack/);
     const qualityPack = recordField(qualityPackResult.structuredContent, "data");
@@ -115,30 +128,42 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     const qualityPackCounts = recordField(qualityPack, "counts");
     assert.equal(qualityPackCounts["available"], 6);
     assert.equal(recordField(qualityPackCounts, "bySection")["evals"], 6);
-    const qualityContextTool = tools.tools.find((tool) => tool.name === "company_os_quality_context");
+    const qualityContextTool = tools.tools.find(
+      (tool) => tool.name === "company_os_quality_context",
+    );
     assert.ok(qualityContextTool, "task-aware quality selector must be advertised");
     assert.deepEqual(qualityContextTool.inputSchema.required, ["task"]);
     const qualityContextResult = await client.callTool({
       name: "company_os_quality_context",
-      arguments: { task: "Verify the frontend in a browser and inspect the screenshot", harness: "claude-code" },
+      arguments: {
+        task: "Verify the frontend in a browser and inspect the screenshot",
+        harness: "claude-code",
+      },
     });
-    const qualityContextContent = (qualityContextResult.content as Array<{ type: string; text?: string }>)[0];
+    const qualityContextContent = (
+      qualityContextResult.content as Array<{ type: string; text?: string }>
+    )[0];
     assert.equal(qualityContextContent?.type, "text");
     assert.match(qualityContextContent?.text ?? "", /^# Quality Context/);
     const qualityContext = recordField(qualityContextResult.structuredContent, "data");
     assert.equal(qualityContext["readOnly"], true);
     const selectedCount = qualityContext["selected"];
-    if (typeof selectedCount !== "number") throw new Error("quality context selected count was not numeric");
+    if (typeof selectedCount !== "number")
+      throw new Error("quality context selected count was not numeric");
     assert.ok(selectedCount > 0);
     const qualityRecords = recordArrayField(qualityContext, "records");
     assert.equal(
       new Set(qualityRecords.map((record) => record["consolidationGroup"])).size,
       qualityRecords.length,
     );
-    const promotionTool = tools.tools.find((tool) => tool.name === "company_os_quality_promotion_preview");
+    const promotionTool = tools.tools.find(
+      (tool) => tool.name === "company_os_quality_promotion_preview",
+    );
     assert.ok(promotionTool, "quality promotion preview must be advertised");
     assert.match(promotionTool.description ?? "", /performs no writes/);
-    const corpusSearchTool = tools.tools.find((tool) => tool.name === "company_os_private_corpus_search");
+    const corpusSearchTool = tools.tools.find(
+      (tool) => tool.name === "company_os_private_corpus_search",
+    );
     assert.ok(corpusSearchTool, "private corpus search must be advertised");
     assert.match(corpusSearchTool.description ?? "", /read-only/);
     assert.deepEqual(corpusSearchTool.inputSchema.required, ["query"]);
@@ -147,12 +172,16 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       arguments: { query: "wait_poller", mode: "lexical", limit: 3 },
     });
     assert.notEqual(corpusSearchResult.isError, true);
-    const corpusSearchContent = (corpusSearchResult.content as Array<{ type: string; text?: string }>)[0];
+    const corpusSearchContent = (
+      corpusSearchResult.content as Array<{ type: string; text?: string }>
+    )[0];
     assert.match(corpusSearchContent?.text ?? "", /^# Private Corpus Search/);
     const corpusSearch = recordField(corpusSearchResult.structuredContent, "data");
     assert.equal(corpusSearch["available"], false);
     assert.equal(corpusSearch["readOnly"], true);
-    const evidenceTool = tools.tools.find((tool) => tool.name === "company_os_append_task_evidence");
+    const evidenceTool = tools.tools.find(
+      (tool) => tool.name === "company_os_append_task_evidence",
+    );
     assert.ok(evidenceTool, "task-trail evidence tool must be advertised");
     assert.match(evidenceTool.description ?? "", /independently re-reading/);
     assert.deepEqual(evidenceTool.inputSchema.required, [
@@ -161,17 +190,25 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       "operation_id",
       "verification",
     ]);
-    const vocabularyTool = tools.tools.find((tool) => tool.name === "company_os_operator_vocabulary");
+    const vocabularyTool = tools.tools.find(
+      (tool) => tool.name === "company_os_operator_vocabulary",
+    );
     assert.ok(vocabularyTool, "Phase 7 operator vocabulary must be advertised");
     assert.match(vocabularyTool.description ?? "", /server-authored/);
     assert.deepEqual(vocabularyTool.inputSchema.required ?? [], []);
     const utilityTool = tools.tools.find((tool) => tool.name === "company_os_operator_utilities");
     assert.ok(utilityTool, "operator utility map must be advertised");
     assert.match(utilityTool.description ?? "", /doctor\/status\/usage/);
-    const runtimeControlTool = tools.tools.find((tool) => tool.name === "company_os_runtime_control");
+    const runtimeControlTool = tools.tools.find(
+      (tool) => tool.name === "company_os_runtime_control",
+    );
     assert.ok(runtimeControlTool, "typed runtime control must be advertised");
     assert.match(runtimeControlTool.description ?? "", /typed control/);
-    assert.deepEqual(runtimeControlTool.inputSchema.required, ["run_id", "operation", "idempotency_key"]);
+    assert.deepEqual(runtimeControlTool.inputSchema.required, [
+      "run_id",
+      "operation",
+      "idempotency_key",
+    ]);
     assert.ok(
       (runtimeControlTool.inputSchema.properties?.operation as { enum?: string[] }).enum?.includes(
         "intervene_rules",
@@ -186,7 +223,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       "company_os_mcp_lifecycle",
       "company_os_mcp_elicitation",
     ]) {
-      assert.ok(tools.tools.some((tool) => tool.name === lifecycleTool), `${lifecycleTool} must be advertised`);
+      assert.ok(
+        tools.tools.some((tool) => tool.name === lifecycleTool),
+        `${lifecycleTool} must be advertised`,
+      );
     }
     const storyTool = tools.tools.find((tool) => tool.name === "company_os_run_story");
     assert.ok(storyTool, "server-authoritative run story must be advertised");
@@ -196,7 +236,8 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(contextTool, "policy-budgeted context must be advertised");
     assert.match(contextTool.description ?? "", /server derives the caller role/);
     assert.equal(
-      (storyTool.outputSchema as { properties?: { schema?: { const?: string } } }).properties?.schema?.const,
+      (storyTool.outputSchema as { properties?: { schema?: { const?: string } } }).properties
+        ?.schema?.const,
       COMPANY_OS_RESULT_SCHEMA,
     );
     for (const alias of [
@@ -223,7 +264,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       "company_os_workflow_frame_operation_preview",
       "company_os_steer",
     ]) {
-      assert.ok(tools.tools.some((tool) => tool.name === canonical), `${canonical} must be advertised`);
+      assert.ok(
+        tools.tools.some((tool) => tool.name === canonical),
+        `${canonical} must be advertised`,
+      );
     }
     const framePreviewTool = tools.tools.find(
       (tool) => tool.name === "company_os_workflow_frame_operation_preview",
@@ -248,7 +292,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       "company_passport_prepare",
       "company_passport_commission",
     ]) {
-      assert.ok(tools.tools.some((tool) => tool.name === passportTool), `${passportTool} must be advertised`);
+      assert.ok(
+        tools.tools.some((tool) => tool.name === passportTool),
+        `${passportTool} must be advertised`,
+      );
     }
     const commissionTool = tools.tools.find((tool) => tool.name === "company_passport_commission");
     assert.match(commissionTool?.description ?? "", /exact stored and human-reviewed/);
@@ -286,7 +333,9 @@ test("broker-scoped MCP initialization advertises the governed lifecycle surface
     "company_os_private_corpus_search",
   ];
   const env = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
   );
   env.HSM_COMPANY_OS_MCP_TOOLS = allowed.join(",");
   const transport = new StdioClientTransport({
@@ -300,32 +349,39 @@ test("broker-scoped MCP initialization advertises the governed lifecycle surface
   try {
     await client.connect(transport);
     const tools = await client.listTools();
-    assert.deepEqual(
-      tools.tools.map((tool) => tool.name).sort(),
-      [...allowed].sort(),
-    );
+    assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [...allowed].sort());
   } finally {
     await client.close();
   }
 });
 
-test("a governed sidecar records the exact MCP name before executing the handler", async () => {
+test("a governed sidecar audits only successfully executed MCP tools", async () => {
   const root = mkdtempSync(join(tmpdir(), "company-os-mcp-sidecar-audit-"));
   const runId = "00000000-0000-4000-8000-000000000003";
   const auditPath = join(root, `${runId}.mcp.jsonl`);
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
-  Object.assign(env, {
+  const env = {
+    HOME: root,
     COMPANY_OS_BROKER_RUN_ID: runId,
-    HSM_COMPANY_OS_API_BASE: "http://127.0.0.1:1",
+    HSM_COMPANY_API_BASE: "http://127.0.0.1:1",
     HSM_COMPANY_OS_MCP_AUDIT_PATH: auditPath,
     HSM_COMPANY_OS_MCP_AUDIT_REQUIRED: "1",
     HSM_COMPANY_OS_MCP_TOOLS: "company_os_health",
-  });
+  };
+  const fixture = `
+    let allowed = false;
+    globalThis.fetch = async () => {
+      if (allowed) return Response.json({ok: true});
+      allowed = true;
+      return Response.json({error: "fixture failure"}, { status: 400 });
+    };
+  `;
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./entrypoint.js", import.meta.url))],
+    args: [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(fixture),
+      fileURLToPath(new URL("./entrypoint.js", import.meta.url)),
+    ],
     env,
     stderr: "pipe",
   });
@@ -333,11 +389,15 @@ test("a governed sidecar records the exact MCP name before executing the handler
 
   try {
     await client.connect(transport);
-    await client.callTool({ name: "company_os_health", arguments: {} });
-    assert.equal(
-      JSON.parse(readFileSync(auditPath, "utf8").trim()).tool,
-      "company_os_health",
-    );
+    const call = () => client.callTool({ name: "company_os_health", arguments: {} });
+    writeFileSync(auditPath, "");
+    chmodSync(auditPath, 0o644);
+    assert.equal((await call()).isError, true, "invalid audit file must prevent execution");
+    chmodSync(auditPath, 0o600);
+    assert.equal((await call()).isError, true, "the first handler attempt must still fail");
+    assert.equal(readFileSync(auditPath, "utf8"), "", "failed calls cannot certify execution");
+    assert.notEqual((await call()).isError, true);
+    assert.equal(JSON.parse(readFileSync(auditPath, "utf8").trim()).tool, "company_os_health");
   } finally {
     await client.close();
   }

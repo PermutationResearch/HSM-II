@@ -184,7 +184,7 @@ async fn linked_action_receipt(
     receipt_id: Uuid,
     action: &str,
     name: &str,
-) -> Result<(), ApiError> {
+) -> Result<Value, ApiError> {
     let row = sqlx::query(
         "SELECT payload FROM governance_events WHERE company_id=$1 AND id=$2 AND subject_type='run_capability_action' AND subject_id=$3 AND action=$4"
     ).bind(company_id).bind(receipt_id).bind(action_id.to_string()).bind(action)
@@ -202,7 +202,7 @@ async fn linked_action_receipt(
             "terminal_action_receipt_mismatch",
         ));
     }
-    Ok(())
+    Ok(payload)
 }
 
 async fn append_event(
@@ -314,7 +314,7 @@ async fn append_event(
         )
         .await?;
         if let Some(receipt_id) = body.settlement_receipt_id {
-            linked_action_receipt(
+            let settlement = linked_action_receipt(
                 &mut tx,
                 company_id,
                 run_id,
@@ -325,6 +325,18 @@ async fn append_event(
                 name,
             )
             .await?;
+            if !matches!(
+                (
+                    body.phase.as_str(),
+                    settlement.get("outcome").and_then(Value::as_str)
+                ),
+                ("completed", Some("success")) | ("failed", Some("error" | "cancelled"))
+            ) {
+                return Err(refusal(
+                    StatusCode::CONFLICT,
+                    "terminal_action_outcome_mismatch",
+                ));
+            }
         }
     }
     let idempotency_key = format!("terminal-event:{}", body.event_id);

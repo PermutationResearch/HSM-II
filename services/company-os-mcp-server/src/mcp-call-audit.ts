@@ -7,14 +7,19 @@ const TOOL_NAME = /^company_os_[a-z0-9_-]{1,128}$/;
 
 type AuditEnvironment = Record<string, string | undefined>;
 
-export function recordMcpCallAudit(tool: string, env: AuditEnvironment = process.env): void {
+/** Check the sink before running the tool, but only attest a settled success. */
+export async function withMcpCallAudit<T>(
+  tool: string,
+  run: () => Promise<T>,
+  env: AuditEnvironment = process.env,
+): Promise<T> {
   const required = env.HSM_COMPANY_OS_MCP_AUDIT_REQUIRED === "1";
   const auditPath = env.HSM_COMPANY_OS_MCP_AUDIT_PATH?.trim();
   const runId = env.COMPANY_OS_BROKER_RUN_ID?.trim();
 
   if (!auditPath) {
     if (required) throw new Error("governed MCP audit path is required");
-    return;
+    return run();
   }
   if (!runId || !UUID.test(runId)) throw new Error("governed MCP audit run id is malformed");
   if (!TOOL_NAME.test(tool)) throw new Error("governed MCP audit tool name is malformed");
@@ -33,7 +38,9 @@ export function recordMcpCallAudit(tool: string, env: AuditEnvironment = process
     if (!metadata.isFile() || (metadata.mode & 0o777) !== 0o600) {
       throw new Error("governed MCP audit file must be a mode-0600 regular file");
     }
+    const result = await run();
     writeSync(fd, `${JSON.stringify({ schema: AUDIT_SCHEMA, run_id: runId, tool })}\n`);
+    return result;
   } finally {
     closeSync(fd);
   }

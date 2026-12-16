@@ -4,7 +4,7 @@
   "inventory": {
     "root": "scripts",
     "filename_prefixes": ["company-os", "company_os", "companyos"],
-    "expected_count": 287
+    "expected_count": 289
   },
   "verification_profiles": [
     {
@@ -2534,6 +2534,81 @@
       }
     },
     {
+      "id": "script:scripts/company-os-omp-task.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-omp-task.mjs",
+      "capability": "ledger-evidence-receipts",
+      "classification": "reusable-library",
+      "owner": "company-os-core",
+      "inputs": [
+        "Authenticated company task client, scoped identifiers, model catalog and operator feedback"
+      ],
+      "outputs": ["Task advice, run list or recorded feedback"],
+      "side_effects": ["network", "database"],
+      "authority": "ledger-mutation",
+      "approval_class": "on-mutation",
+      "timeout": {
+        "mode": "not-applicable"
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "non-idempotent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "library",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-omp-task.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-omp-task.test.mjs",
+      "capability": "ledger-evidence-receipts",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": ["declared test fixtures and environment"],
+      "outputs": ["exit status and diagnostic output"],
+      "side_effects": ["none"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
       "id": "script:scripts/company-os-overshoot-detector-contract.test.mjs",
       "version": "1.0.0",
       "path": "scripts/company-os-overshoot-detector-contract.test.mjs",
@@ -3111,7 +3186,7 @@
           },
           "idempotency": {
             "mode": "keyed",
-            "key_source": "admitted provider run id and a SHA-256 digest of the broker argv, every COMPANY_OS_BROKER_* input including the signed grant and its signature, the selected local login stores, and the effective run-capability verifying key material"
+            "key_source": "admitted provider run id and a SHA-256 digest of the broker argv, every COMPANY_OS_BROKER_* input including the signed grant and its signature, the selected local login stores, and the effective run-capability verifying key material, plus the stdin device and inode for a pipe or socket transport"
           },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
           "stdio": "streaming"
