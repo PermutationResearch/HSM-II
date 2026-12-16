@@ -112,6 +112,7 @@ test("a missing or unsafe explicit worker binding never falls back to a human bi
   const env: Record<string, string | undefined> = { HSM_COMPANY_OS_AUTH_HOME: authDir, HSM_COMPANY_OS_BINDING_FILE: binding };
   await persistActiveCompanyBinding("11111111-1111-4111-8111-111111111111", "human-secret", env);
   assert.throws(() => loadCompanyOsAuthFiles(env, { refreshHostBinding: true }), /explicit.*binding.*missing/i);
-  writeFileSync(binding, "HSM_COMPANY_ID=11111111-1111-4111-8111-111111111111\nHSM_PRINCIPAL_TOKEN=worker-secret\n", { mode: 0o644 });
+  writeFileSync(binding, "HSM_COMPANY_ID=11111111-1111-4111-8111-111111111111\nHSM_PRINCIPAL_TOKEN=worker-secret\n", { mode: 0o600 });
+  chmodSync(binding, 0o644); // A restrictive umask can mask the unsafe bits at creation.
   assert.throws(() => loadCompanyOsAuthFiles(env, { refreshHostBinding: true }), /mode 0600/);
 });

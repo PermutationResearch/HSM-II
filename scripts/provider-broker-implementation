@@ -346,7 +346,21 @@ const scopes = claims.scopes;
 const tools = claims.mcp_tools;
 if (!Array.isArray(scopes) || !scopes.includes("company_os:tasks")) stop();
 if (!Array.isArray(tools) || tools.length < 1 || tools.length > 40
-    || tools.some((value) => typeof value !== "string")) stop();
+    || tools.some((value) => typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value))
+    || new Set(tools).size !== tools.length) stop();
+
+// Project the verified grant into the MCP catalog. These exact aliases match
+// canonical_world_tool_name in company-os-run-capability. Repair is native-only.
+const worldMcpNames = new Map([
+  ["company_world_inspect", "company_os_world_inspect"],
+  ["company_world_history", "company_os_world_history"],
+  ["company_world_propose", "company_os_world_propose"],
+  ["company_world_call", "company_os_world_call"],
+]);
+const advertisedTools = tools
+  .filter((tool) => tool !== "company_world_repair")
+  .map((tool) => worldMcpNames.get(tool) ?? tool);
+if (!advertisedTools.length || new Set(advertisedTools).size !== advertisedTools.length) stop();
 if (process.env.COMPANY_OS_BROKER_MCP_SURFACE === "desktop"
     && (!tools.includes("company_os_desktop_observe")
       || !tools.includes("company_os_desktop_computer")
@@ -375,7 +389,7 @@ const fields = [
   scopes.join(","),
   claims.run_id,
   claims.model,
-  tools.join(","),
+  advertisedTools.join(","),
   String(claims.expires_at_unix),
   claims.workspace_roots[0],
 ];
@@ -516,6 +530,7 @@ if (( mcp_mode == 1 )); then
       case "$granted_tool" in company_os_desktop_observe|company_os_desktop_computer) continue ;; esac
       primary_tools="${primary_tools:+$primary_tools,}$granted_tool"
     done
+    [[ -n "$primary_tools" ]] || fail 'grant has no Company OS MCP tools'
     export HSM_COMPANY_OS_MCP_TOOLS="$primary_tools"
     unset primary_tools granted_tools granted_tool
   fi

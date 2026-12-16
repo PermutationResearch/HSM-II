@@ -1448,10 +1448,11 @@ printf 'scope=%s provider_key=%s company_token=%s audit_required=%s audit_path=%
 EOF
 chmod +x "$TEST_TMP/bin/company-os-mcp-test"
 
-for mcp_provider in claude-code codex pi omp openrouter; do
-  mcp_output="$TEST_TMP/mcp-$mcp_provider"
+probe_broker_mcp_scope() {
+  local mcp_provider="$1" mcp_output="$2"
+  shift 2
   env -i \
-  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+    "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
     "PATH=$TEST_PATH" \
     "HOME=$TEST_TMP/home" \
     "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -1472,8 +1473,31 @@ for mcp_provider in claude-code codex pi omp openrouter; do
     "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=$mcp_provider/model" \
     "HSM_COMPANY_OS_BINDING_FILE=$mcp_binding" \
     "HSM_COMPANY_API_BEARER_FILE=$mcp_bearer" \
-    "$BROKER" --mcp >"$mcp_output"
+    "$@" "$BROKER" --mcp >"$mcp_output"
+}
+
+for mcp_provider in claude-code codex pi omp openrouter; do
+  mcp_output="$TEST_TMP/mcp-$mcp_provider"
+  probe_broker_mcp_scope "$mcp_provider" "$mcp_output"
   grep -q "^scope=company_os_health,company_os_dashboard provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$mcp_output"
+done
+
+# World-builder grants use the runtime names. Only four have MCP handlers.
+probe_broker_mcp_scope omp "$TEST_TMP/world-scope" \
+  'COMPANY_OS_BROKER_MCP_TOOLS=company_os_health,company_world_inspect,company_world_history,company_world_propose,company_world_repair,company_world_call'
+grep -q '^scope=company_os_health,company_os_world_inspect,company_os_world_history,company_os_world_propose,company_os_world_call ' "$TEST_TMP/world-scope" || {
+  echo 'world-builder grant did not produce its exact MCP scope' >&2
+  exit 1
+}
+for invalid_scope in company_world_repair company_world_inspect,company_os_world_inspect \
+  company_world_repair,company_os_desktop_computer; do
+  if probe_broker_mcp_scope omp "$TEST_TMP/invalid-scope" \
+    "COMPANY_OS_BROKER_MCP_TOOLS=$invalid_scope" 2>"$TEST_TMP/invalid-scope.err"; then
+    echo 'empty or ambiguous world-builder MCP scope reached the server' >&2
+    exit 1
+  fi
+  grep -Eq 'claims are unusable|grant has no Company OS MCP tools' "$TEST_TMP/invalid-scope.err"
+  test ! -s "$TEST_TMP/invalid-scope"
 done
 
 # With no deployment override, every provider receives the same narrow,
