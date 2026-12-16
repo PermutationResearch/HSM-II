@@ -100,7 +100,12 @@ export async function postCorrection(client, company, task, id, kind, body) {
 // A complete transcript may carry an error from the terminal ACP event.
 export function replyStatus(message) {
   if (!["complete", "aborted", "error"].includes(message.status)) return undefined;
-  return message.parts?.some((part) => part.kind === "error") ? "error" : message.status;
+  if (message.status !== "complete") return message.status;
+  // Zeron records a tool result on the tool part, independently of the outer reply.
+  const failed = message.parts?.some(
+    (part) => part.kind === "error" || (part.kind === "tool" && (part.isError || !part.resolved)),
+  );
+  return failed ? "error" : "complete";
 }
 
 export async function taskRuns(client, company, task) {

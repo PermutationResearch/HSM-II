@@ -97,6 +97,22 @@ test("a completed transcript with an error is a failed reply", () => {
   assert.equal(replyStatus({ status: "streaming", parts: [] }), undefined);
   assert.equal(replyStatus({ status: "complete", parts: [{ kind: "text" }] }), "complete");
 });
+test("a completed outer reply cannot hide an errored tool result", () => {
+  const tool = { kind: "tool", resolved: true, isError: true };
+  const parts = [tool, { kind: "text", text: "Done" }];
+  assert.equal(replyStatus({ status: "complete", parts }), "error");
+});
+
+test("a completed reply needs a result for every tool, even beside a successful one", () => {
+  const success = { kind: "tool", resolved: true, isError: false };
+  const pending = { kind: "tool", resolved: false, isError: false };
+  const parts = [success, pending];
+  assert.equal(replyStatus({ status: "streaming", parts }), undefined);
+  assert.equal(replyStatus({ status: "aborted", parts }), "aborted");
+  assert.equal(replyStatus({ status: "complete", parts: [success] }), "complete");
+  assert.equal(replyStatus({ status: "complete", parts }), "error");
+});
+
 test("only matching OMP runs are listed for human feedback", async () => {
   const record = {
     id: run,
@@ -192,7 +208,7 @@ test("run discovery rejects a server that repeats the same page", async () => {
   await assert.rejects(taskRuns(client, company, task), /no progress/);
 });
 
-function terminalFixture({ pin, alternate = true, nextCompany = company } = {}) {
+function terminalFixture({ pin, alternate = true, nextCompany = company, dropStream } = {}) {
   const chats = [];
   const requests = [];
   const lines = ["First", `/feedback ${run} correction invalid`, "Again", "/exit"];
@@ -228,6 +244,7 @@ function terminalFixture({ pin, alternate = true, nextCompany = company } = {}) 
     async open() {
       let watch;
       let close;
+      let fail;
       return {
         async call(method, params, onItem) {
           switch (method) {
@@ -243,12 +260,21 @@ function terminalFixture({ pin, alternate = true, nextCompany = company } = {}) 
               return;
             case "WatchDocMessages":
               watch = onItem;
-              return new Promise((resolve) => {
+              return new Promise((resolve, reject) => {
                 close = resolve;
+                fail = reject;
               });
             case "QueueCommand": {
               const { request, messageId } = params.command;
               requests.push({ ...request, chatId: params.chatId });
+              if (dropStream) {
+                if (dropStream === "before acknowledgement") {
+                  throw new Error("Zeron engine disconnected.");
+                }
+                if (dropStream === "disconnect") fail(new Error("Zeron engine disconnected."));
+                else close();
+                return;
+              }
               watch({ reset: [{ id: messageId, role: "assistant", status: "complete" }] });
               return;
             }
@@ -306,3 +332,15 @@ test("rerouting refuses a new desktop connection bound to another company", asyn
   assert.equal(requests.length, 1);
   assert.equal(chats.length, 1);
 });
+
+for (const dropStream of ["disconnect", "end", "before acknowledgement"]) {
+  test(`lost transcript (${dropStream}) stops promptly without replaying work`, async () => {
+    const { runSession, requests, chats } = terminalFixture({ dropStream });
+    await assert.rejects(runSession(), (error) => {
+      assert.match(error.message, /transcript|acknowledge/i);
+      assert.ok(error.message.includes(chats[0].chatId));
+      return true;
+    });
+    assert.equal(requests.length, 1);
+  });
+}

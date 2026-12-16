@@ -142,6 +142,7 @@ export async function runTerminal({
   let changed = () => {};
   let rpc;
   let watch;
+  let transcriptError;
   async function disconnect() {
     const previous = rpc;
     rpc = undefined;
@@ -221,17 +222,23 @@ export async function runTerminal({
       });
       // Subscribe before send so a quick reply cannot outrun the terminal.
       const active = rpc;
+      transcriptError = undefined;
+      function lostTranscript(cause) {
+        if (rpc !== active) return;
+        transcriptError = new Error(
+          `Transcript ended unexpectedly. Check chat ${chatId} in Zeron before retrying.`,
+          { cause },
+        );
+        changed();
+        active.close();
+      }
       watch = active
         .call("WatchDocMessages", { chatId }, (frame) => {
           if (rpc !== active) return;
           applyFrame(messages, frame);
           changed();
         })
-        .catch((error) => {
-          if (rpc !== active) return;
-          console.error("\nTranscript stream failed: " + error.message);
-          active.close();
-        });
+        .then(() => lostTranscript(), lostTranscript);
       if (advice?.learned) {
         const e = advice.evidence;
         console.error(
@@ -248,6 +255,7 @@ export async function runTerminal({
     await selectChat();
     while (true) {
       const prompt = (await input.question("\ncompanyos> ")).trim();
+      if (transcriptError) throw transcriptError;
       if (!prompt || prompt === "/exit" || prompt === "/quit") break;
       await refreshBinding();
       if (prompt === "/runs") {
@@ -263,6 +271,7 @@ export async function runTerminal({
         continue;
       }
       const advice = task ? await selectChat() : null;
+      if (transcriptError) throw transcriptError;
       if (advice?.investigate)
         console.error("Review recent failures before reusing this approach.");
       const requestPrompt = advice?.context
@@ -282,6 +291,11 @@ export async function runTerminal({
       });
       changed = () => {
         if (completedOnce) return;
+        if (transcriptError) {
+          completedOnce = true;
+          finish(transcriptError);
+          return;
+        }
         const latest = [...messages.values()]
           .filter((m) => m.role === "assistant" && !previous.has(m.id))
           .at(-1);
@@ -300,7 +314,7 @@ export async function runTerminal({
           finish(terminal);
         }
       };
-      await rpc.call("QueueCommand", {
+      const queued = rpc.call("QueueCommand", {
         chatId,
         command: {
           kind: "run",
@@ -319,6 +333,12 @@ export async function runTerminal({
           },
         },
       });
+      await queued.catch((cause) => {
+        throw new Error(
+          `Desktop did not acknowledge the command. Check chat ${chatId} before retrying. ${cause.message}`,
+          { cause },
+        );
+      });
       changed();
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -335,8 +355,9 @@ export async function runTerminal({
         clearTimeout(timer);
       }
       changed = () => {};
+      if (status instanceof Error) throw status;
       if (status === "error") {
-        console.error("Governed OMP turn failed. Check the desktop receipt.");
+        console.error("Governed OMP turn failed or lacks a tool result. Check the desktop receipt.");
         process.exitCode = 1;
       }
       if (status === "aborted") {
