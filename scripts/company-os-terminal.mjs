@@ -357,7 +357,9 @@ export async function runTerminal({
       changed = () => {};
       if (status instanceof Error) throw status;
       if (status === "error") {
-        console.error("Governed OMP turn failed or lacks a tool result. Check the desktop receipt.");
+        console.error(
+          "Governed OMP turn failed or lacks a tool result. Check the desktop receipt.",
+        );
         process.exitCode = 1;
       }
       if (status === "aborted") {
