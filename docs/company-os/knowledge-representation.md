@@ -185,7 +185,7 @@ Response shape:
 
 ```json
 {
-  "@context": "https://permute.ai/hsm-ii/context/v1",
+  "@context": { "@vocab": "https://permute.ai/hsm-ii/vocab/", … },
   "@id": "urn:hsm:memory:…",
   "@type": "MemoryEntry",
   "@graph": [
@@ -214,6 +214,28 @@ Written by `scripts/meta-harness/company_os_promote_delta.py` to
 Optional JSON-LD aliases: `promotion_id` (= `@id`), `trace_id` (= `source_trace_id`).
 
 Aligns with server `promotion_gates::validate_ship_artifact_meta` and improvement-run `require_promotion_evidence`.
+
+---
+
+## W3C vocabulary files
+
+Postgres stays the system of record. These files describe its exports; no triple store or reasoner is involved.
+
+| File | Standard | Holds |
+|------|----------|-------|
+| [`hsm-ii-context-v1.jsonld`](./hsm-ii-context-v1.jsonld) | JSON-LD / RDF | Terms used by the exports, which carry them inline. The only copy; harness promotion ledgers name it by its published IRI, which returned 404 on 2026-12-16 |
+| [`hsm-ii-failures-v1.jsonld`](./hsm-ii-failures-v1.jsonld) | SKOS | Shared failure modes, who each one points at (`faultSide`), and the mapping from every class name the six classifiers emit |
+| [`hsm-ii-shapes-v1.ttl`](./hsm-ii-shapes-v1.ttl) | SHACL | What a valid memory export and failure list look like |
+
+`exactMatch` means the two names mean the same thing, `broadMatch` that the shared mode is wider, and `closeMatch` that they overlap. `faultSide` is `undetermined` unless the mode itself settles it. Locating failures by who is at fault follows Scale AI's [interaction-centric taxonomy](https://arxiv.org/abs/2607.28802), used by [NVIDIA AutoFA](https://github.com/NVIDIA/AutoFA).
+
+```bash
+uv run scripts/ontology/validate_jsonld.py              # SHACL checks
+node --test scripts/company-os-failure-report.test.mjs  # fails on an unmapped class name
+node scripts/company-os-failure-report.mjs              # read-only report on unclassified failures
+```
+
+A new class name in any classifier needs a mapping in the failure list. The classifiers keep their own names; nothing rewrites stored rows.
 
 ---
 

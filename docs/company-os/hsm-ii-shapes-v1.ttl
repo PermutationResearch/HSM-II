@@ -1,0 +1,50 @@
+# SHACL shapes for the Company OS JSON-LD documents.
+# Run: uv run scripts/ontology/validate_jsonld.py
+@prefix sh:     <http://www.w3.org/ns/shacl#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix skos:   <http://www.w3.org/2004/02/skos/core#> .
+@prefix schema: <https://schema.org/> .
+@prefix hsm:    <https://permute.ai/hsm-ii/vocab/> .
+@prefix shape:  <https://permute.ai/hsm-ii/shapes/v1#> .
+
+shape:MemoryEntry a sh:NodeShape ;
+    sh:targetClass hsm:MemoryEntry ;
+    sh:property [ sh:path hsm:company ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path schema:name ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path hsm:scope ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "shared" "agent" ) ] ;
+    sh:property [ sh:path hsm:memoryKind ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( "general" "broadcast" ) ] ;
+    sh:property [ sh:path hsm:version ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] ;
+    sh:property [ sh:path hsm:isLatest ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    sh:property [ sh:path hsm:createdAt ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path hsm:updatedAt ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path hsm:supersedes ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path hsm:agent ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+
+# The memory at the far end of an edge is not part of the export, so only its
+# IRI can be checked.
+shape:MemoryEdge a sh:NodeShape ;
+    sh:targetClass hsm:MemoryEdge ;
+    sh:property [ sh:path hsm:company ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path hsm:fromMemory ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path hsm:toMemory ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:disjoint hsm:fromMemory ] ;
+    sh:property [ sh:path hsm:relationType ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( "updates" "extends" "derives" "contradicts" "supports" "supersedes" "related" ) ] ;
+    sh:property [ sh:path hsm:confidence ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 1 ] ;
+    sh:property [ sh:path hsm:createdAt ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] .
+
+shape:FailureMode a sh:NodeShape ;
+    sh:targetClass hsm:FailureMode ;
+    sh:property [ sh:path skos:inScheme ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path skos:prefLabel ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype rdf:langString ] ;
+    sh:property [ sh:path skos:definition ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype rdf:langString ] ;
+    sh:property [ sh:path hsm:faultSide ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( "model" "harness" "environment" "user" "grader" "undetermined" ) ] .
+
+# Each class name a classifier emits maps to exactly one shared failure mode.
+shape:ClassifierLabel a sh:NodeShape ;
+    sh:targetClass hsm:ClassifierLabel ;
+    sh:property [ sh:path skos:inScheme ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path skos:notation ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path [ sh:alternativePath ( skos:exactMatch skos:closeMatch skos:broadMatch ) ] ;
+        sh:minCount 1 ; sh:maxCount 1 ; sh:class hsm:FailureMode ] .

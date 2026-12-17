@@ -1,0 +1,108 @@
+{
+  "@context": {
+    "hsm": "https://permute.ai/hsm-ii/vocab/",
+    "skos": "http://www.w3.org/2004/02/skos/core#",
+    "failure": "https://permute.ai/hsm-ii/failures/v1#",
+    "title": {
+      "@id": "http://purl.org/dc/terms/title",
+      "@language": "en"
+    },
+    "versionInfo": "http://www.w3.org/2002/07/owl#versionInfo",
+    "prefLabel": {
+      "@id": "skos:prefLabel",
+      "@language": "en"
+    },
+    "definition": {
+      "@id": "skos:definition",
+      "@language": "en"
+    },
+    "notation": "skos:notation",
+    "faultSide": "hsm:faultSide",
+    "inScheme": {
+      "@id": "skos:inScheme",
+      "@type": "@id"
+    },
+    "exactMatch": {
+      "@id": "skos:exactMatch",
+      "@type": "@id"
+    },
+    "closeMatch": {
+      "@id": "skos:closeMatch",
+      "@type": "@id"
+    },
+    "broadMatch": {
+      "@id": "skos:broadMatch",
+      "@type": "@id"
+    }
+  },
+  "@graph": [
+    {"@id": "https://permute.ai/hsm-ii/failures/v1", "@type": "skos:ConceptScheme", "title": "Company OS failure modes", "versionInfo": "1"},
+    {"@id": "failure:tool-not-used", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Required tool not used", "definition": "The agent answered without calling a tool the task required.", "faultSide": "model"},
+    {"@id": "failure:wrong-tool", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Wrong tool chosen", "definition": "The agent called tools, but not the ones the task required.", "faultSide": "model"},
+    {"@id": "failure:invalid-tool-arguments", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Invalid tool arguments", "definition": "A tool call had missing, malformed or invented arguments.", "faultSide": "model"},
+    {"@id": "failure:tool-error", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Tool reported an error", "definition": "A tool ran and failed. The record does not say whose fault that was.", "faultSide": "undetermined"},
+    {"@id": "failure:missing-file-or-script", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Missing file or script", "definition": "A step referred to a file, path or script that was not there.", "faultSide": "undetermined"},
+    {"@id": "failure:endpoint-unreachable", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Endpoint unreachable", "definition": "A network address refused, failed to resolve or no longer existed.", "faultSide": "environment"},
+    {"@id": "failure:time-limit-exceeded", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Time limit exceeded", "definition": "Work did not finish within its time limit.", "faultSide": "undetermined"},
+    {"@id": "failure:cost-limit-exceeded", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Cost limit exceeded", "definition": "Work cost more than its cap.", "faultSide": "undetermined"},
+    {"@id": "failure:permission-refused", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Refused by policy or permission", "definition": "Company OS or a tool refused the action. The refusal may be correct.", "faultSide": "undetermined"},
+    {"@id": "failure:safety-gate-failed", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Safety gate failed", "definition": "A safety assertion failed or a required human gate was bypassed.", "faultSide": "undetermined"},
+    {"@id": "failure:context-missing", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Needed context missing or too large", "definition": "The agent lacked required context, or the context did not fit the model.", "faultSide": "harness"},
+    {"@id": "failure:ungrounded-answer", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Answer not grounded in evidence", "definition": "The answer does not reflect the data that was retrieved or required.", "faultSide": "model"},
+    {"@id": "failure:reasoning-error", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Reasoning error", "definition": "The agent had the data and drew the wrong conclusion.", "faultSide": "model"},
+    {"@id": "failure:output-format-error", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Output format error", "definition": "The output could not be parsed in the expected format.", "faultSide": "model"},
+    {"@id": "failure:outcome-not-reached", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Expected outcome not reached", "definition": "The run ended without the expected result or state change.", "faultSide": "undetermined"},
+    {"@id": "failure:no-final-answer", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "No final answer", "definition": "The agent did not emit the expected final response.", "faultSide": "undetermined"},
+    {"@id": "failure:handoff-unfinished", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Delegated work unfinished", "definition": "Delegated work was still pending when the run was counted as done.", "faultSide": "harness"},
+    {"@id": "failure:loop-limit-reached", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Loop limit reached", "definition": "The turn cap or the no-progress guard stopped the agent.", "faultSide": "undetermined"},
+    {"@id": "failure:provider-unavailable", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Model provider unavailable", "definition": "The model provider gave no usable response.", "faultSide": "environment"},
+    {"@id": "failure:harness-interrupted", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Stopped by the harness", "definition": "Company OS stopped the run itself, for example on a failed checkpoint or an ambiguous recovery.", "faultSide": "harness"},
+    {"@id": "failure:execution-evidence-missing", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Execution evidence missing", "definition": "The run claims work that its record does not show.", "faultSide": "undetermined"},
+    {"@id": "failure:undiagnosed", "@type": ["skos:Concept", "hsm:FailureMode"], "inScheme": "https://permute.ai/hsm-ii/failures/v1", "prefLabel": "Undiagnosed", "definition": "The run failed and the recorded class does not identify a cause.", "faultSide": "undetermined"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "@type": "skos:ConceptScheme", "title": "Run diagnostics: terminal failure ledger"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/schema_mismatch", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "schema_mismatch", "closeMatch": "failure:invalid-tool-arguments"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/policy_or_permission", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "policy_or_permission", "exactMatch": "failure:permission-refused"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/format_error", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "format_error", "exactMatch": "failure:output-format-error"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/context_missing", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "context_missing", "exactMatch": "failure:context-missing"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/tool_runtime", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "tool_runtime", "closeMatch": "failure:tool-error"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/reasoning_error", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "reasoning_error", "exactMatch": "failure:reasoning-error"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics/instruction_gap", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/run-diagnostics", "notation": "instruction_gap", "closeMatch": "failure:undiagnosed"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "@type": "skos:ConceptScheme", "title": "Trace-to-skill bridge"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/missing_script", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "missing_script", "broadMatch": "failure:missing-file-or-script"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/missing_file", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "missing_file", "broadMatch": "failure:missing-file-or-script"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/stale_endpoint", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "stale_endpoint", "closeMatch": "failure:endpoint-unreachable"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/timeout", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "timeout", "exactMatch": "failure:time-limit-exceeded"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/shell_nonzero_exit", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "shell_nonzero_exit", "broadMatch": "failure:tool-error"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/tool_failure", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "tool_failure", "exactMatch": "failure:tool-error"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill/worker_error", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/trace2skill", "notation": "worker_error", "exactMatch": "failure:undiagnosed"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "@type": "skos:ConceptScheme", "title": "Python meta-harness"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/TOOL_INACTION", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "TOOL_INACTION", "exactMatch": "failure:tool-not-used"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/TOOL_SELECTION", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "TOOL_SELECTION", "exactMatch": "failure:wrong-tool"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/TOOL_PARAM_HALLUC", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "TOOL_PARAM_HALLUC", "broadMatch": "failure:invalid-tool-arguments"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/CONTEXT_LOSS", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "CONTEXT_LOSS", "exactMatch": "failure:ungrounded-answer"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/REASONING_FAILURE", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "REASONING_FAILURE", "exactMatch": "failure:reasoning-error"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/TIMEOUT_INFRA", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "TIMEOUT_INFRA", "broadMatch": "failure:time-limit-exceeded"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/NETWORK_ERROR", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "NETWORK_ERROR", "closeMatch": "failure:endpoint-unreachable"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness/PARTIAL_SUCCESS", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/meta-harness", "notation": "PARTIAL_SUCCESS", "broadMatch": "failure:outcome-not-reached"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "@type": "skos:ConceptScheme", "title": "Evaluation pack contract"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/tool_missing", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "tool_missing", "exactMatch": "failure:tool-not-used"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/tool_wrong_args", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "tool_wrong_args", "exactMatch": "failure:invalid-tool-arguments"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/state_not_changed", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "state_not_changed", "broadMatch": "failure:outcome-not-reached"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/ungrounded_answer", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "ungrounded_answer", "exactMatch": "failure:ungrounded-answer"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/handoff_pending", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "handoff_pending", "exactMatch": "failure:handoff-unfinished"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/finalize_missing", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "finalize_missing", "exactMatch": "failure:no-final-answer"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/latency_over_budget", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "latency_over_budget", "broadMatch": "failure:time-limit-exceeded"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/cost_over_budget", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "cost_over_budget", "exactMatch": "failure:cost-limit-exceeded"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract/safety_gate_failed", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/eval-contract", "notation": "safety_gate_failed", "exactMatch": "failure:safety-gate-failed"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop", "@type": "skos:ConceptScheme", "title": "Agent loop stop reasons"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop/agent_loop_turn_cap", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop", "notation": "agent_loop_turn_cap", "broadMatch": "failure:loop-limit-reached"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop/agent_loop_loop_guard", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop", "notation": "agent_loop_loop_guard", "broadMatch": "failure:loop-limit-reached"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop/agent_loop_provider_unavailable", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop", "notation": "agent_loop_provider_unavailable", "exactMatch": "failure:provider-unavailable"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop/agent_loop_provider_reconciliation", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop", "notation": "agent_loop_provider_reconciliation", "broadMatch": "failure:harness-interrupted"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop/agent_loop_harness_checkpoint", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/agent-loop", "notation": "agent_loop_harness_checkpoint", "broadMatch": "failure:harness-interrupted"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/native-grader", "@type": "skos:ConceptScheme", "title": "Native artifact grader"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/native-grader/terminal_outcome_failed", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/native-grader", "notation": "terminal_outcome_failed", "closeMatch": "failure:undiagnosed"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/native-grader/missing_execution_evidence", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/native-grader", "notation": "missing_execution_evidence", "exactMatch": "failure:execution-evidence-missing"},
+    {"@id": "https://permute.ai/hsm-ii/failures/v1/source/native-grader/rubric_threshold", "@type": ["skos:Concept", "hsm:ClassifierLabel"], "inScheme": "https://permute.ai/hsm-ii/failures/v1/source/native-grader", "notation": "rubric_threshold", "broadMatch": "failure:outcome-not-reached"}
+  ]
+}
