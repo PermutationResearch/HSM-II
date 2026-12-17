@@ -1,0 +1,84 @@
+{
+  "schema": "hsm.private_candidate_api_acceptance_preparation.v1",
+  "status": "C7_build_incomplete_resource_hold",
+  "fixture_sha256": "92645a4e26b99ec52a176faaddab839f41a688fdf4b7c7e39047d82bad8d6d13",
+  "fixture_source": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/private-candidate-api.mjs",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "toolchain": "1.97.0",
+  "profile": {
+    "dev_debug": 0,
+    "incremental": false,
+    "jobs": 1,
+    "default_full": true,
+    "locked": true,
+    "offline": true
+  },
+  "disk_floor_bytes": 524288000,
+  "required_packages_and_binaries": {
+    "hyper-stigmergy": "hsm_console",
+    "company-os-command-runner": "company-os-command-runner",
+    "company-os-provider-broker-cli": "company-os-provider-broker-cli",
+    "company-os-credentials": "company-os-credentials",
+    "company-os-provider-evidence-cli": "company-os-provider-evidence"
+  },
+  "prebuild_seconds_max": 2700,
+  "framework_check_seconds_max": 600,
+  "framework": "scripts/company-os-integrate.mjs verify --candidate FINAL_CANDIDATE --checks GENERATED_CHECKS_JSON",
+  "runtime_databases": [
+    "integration_fresh",
+    "integration_upgrade"
+  ],
+  "changes_operating_runtime": false,
+  "build_started": true,
+  "fixture_syntax_check": "passed",
+  "fixture_plan_check": "passed",
+  "papercut_scope": "grant enumeration only; no invocation",
+  "provider_execution": false,
+  "native_ui": "owned by parent",
+  "candidate_output": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5",
+  "immutable_source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "ordered_base": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "ordered_picks_before_C5": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869"
+  ],
+  "candidate_tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "ordered_picks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+    "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+    "62541642a023b0ab099b4f03329f654b9353be52"
+  ],
+  "migration_counts": {
+    "baseline": 493,
+    "candidate": 494
+  },
+  "added_migrations": [
+    "20261013110000__desktop_ui_state_recovery.sql"
+  ],
+  "candidate_manifest_sha256": "9d528ab91decd59e7d2e849e949907d3fc9db52f14568b9fb65be7fc63973dc9",
+  "node_preparation_started": true,
+  "next_pick": null,
+  "cache_clone_receipt": "cache-clone.json",
+  "pack_clone_receipt": "git-pack-clone.json",
+  "ui_heavy_compiler_released": true,
+  "prebuild_complete": false,
+  "runtime_checks_started": false,
+  "node_preparation_passed": true,
+  "compiler_group_joined": true,
+  "attempt1": {
+    "elapsed_seconds": 151.13,
+    "abort": "disk floor",
+    "compiler_error_observed": false,
+    "receipt": "attempt1-prebuild-receipt.json"
+  },
+  "attempt1_C7": {
+    "tool_exit_code": 120,
+    "final_driver_receipt_written": false,
+    "owned_process_group_empty_confirmed": true,
+    "receipt": "C7-attempt1-interruption.json"
+  }
+}

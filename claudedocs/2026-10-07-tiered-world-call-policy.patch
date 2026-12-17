@@ -1,0 +1,3459 @@
+diff --git a/docs/company-os/LIVING_WORLD_INTEGRATION.md b/docs/company-os/LIVING_WORLD_INTEGRATION.md
+index 63c23673e..a7f5e1d6f 100644
+--- a/docs/company-os/LIVING_WORLD_INTEGRATION.md
++++ b/docs/company-os/LIVING_WORLD_INTEGRATION.md
+@@ -143,3 +143,49 @@ owner cannot accept their own bot's state-writing proposal alone.
+ - Pi Durable: `feat/pi-durable-object`, `services/companyos-pi-durable/src/{agent,company-os,self-update}.ts`, `src/optchat/{memory,compactor}.ts`.
+ - Terminal sketch: `services/companyos-durable/{storage,session,memory,memory-extension}.mjs`, `docs/company-os/DURABLE_SESSION_HISTORY.md`.
+ - Zeron: `external/company-os-desktop` — `crates/engine/src/company_surfaces.rs` (client, allow-list, workflow decisions ~2396), `crates/harness/src/company_auth.rs` (device principal, run admission 855-1010), `crates/ui/src/company/agent_groups.rs` (Bots 1:1, 45-88), `crates/ui/src/shell.rs` (routes and nav), `crates/ui/src/workflow_story/surfaces.rs` (untracked).
++
++## Tiered execution policy and the Pi Durable boundary
++
++Pi Durable remains the agent runtime. OptChat supplies its durable memory and
++turn context; it does not authorize writes. Company OS owns the definitions,
++world state, authorization decisions and receipts. A Zeron chat reaches this
++server through its governed provider broker, while the Pi Durable object uses
++its signed run grant and authenticated company-agent principal. Those outer
++grants and the world's standing grants are separate checks; both must allow
++the call. A Zeron persona running under a human device token is not implicitly
++a company agent and cannot borrow a company-agent standing grant.
++
++The world call boundary is being extended to permit read-only calls and
++simulations automatically, scoped routine writes under human-issued standing
++grants, and an exact one-use approval otherwise. Standing authority must bind
++the company, authenticated agent, accepted definition versions, state-key
++scope, expiry, and call/write budgets. Changing a definition invalidates the
++old authority. Agents cannot issue or expand grants. World state undo requires
++recorded before/after values and must refuse to overwrite subsequent changes.
++
++The native Zeron experience still needs controls for reviewing definitions,
++issuing/revoking grants, showing remaining budgets, handling approval requests,
++and undoing eligible calls. The existing Console World page is the reference
++for definitions and history; server routes alone do not constitute a shipped
++desktop interface. No runtime replacement or deployment is implied.
++
++For example, an agent may calculate overdue invoices without approval, update
++`invoice-review/` records within a bounded grant, and request approval when it
++tries another namespace or exhausts the grant. Sending mail or paying invoices
++requires separately governed external connectors: the world kernel has no
++network or external I/O. World events project back into OptChat as context;
++Postgres remains authoritative.
++
++## Preserving memory and the model's prompt cache
++
++Pi Durable keeps running with OptChat memory. The object's SQLite log, summary
++tree and selected view survive restarts; its frozen `turn_view` keeps context
++stable during a turn. Provider caching additionally requires an identical
++request prefix, compatible model/account and an unexpired entry. It is separate
++from both durable history and Company OS write authority.
++
++The current implementation only partially follows the latest Taelin cache
++design. The [cache review](OPTCHAT_CACHE.md) explains the implemented persistence,
++the terminal sketch's restart limitation, and the outstanding merge batching,
++merge-order, shared compaction-prefix and cache-marking gaps. No measured
++Company OS cache hit percentage is established by this review.
+diff --git a/docs/company-os/OPTCHAT_CACHE.md b/docs/company-os/OPTCHAT_CACHE.md
+new file mode 100644
+index 000000000..368ced7a2
+--- /dev/null
++++ b/docs/company-os/OPTCHAT_CACHE.md
+@@ -0,0 +1,98 @@
++# OptChat memory and prompt-cache preservation
++
++Pi Durable remains the runtime. OptChat supplies recoverable history and the
++context shown to the model; Company OS supplies authority. Zeron is the desktop
++surface. Closing a desktop window should not erase durable history, and granting
++world-write permission does not change the memory algorithm. The inspected
++Zeron desktop source does not establish a working Pi Durable/OptChat lane;
++these persistence guarantees describe the Pi Durable service, pending desktop
++integration verification.
++
++Two different kinds of preservation matter. SQLite preserves the original
++messages, summary nodes, and chosen view across restarts. A model provider's
++prompt cache temporarily reuses an identical input prefix. SQLite survival does
++not guarantee a provider cache hit: the request must still use the same prefix,
++model and account, within that provider's retention window.
++
++## Design reference
++
++The current [Taelin gist, titled UniiChat](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449)
++specifies saving the chosen view, measuring a merge pair's age from its last
++message, and batching reductions from 128,000 to 64,000 UTF-8 bytes. Between
++batches, new lines append at the end. Turns and compactions share stable tools
++and system text. Compactions maintain a smaller 16,000–32,000-byte view. For
++Anthropic, four-line blocks carry cache marks, and concurrent calls sharing a
++new prefix wait until its first response starts. Its reported cache percentages
++come from a simulation, not this Company's runtime measurements.
++
++## What the inspected implementation preserves
++
++The Pi Durable object stores append-only `optchat_messages` and
++`optchat_nodes`, plus the selected layout in `optchat_view`. `loadView()` reads
++that layout; it does not reconstruct it from the entire log. `agent.ts` waits
++for summaries, saves the rendered view as `turn_view`, and resets the Pi
++conversation before submitting new input. Its context hook reuses that saved
++view throughout the turn. These are durable memory and within-turn prefix
++stability mechanisms.
++
++The Worker maps `/agents/{name}` through `PI_AGENT.idFromName(name)`. A desktop
++reconnect must reuse that deployment, namespace and stable agent name to recover
++the same storage. Changing the name selects another object. Zeron therefore
++needs a durable company/agent-to-object mapping rather than a new identity for
++each window or run; that desktop wiring remains unverified.
++
++The terminal sketch stores messages and nodes in SQLite and freezes each run's
++node list in `turns.parts`. Resuming that run can render the same selected
++nodes. However, `memory.mjs` reconstructs the current cross-turn view from the
++log at startup. It therefore does not yet preserve the live view layout across
++new runs after restart as the object does.
++
++The installed Pi AI Anthropic adapter adds ordinary cache controls to system
++text, the last tool definition, and the last eligible conversation content.
++Its retention default is `short`. That adapter behavior enables some prefix
++reuse; it does not implement OptChat's four-line view marks. The application
++passes compactor requests through `completeSimple`, so provider behavior still
++applies even though compaction has a separate prompt.
++
++## Remaining conformity gaps
++
++Both memory implementations currently reduce to a single 128,000-byte ceiling
++as messages or summaries arrive. They do not retain an active batch target that
++shrinks to 64,000 bytes and then allows append-only growth. Their merge ranking
++uses the first message of a pair, `(T - first) / 2^(level + 2)`, rather than its
++last message. That can select an earlier pair and invalidate more of an old
++prefix than intended. The object also counts summary sizes rather than the
++complete rendered view, so line labels, separators and wrapper bytes are not
++included in its reported view budget.
++
++The object and terminal compactor use their own system text, omit the agent's
++tools, and build node-specific context from the current view. Neither maintains
++a separately persisted 16,000–32,000-byte compaction view. Thus compactions cannot
++be assumed to share the turns' tool/system cache or a stable smaller prefix.
++There is also no application-level four-line blocking, cache-write response-start
++coordination, or measured cache-read/write report establishing design-level
++hit rates.
++
++Before claiming full cache conformity, verify serialized requests, not just
++summary content: restart must preserve the selected layout; between batches
++old lines must remain byte-identical; merge ordering must cover the published
++near-tie case; parallel compactions must demonstrate prefix-write coordination.
++Then measure provider usage on real turns and compactions, including pauses,
++batches, model changes and account changes. Cache misses affect cost and
++latency; retained logs and zoomable nodes remain the recovery mechanism.
++
++Inspected sources: `services/companyos-pi-durable/src/optchat/{memory,compactor}.ts`,
++`src/{agent,models}.ts` in that package; terminal `memory.mjs`,
++`memory-extension.mjs` and `README.md`; installed
++`@earendil-works/pi-ai/dist/api/anthropic-messages.js`. This includes source review and the focused memory tests below,
++not a live provider cache measurement.
++
++## Verification performed
++
++The focused Pi Durable memory and agent tests passed: 11 passed, 3 skipped.
++They cover append-only messages, immutable nodes, compacted-view coverage and
++zoom, long-message summaries, new-turn context, and a real Durable Object
++eviction that restores prior short messages into the next request. The eviction
++case uses free level-zero nodes; merged-summary/layout restart preservation and
++byte-identical serialized prefixes still require focused evidence. No live
++provider cache-hit measurements were taken.
+diff --git a/migrations/20260808120000__run_fork_workspace_promotions.sql b/migrations/20260808120000__run_fork_workspace_promotions.sql
+deleted file mode 100644
+index 62e1d415f..000000000
+--- a/migrations/20260808120000__run_fork_workspace_promotions.sql
++++ /dev/null
+@@ -1,83 +0,0 @@
+--- Durable, crash-recoverable promotion intent for a selected run-fork branch.
+---
+--- The VCS broker owns the filesystem apply. This table owns the higher-level
+--- run-fork fact: exactly which selected winner, fork point, parent snapshot,
+--- winner snapshot, and structural file-tree delta were authorized. Postgres
+--- and the filesystem are deliberately not presented as one transaction:
+--- `prepared` is committed before the broker apply, and `applied` is settled
+--- after it. A retry reconciles either crash boundary.
+-
+-CREATE TABLE company_os_run_fork_workspace_promotions (
+-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+-    company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+-    fork_id UUID NOT NULL REFERENCES company_os_run_forks(id) ON DELETE CASCADE,
+-    -- `agent_runs` is a compatibility relation by this migration epoch, not a
+-    -- base table that can accept new foreign keys. The parent is validated and
+-    -- locked through `company_os_run_forks`; this immutable copy fingerprints
+-    -- that already-governed relationship in the promotion receipt.
+-    parent_run_id UUID NOT NULL,
+-    winner_branch_id UUID NOT NULL REFERENCES company_os_run_fork_branches(id) ON DELETE RESTRICT,
+-    fork_point_sequence BIGINT NOT NULL CHECK (fork_point_sequence >= 0),
+-    fork_point_fingerprint TEXT NOT NULL CHECK (fork_point_fingerprint ~ '^[0-9a-f]{64}$'),
+-    parent_workspace_slug TEXT NOT NULL CHECK (length(parent_workspace_slug) BETWEEN 1 AND 256),
+-    winner_workspace_slug TEXT NOT NULL CHECK (length(winner_workspace_slug) BETWEEN 1 AND 256),
+-    backend TEXT NOT NULL CHECK (backend IN ('git', 'jujutsu')),
+-    delta_domain TEXT NOT NULL DEFAULT 'broker-file-tree.v1'
+-        CHECK (delta_domain = 'broker-file-tree.v1'),
+-    parent_fingerprint TEXT NOT NULL CHECK (parent_fingerprint ~ '^[0-9a-f]{64}$'),
+-    winner_fingerprint TEXT NOT NULL CHECK (winner_fingerprint ~ '^[0-9a-f]{64}$'),
+-    delta_digest TEXT NOT NULL CHECK (delta_digest ~ '^[0-9a-f]{64}$'),
+-    state TEXT NOT NULL DEFAULT 'prepared' CHECK (state IN ('prepared', 'applied')),
+-    prepared_by TEXT NOT NULL CHECK (length(prepared_by) BETWEEN 1 AND 256),
+-    prepared_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+-    applied_at TIMESTAMPTZ,
+-    CONSTRAINT uq_run_fork_workspace_promotion UNIQUE (company_id, fork_id),
+-    CONSTRAINT ck_run_fork_workspace_promotion_state CHECK (
+-        (state = 'prepared' AND applied_at IS NULL)
+-        OR (state = 'applied' AND applied_at IS NOT NULL)
+-    )
+-);
+-
+-CREATE INDEX idx_run_fork_workspace_promotions_winner
+-    ON company_os_run_fork_workspace_promotions (company_id, winner_branch_id);
+-
+--- Promotion identity is immutable; only the crash-recovery state may settle.
+-CREATE FUNCTION company_os_run_fork_workspace_promotion_enforce_update()
+-RETURNS TRIGGER
+-LANGUAGE plpgsql
+-AS $$
+-BEGIN
+-    IF ROW(
+-        NEW.company_id, NEW.fork_id, NEW.parent_run_id, NEW.winner_branch_id,
+-        NEW.fork_point_sequence, NEW.fork_point_fingerprint,
+-        NEW.parent_workspace_slug, NEW.winner_workspace_slug, NEW.backend,
+-        NEW.delta_domain, NEW.parent_fingerprint, NEW.winner_fingerprint,
+-        NEW.delta_digest, NEW.prepared_by, NEW.prepared_at
+-    ) IS DISTINCT FROM ROW(
+-        OLD.company_id, OLD.fork_id, OLD.parent_run_id, OLD.winner_branch_id,
+-        OLD.fork_point_sequence, OLD.fork_point_fingerprint,
+-        OLD.parent_workspace_slug, OLD.winner_workspace_slug, OLD.backend,
+-        OLD.delta_domain, OLD.parent_fingerprint, OLD.winner_fingerprint,
+-        OLD.delta_digest, OLD.prepared_by, OLD.prepared_at
+-    ) THEN
+-        RAISE EXCEPTION 'run-fork workspace promotion identity is immutable';
+-    END IF;
+-    IF NEW.state <> OLD.state AND NOT (OLD.state = 'prepared' AND NEW.state = 'applied') THEN
+-        RAISE EXCEPTION 'illegal run-fork workspace promotion transition: % -> %',
+-            OLD.state, NEW.state;
+-    END IF;
+-    RETURN NEW;
+-END;
+-$$;
+-
+-CREATE TRIGGER trg_run_fork_workspace_promotion_enforce_update
+-BEFORE UPDATE ON company_os_run_fork_workspace_promotions
+-FOR EACH ROW EXECUTE FUNCTION company_os_run_fork_workspace_promotion_enforce_update();
+-
+--- One append-only terminal receipt for the one promotion row. The partial
+--- unique index also protects against any future writer bypassing the Rust
+--- row lock and retry discipline.
+-CREATE UNIQUE INDEX uq_run_fork_workspace_promotion_terminal_receipt
+-    ON governance_events_stored (company_id, subject_id, action)
+-    WHERE subject_type = 'run_fork_workspace_promotion'
+-      AND action = 'run_fork_workspace_promoted';
+diff --git a/migrations/20261001030000__human_authority_runtime_boundary.sql b/migrations/20261001030000__human_authority_runtime_boundary.sql
+deleted file mode 100644
+index 4de8e6209..000000000
+--- a/migrations/20261001030000__human_authority_runtime_boundary.sql
++++ /dev/null
+@@ -1,489 +0,0 @@
+--- Bind human membership and device grants to authenticated transactions.
+--- The runtime role may read the authority projection, but cannot write the
+--- membership, device grant, request decision, or invitation rows directly.
+-
+-CREATE FUNCTION public.company_human_admin_actor(
+-    p_company_id UUID, p_token_hash TEXT
+-) RETURNS TABLE(kind TEXT, actor_id UUID, actor TEXT)
+-LANGUAGE plpgsql SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-BEGIN
+-    PERFORM public.company_authority_assert_tenant(p_company_id);
+-    IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+-        RAISE EXCEPTION 'owner or admin credential required' USING ERRCODE='42501';
+-    END IF;
+-    RETURN QUERY
+-    SELECT 'company_agent'::TEXT, agent.id, agent.name
+-      FROM public.company_principal_tokens token
+-      JOIN public.company_agents agent
+-        ON agent.company_id=token.company_id AND agent.id=token.principal_id
+-     WHERE token.company_id=p_company_id AND token.token_hash=p_token_hash
+-       AND token.principal_kind='company_agent' AND token.status='active'
+-       AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+-       AND agent.status='active' AND lower(agent.role) IN ('owner','admin')
+-       AND agent.adapter_type IS NULL
+-     FOR UPDATE OF token,agent;
+-    RETURN QUERY
+-    SELECT 'human_membership'::TEXT, membership.id,
+-           'human-membership:'||membership.id::TEXT
+-      FROM public.company_principal_tokens token
+-      JOIN public.company_human_memberships membership
+-        ON membership.company_id=token.company_id AND membership.id=token.principal_id
+-      JOIN public.human_identities identity
+-        ON identity.id=membership.human_identity_id AND identity.status='active'
+-      JOIN public.company_device_authorizations grant_row
+-        ON grant_row.id=token.device_authorization_id
+-       AND grant_row.company_id=token.company_id
+-       AND grant_row.membership_id=membership.id
+-      JOIN public.human_devices device
+-        ON device.id=grant_row.device_id
+-       AND device.human_identity_id=identity.id AND device.status='active'
+-     WHERE token.company_id=p_company_id AND token.token_hash=p_token_hash
+-       AND token.principal_kind='human_membership' AND token.status='active'
+-       AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+-       AND membership.status='active' AND membership.role IN ('owner','admin')
+-       AND token.authorization_version=membership.authorization_version
+-       AND grant_row.status='active'
+-       AND (grant_row.expires_at IS NULL OR grant_row.expires_at>clock_timestamp())
+-     FOR UPDATE OF token,membership,identity,grant_row,device;
+-END $$;
+-
+--- The invitation code can outlive its creator's credential, so acceptance
+--- checks the current registry identity before installing reserved authority.
+-CREATE FUNCTION public.company_human_actor_is_owner(
+-    p_company_id UUID, p_kind TEXT, p_actor_id UUID
+-) RETURNS BOOLEAN
+-LANGUAGE sql VOLATILE SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-    SELECT EXISTS (
+-        SELECT 1 FROM public.company_agents agent
+-         WHERE p_kind='company_agent' AND agent.company_id=p_company_id
+-           AND agent.id=p_actor_id AND agent.status='active'
+-           AND lower(agent.role)='owner' AND agent.adapter_type IS NULL
+-         FOR UPDATE OF agent
+-    ) OR EXISTS (
+-        SELECT 1 FROM public.company_human_memberships membership
+-        JOIN public.human_identities human
+-          ON human.id=membership.human_identity_id AND human.status='active'
+-         WHERE p_kind='human_membership' AND membership.company_id=p_company_id
+-           AND membership.id=p_actor_id AND membership.status='active'
+-           AND membership.role='owner'
+-         FOR UPDATE OF membership,human
+-    );
+-$$;
+-
+--- The legacy privileged role setter accepts an actor UUID. Only this wrapper
+--- is callable by the runtime lane; it binds that UUID to the active bearer.
+-CREATE FUNCTION public.company_agent_role_set_authenticated(
+-    p_company_id UUID, p_actor_id UUID, p_agent_id UUID,
+-    p_new_role TEXT, p_actor_token_hash TEXT
+-) RETURNS TEXT
+-LANGUAGE plpgsql SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-DECLARE v_actor_name TEXT;
+-BEGIN
+-    PERFORM public.company_authority_assert_tenant(p_company_id);
+-    IF p_actor_token_hash IS NULL
+-       OR p_actor_token_hash !~ '^[0-9a-f]{64}$' THEN
+-        RAISE EXCEPTION 'privileged role actor credential mismatch'
+-            USING ERRCODE='42501';
+-    END IF;
+-    SELECT actor.name INTO v_actor_name
+-      FROM public.company_principal_tokens token
+-      JOIN public.company_agents actor
+-        ON actor.company_id=token.company_id
+-       AND actor.id=token.principal_id
+-     WHERE token.company_id=p_company_id
+-       AND token.principal_kind='company_agent'
+-       AND token.principal_id=p_actor_id
+-       AND token.token_hash=p_actor_token_hash
+-       AND token.status='active'
+-       AND (token.expires_at IS NULL OR token.expires_at>clock_timestamp())
+-       AND actor.status='active' AND actor.adapter_type IS NULL
+-       AND actor.name=token.principal
+-     FOR UPDATE OF token,actor;
+-    IF v_actor_name IS NULL THEN
+-        RAISE EXCEPTION 'privileged role actor credential mismatch'
+-            USING ERRCODE='42501';
+-    END IF;
+-    PERFORM set_config('hsm.agent_event_actor',v_actor_name,TRUE);
+-    RETURN public.company_agent_role_set(
+-        p_company_id,p_actor_id,p_agent_id,p_new_role
+-    );
+-END $$;
+-
+-CREATE FUNCTION public.company_human_owner_device_adopt(
+-    p_company_id UUID, p_human_id UUID, p_device_id UUID, p_actor_hash TEXT
+-) RETURNS TABLE(membership_id UUID, authorization_id UUID)
+-LANGUAGE plpgsql SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-#variable_conflict use_column
+-DECLARE v_actor_id UUID; v_actor TEXT;
+-BEGIN
+-    SELECT a.actor_id,a.actor INTO v_actor_id,v_actor
+-      FROM public.company_human_admin_actor(p_company_id,p_actor_hash) a
+-     WHERE a.kind='company_agent'
+-       AND EXISTS (
+-           SELECT 1 FROM public.company_agents owner
+-           WHERE owner.company_id=p_company_id AND owner.id=a.actor_id
+-             AND lower(owner.role)='owner'
+-       );
+-    IF v_actor_id IS NULL THEN
+-        RAISE EXCEPTION 'human owner device adoption requires an adapter-less owner'
+-            USING ERRCODE='42501';
+-    END IF;
+-    IF NOT EXISTS (
+-        SELECT 1 FROM public.human_devices d
+-        JOIN public.human_identities h ON h.id=d.human_identity_id
+-        WHERE d.id=p_device_id AND d.human_identity_id=p_human_id
+-          AND d.status='active' AND h.status='active'
+-        FOR UPDATE OF d,h
+-    ) THEN
+-        RAISE EXCEPTION 'active device identity required' USING ERRCODE='42501';
+-    END IF;
+-    INSERT INTO public.company_human_memberships(
+-        company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id
+-    ) VALUES (p_company_id,p_human_id,'owner','company_agent',v_actor_id)
+-    ON CONFLICT(company_id,human_identity_id) DO UPDATE
+-       SET status='active',role='owner',
+-           authorization_version=company_human_memberships.authorization_version+1,
+-           approved_by_principal_kind='company_agent',
+-           approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+-           approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL,
+-           updated_at=clock_timestamp()
+-    RETURNING id INTO membership_id;
+-    INSERT INTO public.company_device_authorizations(
+-        company_id,membership_id,device_id,approved_by_principal_kind,
+-        approved_by_principal_id,approval_source
+-    ) VALUES (p_company_id,membership_id,p_device_id,'company_agent',v_actor_id,'owner_recovery')
+-    ON CONFLICT(membership_id,device_id) DO UPDATE
+-       SET status='active',
+-           authorization_version=company_device_authorizations.authorization_version+1,
+-           approved_by_principal_kind='company_agent',
+-           approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+-           approval_source='owner_recovery',approved_at=clock_timestamp(),
+-           revoked_at=NULL,revocation_reason=NULL
+-    RETURNING id INTO authorization_id;
+-    INSERT INTO public.governance_events(
+-        company_id,actor,action,subject_type,subject_id,payload,origin
+-    ) VALUES (
+-        p_company_id,v_actor,'human_owner_device_adopted','device_authorization',
+-        authorization_id::TEXT,
+-        jsonb_build_object('membership_id',membership_id,'device_id',p_device_id,
+-                           'source','owner_recovery'),'system'
+-    );
+-    RETURN NEXT;
+-END $$;
+-
+-CREATE FUNCTION public.company_human_invitation_create(
+-    p_company_id UUID, p_code_hash TEXT, p_target_id UUID, p_email TEXT,
+-    p_role TEXT, p_hours BIGINT, p_actor_hash TEXT
+-) RETURNS UUID
+-LANGUAGE plpgsql SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-DECLARE v_actor RECORD; v_id UUID;
+-BEGIN
+-    SELECT * INTO v_actor
+-      FROM public.company_human_admin_actor(p_company_id,p_actor_hash);
+-    IF NOT FOUND THEN
+-        RAISE EXCEPTION 'owner or admin credential required' USING ERRCODE='42501';
+-    END IF;
+-    IF p_code_hash IS NULL OR p_code_hash !~ '^[0-9a-f]{64}$'
+-       OR p_role IS NULL OR p_role NOT IN ('admin','member','viewer')
+-       OR p_hours IS NULL OR p_hours NOT BETWEEN 1 AND 720
+-       OR (p_target_id IS NULL AND p_email IS NULL) THEN
+-        RAISE EXCEPTION 'invalid invitation' USING ERRCODE='22023';
+-    END IF;
+-    IF p_role='admin' AND NOT public.company_human_actor_is_owner(
+-        p_company_id,v_actor.kind,v_actor.actor_id
+-    ) THEN
+-        RAISE EXCEPTION 'granting admin membership requires an active human owner'
+-            USING ERRCODE='42501';
+-    END IF;
+-    INSERT INTO public.company_membership_invitations(
+-        company_id,invite_code_hash,target_human_identity_id,target_normalized_email,
+-        proposed_role,created_by_principal_kind,created_by_principal_id,expires_at
+-    ) VALUES (
+-        p_company_id,p_code_hash,p_target_id,p_email,p_role,
+-        v_actor.kind,v_actor.actor_id,clock_timestamp()+(p_hours*interval '1 hour')
+-    ) RETURNING id INTO v_id;
+-    INSERT INTO public.governance_events(
+-        company_id,actor,action,subject_type,subject_id,payload,origin
+-    ) VALUES (
+-        p_company_id,v_actor.actor,'human_membership_invitation_created',
+-        'membership_invitation',v_id::TEXT,
+-        jsonb_build_object('proposed_role',p_role,'expires_in_hours',p_hours),'external'
+-    );
+-    RETURN v_id;
+-END $$;
+-
+-CREATE FUNCTION public.company_human_invitation_accept(
+-    p_code TEXT, p_human_id UUID, p_device_id UUID
+-) RETURNS TABLE(company_id UUID, membership_id UUID, authorization_id UUID, accepted BOOLEAN)
+-LANGUAGE plpgsql SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-#variable_conflict use_column
+-DECLARE v_invitation RECORD;
+-BEGIN
+-    IF p_code IS NULL OR length(btrim(p_code)) NOT BETWEEN 32 AND 512 THEN
+-        RAISE EXCEPTION 'invalid or expired invitation' USING ERRCODE='42501';
+-    END IF;
+-    SELECT invitation.* INTO v_invitation
+-      FROM public.company_membership_invitations invitation
+-      JOIN public.human_identities human ON human.id=p_human_id
+-      JOIN public.human_devices device
+-        ON device.id=p_device_id AND device.human_identity_id=human.id
+-     WHERE invitation.invite_code_hash=
+-           encode(sha256(convert_to(btrim(p_code),'UTF8')),'hex')
+-       AND invitation.status='pending' AND invitation.expires_at>clock_timestamp()
+-       AND human.status='active' AND device.status='active'
+-       AND (invitation.target_human_identity_id IS NULL
+-            OR invitation.target_human_identity_id=human.id)
+-       AND (invitation.target_normalized_email IS NULL
+-            OR (invitation.target_normalized_email=human.normalized_email
+-                AND human.email_verified_at IS NOT NULL))
+-     FOR UPDATE OF invitation,human,device;
+-    IF NOT FOUND THEN
+-        RAISE EXCEPTION 'invalid or expired invitation' USING ERRCODE='42501';
+-    END IF;
+-    company_id := v_invitation.company_id;
+-    IF public.app_current_company_id() IS NOT NULL
+-       AND public.app_current_company_id() IS DISTINCT FROM company_id THEN
+-        RAISE EXCEPTION 'tenant context mismatch' USING ERRCODE='42501';
+-    END IF;
+-    IF public.app_current_company_id() IS NULL THEN
+-        PERFORM public.company_set_tenant_context(company_id);
+-    END IF;
+-    IF EXISTS (
+-        SELECT 1 FROM public.company_human_memberships existing
+-         WHERE existing.company_id=company_id
+-           AND existing.human_identity_id=p_human_id
+-           AND existing.status='active'
+-           AND (existing.role='owner'
+-                OR (existing.role='admin' AND v_invitation.proposed_role<>'admin'))
+-    ) OR (v_invitation.proposed_role='admin'
+-       AND NOT public.company_human_actor_is_owner(
+-           company_id,v_invitation.created_by_principal_kind,
+-           v_invitation.created_by_principal_id
+-       )) THEN
+-        INSERT INTO public.governance_events(
+-            company_id,actor,action,subject_type,subject_id,payload,origin
+-        ) VALUES (
+-            company_id,'human-device:'||p_device_id::TEXT,
+-            'human_membership_invitation_refused','membership_invitation',
+-            v_invitation.id::TEXT,
+-            jsonb_build_object('reason_code','member_reserved_owner_required',
+-                               'human_identity_id',p_human_id,
+-                               'device_id',p_device_id),'system'
+-        );
+-        accepted := FALSE;
+-        RETURN NEXT;
+-        RETURN;
+-    END IF;
+-    INSERT INTO public.company_human_memberships(
+-        company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id
+-    ) VALUES (
+-        company_id,p_human_id,v_invitation.proposed_role,
+-        v_invitation.created_by_principal_kind,v_invitation.created_by_principal_id
+-    ) ON CONFLICT(company_id,human_identity_id) DO UPDATE
+-       SET status='active',role=EXCLUDED.role,
+-           authorization_version=company_human_memberships.authorization_version+1,
+-           approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,
+-           approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+-           approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL,
+-           updated_at=clock_timestamp()
+-       WHERE company_human_memberships.status<>'active'
+-          OR (company_human_memberships.role<>'owner'
+-              AND (company_human_memberships.role<>'admin'
+-                   OR v_invitation.proposed_role='admin'))
+-    RETURNING id INTO membership_id;
+-    IF membership_id IS NULL THEN
+-        INSERT INTO public.governance_events(
+-            company_id,actor,action,subject_type,subject_id,payload,origin
+-        ) VALUES (
+-            company_id,'human-device:'||p_device_id::TEXT,
+-            'human_membership_invitation_refused','membership_invitation',
+-            v_invitation.id::TEXT,
+-            jsonb_build_object('reason_code','member_reserved_owner_required',
+-                               'human_identity_id',p_human_id,
+-                               'device_id',p_device_id),'system'
+-        );
+-        accepted := FALSE;
+-        RETURN NEXT;
+-        RETURN;
+-    END IF;
+-    INSERT INTO public.company_device_authorizations(
+-        company_id,membership_id,device_id,approved_by_principal_kind,
+-        approved_by_principal_id,approval_source
+-    ) VALUES (
+-        company_id,membership_id,p_device_id,
+-        v_invitation.created_by_principal_kind,v_invitation.created_by_principal_id,'invitation'
+-    ) ON CONFLICT(membership_id,device_id) DO UPDATE
+-       SET status='active',
+-           authorization_version=company_device_authorizations.authorization_version+1,
+-           approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,
+-           approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+-           approval_source='invitation',approved_at=clock_timestamp(),
+-           revoked_at=NULL,revocation_reason=NULL
+-    RETURNING id INTO authorization_id;
+-    UPDATE public.company_membership_invitations
+-       SET status='accepted',accepted_by_human_identity_id=p_human_id,
+-           accepted_device_id=p_device_id,accepted_at=clock_timestamp()
+-     WHERE id=v_invitation.id;
+-    INSERT INTO public.governance_events(
+-        company_id,actor,action,subject_type,subject_id,payload,origin
+-    ) VALUES (
+-        company_id,'human-membership:'||membership_id::TEXT,
+-        'human_membership_invitation_accepted','device_authorization',
+-        authorization_id::TEXT,
+-        jsonb_build_object('membership_id',membership_id,'device_id',p_device_id),'system'
+-    );
+-    accepted := TRUE;
+-    RETURN NEXT;
+-END $$;
+-
+-CREATE FUNCTION public.company_human_access_request_decide(
+-    p_company_id UUID, p_request_id UUID, p_decision TEXT, p_role TEXT,
+-    p_reason TEXT, p_actor_hash TEXT
+-) RETURNS UUID
+-LANGUAGE plpgsql SECURITY DEFINER
+-SET search_path = pg_catalog, public AS $$
+-DECLARE v_actor RECORD; v_request RECORD; v_membership_id UUID; v_auth_id UUID;
+-BEGIN
+-    SELECT * INTO v_actor
+-      FROM public.company_human_admin_actor(p_company_id,p_actor_hash);
+-    IF NOT FOUND THEN
+-        RAISE EXCEPTION 'owner or admin credential required' USING ERRCODE='42501';
+-    END IF;
+-    IF p_decision IS NULL OR p_decision NOT IN ('approve','deny')
+-       OR p_role IS NULL OR p_role NOT IN ('admin','member','viewer') THEN
+-        RAISE EXCEPTION 'invalid access decision' USING ERRCODE='22023';
+-    END IF;
+-    SELECT * INTO v_request
+-      FROM public.company_access_requests
+-     WHERE id=p_request_id AND company_id=p_company_id AND status='pending'
+-     FOR UPDATE;
+-    IF NOT FOUND THEN
+-        RAISE EXCEPTION 'access request is no longer pending' USING ERRCODE='23514';
+-    END IF;
+-    IF p_decision='approve' THEN
+-        IF (
+-            p_role='admin'
+-            OR EXISTS (
+-                SELECT 1 FROM public.company_human_memberships existing
+-                 WHERE existing.company_id=p_company_id
+-                   AND existing.human_identity_id=v_request.human_identity_id
+-                   AND existing.status='active'
+-                   AND existing.role IN ('owner','admin')
+-            )
+-        ) AND NOT public.company_human_actor_is_owner(
+-            p_company_id,v_actor.kind,v_actor.actor_id
+-        ) THEN
+-            RAISE EXCEPTION 'granting privileged membership requires an active human owner'
+-                USING ERRCODE='42501';
+-        END IF;
+-        IF NOT EXISTS (
+-            SELECT 1 FROM public.human_devices device
+-            JOIN public.human_identities human ON human.id=device.human_identity_id
+-            WHERE device.id=v_request.device_id
+-              AND device.human_identity_id=v_request.human_identity_id
+-              AND device.status='active' AND human.status='active'
+-            FOR UPDATE OF device,human
+-        ) THEN
+-            RAISE EXCEPTION 'active device identity required' USING ERRCODE='42501';
+-        END IF;
+-        INSERT INTO public.company_human_memberships(
+-            company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id
+-        ) VALUES (
+-            p_company_id,v_request.human_identity_id,p_role,v_actor.kind,v_actor.actor_id
+-        ) ON CONFLICT(company_id,human_identity_id) DO UPDATE
+-           SET status='active',role=EXCLUDED.role,
+-               authorization_version=company_human_memberships.authorization_version+1,
+-               approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,
+-               approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+-               approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL,
+-               updated_at=clock_timestamp()
+-           WHERE company_human_memberships.status<>'active'
+-              OR company_human_memberships.role NOT IN ('owner','admin')
+-              OR public.company_human_actor_is_owner(
+-                  p_company_id,v_actor.kind,v_actor.actor_id
+-              )
+-        RETURNING id INTO v_membership_id;
+-        IF v_membership_id IS NULL THEN
+-            RAISE EXCEPTION 'granting privileged membership requires an active human owner'
+-                USING ERRCODE='42501';
+-        END IF;
+-        INSERT INTO public.company_device_authorizations(
+-            company_id,membership_id,device_id,approved_by_principal_kind,
+-            approved_by_principal_id,approval_source
+-        ) VALUES (
+-            p_company_id,v_membership_id,v_request.device_id,
+-            v_actor.kind,v_actor.actor_id,'owner_approval'
+-        ) ON CONFLICT(membership_id,device_id) DO UPDATE
+-           SET status='active',
+-               authorization_version=company_device_authorizations.authorization_version+1,
+-               approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,
+-               approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+-               approval_source='owner_approval',approved_at=clock_timestamp(),
+-               revoked_at=NULL,revocation_reason=NULL
+-        RETURNING id INTO v_auth_id;
+-    END IF;
+-    UPDATE public.company_access_requests
+-       SET status=CASE p_decision WHEN 'approve' THEN 'approved' ELSE 'denied' END,
+-           decided_by_principal_kind=v_actor.kind,
+-           decided_by_principal_id=v_actor.actor_id,
+-           decision_reason=p_reason,decided_at=clock_timestamp()
+-     WHERE id=p_request_id AND company_id=p_company_id;
+-    INSERT INTO public.governance_events(
+-        company_id,actor,action,subject_type,subject_id,payload,origin
+-    ) VALUES (
+-        p_company_id,v_actor.actor,'human_access_request_decided',
+-        'access_request',p_request_id::TEXT,
+-        jsonb_build_object('decision',p_decision,'role',p_role,
+-                           'device_authorization_id',v_auth_id),'external'
+-    );
+-    RETURN v_auth_id;
+-END $$;
+-
+-REVOKE ALL ON FUNCTION public.company_human_admin_actor(UUID,TEXT),
+-    public.company_human_actor_is_owner(UUID,TEXT,UUID),
+-    public.company_agent_role_set_authenticated(UUID,UUID,UUID,TEXT,TEXT),
+-    public.company_human_owner_device_adopt(UUID,UUID,UUID,TEXT),
+-    public.company_human_invitation_create(UUID,TEXT,UUID,TEXT,TEXT,BIGINT,TEXT),
+-    public.company_human_invitation_accept(TEXT,UUID,UUID),
+-    public.company_human_access_request_decide(UUID,UUID,TEXT,TEXT,TEXT,TEXT)
+-    FROM PUBLIC;
+-
+-DO $do$ BEGIN
+-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_runtime') THEN
+-        REVOKE EXECUTE ON FUNCTION public.company_agent_role_set(UUID,UUID,UUID,TEXT)
+-            FROM hsm_company_runtime;
+-        GRANT EXECUTE ON FUNCTION
+-            public.company_agent_role_set_authenticated(UUID,UUID,UUID,TEXT,TEXT)
+-            TO hsm_company_runtime;
+-        REVOKE INSERT,UPDATE,DELETE ON public.company_human_memberships,
+-            public.company_device_authorizations,
+-            public.company_membership_invitations FROM hsm_company_runtime;
+-        REVOKE UPDATE,DELETE ON public.company_access_requests FROM hsm_company_runtime;
+-        REVOKE UPDATE,DELETE ON public.human_identities,public.human_devices
+-            FROM hsm_company_runtime;
+-        -- Device proof consumes a nonce and stamps usage. This harmless column
+-        -- also preserves the runtime's SELECT ... FOR UPDATE locking read.
+-        GRANT UPDATE(last_used_at) ON public.human_devices TO hsm_company_runtime;
+-        -- The invitation hash is a bearer verifier, so the runtime role may
+-        -- inspect only non-secret columns through ordinary SQL.
+-        REVOKE SELECT ON public.company_membership_invitations FROM hsm_company_runtime;
+-        GRANT SELECT (
+-            id,company_id,target_human_identity_id,target_normalized_email,
+-            proposed_role,status,created_by_principal_kind,created_by_principal_id,
+-            expires_at,accepted_by_human_identity_id,accepted_device_id,accepted_at,created_at
+-        ) ON public.company_membership_invitations TO hsm_company_runtime;
+-        GRANT EXECUTE ON FUNCTION
+-            public.company_human_actor_is_owner(UUID,TEXT,UUID),
+-            public.company_human_owner_device_adopt(UUID,UUID,UUID,TEXT),
+-            public.company_human_invitation_create(UUID,TEXT,UUID,TEXT,TEXT,BIGINT,TEXT),
+-            public.company_human_invitation_accept(TEXT,UUID,UUID),
+-            public.company_human_access_request_decide(UUID,UUID,TEXT,TEXT,TEXT,TEXT)
+-            TO hsm_company_runtime;
+-    END IF;
+-END $do$;
+diff --git a/migrations/20261008040000__world_call_grants.sql b/migrations/20261008040000__world_call_grants.sql
+new file mode 100644
+index 000000000..b37925dd1
+--- /dev/null
++++ b/migrations/20261008040000__world_call_grants.sql
+@@ -0,0 +1,61 @@
++-- Standing authority is separate from immutable definition decisions.
++CREATE TABLE public.company_world_call_grants (
++    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
++    company_id UUID NOT NULL REFERENCES public.companies(id) ON DELETE CASCADE,
++    agent_id UUID NOT NULL,
++    name TEXT NOT NULL,
++    snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot) = 'object'),
++    key_prefix TEXT NOT NULL CHECK (length(key_prefix) BETWEEN 1 AND 512),
++    expires_at TIMESTAMPTZ NOT NULL,
++    remaining_calls BIGINT NOT NULL CHECK (remaining_calls BETWEEN 0 AND 100000),
++    remaining_writes BIGINT NOT NULL CHECK (remaining_writes BETWEEN 0 AND 1000000),
++    issued_by TEXT NOT NULL,
++    issued_by_membership_id UUID NOT NULL,
++    issued_governance JSONB NOT NULL,
++    revoked_by TEXT,
++    revoked_at TIMESTAMPTZ,
++    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
++    FOREIGN KEY (company_id, agent_id) REFERENCES public.company_agents(company_id,id),
++    UNIQUE(company_id,id)
++);
++CREATE INDEX company_world_call_grants_active_idx ON public.company_world_call_grants(company_id,agent_id,name) WHERE revoked_at IS NULL;
++CREATE TRIGGER company_human_only_decider BEFORE INSERT OR UPDATE ON public.company_world_call_grants
++    FOR EACH ROW EXECUTE FUNCTION public.company_forbid_model_driven_decider('issued_by');
++CREATE TRIGGER company_human_only_revoker BEFORE INSERT OR UPDATE ON public.company_world_call_grants
++    FOR EACH ROW EXECUTE FUNCTION public.company_forbid_model_driven_decider('revoked_by');
++ALTER TABLE public.company_world_call_grants ENABLE ROW LEVEL SECURITY;
++ALTER TABLE public.company_world_call_grants FORCE ROW LEVEL SECURITY;
++CREATE POLICY company_world_call_grants_tenant_isolation ON public.company_world_call_grants
++    USING (company_id = public.app_current_company_id()) WITH CHECK (company_id = public.app_current_company_id());
++ALTER TABLE public.company_world_events DROP CONSTRAINT company_world_events_kind_check;
++ALTER TABLE public.company_world_events ADD CONSTRAINT company_world_events_kind_check CHECK (kind IN (
++    'requested','proposed','accepted','rejected','rolled_back','retired','called','call_failed','undone'));
++REVOKE ALL ON public.company_world_call_grants FROM PUBLIC;
++DO $$ BEGIN
++    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_runtime') THEN
++        GRANT SELECT,INSERT,UPDATE ON public.company_world_call_grants TO hsm_company_runtime;
++    END IF;
++    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_company_readonly') THEN
++        GRANT SELECT ON public.company_world_call_grants TO hsm_company_readonly;
++    END IF;
++END $$;
++
++-- Authority cannot be extended in place; a new human decision is required.
++CREATE FUNCTION public.company_world_call_grants_guard() RETURNS trigger
++LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public AS $$
++BEGIN
++    IF NEW.company_id IS DISTINCT FROM OLD.company_id OR NEW.id IS DISTINCT FROM OLD.id
++       OR NEW.agent_id IS DISTINCT FROM OLD.agent_id OR NEW.name IS DISTINCT FROM OLD.name
++       OR NEW.snapshot IS DISTINCT FROM OLD.snapshot OR NEW.key_prefix IS DISTINCT FROM OLD.key_prefix
++       OR NEW.expires_at IS DISTINCT FROM OLD.expires_at OR NEW.issued_by IS DISTINCT FROM OLD.issued_by
++       OR NEW.issued_by_membership_id IS DISTINCT FROM OLD.issued_by_membership_id
++       OR NEW.issued_governance IS DISTINCT FROM OLD.issued_governance
++       OR NEW.created_at IS DISTINCT FROM OLD.created_at
++       OR NEW.remaining_calls > OLD.remaining_calls OR NEW.remaining_writes > OLD.remaining_writes
++       OR (OLD.revoked_at IS NOT NULL AND (NEW.revoked_at IS DISTINCT FROM OLD.revoked_at OR NEW.revoked_by IS DISTINCT FROM OLD.revoked_by)) THEN
++       RAISE EXCEPTION 'world grant authority cannot be extended or reactivated' USING ERRCODE='check_violation';
++    END IF;
++    RETURN NEW;
++END $$;
++CREATE TRIGGER company_world_call_grants_guard BEFORE UPDATE ON public.company_world_call_grants
++    FOR EACH ROW EXECUTE FUNCTION public.company_world_call_grants_guard();
+diff --git a/services/company-os-mcp-server/src/client.test.ts b/services/company-os-mcp-server/src/client.test.ts
+index 3045a36a6..16f03d245 100644
+--- a/services/company-os-mcp-server/src/client.test.ts
++++ b/services/company-os-mcp-server/src/client.test.ts
+@@ -1730,6 +1730,7 @@ test("living-world mutations need confirmation in strict mode and post exact bod
+   await tools.company_os_world_propose({ source, examples, intent: "double numbers", confirm: true });
+   await tools.company_os_world_call({ name: "double", args: [2], confirm: true });
+   await tools.company_os_world_call({ expression: "(double 3)", confirm: true });
++  await tools.company_os_world_call({ name: "double", args: [2], dry_run: true, confirm: true });
+   await tools.company_os_world_request({ intent: "double numbers", confirm: true });
+   assert.throws(
+     () => tools.company_os_world_call({ name: "double", expression: "(double 3)", confirm: true }),
+@@ -1742,7 +1743,40 @@ test("living-world mutations need confirmation in strict mode and post exact bod
+       ["POST", "/definitions", { source, examples, intent: "double numbers" }],
+       ["POST", "/calls", { name: "double", args: [2] }],
+       ["POST", "/calls", { expression: "(double 3)" }],
++      ["POST", "/calls", { name: "double", args: [2], dry_run: true }],
+       ["POST", "/requests", { intent: "double numbers" }],
+     ],
+   );
+ });
++
++
++test("brokered world calls defer strict and bound approval to server world policy", async () => {
++  for (const approvalMode of ["strict", "bound"] as const) {
++    const { fetchImpl, requests } = mockFetch({ ok: true });
++    const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1",
++      principalToken: "principal-secret", principalCompanyId: "company-1", approvalMode, fetchImpl });
++    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_call" });
++    const tools = createCompanyOsToolHandlers(client);
++    await tools.company_os_world_call({ expression: "(+ 1 2)" });
++    await tools.company_os_world_call({ name: "put!", args: ["safe/a", 3], dry_run: true });
++    await tools.company_os_world_call({ name: "put!", args: ["safe/a", 3] });
++    assert.equal(requests.length, 3);
++    assert.deepEqual(requests[1]!.body, { name: "put!", args: ["safe/a", 3], dry_run: true });
++    for (const request of requests) {
++      assert.equal(request.headers["x-hsm-run-capability-grant"], "signed-grant");
++      assert.equal(request.headers["x-hsm-run-tool-name"], "company_os_world_call");
++      assert.equal(request.headers["x-hsm-principal-token"], "principal-secret");
++    }
++    assert.throws(() => tools.company_os_world_propose({ source: "(defn f [] 1)", examples: [] }), ApprovalRequiredError);
++    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_propose" });
++    assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
++    assert.equal(requests.length, 3, "other actions cannot bypass confirmation");
++    if (approvalMode === "bound") {
++      await assert.rejects(client.post("/api/company/companies/company-1/world/definitions", {}, { principalCompanyId: "company-1" }), /approval/i);
++    }
++    client.principalToken = undefined;
++    client.bindGovernedRunAction({ grant: "signed-grant", signature: "signature", actionId: "action", toolName: "company_os_world_call" });
++    assert.throws(() => tools.company_os_world_call({ expression: "(+ 1 2)" }), ApprovalRequiredError);
++    assert.equal(requests.length, 3, "a run grant alone cannot bypass confirmation");
++  }
++});
+diff --git a/services/company-os-mcp-server/src/client.ts b/services/company-os-mcp-server/src/client.ts
+index 78b44316b..9ddaaa245 100644
+--- a/services/company-os-mcp-server/src/client.ts
++++ b/services/company-os-mcp-server/src/client.ts
+@@ -404,6 +404,16 @@ export class CompanyOsMcpClient {
+     return this.request<T>("PUT", path, { ...options, body });
+   }
+ 
++  /** Only the dedicated world-call endpoint may defer its decision to world policy.
++   * A brokered action and a company-bound principal must still accompany it.
++   */
++  isBrokeredWorldCall(companyId: string): boolean {
++    const action = this.governedRunAction;
++    return Boolean(this.principalToken && this.principalCompanyId &&
++      this.normalizeCompanyId(companyId) === this.normalizeCompanyId(this.principalCompanyId) &&
++      action?.grant && action.signature && action.actionId && action.toolName === "company_os_world_call");
++  }
++
+   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+     if (this.planMutations && method !== "GET") {
+       // Captured before any auth header assembly so a plan never carries credentials.
+@@ -415,7 +425,11 @@ export class CompanyOsMcpClient {
+         headers: options.headers,
+       });
+     }
+-    if (this.approvalMode === "bound" && method !== "GET") {
++    const worldCompany = /^\/api\/company\/companies\/([^/]+)\/world\/calls$/.exec(path)?.[1];
++    const brokeredWorldCall = method === "POST" && worldCompany !== undefined &&
++      options.principalCompanyId === decodeURIComponent(worldCompany) &&
++      this.isBrokeredWorldCall(decodeURIComponent(worldCompany));
++    if (this.approvalMode === "bound" && method !== "GET" && !brokeredWorldCall) {
+       await this.verifyBoundApproval(`${method} ${path}`);
+     }
+     return await this.send<T>(method, path, options, false);
+@@ -1234,10 +1248,10 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
+     },
+ 
+     company_os_world_call: (
+-      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string },
++      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string; dry_run?: boolean },
+     ) => {
+-      requireConfirmation(client, "calling a living-world definition", params);
+       const companyId = client.requireCompanyId(params.company_id);
++      if (!client.isBrokeredWorldCall(companyId)) requireConfirmation(client, "calling a living-world definition", params);
+       const hasName = typeof params.name === "string" && params.name.trim() !== "";
+       const hasExpression = typeof params.expression === "string" && params.expression.trim() !== "";
+       if (hasName === hasExpression) {
+@@ -1245,7 +1259,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
+       }
+       return client.post(
+         `/api/company/companies/${encode(companyId)}/world/calls`,
+-        hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression },
++        { ...(hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression }),
++          ...(params.dry_run !== undefined ? { dry_run: params.dry_run } : {}) },
+         { principalCompanyId: companyId },
+       );
+     },
+diff --git a/services/company-os-mcp-server/src/tool-definitions.ts b/services/company-os-mcp-server/src/tool-definitions.ts
+index f94f3e858..39086c3f0 100644
+--- a/services/company-os-mcp-server/src/tool-definitions.ts
++++ b/services/company-os-mcp-server/src/tool-definitions.ts
+@@ -940,12 +940,13 @@ tool(
+ 
+ tool(
+   "company_os_world_call",
+-  "Call an accepted living-world definition with JSON args, or evaluate one read-only expression over the accepted definitions and world state. Runs with no model in the loop; a state-writing definition commits its writes, and a failure commits nothing and is recorded for repair.",
++  "Call an accepted living-world definition with JSON args, or evaluate one read-only expression over the accepted definitions and world state. Runs with no model in the loop. For brokered calls, server policy allows reads and simulations, permits writes within a human-issued standing grant, or requests approval for the exact write. A failure commits nothing and is recorded for repair.",
+   {
+     company_id: companyId,
+     name: z.string().trim().min(1).max(64).optional(),
+     args: z.array(companyOsJsonValueSchema).max(64).optional(),
+     expression: z.string().min(1).max(16_384).optional(),
++    dry_run: z.boolean().optional().describe("Simulate without committing state writes or consuming world approval/grant budgets."),
+     confirm,
+     approval_id: z.string().uuid().optional(),
+   },
+diff --git a/services/companyos-pi-durable/src/agent.ts b/services/companyos-pi-durable/src/agent.ts
+index 73b7dd3eb..ed858729f 100644
+--- a/services/companyos-pi-durable/src/agent.ts
++++ b/services/companyos-pi-durable/src/agent.ts
+@@ -59,6 +59,12 @@ export const GOVERNANCE_DOC = [
+   "The company has a living world: small checked function definitions and the data they keep. world_inspect shows what exists; world_history shows one definition's versions and events; world_propose proposes one definition with worked examples; world_call runs an accepted definition with no model involved. Before you propose anything, read the language guide: call world_inspect with include_guide set to true. A proposal that fails its checks comes back as a result listing the issues: fix them and propose again. You can never accept a definition: only a person can, in Company OS. A proposed definition does nothing until then, so say it is waiting for a person rather than claiming it works. To repair a failed call, use world_history to find the failure, then propose with repairs_version_id and repair_of_error {event_id, error, args}, with the failing arguments as an example whose expected result is the correct one.",
+ ].join("\n");
+ 
++class WorldCallApproval extends GovernanceError {
++  constructor(readonly approvalRequestId: string, readonly rejected: boolean) {
++    super(`World call ${rejected ? "rejected" : "awaiting approval"}: ${approvalRequestId}. Nothing was done.`);
++  }
++}
++
+ export type ChatResult =
+   | { readonly status: "answered"; readonly requestId: string; readonly answer: string }
+   | { readonly status: "steered" | "queued" | "running" | "waiting_for_memory"; readonly requestId: string }
+@@ -444,6 +450,7 @@ export class PiAgent extends DurableObject<Env> {
+         name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+         args: Type.Optional(Type.Array(Type.Unknown())),
+         expression: Type.Optional(Type.String({ minLength: 1, maxLength: 65_536 })),
++        dry_run: Type.Optional(Type.Boolean()),
+       }),
+       execute: async (args) => {
+         const hasName = typeof args.name === "string" && args.name.trim() !== "";
+@@ -452,7 +459,8 @@ export class PiAgent extends DurableObject<Env> {
+         return this.companyTool("company_os_world_call", args, 0.5, (companyId) => ({
+           method: "POST",
+           path: `${world(companyId)}/calls`,
+-          body: hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression },
++          body: { ...(hasName ? { name: args.name, args: args.args ?? [] } : { expression: args.expression }),
++            ...(args.dry_run !== undefined ? { dry_run: args.dry_run } : {}) },
+         }));
+       },
+     });
+@@ -544,6 +552,12 @@ export class PiAgent extends DurableObject<Env> {
+           const response = await this.companyOs.boundRequest(authorization, toolName, method, path, body);
+           if (resultStatuses.includes(response.status)) {
+             bodies[key] = { http_status: response.status, ...(typeof response.body === "object" && response.body !== null ? response.body : { body: response.body }) };
++          } else if (toolName === "company_os_world_call" && response.status === 403 &&
++            typeof response.body === "object" && response.body !== null &&
++            "code" in response.body && "approval_request_id" in response.body &&
++            typeof response.body.approval_request_id === "string" && response.body.approval_request_id &&
++            (response.body.code === "world_call_approval_required" || response.body.code === "world_call_approval_rejected")) {
++            throw new WorldCallApproval(response.body.approval_request_id, response.body.code === "world_call_approval_rejected");
+           } else if (response.status >= 400) {
+             throw new GovernanceError(`Company OS ${toolName} failed with HTTP ${response.status}: ${JSON.stringify(response.body).slice(0, 2000)}`);
+           } else {
+@@ -584,6 +598,11 @@ export class PiAgent extends DurableObject<Env> {
+       }
+       return textResult(`Company OS refused ${toolName}: ${outcome.reason}. Nothing was done.`, true);
+     } catch (error) {
++      if (error instanceof WorldCallApproval) {
++        return textResult(error.rejected
++          ? `Company OS rejected this exact world call (approval_request_id ${error.approvalRequestId}). Nothing was done.`
++          : `Company OS requires a human approval before ${toolName} can run (approval_request_id ${error.approvalRequestId}). Nothing was done. After a person approves it, call the same tool again with the same arguments.`, error.rejected);
++      }
+       if (error instanceof GovernanceError) return textResult(error.message, true);
+       throw error;
+     }
+diff --git a/services/companyos-pi-durable/test/world.test.ts b/services/companyos-pi-durable/test/world.test.ts
+index 810f6a523..78cac456a 100644
+--- a/services/companyos-pi-durable/test/world.test.ts
++++ b/services/companyos-pi-durable/test/world.test.ts
+@@ -151,6 +151,34 @@ describe("world tools", () => {
+     expect(fake.requests).toEqual([]);
+   });
+ 
++  it("forwards dry_run and reports exact inner world approvals without claiming effects", async () => {
++    const { name, stub } = await bound();
++    await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3], dry_run: true });
++    expect(fake.requests.find((request) => request.path === `${WORLD}/calls`)!.body).toEqual({ name: "put!", args: ["safe/a", 3], dry_run: true });
++    let code = "world_call_approval_required";
++    const original = vi.mocked(globalThis.fetch).getMockImplementation()!;
++    vi.mocked(globalThis.fetch).mockImplementation(async (...args) => {
++      const url = new URL(typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url);
++      if (url.pathname === `${WORLD}/calls`) {
++        return Response.json({ code, approval_request_id: "world-approval-1" }, { status: 403 });
++      }
++      return original(...args);
++    });
++    fake.settled.length = 0;
++    const waiting = await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3] });
++    expect(waiting.isError).toBe(false);
++    expect(waiting.text).toContain("approval_request_id world-approval-1");
++    expect(waiting.text).toContain("Nothing was done");
++    expect(waiting.text).not.toContain('"value"');
++    expect(fake.settled).toMatchObject([{ outcome: "error" }]);
++    code = "world_call_approval_rejected";
++    const rejected = await turnCalling(stub, name, "world_call", { name: "put!", args: ["safe/a", 3] });
++    expect(rejected.isError).toBe(true);
++    expect(rejected.text).toContain("rejected this exact world call");
++    expect(rejected.text).toContain("approval_request_id world-approval-1");
++    expect(rejected.text).toContain("Nothing was done");
++  });
++
+   it("does nothing for a world tool that needs approval, is denied, or has no grant", async () => {
+     const { name, stub } = await bound();
+     fake.mcpDecision = "require_approval";
+diff --git a/src/company_os/http_ops.rs b/src/company_os/http_ops.rs
+index c5c734caa..451e59c79 100644
+--- a/src/company_os/http_ops.rs
++++ b/src/company_os/http_ops.rs
+@@ -1044,6 +1044,9 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
+     "api/company/companies/*/world/definitions/*/decision",
+     "api/company/companies/*/world/heads/*/rollback",
+     "api/company/companies/*/world/heads/*/retire",
++    "api/company/companies/*/world/grants",
++    "api/company/companies/*/world/grants/*/revoke",
++    "api/company/companies/*/world/calls/*/undo",
+ ];
+ 
+ /// Decisions an active `member` may take. Tool and native-action approvals
+@@ -1380,6 +1383,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/heads/*/retire"),
+     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls"),
+     MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/requests"),
++    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/grants"),
++    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/grants/*/revoke"),
++    MutationRoutePattern::method_template("POST", "/api/company/companies/*/world/calls/*/undo"),
+     // Surface publication revalidates SCOPE_TASKS with its revision/event DML
+     // under the same company authority lock.
+     MutationRoutePattern::method_template("POST", "/api/company/companies/*/surfaces"),
+@@ -3011,12 +3017,15 @@ pub(crate) async fn require_company_mutation_admission(
+     mut request: Request,
+     next: Next,
+ ) -> Result<Response, (StatusCode, Json<Value>)> {
+-    super::run_capability_actions::validate_bound_mcp_request(
++    if let Some(context) = super::run_capability_actions::validate_bound_mcp_request(
+         &state,
+         request.headers(),
+         request.uri().path(),
+     )
+-    .await?;
++    .await?
++    {
++        request.extensions_mut().insert(context);
++    }
+     if is_company_mutation(request.method(), request.uri().path()) {
+         require_company_api_transport(request.headers(), request.uri().path()).map_err(
+             |status| {
+@@ -8904,12 +8913,14 @@ mod centralized_mutation_admission_tests {
+             assert!(handler_owns_admission("POST", &path), "{path}");
+             assert!(!human_approval_mutation_path(&path), "{path}");
+         }
+-        let decision =
+-            format!("{base}/definitions/22222222-2222-4222-8222-222222222222/decision");
++        let decision = format!("{base}/definitions/22222222-2222-4222-8222-222222222222/decision");
+         // A definition name is caller-chosen; `tasks` must not select the tasks scope.
+         let rollback = format!("{base}/heads/tasks/rollback");
+         let retire = format!("{base}/heads/tool-call-approvals/retire");
+-        for path in [&decision, &rollback, &retire] {
++        let grant = format!("{base}/grants");
++        let revoke = format!("{base}/grants/22222222-2222-4222-8222-222222222222/revoke");
++        let undo = format!("{base}/calls/22222222-2222-4222-8222-222222222222/undo");
++        for path in [&decision, &rollback, &retire, &grant, &revoke, &undo] {
+             assert_eq!(mutation_scope(path), HUMAN_APPROVAL_SCOPE, "{path}");
+             assert!(handler_owns_admission("POST", path), "{path}");
+             assert!(!member_may_decide(path), "{path}");
+diff --git a/src/company_os/run_capability_actions.rs b/src/company_os/run_capability_actions.rs
+index 87e1af307..0578ee73b 100644
+--- a/src/company_os/run_capability_actions.rs
++++ b/src/company_os/run_capability_actions.rs
+@@ -34,15 +34,23 @@ pub(crate) const RUN_CAPABILITY_SIGNATURE_HEADER: &str = "x-hsm-run-capability-s
+ const RUN_ACTION_ID_HEADER: &str = "x-hsm-run-action-id";
+ const RUN_TOOL_NAME_HEADER: &str = "x-hsm-run-tool-name";
+ 
++/// Identity derived from a signature- and ledger-validated broker action.
++#[derive(Clone, Debug)]
++pub(crate) struct VerifiedBoundMcpContext {
++    pub company_id: Uuid,
++    pub run_id: Uuid,
++    pub task_id: Option<Uuid>,
++}
++
+ /// An ordinary MCP HTTP request carries the exact allowed action and grant.
+ /// Check both again at the host boundary immediately before its route runs.
+ pub(crate) async fn validate_bound_mcp_request(
+     state: &ConsoleState,
+     headers: &HeaderMap,
+     path: &str,
+-) -> Result<(), (StatusCode, Json<Value>)> {
++) -> Result<Option<VerifiedBoundMcpContext>, (StatusCode, Json<Value>)> {
+     if capability_path_identity(path).is_some() {
+-        return Ok(());
++        return Ok(None);
+     }
+     let bound = [
+         RUN_CAPABILITY_GRANT_HEADER,
+@@ -53,7 +61,7 @@ pub(crate) async fn validate_bound_mcp_request(
+     .iter()
+     .any(|name| headers.contains_key(*name));
+     if !bound {
+-        return Ok(());
++        return Ok(None);
+     }
+     let field = |name: &str| {
+         headers
+@@ -171,7 +179,11 @@ pub(crate) async fn validate_bound_mcp_request(
+             failure.to_string(),
+         )
+     })?;
+-    Ok(())
++    Ok(Some(VerifiedBoundMcpContext {
++        company_id: claims.company_id,
++        run_id: claims.run_id,
++        task_id: claims.task_id,
++    }))
+ }
+ 
+ // One-shot human approval doorbell (hsm-denial-one-shot-grant-dwsc). A
+@@ -1616,7 +1628,10 @@ async fn authorize_action(
+             })?;
+             if let Some(row) = existing_denial {
+                 let existing_payload: SqlxJson<Value> = row.get("payload");
+-                if existing_payload.0.get("binding_digest").and_then(Value::as_str)
++                if existing_payload
++                    .0
++                    .get("binding_digest")
++                    .and_then(Value::as_str)
+                     != Some(digest.as_str())
+                 {
+                     return Err(error(
+diff --git a/src/company_os/world_http.rs b/src/company_os/world_http.rs
+index ad43d4bed..3b34054db 100644
+--- a/src/company_os/world_http.rs
++++ b/src/company_os/world_http.rs
+@@ -11,6 +11,8 @@
+ //! operation happens inside a synchronous helper that takes the loaded rows
+ //! and returns plain data; no kernel value is held across an `.await`.
+ 
++mod grants;
++
+ use std::collections::BTreeMap;
+ 
+ use axum::{
+@@ -20,7 +22,8 @@ use axum::{
+     Json, Router,
+ };
+ use company_os_world::{
+-    builtins::BUILTINS, CallOptions, CallOutcome, CheckReport, Effect, Example, World, LANGUAGE_GUIDE,
++    builtins::BUILTINS, CallOptions, CallOutcome, CheckReport, Effect, Example, World,
++    LANGUAGE_GUIDE,
+ };
+ use serde::Deserialize;
+ use serde_json::{json, Value};
+@@ -59,7 +62,10 @@ pub(super) fn router() -> Router<ConsoleState> {
+             &format!("{base}/definitions"),
+             get(list_definitions).post(propose_definition),
+         )
+-        .route(&format!("{base}/definitions/:version_id"), get(get_definition))
++        .route(
++            &format!("{base}/definitions/:version_id"),
++            get(get_definition),
++        )
+         .route(
+             &format!("{base}/definitions/:version_id/decision"),
+             post(decide_definition),
+@@ -67,6 +73,18 @@ pub(super) fn router() -> Router<ConsoleState> {
+         .route(&format!("{base}/heads/:name/rollback"), post(rollback_head))
+         .route(&format!("{base}/heads/:name/retire"), post(retire_head))
+         .route(&format!("{base}/calls"), post(call_world))
++        .route(
++            &format!("{base}/grants"),
++            get(grants::list_grants).post(grants::issue_grant),
++        )
++        .route(
++            &format!("{base}/grants/:grant_id/revoke"),
++            post(grants::revoke_grant),
++        )
++        .route(
++            &format!("{base}/calls/:event_id/undo"),
++            post(grants::undo_call),
++        )
+         .route(&format!("{base}/requests"), post(request_capability))
+         .route(&format!("{base}/state"), get(list_state))
+         .route(&format!("{base}/events"), get(list_events))
+@@ -82,10 +100,7 @@ fn db(error: impl std::fmt::Display) -> ApiError {
+ }
+ 
+ fn refuse(status: StatusCode, code: &str, error: impl Into<String>) -> ApiError {
+-    (
+-        status,
+-        Json(json!({"error": error.into(), "code": code})),
+-    )
++    (status, Json(json!({"error": error.into(), "code": code})))
+ }
+ 
+ fn pool(state: &ConsoleState) -> Result<&PgPool, ApiError> {
+@@ -97,7 +112,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
+ }
+ 
+ fn json_len(value: &Value) -> usize {
+-    serde_json::to_vec(value).map(|v| v.len()).unwrap_or(usize::MAX)
++    serde_json::to_vec(value)
++        .map(|v| v.len())
++        .unwrap_or(usize::MAX)
+ }
+ 
+ fn bounded_text(field: &str, value: Option<String>) -> Result<String, ApiError> {
+@@ -112,7 +129,10 @@ fn bounded_text(field: &str, value: Option<String>) -> Result<String, ApiError>
+     Ok(value)
+ }
+ 
+-async fn world_lock_tx(tx: &mut Transaction<'_, Postgres>, company_id: Uuid) -> Result<(), ApiError> {
++async fn world_lock_tx(
++    tx: &mut Transaction<'_, Postgres>,
++    company_id: Uuid,
++) -> Result<(), ApiError> {
+     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2))")
+         .bind(company_id.to_string())
+         .bind(WORLD_LOCK_SALT)
+@@ -186,7 +206,13 @@ async fn principal_tx(
+     .fetch_optional(&mut **tx)
+     .await
+     .map_err(db)?
+-    .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "principal_invalid", "principal token is not active"))?;
++    .ok_or_else(|| {
++        refuse(
++            StatusCode::UNAUTHORIZED,
++            "principal_invalid",
++            "principal token is not active",
++        )
++    })?;
+     let kind = match row.get::<Option<String>, _>("principal_kind").as_deref() {
+         Some("company_agent") => PrincipalKind::Agent,
+         Some("human_membership") => PrincipalKind::Human,
+@@ -204,7 +230,10 @@ async fn principal_tx(
+     Ok(WorldPrincipal {
+         actor,
+         kind,
+-        principal_id: row.try_get::<Option<Uuid>, _>("principal_id").ok().flatten(),
++        principal_id: row
++            .try_get::<Option<Uuid>, _>("principal_id")
++            .ok()
++            .flatten(),
+     })
+ }
+ 
+@@ -233,7 +262,8 @@ async fn tools_mutation_tx<'a>(
+         .await
+         .map_err(db)?;
+     lock_mutation_authority_tx(&mut tx, company_id, SCOPE).await?;
+-    let (actor, governance) = revalidate_mutation_admission_tx(&mut tx, headers, admission, SCOPE).await?;
++    let (actor, governance) =
++        revalidate_mutation_admission_tx(&mut tx, headers, admission, SCOPE).await?;
+     let principal = principal_tx(&mut tx, company_id, headers).await?;
+     if principal.actor != actor {
+         return Err(refuse(
+@@ -277,11 +307,13 @@ async fn human_decision_tx<'a>(
+     .map_err(db)?;
+     let refusal = match &authority {
+         None => Some(super::tool_call_approvals::human_membership_required()),
+-        Some(authority) if !super::agent_oversight::role_is_owner_or_admin(&authority.role) => Some(refuse(
+-            StatusCode::FORBIDDEN,
+-            "approval_owner_or_admin_required",
+-            "an owner or admin human membership decides the living world",
+-        )),
++        Some(authority) if !super::agent_oversight::role_is_owner_or_admin(&authority.role) => {
++            Some(refuse(
++                StatusCode::FORBIDDEN,
++                "approval_owner_or_admin_required",
++                "an owner or admin human membership decides the living world",
++            ))
++        }
+         Some(_) => None,
+     };
+     if let Some(refusal) = refusal {
+@@ -322,7 +354,10 @@ struct HeadRow {
+     examples: Vec<Example>,
+ }
+ 
+-async fn load_heads_tx(tx: &mut Transaction<'_, Postgres>, company_id: Uuid) -> Result<Vec<HeadRow>, ApiError> {
++async fn load_heads_tx(
++    tx: &mut Transaction<'_, Postgres>,
++    company_id: Uuid,
++) -> Result<Vec<HeadRow>, ApiError> {
+     let rows = sqlx::query(
+         r#"SELECT h.name, v.id, v.version, v.source, v.examples
+              FROM company_world_heads h
+@@ -342,7 +377,8 @@ async fn load_heads_tx(tx: &mut Transaction<'_, Postgres>, company_id: Uuid) ->
+                 version_id: row.get("id"),
+                 version: row.get("version"),
+                 source: row.get("source"),
+-                examples: serde_json::from_value(examples).map_err(|e| db(format!("stored examples: {e}")))?,
++                examples: serde_json::from_value(examples)
++                    .map_err(|e| db(format!("stored examples: {e}")))?,
+             })
+         })
+         .collect()
+@@ -374,7 +410,11 @@ fn build_world(heads: &[HeadRow], without: Option<&str>) -> Result<World, ApiErr
+     .map_err(|error| db(format!("an accepted definition no longer loads: {error}")))
+ }
+ 
+-fn check_against(heads: &[HeadRow], source: &str, examples: &[Example]) -> Result<CheckReport, ApiError> {
++fn check_against(
++    heads: &[HeadRow],
++    source: &str,
++    examples: &[Example],
++) -> Result<CheckReport, ApiError> {
+     Ok(build_world(heads, None)?.check(source, examples))
+ }
+ 
+@@ -383,7 +423,10 @@ fn effect_of(heads: &[HeadRow], name: &str) -> Result<Effect, ApiError> {
+ }
+ 
+ fn dependents_of(heads: &[HeadRow], name: &str) -> Result<Vec<String>, ApiError> {
+-    Ok(build_world(heads, None)?.dependents(name).into_iter().collect())
++    Ok(build_world(heads, None)?
++        .dependents(name)
++        .into_iter()
++        .collect())
+ }
+ 
+ fn inspect(heads: &[HeadRow]) -> Result<Vec<Value>, ApiError> {
+@@ -484,11 +527,18 @@ async fn fetch_version_tx(
+         .fetch_optional(&mut **tx)
+         .await
+         .map_err(db)?
+-        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "not_found", "world definition version not found"))
++        .ok_or_else(|| {
++            refuse(
++                StatusCode::NOT_FOUND,
++                "not_found",
++                "world definition version not found",
++            )
++        })
+ }
+ 
+ fn stored_examples(row: &sqlx::postgres::PgRow) -> Result<Vec<Example>, ApiError> {
+-    serde_json::from_value(row.get::<Value, _>("examples")).map_err(|e| db(format!("stored examples: {e}")))
++    serde_json::from_value(row.get::<Value, _>("examples"))
++        .map_err(|e| db(format!("stored examples: {e}")))
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -574,7 +624,9 @@ async fn list_definitions(
+         .await
+         .map_err(db)?;
+     tx.commit().await.map_err(db)?;
+-    Ok(Json(json!({"versions": rows.iter().map(version_json).collect::<Vec<_>>()})))
++    Ok(Json(
++        json!({"versions": rows.iter().map(version_json).collect::<Vec<_>>()}),
++    ))
+ }
+ 
+ async fn get_definition(
+@@ -643,6 +695,14 @@ struct ListEventsQuery {
+     limit: Option<i64>,
+ }
+ 
++/// Prior values are retained for server-side undo, not copied into agent memory.
++fn public_event_payload(mut payload: Value) -> Value {
++    if let Some(object) = payload.as_object_mut() {
++        object.remove("write_history");
++    }
++    payload
++}
++
+ async fn list_events(
+     State(state): State<ConsoleState>,
+     Path(company_id): Path<Uuid>,
+@@ -673,7 +733,7 @@ async fn list_events(
+                 "version_id": row.get::<Option<Uuid>, _>("version_id"),
+                 "actor": row.get::<String, _>("actor"),
+                 "actor_kind": row.get::<String, _>("actor_kind"),
+-                "payload": row.get::<Value, _>("payload"),
++                "payload": public_event_payload(row.get::<Value, _>("payload")),
+                 "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+             })
+         })
+@@ -778,7 +838,11 @@ async fn propose_definition(
+     .fetch_one(&mut *tx)
+     .await
+     .map_err(db)?;
+-    let status = if report.ok { "pending_review" } else { "failed_checks" };
++    let status = if report.ok {
++        "pending_review"
++    } else {
++        "failed_checks"
++    };
+     let sql = format!(
+         r#"INSERT INTO company_world_versions
+              (company_id, name, version, source, source_sha256, examples, doc, params, effect,
+@@ -902,7 +966,9 @@ async fn decide_definition(
+     if status != "pending_review" {
+         return Err((
+             StatusCode::CONFLICT,
+-            Json(json!({"error": "only a version awaiting review can be decided", "code": "not_pending", "status": status})),
++            Json(
++                json!({"error": "only a version awaiting review can be decided", "code": "not_pending", "status": status}),
++            ),
+         ));
+     }
+     if accept {
+@@ -998,7 +1064,11 @@ async fn accept_version(
+     let version_id: Uuid = row.get("id");
+     let name: String = row.get("name");
+     if !row.get::<bool, _>("checks_passed") {
+-        return Err(refuse(StatusCode::CONFLICT, "checks_failed", "a version that failed its checks cannot be accepted"));
++        return Err(refuse(
++            StatusCode::CONFLICT,
++            "checks_failed",
++            "a version that failed its checks cannot be accepted",
++        ));
+     }
+     let heads = load_heads_tx(&mut tx, company_id).await?;
+     let source: String = row.get("source");
+@@ -1094,7 +1164,9 @@ async fn accept_version(
+     )
+     .await?;
+     tx.commit().await.map_err(db)?;
+-    Ok(Json(json!({"version": version_json(&updated), "previous_version_id": previous})))
++    Ok(Json(
++        json!({"version": version_json(&updated), "previous_version_id": previous}),
++    ))
+ }
+ 
+ async fn move_head_tx(
+@@ -1138,8 +1210,15 @@ async fn rollback_head(
+ ) -> Result<Json<Value>, ApiError> {
+     let note = bounded_text("note", body.note)?;
+     let pool = pool(&state)?;
+-    let (mut tx, decider) =
+-        human_decision_tx(&state, pool, company_id, &headers, &admission, ("world_head", name.clone())).await?;
++    let (mut tx, decider) = human_decision_tx(
++        &state,
++        pool,
++        company_id,
++        &headers,
++        &admission,
++        ("world_head", name.clone()),
++    )
++    .await?;
+     world_lock_tx(&mut tx, company_id).await?;
+     let target = fetch_version_tx(&mut tx, company_id, body.version_id, false).await?;
+     if target.get::<String, _>("name") != name || target.get::<String, _>("status") != "accepted" {
+@@ -1158,10 +1237,18 @@ async fn rollback_head(
+     .await
+     .map_err(db)?;
+     let Some(current) = current else {
+-        return Err(refuse(StatusCode::NOT_FOUND, "not_found", "no definition with that name"));
++        return Err(refuse(
++            StatusCode::NOT_FOUND,
++            "not_found",
++            "no definition with that name",
++        ));
+     };
+     let heads = load_heads_tx(&mut tx, company_id).await?;
+-    let report = check_against(&heads, &target.get::<String, _>("source"), &stored_examples(&target)?)?;
++    let report = check_against(
++        &heads,
++        &target.get::<String, _>("source"),
++        &stored_examples(&target)?,
++    )?;
+     if !report.ok {
+         return Err((
+             StatusCode::CONFLICT,
+@@ -1173,7 +1260,8 @@ async fn rollback_head(
+         ));
+     }
+     move_head_tx(&mut tx, company_id, &name, body.version_id, &decider.actor).await?;
+-    let payload = json!({"from_version_id": current, "to_version_id": body.version_id, "note": note});
++    let payload =
++        json!({"from_version_id": current, "to_version_id": body.version_id, "note": note});
+     insert_event_tx(
+         &mut tx,
+         company_id,
+@@ -1196,7 +1284,9 @@ async fn rollback_head(
+     )
+     .await?;
+     tx.commit().await.map_err(db)?;
+-    Ok(Json(json!({"name": name, "version_id": body.version_id, "previous_version_id": current})))
++    Ok(Json(
++        json!({"name": name, "version_id": body.version_id, "previous_version_id": current}),
++    ))
+ }
+ 
+ #[derive(Deserialize, Default)]
+@@ -1215,12 +1305,23 @@ async fn retire_head(
+ ) -> Result<Json<Value>, ApiError> {
+     let note = bounded_text("note", body.note)?;
+     let pool = pool(&state)?;
+-    let (mut tx, decider) =
+-        human_decision_tx(&state, pool, company_id, &headers, &admission, ("world_head", name.clone())).await?;
++    let (mut tx, decider) = human_decision_tx(
++        &state,
++        pool,
++        company_id,
++        &headers,
++        &admission,
++        ("world_head", name.clone()),
++    )
++    .await?;
+     world_lock_tx(&mut tx, company_id).await?;
+     let heads = load_heads_tx(&mut tx, company_id).await?;
+     let Some(head) = heads.iter().find(|h| h.name == name) else {
+-        return Err(refuse(StatusCode::NOT_FOUND, "not_found", "no active definition with that name"));
++        return Err(refuse(
++            StatusCode::NOT_FOUND,
++            "not_found",
++            "no active definition with that name",
++        ));
+     };
+     let version_id = head.version_id;
+     let dependents = dependents_of(&heads, &name)?;
+@@ -1267,7 +1368,9 @@ async fn retire_head(
+     )
+     .await?;
+     tx.commit().await.map_err(db)?;
+-    Ok(Json(json!({"name": name, "retired_version_id": version_id})))
++    Ok(Json(
++        json!({"name": name, "retired_version_id": version_id}),
++    ))
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -1277,6 +1380,9 @@ async fn retire_head(
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct CallBody {
++    /// Evaluate the call without committing its writes or consuming authority.
++    #[serde(default)]
++    dry_run: bool,
+     #[serde(default)]
+     name: Option<String>,
+     #[serde(default)]
+@@ -1300,13 +1406,23 @@ fn call_target(body: &CallBody) -> Result<CallTarget, ApiError> {
+         ));
+     }
+     match (&body.name, &body.expression) {
+-        (Some(name), None) if !name.trim().is_empty() => Ok(CallTarget::Definition(name.trim().to_string())),
++        (Some(name), None) if !name.trim().is_empty() => {
++            Ok(CallTarget::Definition(name.trim().to_string()))
++        }
+         (None, Some(expression)) if !expression.trim().is_empty() => {
+             if !body.args.is_empty() {
+-                return Err(refuse(StatusCode::BAD_REQUEST, "invalid_call", "an expression takes no args"));
++                return Err(refuse(
++                    StatusCode::BAD_REQUEST,
++                    "invalid_call",
++                    "an expression takes no args",
++                ));
+             }
+             if expression.len() > 16 * 1024 {
+-                return Err(refuse(StatusCode::BAD_REQUEST, "invalid_call", "expressions are limited to 16 KiB"));
++                return Err(refuse(
++                    StatusCode::BAD_REQUEST,
++                    "invalid_call",
++                    "expressions are limited to 16 KiB",
++                ));
+             }
+             Ok(CallTarget::Expression(expression.clone()))
+         }
+@@ -1395,35 +1511,143 @@ async fn call_world(
+     Path(company_id): Path<Uuid>,
+     headers: HeaderMap,
+     Extension(admission): Extension<VerifiedMutationAdmission>,
++    bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
+     Json(body): Json<CallBody>,
+ ) -> Result<Json<Value>, ApiError> {
+     let target = call_target(&body)?;
++    let context = bound.map(|Extension(context)| context);
++    if context
++        .as_ref()
++        .is_some_and(|context| context.company_id != company_id)
++    {
++        return Err(refuse(
++            StatusCode::FORBIDDEN,
++            "run_capability_http_company",
++            "request company differs from verified run",
++        ));
++    }
++    let run_id = context.as_ref().map(|context| context.run_id);
++    let task_id = context.as_ref().and_then(|context| context.task_id);
+     let (mut tx, principal, governance) =
+         tools_mutation_tx(&state, company_id, &headers, &admission).await?;
+-    let mut heads = load_heads_tx(&mut tx, company_id).await?;
++    // Definitions and state are evaluated under the same lock as authorization.
++    // This also prevents a read-only classification racing a new writing head.
++    world_lock_tx(&mut tx, company_id).await?;
++    let heads = load_heads_tx(&mut tx, company_id).await?;
+     let (name, version_id) = match &target {
+         CallTarget::Definition(name) => {
+             let head = heads.iter().find(|h| &h.name == name).ok_or_else(|| {
+-                refuse(StatusCode::NOT_FOUND, "not_found", format!("no accepted definition named '{name}'"))
++                refuse(
++                    StatusCode::NOT_FOUND,
++                    "not_found",
++                    format!("no accepted definition named '{name}'"),
++                )
+             })?;
+             (name.clone(), Some(head.version_id))
+         }
+         CallTarget::Expression(_) => ("(expression)".to_string(), None),
+     };
+-    let writes_possible = match &target {
+-        CallTarget::Definition(name) => effect_of(&heads, name)? == Effect::WritesState,
+-        CallTarget::Expression(_) => false,
+-    };
+-    if writes_possible {
+-        // Serialise writers, then re-read the definitions under the lock.
+-        world_lock_tx(&mut tx, company_id).await?;
+-        heads = load_heads_tx(&mut tx, company_id).await?;
+-    }
+     let world_state = load_state_tx(&mut tx, company_id).await?;
+-    let outcome = run_call(&heads, &target, &body.args, world_state)?;
++    let outcome = run_call(&heads, &target, &body.args, world_state.clone())?;
++    if body.dry_run {
++        tx.commit().await.map_err(db)?;
++        return Ok(Json(
++            json!({"name":name,"version_id":version_id,"dry_run":true,"outcome":outcome}),
++        ));
++    }
++    let history = grants::write_history(&outcome, &world_state);
++    let mut authorization = json!({"tier":"automatic_read_only"});
++    if outcome.ok && !outcome.writes.is_empty() {
++        if let Some(grant_id) =
++            grants::consume_grant_tx(&mut tx, company_id, &principal, &name, &heads, &outcome)
++                .await?
++        {
++            authorization = json!({"tier":"standing_grant","grant_id":grant_id});
++        } else {
++            let approval_key = grants::exact_approval_key(
++                company_id,
++                &principal,
++                &name,
++                &heads,
++                &body.args,
++                &history,
++                context.as_ref(),
++            );
++            let summary = format!("World call '{}' writes {} keys; no matching scoped standing grant. Accepted version: {:?}.",name,outcome.writes.len(),version_id);
++            let approval = super::tool_call_approvals::admit_approval_tx(
++                &mut tx,
++                company_id,
++                &principal.actor,
++                run_id,
++                task_id,
++                &approval_key,
++                "company_world_call",
++                "internal_mutation",
++                &summary,
++            )
++            .await
++            .map_err(db)?;
++            match approval {
++                super::tool_call_approvals::ToolCallApproval::Allowed {
++                    approval_request_id,
++                    ..
++                } => {
++                    authorization = json!({"tier":"single_call_approval","approval_request_id":approval_request_id});
++                }
++                other => {
++                    let (approval_request_id, code, message) = match other {
++                        super::tool_call_approvals::ToolCallApproval::Pending {
++                            approval_request_id,
++                        } => (
++                            approval_request_id,
++                            "world_call_approval_required",
++                            "a human must approve this exact state-writing call",
++                        ),
++                        super::tool_call_approvals::ToolCallApproval::Rejected {
++                            approval_request_id,
++                            ..
++                        } => (
++                            approval_request_id,
++                            "world_call_approval_rejected",
++                            "a human rejected this exact state-writing call",
++                        ),
++                        _ => unreachable!(),
++                    };
++                    sqlx::query("UPDATE company_approval_requests SET request_payload=request_payload || $3 WHERE company_id=$1 AND id=$2 AND status='pending'")
++                        .bind(company_id).bind(approval_request_id)
++                        .bind(json!({"world_call":{"name":name,"version_id":version_id,"args":body.args,"write_history":history}}))
++                        .execute(&mut *tx).await.map_err(db)?;
++                    // Commit the inbox request but never the unapproved world writes.
++                    tx.commit().await.map_err(db)?;
++                    let refusal = (
++                        StatusCode::FORBIDDEN,
++                        Json(
++                            json!({"error":message,"code":code,"approval_request_id":approval_request_id,"name":name,"version_id":version_id}),
++                        ),
++                    );
++                    super::http_worker::record_governance_refusal(
++                        &state,
++                        company_id,
++                        &principal.actor,
++                        "world_call_refused",
++                        "world_definition",
++                        name,
++                        refusal.0,
++                        &refusal.1 .0,
++                    )
++                    .await;
++                    return Err(refusal);
++                }
++            }
++        }
++    }
+     let args_text = serde_json::to_string(&body.args).unwrap_or_default();
+     let mut payload = json!({
+         "ok": outcome.ok,
++        "authorization": authorization,
++        "run_id": run_id,
++        "task_id": task_id,
++        "write_history": history,
+         "effect": outcome.effect.as_str(),
+         "fuel_used": outcome.fuel_used,
+         "args_sha256": sha256_hex(args_text.as_bytes()),
+@@ -1449,7 +1673,7 @@ async fn call_world(
+         payload.clone(),
+     )
+     .await?;
+-    if !outcome.writes.is_empty() {
++    if outcome.ok && !outcome.writes.is_empty() {
+         apply_writes_tx(&mut tx, company_id, &outcome, &principal.actor, event_id).await?;
+         super::tool_catalog::record_governed_receipt_tx(
+             &mut tx,
+@@ -1458,7 +1682,7 @@ async fn call_world(
+             "world_state_written",
+             "world_definition",
+             &name,
+-            payload,
++            public_event_payload(payload),
+             &governance,
+         )
+         .await?;
+@@ -1627,8 +1851,13 @@ mod tests {
+ 
+     #[test]
+     fn a_call_names_a_definition_or_an_expression_but_not_both() {
+-        assert!(matches!(call_target(&body(json!({"name": "f", "args": [1]}))), Ok(CallTarget::Definition(n)) if n == "f"));
+-        assert!(matches!(call_target(&body(json!({"expression": "(+ 1 2)"}))), Ok(CallTarget::Expression(_))));
++        assert!(
++            matches!(call_target(&body(json!({"name": "f", "args": [1]}))), Ok(CallTarget::Definition(n)) if n == "f")
++        );
++        assert!(matches!(
++            call_target(&body(json!({"expression": "(+ 1 2)"}))),
++            Ok(CallTarget::Expression(_))
++        ));
+         assert!(call_target(&body(json!({"name": "f", "expression": "(f)"}))).is_err());
+         assert!(call_target(&body(json!({}))).is_err());
+         assert!(call_target(&body(json!({"expression": "(f)", "args": [1]}))).is_err());
+@@ -1669,7 +1898,13 @@ mod tests {
+         ];
+         assert_eq!(effect_of(&heads, "twice!").unwrap(), Effect::WritesState);
+         assert_eq!(dependents_of(&heads, "bump!").unwrap(), vec!["twice!"]);
+-        let outcome = run_call(&heads, &CallTarget::Definition("twice!".into()), &[], BTreeMap::new()).unwrap();
++        let outcome = run_call(
++            &heads,
++            &CallTarget::Definition("twice!".into()),
++            &[],
++            BTreeMap::new(),
++        )
++        .unwrap();
+         assert!(outcome.ok, "{outcome:?}");
+         assert_eq!(outcome.value, Some(json!(2)));
+         assert_eq!(outcome.writes.len(), 1);
+diff --git a/src/company_os/world_http/grants.rs b/src/company_os/world_http/grants.rs
+new file mode 100644
+index 000000000..e4ac40e00
+--- /dev/null
++++ b/src/company_os/world_http/grants.rs
+@@ -0,0 +1,405 @@
++//! Bounded human-issued authority for reversible world state writes.
++use super::*;
++
++fn snapshot(heads: &[HeadRow]) -> Value {
++    let entries: BTreeMap<_, _> = heads
++        .iter()
++        .map(|h| (h.name.clone(), h.version_id))
++        .collect();
++    serde_json::to_value(entries).expect("UUID snapshot serializes")
++}
++
++/// Roll back rejected work before writing its refusal in a separate transaction.
++/// Receipt append failures are logged by the recorder and never replace the refusal.
++async fn finish_human_operation(
++    tx: Transaction<'_, Postgres>,
++    state: &ConsoleState,
++    company_id: Uuid,
++    human: &HumanDecider,
++    action: &str,
++    subject: (&str, String),
++    result: Result<Json<Value>, ApiError>,
++) -> Result<Json<Value>, ApiError> {
++    let result = match result {
++        Ok(value) => tx.commit().await.map_err(db).map(|()| value),
++        Err(error) => {
++            // Await rollback so a separate connection cannot race pending locks.
++            let _ = tx.rollback().await;
++            Err(error)
++        }
++    };
++    if let Err(error) = &result {
++        super::super::http_worker::record_governance_refusal(
++            state,
++            company_id,
++            &human.actor,
++            action,
++            subject.0,
++            subject.1,
++            error.0,
++            &error.1 .0,
++        )
++        .await;
++    }
++    result
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub(super) struct GrantBody {
++    agent_id: Uuid,
++    name: String,
++    key_prefix: String,
++    ttl_seconds: i64,
++    call_budget: i64,
++    write_budget: i64,
++}
++
++fn validate_grant(body: &GrantBody) -> Result<(), ApiError> {
++    if body.name.trim().is_empty()
++        || body.name.len() > 512
++        || body.key_prefix.is_empty()
++        || body.key_prefix.len() > 512
++        || !(1..=86400).contains(&body.ttl_seconds)
++        || !(1..=100000).contains(&body.call_budget)
++        || !(1..=1000000).contains(&body.write_budget)
++    {
++        return Err(refuse(StatusCode::BAD_REQUEST, "invalid_world_grant", "grant requires a definition, nonempty key prefix, 1–86400 second window, and bounded positive call/write budgets"));
++    }
++    Ok(())
++}
++
++pub(super) async fn list_grants(
++    State(state): State<ConsoleState>,
++    Path(company_id): Path<Uuid>,
++    headers: HeaderMap,
++) -> Result<Json<Value>, ApiError> {
++    let mut tx = read_tx(pool(&state)?, company_id, &headers).await?;
++    let rows=sqlx::query("SELECT id,agent_id,name,snapshot,key_prefix,expires_at,remaining_calls,remaining_writes,issued_by,revoked_at FROM company_world_call_grants WHERE company_id=$1 ORDER BY created_at DESC LIMIT 200")
++        .bind(company_id).fetch_all(&mut *tx).await.map_err(db)?;
++    let grants:Vec<Value>=rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"agent_id":r.get::<Uuid,_>("agent_id"),"name":r.get::<String,_>("name"),"snapshot":r.get::<Value,_>("snapshot"),"key_prefix":r.get::<String,_>("key_prefix"),"expires_at":r.get::<chrono::DateTime<chrono::Utc>,_>("expires_at"),"remaining_calls":r.get::<i64,_>("remaining_calls"),"remaining_writes":r.get::<i64,_>("remaining_writes"),"issued_by":r.get::<String,_>("issued_by"),"revoked_at":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("revoked_at")})).collect();
++    tx.commit().await.map_err(db)?;
++    Ok(Json(json!({"grants":grants})))
++}
++
++pub(super) async fn issue_grant(
++    State(state): State<ConsoleState>,
++    Path(company_id): Path<Uuid>,
++    headers: HeaderMap,
++    Extension(admission): Extension<VerifiedMutationAdmission>,
++    Json(body): Json<GrantBody>,
++) -> Result<Json<Value>, ApiError> {
++    let (mut tx, human) = human_decision_tx(
++        &state,
++        pool(&state)?,
++        company_id,
++        &headers,
++        &admission,
++        ("world_call_grant", body.name.clone()),
++    )
++    .await?;
++    let result = async {
++        validate_grant(&body)?;
++        world_lock_tx(&mut tx, company_id).await?;
++        let heads = load_heads_tx(&mut tx, company_id).await?;
++        if !heads.iter().any(|h| h.name == body.name)
++            || effect_of(&heads, &body.name)? != Effect::WritesState
++        {
++            return Err(refuse(
++                StatusCode::BAD_REQUEST,
++                "invalid_world_grant",
++                "grant must name an active state-writing definition",
++            ));
++        }
++        let agent_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND id=$2 AND status='active')")
++            .bind(company_id).bind(body.agent_id).fetch_one(&mut *tx).await.map_err(db)?;
++        if !agent_exists {
++            return Err(refuse(
++                StatusCode::BAD_REQUEST,
++                "invalid_world_grant",
++                "grant must bind an active company agent",
++            ));
++        }
++        let accepted_snapshot = snapshot(&heads);
++        let id: Uuid = sqlx::query_scalar("INSERT INTO company_world_call_grants(company_id,agent_id,name,snapshot,key_prefix,expires_at,remaining_calls,remaining_writes,issued_by,issued_by_membership_id,issued_governance) VALUES($1,$2,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6::double precision),$7,$8,$9,$10,$11) RETURNING id")
++            .bind(company_id).bind(body.agent_id).bind(&body.name).bind(&accepted_snapshot).bind(&body.key_prefix)
++            .bind(body.ttl_seconds as f64).bind(body.call_budget).bind(body.write_budget).bind(&human.actor).bind(human.membership_id).bind(&human.governance)
++            .fetch_one(&mut *tx).await.map_err(db)?;
++        let payload = json!({"grant_id":id,"agent_id":body.agent_id,"name":body.name,"snapshot":accepted_snapshot,"key_prefix":body.key_prefix,"ttl_seconds":body.ttl_seconds,"call_budget":body.call_budget,"write_budget":body.write_budget});
++        super::super::tool_catalog::record_governed_receipt_tx(
++            &mut tx,
++            company_id,
++            &human.actor,
++            "world_call_grant_issued",
++            "world_call_grant",
++            &id.to_string(),
++            payload.clone(),
++            &human.governance,
++        )
++        .await?;
++        Ok(Json(payload))
++    }
++    .await;
++    finish_human_operation(
++        tx,
++        &state,
++        company_id,
++        &human,
++        "world_call_grant_issue_refused",
++        ("world_call_grant", body.name.clone()),
++        result,
++    )
++    .await
++}
++
++pub(super) async fn revoke_grant(
++    State(state): State<ConsoleState>,
++    Path((company_id, grant_id)): Path<(Uuid, Uuid)>,
++    headers: HeaderMap,
++    Extension(admission): Extension<VerifiedMutationAdmission>,
++) -> Result<Json<Value>, ApiError> {
++    let (mut tx, human) = human_decision_tx(
++        &state,
++        pool(&state)?,
++        company_id,
++        &headers,
++        &admission,
++        ("world_call_grant", grant_id.to_string()),
++    )
++    .await?;
++    let result = async {
++        world_lock_tx(&mut tx, company_id).await?;
++        let result = sqlx::query("UPDATE company_world_call_grants SET revoked_by=$3,revoked_at=clock_timestamp() WHERE company_id=$1 AND id=$2 AND revoked_at IS NULL")
++            .bind(company_id).bind(grant_id).bind(&human.actor).execute(&mut *tx).await.map_err(db)?;
++        if result.rows_affected() == 0 {
++            return Err(refuse(
++                StatusCode::NOT_FOUND,
++                "world_grant_not_active",
++                "no active grant with that id",
++            ));
++        }
++        let payload = json!({"grant_id":grant_id,"revoked":true});
++        super::super::tool_catalog::record_governed_receipt_tx(
++            &mut tx,
++            company_id,
++            &human.actor,
++            "world_call_grant_revoked",
++            "world_call_grant",
++            &grant_id.to_string(),
++            payload.clone(),
++            &human.governance,
++        )
++        .await?;
++        Ok(Json(payload))
++    }
++    .await;
++    finish_human_operation(
++        tx,
++        &state,
++        company_id,
++        &human,
++        "world_call_grant_revoke_refused",
++        ("world_call_grant", grant_id.to_string()),
++        result,
++    )
++    .await
++}
++
++/// Caller owns the world lock; consumption rolls back with the call's writes.
++pub(super) async fn consume_grant_tx(
++    tx: &mut Transaction<'_, Postgres>,
++    company_id: Uuid,
++    principal: &WorldPrincipal,
++    name: &str,
++    heads: &[HeadRow],
++    outcome: &CallOutcome,
++) -> Result<Option<Uuid>, ApiError> {
++    if principal.kind != PrincipalKind::Agent {
++        return Ok(None);
++    }
++    let Some(agent_id) = principal.principal_id else {
++        return Ok(None);
++    };
++    let rows=sqlx::query("SELECT id,key_prefix,remaining_writes,issued_by,issued_by_membership_id,issued_governance FROM company_world_call_grants WHERE company_id=$1 AND agent_id=$2 AND name=$3 AND snapshot=$4 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND remaining_calls>0 ORDER BY expires_at,id FOR UPDATE")
++        .bind(company_id).bind(agent_id).bind(name).bind(snapshot(heads)).fetch_all(&mut **tx).await.map_err(db)?;
++    for row in rows {
++        let issuer: String = row.get("issued_by");
++        let authority = super::super::tool_call_approvals::active_human_decider_authority_tx(
++            tx,
++            company_id,
++            &issuer,
++            &row.get::<Value, _>("issued_governance"),
++        )
++        .await
++        .map_err(db)?;
++        if !authority.is_some_and(|a| {
++            a.membership_id == row.get::<Uuid, _>("issued_by_membership_id")
++                && super::super::agent_oversight::role_is_owner_or_admin(&a.role)
++        }) {
++            continue;
++        }
++        let prefix: String = row.get("key_prefix");
++        if !keys_in_scope(&prefix, outcome)
++            || row.get::<i64, _>("remaining_writes") < outcome.writes.len() as i64
++        {
++            continue;
++        }
++        let id: Uuid = row.get("id");
++        let consumed=sqlx::query("UPDATE company_world_call_grants SET remaining_calls=remaining_calls-1,remaining_writes=remaining_writes-$3 WHERE company_id=$1 AND id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND remaining_calls>0 AND remaining_writes>=$3")
++            .bind(company_id).bind(id).bind(outcome.writes.len() as i64).execute(&mut **tx).await.map_err(db)?;
++        if consumed.rows_affected() == 1 {
++            return Ok(Some(id));
++        }
++    }
++    Ok(None)
++}
++fn keys_in_scope(prefix: &str, outcome: &CallOutcome) -> bool {
++    !prefix.is_empty() && outcome.writes.iter().all(|w| w.key.starts_with(prefix))
++}
++
++pub(super) fn write_history(outcome: &CallOutcome, before: &BTreeMap<String, Value>) -> Value {
++    json!(outcome.writes.iter().map(|w|json!({"key":w.key,"before_present":before.contains_key(&w.key),"before":before.get(&w.key),"after_present":w.value.is_some(),"after":w.value})).collect::<Vec<_>>())
++}
++
++pub(super) fn exact_approval_key(
++    company_id: Uuid,
++    principal: &WorldPrincipal,
++    name: &str,
++    heads: &[HeadRow],
++    args: &[Value],
++    history: &Value,
++    context: Option<&super::super::run_capability_actions::VerifiedBoundMcpContext>,
++) -> String {
++    let identity = json!({"company_id":company_id,"principal_id":principal.principal_id,"actor":principal.actor,"name":name,"snapshot":snapshot(heads),"args":args,"writes":history,"run_id":context.map(|c| c.run_id),"task_id":context.and_then(|c| c.task_id)});
++    format!(
++        "approval:v1:{}",
++        sha256_hex(&serde_json::to_vec(&identity).expect("identity serializes"))
++    )
++}
++
++pub(super) async fn undo_call(
++    State(state): State<ConsoleState>,
++    Path((company_id, event_id)): Path<(Uuid, Uuid)>,
++    headers: HeaderMap,
++    Extension(admission): Extension<VerifiedMutationAdmission>,
++) -> Result<Json<Value>, ApiError> {
++    let (mut tx, human) = human_decision_tx(
++        &state,
++        pool(&state)?,
++        company_id,
++        &headers,
++        &admission,
++        ("world_call", event_id.to_string()),
++    )
++    .await?;
++    let result = async {
++        world_lock_tx(&mut tx, company_id).await?;
++        let row=sqlx::query("SELECT name,version_id,payload FROM company_world_events WHERE company_id=$1 AND id=$2 AND kind='called'")
++            .bind(company_id).bind(event_id).fetch_optional(&mut *tx).await.map_err(db)?
++            .ok_or_else(||refuse(StatusCode::NOT_FOUND,"world_call_not_found","no successful call with that id"))?;
++        let undone:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_world_events WHERE company_id=$1 AND kind='undone' AND payload->>'undo_of'=$2)")
++            .bind(company_id).bind(event_id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
++        let current = load_state_tx(&mut tx, company_id).await?;
++        let payload: Value = row.get("payload");
++        let history = payload["write_history"]
++            .as_array()
++            .filter(|h| !h.is_empty())
++            .ok_or_else(|| {
++                refuse(
++                    StatusCode::CONFLICT,
++                    "world_call_not_reversible",
++                    "call has no recorded prior values",
++                )
++            })?;
++        let mut restored = BTreeMap::new();
++        let mut conflict = undone;
++        for entry in history {
++            let key = entry["key"]
++                .as_str()
++                .ok_or_else(|| db("invalid write history"))?;
++            let after = if entry["after_present"] == true {
++                Some(&entry["after"])
++            } else {
++                None
++            };
++            let changed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_world_events WHERE company_id=$1 AND kind IN ('called','undone') AND id<>$2 AND created_at>=(SELECT created_at FROM company_world_events WHERE company_id=$1 AND id=$2) AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'write_history','[]'::jsonb)) w WHERE w->>'key'=$3))")
++                .bind(company_id).bind(event_id).bind(key).fetch_one(&mut *tx).await.map_err(db)?;
++            conflict |= current.get(key) != after || changed;
++            restored.insert(
++                key.to_string(),
++                if entry["before_present"] == true {
++                    Some(entry["before"].clone())
++                } else {
++                    None
++                },
++            );
++        }
++        if conflict {
++            let refusal = refuse(
++                StatusCode::CONFLICT,
++                "world_undo_conflict",
++                "call was already undone or a written key changed after this call",
++            );
++            return Err(refusal);
++        }
++        let name: String = row.get("name");
++        let version_id: Option<Uuid> = row.get("version_id");
++        let undo_history=json!(restored.iter().map(|(key,value)|json!({"key":key,"before_present":current.contains_key(key),"before":current.get(key),"after_present":value.is_some(),"after":value})).collect::<Vec<_>>());
++        let undo_payload = json!({"undo_of":event_id,"write_history":undo_history});
++        let undo_id = insert_event_tx(
++            &mut tx,
++            company_id,
++            "undone",
++            &name,
++            version_id,
++            (&human.actor, PrincipalKind::Human),
++            undo_payload.clone(),
++        )
++        .await?;
++        for (key, value) in restored {
++            if let Some(value) = value {
++                sqlx::query("INSERT INTO company_world_state(company_id,key,value,updated_by,updated_by_event_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id,key) DO UPDATE SET value=EXCLUDED.value,revision=company_world_state.revision+1,updated_by=EXCLUDED.updated_by,updated_by_event_id=EXCLUDED.updated_by_event_id,updated_at=now()")
++                    .bind(company_id).bind(key).bind(value).bind(&human.actor).bind(undo_id).execute(&mut *tx).await.map_err(db)?;
++            } else {
++                sqlx::query("DELETE FROM company_world_state WHERE company_id=$1 AND key=$2")
++                    .bind(company_id)
++                    .bind(key)
++                    .execute(&mut *tx)
++                    .await
++                    .map_err(db)?;
++            }
++        }
++        // Restoring a previously valid state may exceed the limit after unrelated keys grew.
++        let (key_count, total): (i64, i64) = sqlx::query_as("SELECT count(*), COALESCE(sum(octet_length(value::text)),0)::bigint FROM company_world_state WHERE company_id=$1").bind(company_id).fetch_one(&mut *tx).await.map_err(db)?;
++        if total > MAX_STATE_BYTES || key_count > company_os_world::state::MAX_KEYS as i64 {
++            return Err(refuse(
++                StatusCode::CONFLICT,
++                "world_state_full",
++                "undo would exceed the world state limit",
++            ));
++        }
++        super::super::tool_catalog::record_governed_receipt_tx(
++            &mut tx,
++            company_id,
++            &human.actor,
++            "world_call_undone",
++            "world_call",
++            &event_id.to_string(),
++            public_event_payload(undo_payload),
++            &human.governance,
++        )
++        .await?;
++        Ok(Json(json!({"event_id":undo_id,"undo_of":event_id})))
++    }
++    .await;
++    finish_human_operation(
++        tx,
++        &state,
++        company_id,
++        &human,
++        "world_undo_refused",
++        ("world_call", event_id.to_string()),
++        result,
++    )
++    .await
++}
+diff --git a/src/tools/world_tools.rs b/src/tools/world_tools.rs
+index 98eac4689..d1b18cf84 100644
+--- a/src/tools/world_tools.rs
++++ b/src/tools/world_tools.rs
+@@ -67,7 +67,10 @@ fn http_client() -> Client {
+ }
+ 
+ fn world_url(company_id: &str, suffix: &str) -> String {
+-    format!("{}/api/company/companies/{company_id}/world{suffix}", api_base())
++    format!(
++        "{}/api/company/companies/{company_id}/world{suffix}",
++        api_base()
++    )
+ }
+ 
+ /// Percent-encodes a query or path value (definition names may end in `?`).
+@@ -97,10 +100,18 @@ enum Method {
+     Post(Value),
+ }
+ 
+-async fn request(client: &Client, method: Method, url: &str, params: &Value) -> Result<(u16, Value), String> {
++async fn request(
++    client: &Client,
++    method: Method,
++    url: &str,
++    params: &Value,
++) -> Result<(u16, Value), String> {
+     let req = match method {
+         Method::Get => client.get(url),
+-        Method::Post(body) => client.post(url).header("Content-Type", "application/json").json(&body),
++        Method::Post(body) => client
++            .post(url)
++            .header("Content-Type", "application/json")
++            .json(&body),
+     };
+     let resp = apply_auth(req, params)
+         .send()
+@@ -117,7 +128,11 @@ async fn request(client: &Client, method: Method, url: &str, params: &Value) ->
+ /// Shapes a response for the model: the summary line plus the JSON body.
+ /// Kernel check failures (422/409 with a check report) are useful answers,
+ /// not tool errors: the model fixes the definition and tries again.
+-fn shape(tool: &str, outcome: Result<(u16, Value), String>, summary: impl FnOnce(&Value) -> String) -> ToolOutput {
++fn shape(
++    tool: &str,
++    outcome: Result<(u16, Value), String>,
++    summary: impl FnOnce(&Value) -> String,
++) -> ToolOutput {
+     match outcome {
+         Err(error) => ToolOutput::error(format!("{tool}: {error}")),
+         Ok((status, body)) if (200..300).contains(&status) => {
+@@ -131,21 +146,30 @@ fn shape(tool: &str, outcome: Result<(u16, Value), String>, summary: impl FnOnce
+         Ok((status, body)) if body.get("check_report").is_some() => {
+             let text = format!(
+                 "{tool}: HTTP {status}: {}\n{}",
+-                body.get("error").and_then(Value::as_str).unwrap_or("checks failed"),
++                body.get("error")
++                    .and_then(Value::as_str)
++                    .unwrap_or("checks failed"),
+                 serde_json::to_string_pretty(&body["check_report"]).unwrap_or_default()
+             );
+             ToolOutput::success(clip(text)).with_metadata(body)
+         }
+         Ok((status, body)) => ToolOutput::error(format!(
+             "{tool} failed HTTP {status}: {}",
+-            serde_json::to_string(&body).unwrap_or_default().chars().take(800).collect::<String>()
++            serde_json::to_string(&body)
++                .unwrap_or_default()
++                .chars()
++                .take(800)
++                .collect::<String>()
+         )),
+     }
+ }
+ 
+ fn company(params: &Value, tool: &str) -> Result<String, ToolOutput> {
+-    resolve_company_id_param(params)
+-        .ok_or_else(|| ToolOutput::error(format!("{tool}: missing company_id (param or HSM_COMPANY_ID)")))
++    resolve_company_id_param(params).ok_or_else(|| {
++        ToolOutput::error(format!(
++            "{tool}: missing company_id (param or HSM_COMPANY_ID)"
++        ))
++    })
+ }
+ 
+ fn principal_schema_prop() -> Value {
+@@ -168,7 +192,9 @@ fn check_summary(tool: &str, body: &Value) -> String {
+     let report = &body["check_report"];
+     let name = report["name"].as_str().unwrap_or("?");
+     if body["duplicate"].as_bool() == Some(true) {
+-        return format!("{tool}: an identical proposal of {name} already exists; nothing new was recorded.");
++        return format!(
++            "{tool}: an identical proposal of {name} already exists; nothing new was recorded."
++        );
+     }
+     if report["ok"].as_bool() == Some(true) {
+         format!(
+@@ -185,7 +211,10 @@ fn check_summary(tool: &str, body: &Value) -> String {
+                     .collect()
+             })
+             .unwrap_or_default();
+-        format!("{tool}: {name} failed its checks — fix and propose again:\n- {}", issues.join("\n- "))
++        format!(
++            "{tool}: {name} failed its checks — fix and propose again:\n- {}",
++            issues.join("\n- ")
++        )
+     }
+ }
+ 
+@@ -196,7 +225,9 @@ macro_rules! world_tool {
+         }
+         impl $ty {
+             pub fn new() -> Self {
+-                Self { client: http_client() }
++                Self {
++                    client: http_client(),
++                }
+             }
+         }
+         impl Default for $ty {
+@@ -244,13 +275,27 @@ impl Tool for CompanyWorldInspectTool {
+             Ok(id) => id,
+             Err(output) => return output,
+         };
+-        let world = match request(&self.client, Method::Get, &world_url(&company_id, ""), &params).await {
++        let world = match request(
++            &self.client,
++            Method::Get,
++            &world_url(&company_id, ""),
++            &params,
++        )
++        .await
++        {
+             Ok((status, body)) if (200..300).contains(&status) => body,
+             other => return shape(TOOL_WORLD_INSPECT, other, |_| String::new()),
+         };
+         let mut combined = json!({ "world": world });
+         if params["include_guide"].as_bool() == Some(true) {
+-            match request(&self.client, Method::Get, &world_url(&company_id, "/guide"), &params).await {
++            match request(
++                &self.client,
++                Method::Get,
++                &world_url(&company_id, "/guide"),
++                &params,
++            )
++            .await
++            {
+                 Ok((status, body)) if (200..300).contains(&status) => combined["guide"] = body,
+                 other => return shape(TOOL_WORLD_INSPECT, other, |_| String::new()),
+             }
+@@ -263,7 +308,10 @@ impl Tool for CompanyWorldInspectTool {
+             }
+         }
+         shape(TOOL_WORLD_INSPECT, Ok((200, combined)), |body| {
+-            let count = body["world"]["definitions"].as_array().map(Vec::len).unwrap_or(0);
++            let count = body["world"]["definitions"]
++                .as_array()
++                .map(Vec::len)
++                .unwrap_or(0);
+             format!(
+                 "{TOOL_WORLD_INSPECT}: {count} accepted definition(s), {} awaiting review.",
+                 body["world"]["pending_review"].as_i64().unwrap_or(0)
+@@ -306,12 +354,18 @@ impl Tool for CompanyWorldHistoryTool {
+             return ToolOutput::error(format!("{TOOL_WORLD_HISTORY}: name is required"));
+         };
+         let limit = params["limit"].as_i64().unwrap_or(20).clamp(1, 200);
+-        let versions_url = world_url(&company_id, &format!("/definitions?name={}&limit=50", encode(name)));
++        let versions_url = world_url(
++            &company_id,
++            &format!("/definitions?name={}&limit=50", encode(name)),
++        );
+         let versions = match request(&self.client, Method::Get, &versions_url, &params).await {
+             Ok((status, body)) if (200..300).contains(&status) => body,
+             other => return shape(TOOL_WORLD_HISTORY, other, |_| String::new()),
+         };
+-        let events_url = world_url(&company_id, &format!("/events?name={}&limit={limit}", encode(name)));
++        let events_url = world_url(
++            &company_id,
++            &format!("/events?name={}&limit={limit}", encode(name)),
++        );
+         let events = match request(&self.client, Method::Get, &events_url, &params).await {
+             Ok((status, body)) if (200..300).contains(&status) => body,
+             other => return shape(TOOL_WORLD_HISTORY, other, |_| String::new()),
+@@ -373,7 +427,9 @@ impl Tool for CompanyWorldProposeTool {
+             &params,
+         )
+         .await;
+-        shape(TOOL_WORLD_PROPOSE, outcome, |body| check_summary(TOOL_WORLD_PROPOSE, body))
++        shape(TOOL_WORLD_PROPOSE, outcome, |body| {
++            check_summary(TOOL_WORLD_PROPOSE, body)
++        })
+     }
+ }
+ 
+@@ -396,9 +452,11 @@ fn examples_reproduce(examples: &Value, failing_args: &Option<Value>) -> bool {
+     let Some(failing_args) = failing_args else {
+         return true;
+     };
+-    examples
+-        .as_array()
+-        .is_some_and(|examples| examples.iter().any(|example| &example["args"] == failing_args))
++    examples.as_array().is_some_and(|examples| {
++        examples
++            .iter()
++            .any(|example| &example["args"] == failing_args)
++    })
+ }
+ 
+ #[async_trait::async_trait]
+@@ -470,7 +528,9 @@ impl Tool for CompanyWorldRepairTool {
+             &params,
+         )
+         .await;
+-        shape(TOOL_WORLD_REPAIR, outcome, |body| check_summary(TOOL_WORLD_REPAIR, body))
++        shape(TOOL_WORLD_REPAIR, outcome, |body| {
++            check_summary(TOOL_WORLD_REPAIR, body)
++        })
+     }
+ }
+ 
+@@ -495,6 +555,7 @@ impl Tool for CompanyWorldCallTool {
+                 "name": { "type": "string", "description": "Definition to call." },
+                 "args": { "type": "array", "description": "Positional JSON arguments.", "items": {} },
+                 "expression": { "type": "string", "description": "Instead of name/args: one read-only expression." },
++                "dry_run": { "type": "boolean", "description": "Simulate without committing state writes or consuming approval/grant budgets." },
+                 "principal_token": principal_schema_prop()
+             }
+         })
+@@ -513,9 +574,25 @@ impl Tool for CompanyWorldCallTool {
+         if let Some(expression) = params["expression"].as_str() {
+             body["expression"] = json!(expression);
+         }
+-        let outcome = request(&self.client, Method::Post(body), &world_url(&company_id, "/calls"), &params).await;
++        if let Some(dry_run) = params["dry_run"].as_bool() {
++            body["dry_run"] = json!(dry_run);
++        }
++        let outcome = request(
++            &self.client,
++            Method::Post(body),
++            &world_url(&company_id, "/calls"),
++            &params,
++        )
++        .await;
+         shape(TOOL_WORLD_CALL, outcome, |body| {
+             let outcome = &body["outcome"];
++            if body["dry_run"].as_bool() == Some(true) {
++                return format!(
++                    "{TOOL_WORLD_CALL}: simulated {}: {}. No state writes committed.",
++                    body["name"].as_str().unwrap_or("?"),
++                    outcome
++                );
++            }
+             if outcome["ok"].as_bool() == Some(true) {
+                 format!(
+                     "{TOOL_WORLD_CALL}: {} returned {} ({} state write(s)).",
+@@ -549,9 +626,18 @@ mod tests {
+     #[test]
+     fn a_repair_needs_an_example_with_the_failing_args() {
+         let failing = Some(json!([0]));
+-        assert!(examples_reproduce(&json!([{"args": [0], "expect": 0}]), &failing));
+-        assert!(!examples_reproduce(&json!([{"args": [1], "expect": 1}]), &failing));
+-        assert!(examples_reproduce(&json!([]), &None), "no recorded args: nothing to reproduce");
++        assert!(examples_reproduce(
++            &json!([{"args": [0], "expect": 0}]),
++            &failing
++        ));
++        assert!(!examples_reproduce(
++            &json!([{"args": [1], "expect": 1}]),
++            &failing
++        ));
++        assert!(
++            examples_reproduce(&json!([]), &None),
++            "no recorded args: nothing to reproduce"
++        );
+     }
+ 
+     #[test]
+@@ -565,7 +651,10 @@ mod tests {
+         assert_eq!(version.as_deref(), Some("v1"));
+         assert_eq!(error["message"], "boom");
+         assert_eq!(args, Some(json!([2])));
+-        assert!(find_failure(&events, "a").is_none(), "a successful call is not a failure");
++        assert!(
++            find_failure(&events, "a").is_none(),
++            "a successful call is not a failure"
++        );
+     }
+ 
+     #[test]
+@@ -574,7 +663,11 @@ mod tests {
+         let out = shape(TOOL_WORLD_PROPOSE, Ok((422, body)), |_| String::new());
+         assert!(out.success);
+         assert!(out.result.contains("parse"));
+-        let denied = shape(TOOL_WORLD_PROPOSE, Ok((403, json!({"error": "no"}))), |_| String::new());
++        let denied = shape(
++            TOOL_WORLD_PROPOSE,
++            Ok((403, json!({"error": "no"}))),
++            |_| String::new(),
++        );
+         assert!(!denied.success);
+     }
+ }
+diff --git a/tests/world_grant_sql_adversarial.py b/tests/world_grant_sql_adversarial.py
+new file mode 100644
+index 000000000..dd42ccda6
+--- /dev/null
++++ b/tests/world_grant_sql_adversarial.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++"""Focused migration/trigger/RLS checks on an owned, temporary PostgreSQL cluster.
++No existing server or database is targeted. Not live HTTP/full-schema verification.
++Set PG_BIN to a PostgreSQL bin directory if the binaries are not on PATH.
++"""
++from contextlib import contextmanager
++from pathlib import Path
++import os
++import shutil
++import subprocess
++import tempfile
++import uuid
++
++ROOT = Path(__file__).resolve().parents[1]
++DB = "world_grant_adversarial"
++
++
++def pg_binary(name):
++    configured = os.environ.get("PG_BIN")
++    if configured:
++        path = Path(configured) / name
++        if not path.is_file():
++            raise RuntimeError(f"PG_BIN does not contain {name}")
++        return str(path)
++    found = shutil.which(name)
++    if found:
++        return found
++    for root in ("/opt/homebrew/opt", "/usr/local/opt"):
++        for directory in sorted(Path(root).glob("postgresql*/bin"), reverse=True):
++            path = directory / name
++            if path.is_file():
++                return str(path)
++    raise RuntimeError(f"Cannot find {name}; set PG_BIN to PostgreSQL's bin directory")
++
++
++def command(args, **kwargs):
++    result = subprocess.run(args, text=True, capture_output=True, **kwargs)
++    if result.returncode:
++        raise RuntimeError(result.stdout + result.stderr)
++    return result.stdout
++
++
++@contextmanager
++def disposable_sql():
++    binaries = {name: pg_binary(name) for name in ("initdb", "pg_ctl", "psql")}
++    # An explicit short temp root keeps PostgreSQL Unix socket paths portable.
++    root = Path(tempfile.mkdtemp(prefix="wg-", dir="/tmp")).resolve()
++    data, socket = root / "data", root / "socket"
++    socket.mkdir(mode=0o700)
++    marker = root / "owner"
++    token = uuid.uuid4().hex
++    marker.write_text(token)
++    started = False
++    succeeded = False
++    env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
++    try:
++        command([binaries["initdb"], "-D", str(data), "-U", "fixture_owner",
++                 "--auth-local=trust", "--auth-host=reject", "--no-locale", "-E", "UTF8"], env=env)
++        command([binaries["pg_ctl"], "-D", str(data), "-l", str(root / "postgres.log"),
++                 "-o", f"-k {socket} -p 55439 -c listen_addresses=''", "-w", "start"], env=env)
++        started = True
++
++        def sql(body, database=DB):
++            if marker.read_text() != token:
++                raise RuntimeError("Refusing SQL: disposable cluster ownership marker changed")
++            return command([binaries["psql"], "-h", str(socket), "-p", "55439", "-U",
++                            "fixture_owner", "-d", database, "-v", "ON_ERROR_STOP=1",
++                            "-X", "-q", "-A", "-t"], input=body, env=env)
++
++        actual_data = Path(sql("SHOW data_directory", "postgres").strip()).resolve()
++        if actual_data != data.resolve():
++            raise RuntimeError("Refusing SQL: server does not belong to disposable cluster")
++        sql(f"CREATE DATABASE {DB};", "postgres")
++        print("PASS: verified owned disposable cluster; created fresh database")
++        yield sql
++        succeeded = True
++    finally:
++        if started:
++            command([binaries["pg_ctl"], "-D", str(data), "-m", "immediate", "-w", "stop"], env=env)
++        if succeeded:
++            shutil.rmtree(root)
++        else:
++            print(f"Fixture diagnostics preserved at {root}")
++
++
++def main():
++    with disposable_sql() as sql:
++        sql('''
++        DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='hsm_company_runtime') THEN CREATE ROLE hsm_company_runtime; END IF; IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='hsm_company_readonly') THEN CREATE ROLE hsm_company_readonly; END IF; END $$;
++        CREATE TABLE companies(id uuid PRIMARY KEY);
++        CREATE TABLE company_agents(company_id uuid, id uuid, name text, adapter_type text, PRIMARY KEY(company_id,id));
++        CREATE TABLE agent_bindings(company_id uuid, label text);
++        CREATE FUNCTION app_current_company_id() RETURNS uuid LANGUAGE sql STABLE AS $$
++         SELECT nullif(current_setting('app.company_id',true),'')::uuid $$;
++        INSERT INTO companies VALUES ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002');
++        INSERT INTO company_agents VALUES
++         ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','agent-one','model'),
++         ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000022','agent-two','model');
++        INSERT INTO agent_bindings VALUES ('00000000-0000-0000-0000-000000000001','bound-agent');
++        ''')
++        human = (ROOT/'migrations/20261001100000__human_only_decisions.sql').read_text()
++        sql(human[human.index('CREATE OR REPLACE FUNCTION'):human.index('\nDO $$')])
++        for file in ['20261008010000__living_world.sql', '20261008040000__world_call_grants.sql']:
++            sql((ROOT/'migrations'/file).read_text())
++        print('PASS: both world migrations applied with actual human-only trigger functions')
++        base = "INSERT INTO company_world_call_grants(id,company_id,agent_id,name,snapshot,key_prefix,expires_at,remaining_calls,remaining_writes,issued_by,issued_by_membership_id,issued_governance) VALUES ('00000000-0000-0000-0000-000000000101','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','write-test','{}','team/',now()+interval '1 hour',10,10,'human','00000000-0000-0000-0000-000000000099','{}')"
++        sql(base)
++        sql(base.replace('000000000101','000000000202').replace('000000000001','000000000002').replace('000000000011','000000000022'))
++        role = "SET ROLE hsm_company_runtime; SET app.company_id='00000000-0000-0000-0000-000000000001';"
++
++        def rejected(label, statement, code='23514', prefix=role):
++            escaped = statement.replace("'", "''")
++            sql(prefix + f"""DO $$ BEGIN
++              BEGIN EXECUTE '{escaped}'; EXCEPTION WHEN SQLSTATE '{code}' THEN RETURN; END;
++              RAISE EXCEPTION 'unexpected success: %', '{label.replace(chr(39), chr(39)*2)}';
++            END $$;""")
++            print('PASS: rejected '+label)
++
++        sql(role + "DO $$ BEGIN IF (SELECT count(*) FROM company_world_call_grants) <> 1 THEN RAISE EXCEPTION 'tenant leakage'; END IF; IF EXISTS(SELECT 1 FROM company_world_call_grants WHERE company_id<>app_current_company_id()) THEN RAISE EXCEPTION 'tenant leakage'; END IF; END $$;")
++        print('PASS: runtime role reads only its tenant')
++        rejected('cross-tenant insert',base.replace('000000000101','000000000303').replace('000000000001','000000000002').replace('000000000011','000000000022'),'42501')
++        for principal in ['agent-one','bound-agent','run:example']:
++            rejected('model issuance '+principal,base.replace('000000000101','000000000303').replace("'human'",repr(principal)))
++        for field, value in [('remaining_calls','11'),('remaining_writes','11'),('expires_at',"expires_at+interval '1 hour'"),('expires_at',"expires_at-interval '1 minute'"),('agent_id',"'00000000-0000-0000-0000-000000000022'"),('key_prefix',"'other/'"),('snapshot',"'{\"changed\":true}'::jsonb"),('company_id',"'00000000-0000-0000-0000-000000000002'"),('issued_by',"'other-human'"),('name',"'other-name'")]:
++            rejected('authority mutation '+field+'='+value,'UPDATE company_world_call_grants SET '+field+'='+value)
++        sql(role + "UPDATE company_world_call_grants SET remaining_calls=9,remaining_writes=8; UPDATE company_world_call_grants SET revoked_by='human',revoked_at=now();")
++        print('PASS: budget consumption and human revocation allowed')
++        rejected('reactivation','UPDATE company_world_call_grants SET revoked_at=NULL,revoked_by=NULL')
++        rejected('revocation replacement',"UPDATE company_world_call_grants SET revoked_at=now()+interval '1 hour'")
++        rejected('negative budget','UPDATE company_world_call_grants SET remaining_calls=-1')
++        rejected('runtime deletion','DELETE FROM company_world_call_grants','42501')
++        rejected('readonly mutation','UPDATE company_world_call_grants SET remaining_calls=0','42501',"SET ROLE hsm_company_readonly; SET app.company_id='00000000-0000-0000-0000-000000000001';")
++        print(sql("SELECT conname,pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='company_world_call_grants'::regclass ORDER BY conname; SELECT tgname FROM pg_trigger WHERE tgrelid='company_world_call_grants'::regclass AND NOT tgisinternal ORDER BY tgname;"))
++        print('PASS: focused SQL adversarial verification complete')
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/world_grants_http.rs b/tests/world_grants_http.rs
+new file mode 100644
+index 000000000..a0d684106
+--- /dev/null
++++ b/tests/world_grants_http.rs
+@@ -0,0 +1,800 @@
++#![cfg(feature = "living-world")]
++//! Public HTTP policy sequences with actual admission and human device authority.
++use axum::{
++    body::Body,
++    http::{Request, StatusCode},
++    Router,
++};
++use hyper_stigmergy::{
++    company_os::work_package_governance::{hash_principal_token, known_scopes},
++    console::{console_router, ConsoleState},
++};
++use serde_json::{json, Value};
++use sqlx::PgPool;
++use tower::ServiceExt;
++use uuid::Uuid;
++
++static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
++
++const BEARER: &str = "world-http-policy-test-bearer";
++
++struct TransportEnvironment(Vec<(&'static str, Option<String>)>);
++impl TransportEnvironment {
++    fn new() -> Self {
++        let names = [
++            "HSM_COMPANY_API_BEARER_TOKEN",
++            "HSM_COMPANY_API_ALLOW_NO_AUTH",
++        ];
++        let previous = names
++            .iter()
++            .map(|name| (*name, std::env::var(name).ok()))
++            .collect();
++        std::env::set_var(names[0], BEARER);
++        std::env::remove_var(names[1]);
++        Self(previous)
++    }
++}
++impl Drop for TransportEnvironment {
++    fn drop(&mut self) {
++        for (name, previous) in &self.0 {
++            match previous {
++                Some(value) => std::env::set_var(name, value),
++                None => std::env::remove_var(name),
++            }
++        }
++    }
++}
++
++// Seed only initial authority/state; every policy decision and execution uses HTTP.
++async fn seed_human(pool: &PgPool, company_id: Uuid, actor: &str, role: &str) -> String {
++    let identity_id = Uuid::new_v4();
++    let membership_id = Uuid::new_v4();
++    let device_id = Uuid::new_v4();
++    let authorization_id = Uuid::new_v4();
++    let token_id = Uuid::new_v4();
++    let token = format!("hsmp_test_human_{}", Uuid::new_v4().simple());
++    let token_hash = hash_principal_token(&token);
++    let thumbprint = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
++
++    sqlx::query("INSERT INTO human_identities(id,display_name) VALUES($1,$2)")
++        .bind(identity_id)
++        .bind(format!("Test {actor}"))
++        .execute(pool)
++        .await
++        .expect("seed human identity");
++    sqlx::query(
++        "INSERT INTO company_human_memberships(id,company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id) VALUES($1,$2,$3,$4,'company_agent',$5)",
++    )
++    .bind(membership_id)
++    .bind(company_id)
++    .bind(identity_id)
++    .bind(role)
++    .bind(Uuid::nil())
++    .execute(pool)
++    .await
++    .expect("seed human membership");
++    sqlx::query(
++        "INSERT INTO human_devices(id,human_identity_id,display_name,public_key_base64,key_thumbprint) VALUES($1,$2,'test device','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',$3)",
++    )
++    .bind(device_id)
++    .bind(identity_id)
++    .bind(thumbprint)
++    .execute(pool)
++    .await
++    .expect("seed human device");
++    sqlx::query(
++        "INSERT INTO company_device_authorizations(id,company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source) VALUES($1,$2,$3,$4,'company_agent',$5,'owner_approval')",
++    )
++    .bind(authorization_id)
++    .bind(company_id)
++    .bind(membership_id)
++    .bind(device_id)
++    .bind(Uuid::nil())
++    .execute(pool)
++    .await
++    .expect("seed device authorization");
++    sqlx::query(
++        r#"INSERT INTO company_principal_tokens
++             (id,company_id,principal,token_hash,created_by,principal_kind,principal_id,
++              device_authorization_id,authorization_version,expires_at)
++           VALUES($1,$2,$3,$4,'test','human_membership',$5,$6,1,clock_timestamp()+interval '1 hour')"#,
++    )
++    .bind(token_id)
++    .bind(company_id)
++    .bind(format!("human-membership:{membership_id}"))
++    .bind(token_hash)
++    .bind(membership_id)
++    .bind(authorization_id)
++    .execute(pool)
++    .await
++    .expect("seed human principal token");
++
++    token
++}
++
++async fn seed_agent(pool: &PgPool, company_id: Uuid) -> (Uuid, String) {
++    let mut tx = pool.begin().await.unwrap();
++    sqlx::query("SELECT company_set_tenant_context($1)")
++        .bind(company_id)
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    sqlx::query("SELECT company_agent_seed_owner($1,'owner')")
++        .bind(company_id)
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    let agent: Uuid =
++        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'")
++            .bind(company_id)
++            .fetch_one(&mut *tx)
++            .await
++            .unwrap();
++    sqlx::query("SELECT company_work_package_policy_bootstrap($1,$2)")
++        .bind(company_id)
++        .bind(agent)
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    sqlx::query("SELECT company_delegation_expire_sweep($1)")
++        .bind(company_id)
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    let scopes: Vec<&str> = known_scopes()
++        .into_iter()
++        .filter(|scope| *scope != "*")
++        .collect();
++    sqlx::query("SELECT company_delegation_bootstrap_seed($1,'owner',$2,$3::text[],$4)")
++        .bind(company_id)
++        .bind(agent)
++        .bind(scopes)
++        .bind(json!({"created_by":"company_creation_bootstrap"}))
++        .execute(&mut *tx)
++        .await
++        .unwrap();
++    let token = format!("hsmp_world_http_{}", Uuid::new_v4().simple());
++    sqlx::query("SELECT company_principal_token_issue($1,'owner',$2,720::bigint,'owner','company_agent',$3)").bind(company_id).bind(hash_principal_token(&token)).bind(agent).execute(&mut *tx).await.unwrap();
++    tx.commit().await.unwrap();
++    (agent, token)
++}
++
++struct Fixture {
++    app: Router,
++    pool: PgPool,
++    company: Uuid,
++    agent: Uuid,
++    agent_token: String,
++    owner_token: String,
++    caller_token: String,
++}
++impl Fixture {
++    async fn new(pool: PgPool) -> Self {
++        let company = sqlx::query_scalar(
++            "INSERT INTO companies(slug,display_name) VALUES($1,'World HTTP tests') RETURNING id",
++        )
++        .bind(format!("world-http-{}", Uuid::new_v4()))
++        .fetch_one(&pool)
++        .await
++        .unwrap();
++        let (agent, agent_token) = seed_agent(&pool, company).await;
++        let owner_token = seed_human(&pool, company, "human-owner", "owner").await;
++        let caller_token = seed_human(&pool, company, "human-caller", "admin").await;
++        let app = console_router(ConsoleState::new(
++            "/private/tmp/world-http-tests".into(),
++            Some(pool.clone()),
++        ));
++        let fixture = Self {
++            app,
++            pool,
++            company,
++            agent,
++            agent_token,
++            owner_token,
++            caller_token,
++        };
++        for (source, example) in [
++            (
++                "(defn put! [k v] (state-put! k v))",
++                json!({"args":["safe/example",1],"expect":1,"expect_writes":[{"key":"safe/example","value":1}]}),
++            ),
++            (
++                "(defn delete! [k] (state-delete! k))",
++                json!({"args":["safe/example"],"state":{"safe/example":1},"expect":null,"expect_writes":[{"key":"safe/example","value":null}]}),
++            ),
++        ] {
++            let proposal = fixture
++                .ok(
++                    &fixture.agent_token,
++                    "definitions",
++                    json!({"source":source,"examples":[example]}),
++                )
++                .await;
++            fixture
++                .ok(
++                    &fixture.owner_token,
++                    &format!(
++                        "definitions/{}/decision",
++                        proposal["version"]["id"].as_str().unwrap()
++                    ),
++                    json!({"decision":"accept"}),
++                )
++                .await;
++        }
++        fixture
++    }
++    async fn request(&self, token: &str, suffix: &str, body: Value) -> (StatusCode, Value) {
++        self.request_path(
++            token,
++            &format!("/api/company/companies/{}/world/{suffix}", self.company),
++            body,
++        )
++        .await
++    }
++    async fn request_path(&self, token: &str, path: &str, body: Value) -> (StatusCode, Value) {
++        self.request_method("POST", token, path, body).await
++    }
++    async fn request_method(
++        &self,
++        method: &str,
++        token: &str,
++        path: &str,
++        body: Value,
++    ) -> (StatusCode, Value) {
++        let response = self
++            .app
++            .clone()
++            .oneshot(
++                Request::builder()
++                    .method(method)
++                    .uri(path)
++                    .header("authorization", format!("Bearer {BEARER}"))
++                    .header("x-hsm-principal-token", token)
++                    .header("x-hsm-principal-company-id", self.company.to_string())
++                    .header("content-type", "application/json")
++                    .body(Body::from(body.to_string()))
++                    .unwrap(),
++            )
++            .await
++            .unwrap();
++        let status = response.status();
++        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
++            .await
++            .unwrap();
++        (
++            status,
++            serde_json::from_slice(&bytes)
++                .unwrap_or_else(|_| panic!("HTTP {status}: {}", String::from_utf8_lossy(&bytes))),
++        )
++    }
++    async fn ok(&self, token: &str, suffix: &str, body: Value) -> Value {
++        let (status, response) = self.request(token, suffix, body).await;
++        assert!(status.is_success(), "{suffix}: {status}: {response}");
++        response
++    }
++    async fn grant(&self, name: &str, calls: i64, writes: i64, ttl: i64) -> Uuid {
++        let response = self.ok(&self.owner_token, "grants", json!({"agent_id":self.agent,"name":name,"key_prefix":"safe/","ttl_seconds":ttl,"call_budget":calls,"write_budget":writes})).await;
++        Uuid::parse_str(response["grant_id"].as_str().unwrap()).unwrap()
++    }
++    async fn value(&self, key: &str) -> Option<Value> {
++        sqlx::query_scalar("SELECT value FROM company_world_state WHERE company_id=$1 AND key=$2")
++            .bind(self.company)
++            .bind(key)
++            .fetch_optional(&self.pool)
++            .await
++            .unwrap()
++    }
++    async fn count(&self, table: &str, clause: &str) -> i64 {
++        // Both identifiers are constant test source strings, never user input.
++        sqlx::query_scalar(&format!(
++            "SELECT count(*) FROM {table} WHERE company_id=$1 {clause}"
++        ))
++        .bind(self.company)
++        .fetch_one(&self.pool)
++        .await
++        .unwrap()
++    }
++    async fn receipt(&self, action: &str, code: &str) -> i64 {
++        sqlx::query_scalar("SELECT count(*) FROM governance_events WHERE company_id=$1 AND action=$2 AND payload->'detail'->>'code'=$3")
++            .bind(self.company).bind(action).bind(code).fetch_one(&self.pool).await.unwrap()
++    }
++    async fn budgets(&self, grant: Uuid) -> (i64, i64) {
++        sqlx::query_as("SELECT remaining_calls,remaining_writes FROM company_world_call_grants WHERE company_id=$1 AND id=$2")
++            .bind(self.company).bind(grant).fetch_one(&self.pool).await.unwrap()
++    }
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn human_device_write_requires_exact_one_shot_approval(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    let call = json!({"name":"put!","args":["safe/key",1]});
++    let called_before = f.count("company_world_events", "AND kind='called'").await;
++    let (status, pending) = f.request(&f.caller_token, "calls", call.clone()).await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{pending}");
++    assert_eq!(pending["code"], "world_call_approval_required");
++    assert_eq!(
++        f.value("safe/key").await,
++        None,
++        "unapproved call never writes"
++    );
++    assert_eq!(
++        f.count("company_world_events", "AND kind='called'").await,
++        called_before,
++        "unapproved call never commits a success event"
++    );
++    assert_eq!(
++        f.receipt("world_call_refused", "world_call_approval_required")
++            .await,
++        1
++    );
++    let request_id = Uuid::parse_str(pending["approval_request_id"].as_str().unwrap()).unwrap();
++    let key: String =
++        sqlx::query_scalar("SELECT subject_id FROM company_approval_requests WHERE id=$1")
++            .bind(request_id)
++            .fetch_one(&f.pool)
++            .await
++            .unwrap();
++    let (status, decision) = f
++        .request_path(
++            &f.owner_token,
++            &format!(
++                "/api/company/companies/{}/tool-call-approvals/decision",
++                f.company
++            ),
++            json!({"approval_key":key,"decision":"approve"}),
++        )
++        .await;
++    assert!(status.is_success(), "{status}: {decision}");
++    // A changed value has a different exact identity and cannot consume that approval.
++    let (status, different) = f
++        .request(
++            &f.caller_token,
++            "calls",
++            json!({"name":"put!","args":["safe/key",2]}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{different}");
++    f.ok(&f.caller_token, "calls", call).await;
++    assert_eq!(f.value("safe/key").await, Some(json!(1)));
++    let approval_status: String =
++        sqlx::query_scalar("SELECT status FROM company_approval_requests WHERE id=$1")
++            .bind(request_id)
++            .fetch_one(&f.pool)
++            .await
++            .unwrap();
++    assert_eq!(approval_status, "consumed");
++    assert_eq!(
++        f.count(
++            "governance_events",
++            "AND action='tool_call_approval_consumed'"
++        )
++        .await,
++        1
++    );
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn scoped_grant_dry_run_and_exhaustion_are_enforced_by_http(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    let grant = f.grant("put!", 1, 1, 3600).await;
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/key",1],"dry_run":true}),
++    )
++    .await;
++    assert_eq!(f.value("safe/key").await, None);
++    assert_eq!(f.budgets(grant).await, (1, 1));
++    let (status, outside) = f
++        .request(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["outside/key",1]}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{outside}");
++    assert_eq!(f.value("outside/key").await, None);
++    assert_eq!(f.budgets(grant).await, (1, 1));
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/key",1]}),
++    )
++    .await;
++    assert_eq!(f.budgets(grant).await, (0, 0));
++    let (status, exhausted) = f
++        .request(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/next",2]}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{exhausted}");
++    assert_eq!(f.value("safe/next").await, None);
++    // Invalid issuance and missing revocation must leave durable refusal evidence.
++    let (status, invalid) = f.request(&f.owner_token, "grants", json!({"agent_id":f.agent,"name":"put!","key_prefix":"safe/","ttl_seconds":0,"call_budget":1,"write_budget":1})).await;
++    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
++    assert_eq!(
++        f.receipt("world_call_grant_issue_refused", "invalid_world_grant")
++            .await,
++        1
++    );
++    let (status, missing) = f
++        .request(
++            &f.owner_token,
++            &format!("grants/{}/revoke", Uuid::new_v4()),
++            json!({}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
++    assert_eq!(
++        f.receipt("world_call_grant_revoke_refused", "world_grant_not_active")
++            .await,
++        1
++    );
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn expired_grant_and_newer_write_undo_refuse_without_effects(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    let expired = f.grant("put!", 1, 1, 1).await;
++    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
++    let (status, response) = f
++        .request(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/key",1]}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
++    assert_eq!(f.budgets(expired).await, (1, 1));
++    let grant = f.grant("put!", 2, 2, 3600).await;
++    let first = f
++        .ok(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/key",1]}),
++        )
++        .await;
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/key",2]}),
++    )
++    .await;
++    let (status, conflict) = f
++        .request(
++            &f.owner_token,
++            &format!("calls/{}/undo", first["event_id"].as_str().unwrap()),
++            json!({}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
++    assert_eq!(f.value("safe/key").await, Some(json!(2)));
++    assert_eq!(f.budgets(grant).await, (0, 0));
++    assert_eq!(
++        f.count("company_world_events", "AND kind='undone'").await,
++        0
++    );
++    assert_eq!(
++        f.receipt("world_undo_refused", "world_undo_conflict").await,
++        1
++    );
++}
++
++async fn capacity_undo_sequence(f: &Fixture, key: &str, replacement: Value) {
++    f.grant("delete!", 1, 1, 3600).await;
++    f.grant("put!", 1, 1, 3600).await;
++    let deletion = f
++        .ok(
++            &f.agent_token,
++            "calls",
++            json!({"name":"delete!","args":[key]}),
++        )
++        .await;
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/replacement",replacement]}),
++    )
++    .await;
++    let before = f.count("company_world_state", "").await;
++    let (status, refused) = f
++        .request(
++            &f.owner_token,
++            &format!("calls/{}/undo", deletion["event_id"].as_str().unwrap()),
++            json!({}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
++    assert_eq!(refused["code"], "world_state_full");
++    assert_eq!(
++        f.value(key).await,
++        None,
++        "failed undo rolls back restored state"
++    );
++    assert_eq!(f.count("company_world_state", "").await, before);
++    assert_eq!(
++        f.count("company_world_events", "AND kind='undone'").await,
++        0,
++        "failed undo rolls back success event"
++    );
++    assert_eq!(
++        f.receipt("world_undo_refused", "world_state_full").await,
++        1,
++        "refusal survives rollback"
++    );
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn undo_cannot_restore_a_10001st_key(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    sqlx::query("INSERT INTO company_world_state(company_id,key,value,updated_by,updated_by_event_id) SELECT $1,'safe/k'||n,'0'::jsonb,'fixture',gen_random_uuid() FROM generate_series(1,10000) n")
++        .bind(f.company).execute(&f.pool).await.unwrap();
++    capacity_undo_sequence(&f, "safe/k1", json!(0)).await;
++    assert_eq!(f.count("company_world_state", "").await, 10000);
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn undo_cannot_exceed_total_state_bytes(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    sqlx::query("INSERT INTO company_world_state(company_id,key,value,updated_by,updated_by_event_id) SELECT $1,'safe/k'||n,to_jsonb(repeat('x',262000)),'fixture',gen_random_uuid() FROM generate_series(1,32) n")
++        .bind(f.company).execute(&f.pool).await.unwrap();
++    capacity_undo_sequence(&f, "safe/k1", json!("x".repeat(262000))).await;
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn undo_restores_present_null_and_is_not_repeatable(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    f.grant("put!", 2, 2, 3600).await;
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/key",null]}),
++    )
++    .await;
++    let replacement = f
++        .ok(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/key",1]}),
++        )
++        .await;
++    let path = format!("calls/{}/undo", replacement["event_id"].as_str().unwrap());
++    f.ok(&f.owner_token, &path, json!({})).await;
++    assert_eq!(
++        f.value("safe/key").await,
++        Some(Value::Null),
++        "undo restores JSON null rather than deleting its key"
++    );
++    let (status, repeat) = f.request(&f.owner_token, &path, json!({})).await;
++    assert_eq!(status, StatusCode::CONFLICT, "{repeat}");
++    assert_eq!(
++        f.count("company_world_events", "AND kind='undone'").await,
++        1
++    );
++    assert_eq!(
++        f.receipt("world_undo_refused", "world_undo_conflict").await,
++        1
++    );
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn public_history_and_receipts_hide_raw_undo_values(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    let prior = "private-prior-value-for-undo";
++    let after = "private-current-value-for-undo";
++    f.grant("put!", 2, 2, 3600).await;
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/key",prior]}),
++    )
++    .await;
++    let replacement = f
++        .ok(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/key",after]}),
++        )
++        .await;
++    let event_id = Uuid::parse_str(replacement["event_id"].as_str().unwrap()).unwrap();
++    let stored: Value = sqlx::query_scalar(
++        "SELECT payload FROM company_world_events WHERE company_id=$1 AND id=$2",
++    )
++    .bind(f.company)
++    .bind(event_id)
++    .fetch_one(&f.pool)
++    .await
++    .unwrap();
++    assert_eq!(
++        stored["write_history"][0]["before"], prior,
++        "server retains exact prior value for undo"
++    );
++    assert_eq!(stored["write_history"][0]["after"], after);
++    f.ok(&f.owner_token, &format!("calls/{event_id}/undo"), json!({}))
++        .await;
++    assert_eq!(
++        f.value("safe/key").await,
++        Some(json!(prior)),
++        "redaction does not break undo"
++    );
++    for suffix in [
++        "world/events?limit=100",
++        "governance/events?action=world_state_written",
++        "governance/events?action=world_call_undone",
++    ] {
++        let (status, response) = f
++            .request_method(
++                "GET",
++                &f.agent_token,
++                &format!("/api/company/companies/{}/{suffix}", f.company),
++                Value::Null,
++            )
++            .await;
++        assert_eq!(status, StatusCode::OK, "{suffix}: {response}");
++        let events = response["events"].as_array().expect("public events array");
++        assert!(
++            !events.is_empty(),
++            "{suffix} must exercise actual returned records"
++        );
++        for event in events {
++            assert!(
++                event["payload"].get("write_history").is_none(),
++                "{suffix} leaked raw undo history: {event}"
++            );
++        }
++        let public = response.to_string();
++        assert!(
++            !public.contains(prior) && !public.contains(after),
++            "{suffix} leaked raw state values: {response}"
++        );
++    }
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn accepted_snapshot_change_lapses_grant_but_pending_proposal_does_not(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    let grant = f.grant("put!", 2, 2, 3600).await;
++    let proposal = f
++        .ok(
++            &f.agent_token,
++            "definitions",
++            json!({
++                "source":"(defn helper [x] (+ x 1))",
++                "examples":[{"args":[1],"expect":2}]
++            }),
++        )
++        .await;
++    f.ok(
++        &f.agent_token,
++        "calls",
++        json!({"name":"put!","args":["safe/before",1]}),
++    )
++    .await;
++    assert_eq!(
++        f.budgets(grant).await,
++        (1, 1),
++        "unaccepted proposal does not change grant snapshot"
++    );
++    f.ok(
++        &f.owner_token,
++        &format!(
++            "definitions/{}/decision",
++            proposal["version"]["id"].as_str().unwrap()
++        ),
++        json!({"decision":"accept"}),
++    )
++    .await;
++    let (status, refused) = f
++        .request(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/after",2]}),
++        )
++        .await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
++    assert_eq!(refused["code"], "world_call_approval_required");
++    assert_eq!(f.value("safe/after").await, None);
++    assert_eq!(
++        f.budgets(grant).await,
++        (1, 1),
++        "changed accepted world cannot consume old grant"
++    );
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn issuer_device_revocation_lapses_grant_and_keeps_one_shot_fallback(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    let grant = f.grant("put!", 1, 1, 3600).await;
++    // Model an external device lifecycle change through its actual database state.
++    // Agent authority remains active; only this grant's human issuer loses authority.
++    sqlx::query("UPDATE company_device_authorizations SET status='revoked',revoked_at=clock_timestamp(),revocation_reason='world policy test' WHERE company_id=$1 AND id=(SELECT device_authorization_id FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2)")
++        .bind(f.company).bind(hash_principal_token(&f.owner_token)).execute(&f.pool).await.unwrap();
++    let fallback_owner = seed_human(&f.pool, f.company, "independent-owner", "owner").await;
++    let call = json!({"name":"put!","args":["safe/key",1]});
++    let (status, pending) = f.request(&f.agent_token, "calls", call.clone()).await;
++    assert_eq!(status, StatusCode::FORBIDDEN, "{pending}");
++    assert_eq!(pending["code"], "world_call_approval_required");
++    assert_eq!(f.value("safe/key").await, None);
++    assert_eq!(
++        f.budgets(grant).await,
++        (1, 1),
++        "revoked issuer cannot spend grant"
++    );
++    let request = Uuid::parse_str(pending["approval_request_id"].as_str().unwrap()).unwrap();
++    let key: String =
++        sqlx::query_scalar("SELECT subject_id FROM company_approval_requests WHERE id=$1")
++            .bind(request)
++            .fetch_one(&f.pool)
++            .await
++            .unwrap();
++    let (status, approved) = f
++        .request_path(
++            &fallback_owner,
++            &format!(
++                "/api/company/companies/{}/tool-call-approvals/decision",
++                f.company
++            ),
++            json!({"approval_key":key,"decision":"approve"}),
++        )
++        .await;
++    assert!(status.is_success(), "{status}: {approved}");
++    f.ok(&f.agent_token, "calls", call).await;
++    assert_eq!(f.value("safe/key").await, Some(json!(1)));
++    assert_eq!(
++        f.budgets(grant).await,
++        (1, 1),
++        "one-shot fallback leaves lapsed grant untouched"
++    );
++}
++
++#[sqlx::test(migrations = "./migrations")]
++async fn undo_of_a_new_key_restores_absence(pool: PgPool) {
++    let _lock = ENV_LOCK.lock().await;
++    let _environment = TransportEnvironment::new();
++    let f = Fixture::new(pool).await;
++    assert_eq!(f.value("safe/new-key").await, None);
++    f.grant("put!", 1, 1, 3600).await;
++    let created = f
++        .ok(
++            &f.agent_token,
++            "calls",
++            json!({"name":"put!","args":["safe/new-key",null]}),
++        )
++        .await;
++    assert_eq!(f.value("safe/new-key").await, Some(Value::Null));
++    f.ok(
++        &f.owner_token,
++        &format!("calls/{}/undo", created["event_id"].as_str().unwrap()),
++        json!({}),
++    )
++    .await;
++    assert_eq!(
++        f.value("safe/new-key").await,
++        None,
++        "undo removes newly created null key rather than retaining JSON null"
++    );
++    assert_eq!(
++        f.count("company_world_events", "AND kind='undone'").await,
++        1
++    );
++}

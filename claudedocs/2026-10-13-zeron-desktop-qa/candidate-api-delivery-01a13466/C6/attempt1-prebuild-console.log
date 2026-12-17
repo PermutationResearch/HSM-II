@@ -1,0 +1,52 @@
+{"pid": 67077, "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/prebuild-1.log", "tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a", "stage": 1}
+{
+  "schema": "hsm.private_candidate_actual_build.v1",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "mode": "prebuild",
+  "elapsed_seconds": 151.13,
+  "abort": "disk floor",
+  "stages": [
+    {
+      "argv": [
+        "cargo",
+        "+1.97.0",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "hyper-stigmergy",
+        "--bin",
+        "hsm_console",
+        "-p",
+        "company-os-command-runner",
+        "--bin",
+        "company-os-command-runner",
+        "-p",
+        "company-os-provider-broker-cli",
+        "--bin",
+        "company-os-provider-broker-cli",
+        "-p",
+        "company-os-credentials",
+        "--bin",
+        "company-os-credentials",
+        "-p",
+        "company-os-provider-evidence-cli",
+        "--bin",
+        "company-os-provider-evidence"
+      ],
+      "exit_code": -15,
+      "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/prebuild-1.log"
+    }
+  ],
+  "ambient_operating_credentials_inherited": false,
+  "packages": {
+    "hyper-stigmergy": "hsm_console",
+    "company-os-command-runner": "company-os-command-runner",
+    "company-os-provider-broker-cli": "company-os-provider-broker-cli",
+    "company-os-credentials": "company-os-credentials",
+    "company-os-provider-evidence-cli": "company-os-provider-evidence"
+  },
+  "status": "failed"
+}

@@ -1,0 +1,165 @@
+{
+  "schema": "hsm.legacy493.private_rehearsal.v1",
+  "status": "schema_and_core_rehearsal_passed",
+  "source_tree": "e410d75837f8360091e6b6fe4c9713c785e32448",
+  "profile": "legacy493-v1",
+  "baseline": 493,
+  "selected": 545,
+  "pending": 52,
+  "approved_ui_baseline": 494,
+  "approved_ui_pending": 51,
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: actual five-role data-bearing profile test",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/07.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: missing migration lane refuses before connections and DDL",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/08.log",
+      "exit_code": 0
+    },
+    {
+      "name": "prepare owned poisoned LOGIN-owner ledger",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/09.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: poisoned LOGIN-owner public startup refuses before ownership DDL",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/10.log",
+      "exit_code": 0
+    },
+    {
+      "name": "restore owned ledger checksum and owner",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/11.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_upgrade",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/12.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/13.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/14.log",
+      "exit_code": 0
+    },
+    {
+      "name": "baseline migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/15.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: four-lane older history refuses missing attestation",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/16.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: actual five-role data-bearing profile test",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/17.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_upgrade_ui",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/18.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade_ui role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/19.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade_ui ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/20.log",
+      "exit_code": 0
+    },
+    {
+      "name": "approved494 baseline plus exact UI forward",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/21.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade_ui runtime: four-lane approved494 refuses missing attestation",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/22.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade_ui runtime: actual five-role data-bearing profile test",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/23.log",
+      "exit_code": 0
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-legacy493-01a134ae/checkout/.git/legacy-profile-evidence/run-1791924589306/logs-1791924589307-be57a803/24.log",
+      "exit_code": 0
+    }
+  ],
+  "test_counts_verified": true,
+  "compiler_receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/core-build-unique-device/rehearsal-build-receipt.json",
+  "application_ui_verified": false,
+  "full_app_compiler_receipt": null,
+  "legacy_four_lane_application_verified": false,
+  "operating_data_used": false,
+  "operating_rollout": false,
+  "real_publication": false
+}

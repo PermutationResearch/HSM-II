@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+rg -n 'async fn connect_role_url|fn apply_session|bootstrap|create|migrat|SET ' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs | head -70; sed -n '400,540p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/lib.rs | head -90; wc -l /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/{migration_profile.rs,migration_history.rs,migration_history/tests.rs,migration_profile_provenance.rs}

@@ -1,0 +1,13 @@
+{
+  "argv": [
+    "/Users/cno/.nvm/versions/node/v24.21.0/bin/node",
+    "/private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-integrate.mjs",
+    "verify",
+    "--candidate",
+    "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5",
+    "--checks",
+    "/private/tmp/zeron-candidate-api-acceptance-01a13466/C8-scaffolding/checks-C8.json"
+  ],
+  "tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "before_any_PG": "parent release + immutable source/fixture/checks + candidate tree + no operating env + 800 MiB free"
+}

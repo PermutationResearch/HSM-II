@@ -1,0 +1,54 @@
+
+> companyos-pi-durable@0.1.0 test
+> vitest run test/world.test.ts
+
+
+ RUN  v4.1.11 /private/tmp/tiered-world-call-review/services/companyos-pi-durable
+
+ ❯ test/world.test.ts (25 tests | 2 failed) 3496ms
+     × forwards dry_run and reports exact inner world approvals without claiming effects 78ms
+     × does nothing for a world tool that needs approval, is denied, or has no grant 29ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/world.test.ts > world tools > forwards dry_run and reports exact inner world approvals without claiming effects
+AssertionError: expected 'Company OS requires a human approval …' to contain 'Nothing was done'
+
+Expected: "Nothing was done"
+Received: "Company OS requires a human approval before company_os_world_call can run (approval_request_id world-approval-1). That call did not execute; earlier completed calls retain their receipts. After a person approves it, call the same tool again with the same arguments."
+
+ ❯ test/world.test.ts:171:26
+    169|     expect(waiting.isError).toBe(false);
+    170|     expect(waiting.text).toContain("approval_request_id world-approval…
+    171|     expect(waiting.text).toContain("Nothing was done");
+       |                          ^
+    172|     expect(waiting.text).not.toContain('"value"');
+    173|     expect(fake.settled).toMatchObject([{ outcome: "error" }]);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  test/world.test.ts > world tools > does nothing for a world tool that needs approval, is denied, or has no grant
+AssertionError: expected 'Company OS requires a human approval …' to match /requires a human approval .*Nothing w…/
+
+- Expected:
+/requires a human approval .*Nothing was done/
+
++ Received:
+"Company OS requires a human approval before company_os_world_call can run (approval_request_id 925b0d0a-52c6-4dc9-9144-2ee93588e99c). That call did not execute; earlier completed calls retain their receipts. After a person approves it, call the same tool again with the same arguments."
+
+ ❯ test/world.test.ts:186:26
+    184|     fake.mcpDecision = "require_approval";
+    185|     const waiting = await turnCalling(stub, name, "world_call", { name…
+    186|     expect(waiting.text).toMatch(/requires a human approval .*Nothing …
+       |                          ^
+    187|     fake.mcpDecision = "deny";
+    188|     const denied = await turnCalling(stub, name, "world_propose", { so…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 23 passed (25)
+   Start at  08:52:47
+   Duration  30.13s (transform 16.67s, setup 0ms, import 19.72s, tests 3.50s, environment 0ms)
+

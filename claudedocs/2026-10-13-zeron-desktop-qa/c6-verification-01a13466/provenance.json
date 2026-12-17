@@ -1,0 +1,18 @@
+{
+  "privateSource": "/private/tmp/zeron-private-integration-source-01a13466",
+  "base": "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+  "commit": "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+  "tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "clean": true,
+  "regressionCommand": "node --test scripts/company-os-state-home.test.mjs",
+  "red": {
+    "passed": 1,
+    "failed": 7
+  },
+  "green": {
+    "passed": 8,
+    "failed": 0
+  },
+  "doctor": "0 fatal, 0 warning",
+  "drift": "PASS"
+}

@@ -1,0 +1,75 @@
+{
+  "schema": "company_os.one_shot_http_fixture.v1",
+  "integration_verified": false,
+  "started_at": "2026-10-13T18:55:03.605Z",
+  "probe": "old_binary_regression",
+  "binary": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/artifacts/hsm_console-189918",
+  "binary_sha256": "1b6106b6ff43b7df55630d2e4bbae5a100c3e38457ededaede1a0b2bbd8dec02",
+  "binary_bytes": 383977616,
+  "manifest": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/candidate.json",
+  "manifest_sha256": "38392826e699b0c915f07c12c321e44ed6d03668ffa05801a7f39b5a559f49bd",
+  "tree": "12d8121078becb24ecff92632f782b558e871ed6",
+  "migrations": 541,
+  "fixture_artifact_sha256": {
+    "probe.mjs": "d95853c15374c2513f269e26c8fb3d6d414e229c2c96b65b46e71e9ecb9c8bed",
+    "run-fixture.mjs": "7bad787e3170990b0e9b3896237842059109802c1e6b2c5022d5e4db8cd6caf1",
+    "verify-one-shot.mjs": "6a06641600ed9beccc82f6043f699023aba91bd8cf2131dc4b1275fbbbc70741",
+    "verify-authority-sql.mjs": "519c0fce99b32dbd04f5e2cff0a962ee837b75627b4fd4bb505bbe4a4bd5debb"
+  },
+  "build_executed": false,
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: public one-shot HTTP compatibility",
+      "status": "failed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/07.log",
+      "exit_code": 1
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/08.log",
+      "exit_code": 0
+    }
+  ],
+  "frozen_preflight": true,
+  "exit_code": 1,
+  "error": "integration_fresh runtime: public one-shot HTTP compatibility failed: {\"schema\":\"company_os.private_runtime_acceptance.v1\",\"passed\":false,\"database\":\"fresh\"}\nPOST /api/company/companies/18f015df-2b08-4e7e-ab2f-ac06e452d1a4/native-action-approvals/fa777621-09d9-4370-8221-a44bc1c31d24/decision: HTTP 500; {\"error\":\"Internal database error\"}\n\u001b[2m2026-10-13T18:55:16.547342Z\u001b[0m \u001b[33m WARN\u001b[0m \u001b[2mhsm_ttsr\u001b[0m\u001b[2m:\u001b[0m governed TTSR worker is in recovery-only mode: no valid trainer allowlist; new execution claims are disabled\n▲ Next.js 16.4.0\n- Local:         http://127.0.0.1:33228\n- Network:       http://127.0.0.1:33228\n✓ Ready in 346ms\n✓ Running next.config.mjs took 20ms\n⚠ \"next start\" does not work with \"output: standalone\" configuration. Use \"node .next/standalone/server.js\" instead.\n\u001b[2m2026-10-13T18:55:21.917661Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mhsm.company_os\u001b[0m\u001b[2m:\u001b[0m database error \u001b[3mcontext\u001b[0m\u001b[2m=\u001b[0m\"human approval mutation admission\" \u001b[3merror\u001b[0m\u001b[2m=\u001b[0merror returned from database: permission denied for table company_principal_tokens\n\n\nLog: /Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red/logs-1791917706078-dc67df9f/07.log",
+  "finished_at": "2026-10-13T18:55:37.879Z",
+  "temporary_cluster_cleanup": "passed"
+}

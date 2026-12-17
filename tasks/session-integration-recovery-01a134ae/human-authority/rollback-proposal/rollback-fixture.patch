@@ -1,0 +1,176 @@
+--- a/scripts/company-os-integration-human-authority.mjs
++++ b/scripts/company-os-integration-human-authority.mjs
+@@ -13,16 +13,20 @@
+ 
+ // Database API probes use only the genuine owner/device/token already created
+ // by the public fixture. No new grants, owner identities or approvals are minted.
+-export function verifyAuthoritySql({ sql, sqlLane, companyId, otherCompanyId, oneShot }) {
++export function verifyAuthoritySql({ sql, sqlLane, sqlTransaction, companyId, otherCompanyId, oneShot, record = () => {} }) {
++  assert.equal(typeof sqlTransaction, 'function', 'owned generated fixture transaction seam is required');
+   const company = literal(companyId);
+-  const state = lastJson(sql(`BEGIN; SELECT company_set_tenant_context(${company});
++  const stateQuery = `BEGIN; SELECT company_set_tenant_context(${company});
+     SELECT json_build_object('token_id',t.id,'actor',t.principal,'expires_at',t.expires_at,
+       'revoked_at',t.revoked_at,'token_status',t.status,'membership_id',m.id,
+       'membership_version',m.authorization_version,'membership_status',m.status,
+       'role',m.role,'identity_id',h.id,'identity_status',h.status,
+       'authorization_id',a.id,'authorization_status',a.status,'authorization_revoked_at',a.revoked_at,
+       'authorization_expires_at',a.expires_at,
+-      'device_id',d.id,'device_status',d.status)
++      'device_id',d.id,'device_status',d.status,
++      'projection',json_build_object('token',to_jsonb(t)-'token_hash',
++        'membership',to_jsonb(m),'identity',to_jsonb(h),
++        'authorization',to_jsonb(a),'device',to_jsonb(d)))
+       FROM governance_events g JOIN company_principal_tokens t
+         ON t.id=(g.payload#>>'{governance,principal_token_id}')::uuid AND t.company_id=g.company_id
+       JOIN company_human_memberships m ON m.id=t.principal_id AND m.company_id=t.company_id
+@@ -31,7 +35,8 @@
+       JOIN human_devices d ON d.id=a.device_id
+       WHERE g.company_id=${company} AND g.action='native_action_grant_issued'
+         AND g.payload->>'approval_request_id'=${literal(oneShot.approval_request_id)}
+-      ORDER BY g.created_at DESC,g.id DESC LIMIT 1; COMMIT;`));
++      ORDER BY g.created_at DESC,g.id DESC LIMIT 1; COMMIT;`;
++  const state = lastJson(sql(stateQuery));
+   assert.equal(state.role, 'owner', 'probes require the genuine deciding owner');
+   const catalog = lastJson(sql(`SELECT json_build_object('security_definer',p.prosecdef,
+     'volatility',p.provolatile,'settings',p.proconfig,'owner',r.rolname,
+@@ -80,25 +85,40 @@
+     ['inactive device', 'human_devices', state.device_id, 'status', "'revoked'", state.device_status],
+   ];
+   const liveness = [];
+-  for (const [name, table, id, column, replacement, original, expiryOnly] of cases) {
+-    const update = value => {
+-      // Device authorization status and revoked_at are constrained as a pair.
+-      // Respect that public schema invariant so this case tests authority,
+-      // rather than failing during fixture mutation with check_violation.
+-      const revocation = table === 'company_device_authorizations' && column === 'status'
+-        ? `,revoked_at=${value === "'revoked'" ? 'clock_timestamp()' : literal(state.authorization_revoked_at)}` : '';
+-      return sql(`BEGIN; SELECT company_set_tenant_context(${company});
+-        UPDATE ${table} SET ${column}=${value}${revocation} WHERE id=${literal(id)}; COMMIT;`);
+-    };
+-    update(replacement);
++  record({ catalog, five_role_execute: lanes, liveness });
++  for (const [name, table, id, column, replacement, , expiryOnly] of cases) {
++    // Revocation is terminal and triggers can append dependent authority events.
++    // Observe the lookup in the mutation transaction, then roll every effect
++    // back; never try to reopen a committed terminal credential projection.
++    const revocation = table === 'company_device_authorizations' && column === 'status'
++      ? ',revoked_at=clock_timestamp()' : '';
++    const call = requireExpiry => `${signature.split('(')[0]}(${company},${literal(state.token_id)},${literal(state.actor)},${requireExpiry})`;
+     try {
+-      assert.deepEqual(success(runtime, lookup(true)), [], `${name} must refuse active approval authority`);
+-      const standing = success(runtime, lookup(false));
+-      if (expiryOnly) assert.deepEqual(standing, live, 'standing grants bypass only natural token expiry');
+-      else assert.deepEqual(standing, [], `${name} must still refuse standing grant authority`);
+-      liveness.push({ case: name, active_refused: true, standing_allowed: Boolean(expiryOnly) });
+-    } finally { update(literal(original)); }
+-    assert.deepEqual(success(runtime, lookup()), live, `${name} fixture must restore exact live authority`);
++      const observed = lastJson(sqlTransaction(`BEGIN;
++        SET LOCAL ROLE hsm_company_migration_owner;
++        SELECT company_set_tenant_context(${company});
++        UPDATE ${table} SET ${column}=${replacement}${revocation} WHERE id=${literal(id)};
++        SET LOCAL ROLE hsm_company_runtime;
++        SELECT json_build_object('current_user',current_user,'session_user',session_user,
++          'active',COALESCE((SELECT json_agg(x) FROM ${call(true)} x),'[]'::json),
++          'standing',COALESCE((SELECT json_agg(x) FROM ${call(false)} x),'[]'::json));
++        ROLLBACK;`));
++      assert.equal(observed.current_user, 'hsm_company_runtime', `${name} must query as the runtime capability`);
++      assert.equal(observed.session_user, 'integration_admin', `${name} must use only the owned fixture session`);
++      assert.deepEqual(observed.active, [], `${name} must refuse active approval authority`);
++      if (expiryOnly) assert.deepEqual(observed.standing, live, 'standing grants bypass only natural token expiry');
++      else assert.deepEqual(observed.standing, [], `${name} must still refuse standing grant authority`);
++      assert.deepEqual(lastJson(sql(stateQuery)).projection, state.projection,
++        `${name} rollback must preserve the exact original non-secret five-table authority projection`);
++      assert.deepEqual(success(runtime, lookup()), live, `${name} rollback must preserve actual runtime authority`);
++      liveness.push({ case: name, active_refused: true, standing_allowed: Boolean(expiryOnly),
++        current_user: observed.current_user, session_user: observed.session_user,
++        mutation_rolled_back: true, exact_authority_projection_preserved: true });
++      record({ catalog, five_role_execute: lanes, liveness });
++    } catch (error) {
++      record({ catalog, five_role_execute: lanes, liveness, failed_case: name, error: error.message });
++      throw error;
++    }
+   }
+   for (const lane of Object.keys(roles).filter(lane => lane !== 'HSM_COMPANY_OS_MIGRATION_DATABASE_URL')) {
+     denied(lane, 'SELECT token_hash FROM company_principal_tokens LIMIT 1;');
+--- a/scripts/company-os-integration-runtime.mjs
++++ b/scripts/company-os-integration-runtime.mjs
+@@ -3,9 +3,9 @@
+ import assert from 'node:assert/strict';
+ import { spawn, spawnSync } from 'node:child_process';
+ import { createHash, createPrivateKey, createPublicKey, randomBytes, randomUUID, sign, verify } from 'node:crypto';
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
++import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+ import { createRequire } from 'node:module';
+-import { join, resolve } from 'node:path';
++import { dirname, join, resolve } from 'node:path';
+ import { verifyCandidatePapercut } from './company-os-integration-papercut.mjs';
+ import { verifyBoundRefusals } from './company-os-integration-refusals.mjs';
+ import { verifyOneShotHttp } from './company-os-integration-one-shot.mjs';
+@@ -173,6 +173,44 @@
+   const pgEnv = { ...env, PGHOST: pg.hostname, PGPORT: pg.port, PGUSER: pg.username,
+     PGDATABASE: pg.pathname.slice(1), PGPASSWORD: pg.password, PGCONNECT_TIMEOUT: '5' };
+   const sql = input => command('psql', ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1'], pgEnv, `SET ROLE hsm_company_migration_owner;\n${input}`).trim();
++  // This socket is supplied only to acceptance checks by the cluster runner.
++  // The app env above is an explicit whitelist and never receives this seam.
++  const fixtureSocket = process.env.HSM_INTEGRATION_FIXTURE_PG_SOCKET;
++  assert(typeof fixtureSocket === 'string' && /^\/private\/tmp\/cos-integration-pg-[A-Za-z0-9]+\/socket$/.test(fixtureSocket),
++    'generated fixture socket is required');
++  const fixtureRoot = dirname(fixtureSocket);
++  const fixtureData = join(fixtureRoot, 'data');
++  for (const path of [fixtureRoot, fixtureSocket, fixtureData]) {
++    const info = lstatSync(path);
++    assert(info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid()
++      && (info.mode & 0o777) === 0o700 && realpathSync(path) === path,
++    'generated fixture directories must be direct, private and owned');
++  }
++  const pidPath = join(fixtureData, 'postmaster.pid');
++  const pidInfo = lstatSync(pidPath);
++  assert(pidInfo.isFile() && !pidInfo.isSymbolicLink() && pidInfo.uid === process.getuid()
++    && (pidInfo.mode & 0o077) === 0, 'generated postmaster receipt must be private and owned');
++  const postmaster = readFileSync(pidPath, 'utf8').trimEnd().split('\n');
++  assert(/^\d+$/.test(postmaster[0]) && Number(postmaster[0]) > 1 && postmaster[1] === fixtureData
++    && postmaster[3] === pg.port && postmaster[4] === fixtureSocket
++    && postmaster[5] === '127.0.0.1' && postmaster[7]?.trim() === 'ready',
++  'generated postmaster must match the already validated private target');
++  const socketInfo = lstatSync(join(fixtureSocket, `.s.PGSQL.${pg.port}`));
++  assert(socketInfo.isSocket() && !socketInfo.isSymbolicLink() && socketInfo.uid === process.getuid(),
++    'generated Unix listener must be owned');
++  const sqlTransaction = input => {
++    const fixtureEnv = { ...env, PGHOST: fixtureSocket, PGPORT: pg.port, PGUSER: 'integration_admin',
++      PGDATABASE: pg.pathname.slice(1), PGCONNECT_TIMEOUT: '5' };
++    // Refuse a misbound server before executing any fixture mutation.
++    const guard = `DO $fixture$ BEGIN
++      IF session_user <> 'integration_admin' OR current_user <> 'integration_admin'
++        OR current_database() <> '${pg.pathname.slice(1)}'
++        OR current_setting('port') <> '${pg.port}'
++        OR current_setting('data_directory') <> '${fixtureData}'
++      THEN RAISE EXCEPTION 'generated fixture database mismatch' USING ERRCODE='42501';
++      END IF; END $fixture$;`;
++    return command('psql', ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1'], fixtureEnv, `${guard}\n${input}`).trim();
++  };
+   const sqlLane = (lane, input) => {
+     assert(Object.hasOwn(lanes, lane), 'SQL probe must name a canonical private role lane');
+     const url = workflow.parsed[lane];
+@@ -351,7 +389,10 @@
+       return signed;
+     },
+   });
+-  const authoritySql = verifyAuthoritySql({ sql, sqlLane, companyId: company, otherCompanyId: otherCompany, oneShot });
++  writeFileSync(join(evidence, 'one-shot-acceptance.json'), `${JSON.stringify(oneShot, null, 2)}\n`, { mode: 0o600 });
++  const authoritySql = verifyAuthoritySql({ sql, sqlLane, sqlTransaction, companyId: company, otherCompanyId: otherCompany, oneShot,
++    record: progress => writeFileSync(join(evidence, 'human-authority-liveness.json'), `${JSON.stringify(progress, null, 2)}\n`, { mode: 0o600 }),
++  });
+   writeFileSync(join(evidence, 'human-approval-acceptance.json'), `${JSON.stringify({ oneShot, authoritySql }, null, 2)}\n`, { mode: 0o600 });
+   const papercutEvidence = await verifyCandidatePapercut({ request: workerRequest, apiBase: workflow.api,
+     databaseKind: `integration_${workflow.kind}`, companyId: company, otherCompanyId: otherCompany,
+--- a/scripts/company-os-integration-postgres.mjs
++++ b/scripts/company-os-integration-postgres.mjs
+@@ -114,6 +114,7 @@
+       const result = { ...env, APP_ENV: 'development', HSM_COMPANY_OS_IGNORE_ENV_FILES: '1',
+         HSM_COMPANY_OS_AUTO_MIGRATE: '0', HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS: manifest.migrations.map(row => row.version).join(','),
+         HSM_INTEGRATION_DATABASE_KIND: database === 'integration_fresh' ? 'fresh' : 'upgrade',
++        HSM_INTEGRATION_FIXTURE_PG_SOCKET: sockets,
+         HSM_CONSOLE_PORT: String(apiPort), HSM_CONSOLE_URL: `http://127.0.0.1:${apiPort}`,
+         HSM_COMPANY_CONSOLE_PORT: String(consolePort), HSM_COMPANY_CONSOLE_URL: `http://127.0.0.1:${consolePort}`,
+         PGHOST: '127.0.0.1', PGUSER: 'company_runtime_login', PGDATABASE: database, PGPASSWORD: passwords.RUNTIME };

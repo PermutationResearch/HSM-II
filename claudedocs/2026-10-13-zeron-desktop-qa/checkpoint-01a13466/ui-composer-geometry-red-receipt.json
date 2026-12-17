@@ -1,0 +1,34 @@
+{
+  "args": [
+    "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+    "composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "exit": 101,
+  "seconds": 4.038013125013094,
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-geometry-red.log",
+  "disk": [
+    {
+      "seconds": 0.0,
+      "free_bytes": 2321088512
+    },
+    {
+      "seconds": 1.0,
+      "free_bytes": 2321059840
+    },
+    {
+      "seconds": 2.0,
+      "free_bytes": 2321006592
+    },
+    {
+      "seconds": 3.0,
+      "free_bytes": 2321027072
+    }
+  ],
+  "source_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "790686178945819986566e2f869893b99bffef5c15fe2d0f1868250fbcad1e0d",
+  "binary_bytes": 347676416
+}

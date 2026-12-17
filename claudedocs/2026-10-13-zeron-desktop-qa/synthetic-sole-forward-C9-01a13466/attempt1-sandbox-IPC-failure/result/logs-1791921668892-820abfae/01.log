@@ -1,0 +1,19 @@
+The files belonging to this database system will be owned by user "cno".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "C".
+The default text search configuration will be set to "english".
+
+Data page checksums are disabled.
+
+creating directory /private/tmp/cos-integration-pg-3I819j/data ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... sysv
+selecting default max_connections ... 20
+selecting default shared_buffers ... 400kB
+selecting default time zone ... America/Toronto
+creating configuration files ... ok
+running bootstrap script ... 2026-10-13 16:01:10.754 EDT [53125] FATAL:  could not create shared memory segment: Operation not permitted
+2026-10-13 16:01:10.754 EDT [53125] DETAIL:  Failed system call was shmget(key=444565593, size=56, 03600).
+child process exited with exit code 1
+initdb: removing data directory "/private/tmp/cos-integration-pg-3I819j/data"

@@ -1,0 +1,12 @@
+diff --git a/schemas/company_workspace_security_policy.v1.json b/schemas/company_workspace_security_policy.v1.json
+--- a/schemas/company_workspace_security_policy.v1.json
++++ b/schemas/company_workspace_security_policy.v1.json
+@@ -3,7 +3,7 @@
+   "$id": "https://schemas.hsm.local/company_workspace_security_policy.v1.json",
+   "title": "Company workspace policy v1",
+   "type": "object",
+-  "additionalProperties": false,
++  "additionalProperties": true,
+   "required": [
+     "schema",
+     "company_id",

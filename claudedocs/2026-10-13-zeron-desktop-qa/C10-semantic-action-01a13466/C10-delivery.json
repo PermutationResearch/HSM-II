@@ -1,0 +1,606 @@
+{
+  "schema": "hsm.private_C10_semantic_action_delivery.v1",
+  "base_commit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "commits": [
+    "abf294a7a55e2a8a41e5ac38c918f1d73540d42b",
+    "84bcca7d69ae97d900742c6748572586c819496e"
+  ],
+  "tree": "073706c722492d2c5413d4bb39082ebbca815b51",
+  "source_root": "/private/tmp/zeron-private-C10-action-source-01a13466",
+  "source_files": {
+    "scripts/company-os": "2fc0e7b59562b0e59c941a44b3368fb116dee3c2f88608e8b3e0fb0639e87c20",
+    "scripts/company-os-action-cli.test.mjs": "4930a29e345e6b2809e902328084045080d6188a55e82c0e19c92a4b78170a14",
+    "scripts/company-os-provider-readiness.mjs": "3085e44adcdee56ec87637989096d2e0c453ca7be6b04f9d5853afce53268eb5",
+    "scripts/company-os-provider-readiness.test.mjs": "893eee5824e740875ca78f5382049287588484111f96fe76eec3c34b7e56ff8e",
+    "scripts/company-os-readiness.mjs": "c8cd3905bf1c17f8ae59aa3ac96970cb33dec1a2cb24374758b18ce0208eb3bc",
+    "scripts/company-os-readiness.test.mjs": "1f71ad4e7ef744e56230ae2c925415a94b63cdf0e02150dbe61e844014b5e391",
+    "services/company-os-mcp-server/src/action-cli.ts": "bf42cc4c108c0382d4a064de090706aa61297a0dadc950c99112fe285ddec6db",
+    "services/company-os-mcp-server/src/action-system.test.ts": "9baba14b30cffabb58a747ffc497af9e7ae392170d975b290a799dc388731ae3",
+    "services/company-os-mcp-server/src/action-system.ts": "900d203a9a3ba6c375f4b7f2fc12d7057368559903810a9359514fa2bdc2661d",
+    "services/company-os-mcp-server/src/cli.ts": "269e0a584a1255895eb132b9826d593134aac901ba5e111ca9ea6123d2149796",
+    "web/company-console/app/lib/workspace-readiness.ts": "abded57ad2c99f191c470c5605a1634d961a8c990d841e70ae25db5c2fc0902a"
+  },
+  "dist_files": {
+    "services/company-os-mcp-server/dist/action-cli.d.ts": {
+      "bytes": 475,
+      "sha256": "48abef72d9b03db0fdd989cc781ac076b5e06f5917967a28e33765fe0190f1e1"
+    },
+    "services/company-os-mcp-server/dist/action-cli.js": {
+      "bytes": 4022,
+      "sha256": "3d6b61417dad2e242acd6b92ed9e557670ea1eb25b11c84fcb800aaac698921a"
+    },
+    "services/company-os-mcp-server/dist/action-system.d.ts": {
+      "bytes": 2757,
+      "sha256": "7a3f0fdfba74aad6847ccd497255bb43821fb969774da50409ac46f1fb761a37"
+    },
+    "services/company-os-mcp-server/dist/action-system.js": {
+      "bytes": 3623,
+      "sha256": "16654e194cf71fbc2fa22597854bbe31dac3cc9093b008753d0e7ce769623dc5"
+    },
+    "services/company-os-mcp-server/dist/action-system.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/action-system.test.js": {
+      "bytes": 5252,
+      "sha256": "4f5cde9a1af1567724b3010693b891c13edaa834e6959e558113e2f02bb601f5"
+    },
+    "services/company-os-mcp-server/dist/active-company-binding.d.ts": {
+      "bytes": 408,
+      "sha256": "004f166b1d2846d73da635e2ec515bd20f5098c817c65c648e58aca104ad12cb"
+    },
+    "services/company-os-mcp-server/dist/active-company-binding.js": {
+      "bytes": 5078,
+      "sha256": "d9b38f84e35def7ae2d5e3c1afdb6ff3335de1f1f2ce752c05bb2f0a624a841a"
+    },
+    "services/company-os-mcp-server/dist/approval-binding.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/approval-binding.test.js": {
+      "bytes": 1437,
+      "sha256": "d9f657fd7822602a7a7d1cd8e88565cf1248c3e7a204533b65b09b986e0fc8be"
+    },
+    "services/company-os-mcp-server/dist/assets/company-os-quality-pack.v1.json": {
+      "bytes": 92878,
+      "sha256": "b255abfa2489bd9e4588996b9e334c855f3541995cc108c43fda79955f19700c"
+    },
+    "services/company-os-mcp-server/dist/assets/docker-compose.company-os.yml": {
+      "bytes": 8839,
+      "sha256": "46eb6cdedb612317f2023d6a9ab321e1b56d1fe38bcfc45cc4dbc175212b0887"
+    },
+    "services/company-os-mcp-server/dist/assets/install.sh": {
+      "bytes": 49340,
+      "sha256": "550d6704b81f1f07f1cf3c0f879edf0f3d77295f53fbe8996d5f7024da844213"
+    },
+    "services/company-os-mcp-server/dist/auth-files.d.ts": {
+      "bytes": 295,
+      "sha256": "bd62b368febd71c479c432d52ae37ed2ef6f902d735658414553fe7a22adb3b1"
+    },
+    "services/company-os-mcp-server/dist/auth-files.js": {
+      "bytes": 5978,
+      "sha256": "3c5e2e40187ddee8c15ed5137ea893d1431e125630fc9bf65a5f63491730002e"
+    },
+    "services/company-os-mcp-server/dist/auth-files.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/auth-files.test.js": {
+      "bytes": 5894,
+      "sha256": "40440ec5c0794c5f50f6ea3b0f1e06fc946bcbd94f2ce7a0d0c59c0fc8d60846"
+    },
+    "services/company-os-mcp-server/dist/bootstrap.d.ts": {
+      "bytes": 297,
+      "sha256": "e76d689b7b699c932c3e48b9e53d2773dce1e34f9edf105bc27b6618d9cc6870"
+    },
+    "services/company-os-mcp-server/dist/bootstrap.js": {
+      "bytes": 2749,
+      "sha256": "4be23b48087dae6e886690f3934ee3adce7c13a7e82b1574406f193f49975cc7"
+    },
+    "services/company-os-mcp-server/dist/bootstrap.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/bootstrap.test.js": {
+      "bytes": 2697,
+      "sha256": "6e9ebe682e5bf8b4854abce203cff2b4bb722e8c703040727d35d73ff04395a1"
+    },
+    "services/company-os-mcp-server/dist/cli-auth-command.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli-auth-command.test.js": {
+      "bytes": 1018,
+      "sha256": "3d2e4fca4b51a4b23018b4f638ced0be07ccc25b7d41e1b29afbd7d92069cfba"
+    },
+    "services/company-os-mcp-server/dist/cli-auth.d.ts": {
+      "bytes": 5939,
+      "sha256": "11ab7cf83a60c99e35726c5290872cfac5a371e59f50a914c064523de9432415"
+    },
+    "services/company-os-mcp-server/dist/cli-auth.js": {
+      "bytes": 43471,
+      "sha256": "99935c69d1ba114e3c4f2054b4e5d79576b0b71b1ead02e4d468f26cff5ecb29"
+    },
+    "services/company-os-mcp-server/dist/cli-auth.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli-auth.test.js": {
+      "bytes": 40251,
+      "sha256": "b40c2b837ebed63c1953e80486ff0b6286f0a2f02c9ac26531d031f1cbdcc85a"
+    },
+    "services/company-os-mcp-server/dist/cli-client.d.ts": {
+      "bytes": 1570,
+      "sha256": "66144d08c1ff14d623f403cd2c96c96c0c82457536c85e0ebab7c065477933c6"
+    },
+    "services/company-os-mcp-server/dist/cli-client.js": {
+      "bytes": 4437,
+      "sha256": "dbf1727f9987704a3db50e9a518451780f8da4b6c96bbf3bad7541f3e7e739ba"
+    },
+    "services/company-os-mcp-server/dist/cli-client.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli-client.test.js": {
+      "bytes": 4247,
+      "sha256": "c3bdc3770395006019722f66ec04a8a04e2f2450f03050d3c5fb211c3f739981"
+    },
+    "services/company-os-mcp-server/dist/cli-completions.d.ts": {
+      "bytes": 347,
+      "sha256": "1545b3911a45d2ca11f019c6392cf1ffd1983e5ff19bdc93259b0fcbac4ec847"
+    },
+    "services/company-os-mcp-server/dist/cli-completions.js": {
+      "bytes": 6131,
+      "sha256": "405123ca474f86948b467fb07c025e6927baa1d9ae6919166d6684c7cd3028ce"
+    },
+    "services/company-os-mcp-server/dist/cli-doctor.d.ts": {
+      "bytes": 714,
+      "sha256": "d46e33e5223002ee0d210382fb44545c8a9d40651ded9da7710263ff331fde1c"
+    },
+    "services/company-os-mcp-server/dist/cli-doctor.js": {
+      "bytes": 4872,
+      "sha256": "24056ce49f14d28dcf7d3204d36875e521a8d907120ac208b6fe301b748e8b7c"
+    },
+    "services/company-os-mcp-server/dist/cli-doctor.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli-doctor.test.js": {
+      "bytes": 8455,
+      "sha256": "4a48a3a22a2df820653104a6932c3c2e9e6cc8852f1759c66194dd50e53d0c47"
+    },
+    "services/company-os-mcp-server/dist/cli-dry-run.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli-dry-run.test.js": {
+      "bytes": 6748,
+      "sha256": "d63d7c2a8a6bb64beef39dbccac96e0cb07ce67d1a1ba01009a222b973f3319e"
+    },
+    "services/company-os-mcp-server/dist/cli-ergonomics.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli-ergonomics.test.js": {
+      "bytes": 3100,
+      "sha256": "febfc022499456eb094b8369e6bcf00d3f2c0fc27e8070d5e4f66cd2c82b2936"
+    },
+    "services/company-os-mcp-server/dist/cli-mcp-scope.d.ts": {
+      "bytes": 129,
+      "sha256": "bef27e746302ca3d187651db37732172916751b38a016cf8cbf1ada5c9f2c9b0"
+    },
+    "services/company-os-mcp-server/dist/cli-mcp-scope.js": {
+      "bytes": 330,
+      "sha256": "5b7e242e9d5e9a8e6d45803290d08ad2eeb54913a1b29561a6bb5bd7b7aa79e0"
+    },
+    "services/company-os-mcp-server/dist/cli-render.d.ts": {
+      "bytes": 288,
+      "sha256": "794448d98530b3392e556ffe02a320d67b337f8d77b0302869dcc5817b007c53"
+    },
+    "services/company-os-mcp-server/dist/cli-render.js": {
+      "bytes": 2939,
+      "sha256": "80c87d1528ed7f15119413509e0ccbd622010c06030edb56a394665cb92eaf36"
+    },
+    "services/company-os-mcp-server/dist/cli.d.ts": {
+      "bytes": 6649,
+      "sha256": "8acef074f66cf72a8a1d6157a67bc54efa162b526ac9eb12ef0209d18caea7c7"
+    },
+    "services/company-os-mcp-server/dist/cli.js": {
+      "bytes": 59209,
+      "sha256": "44ba7bbb5754dc446844660cf067145433f4eac4873c9e0334c1940c06aa2014"
+    },
+    "services/company-os-mcp-server/dist/cli.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/cli.test.js": {
+      "bytes": 45399,
+      "sha256": "6bd2ad3af3692f8b2825037ac14c2972960aba3c308876d7c4548e7effddd29c"
+    },
+    "services/company-os-mcp-server/dist/client.d.ts": {
+      "bytes": 23181,
+      "sha256": "b2cdc5eb5e5cea5d743a850c0cc6adc7b32ab4ba2bfd18fe2f9d2b44719e4882"
+    },
+    "services/company-os-mcp-server/dist/client.js": {
+      "bytes": 65603,
+      "sha256": "2bde502964ba0de1af4616446d0289a65ad9a241ac0af012e23f5fea3d7ca73e"
+    },
+    "services/company-os-mcp-server/dist/client.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/client.test.js": {
+      "bytes": 58975,
+      "sha256": "3cad44cc096331dab34f4e75e7a6782ffa445caaa0e045edf04393456f4717be"
+    },
+    "services/company-os-mcp-server/dist/company-os-cli.d.ts": {
+      "bytes": 31,
+      "sha256": "43e818adf60173644896298637f47b01d5819b17eda46eaa32d0c7d64724d012"
+    },
+    "services/company-os-mcp-server/dist/company-os-cli.js": {
+      "bytes": 137,
+      "sha256": "1b03e7b844f30dab91042be0339db49f14cf877e0cca479af5a3ecee9acaa177"
+    },
+    "services/company-os-mcp-server/dist/corpus-search.d.ts": {
+      "bytes": 1956,
+      "sha256": "c152dac0451de665c2e3a0f59663883fc591c1d98de7b2d1f991752d41ffe904"
+    },
+    "services/company-os-mcp-server/dist/corpus-search.js": {
+      "bytes": 7131,
+      "sha256": "dcd22c48dd5c2407ced775d146d23fa2d79026e5eba8cc4de0f0cfc2f2467220"
+    },
+    "services/company-os-mcp-server/dist/corpus-search.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/corpus-search.test.js": {
+      "bytes": 8218,
+      "sha256": "3a0890f93250fbc8b4a31b8be600347c3953c3d7fd6701b3fece079c33052060"
+    },
+    "services/company-os-mcp-server/dist/entrypoint.d.ts": {
+      "bytes": 31,
+      "sha256": "43e818adf60173644896298637f47b01d5819b17eda46eaa32d0c7d64724d012"
+    },
+    "services/company-os-mcp-server/dist/entrypoint.js": {
+      "bytes": 546,
+      "sha256": "cc77168007f9678f1f621e2cd06babe3cce2fded845cde5770eb35aa88605d72"
+    },
+    "services/company-os-mcp-server/dist/governed-mcp-call.d.ts": {
+      "bytes": 330,
+      "sha256": "142efb4544cbd8be6dc6c588d4df926103e4768f55ef669de0ed60ab9b673ba5"
+    },
+    "services/company-os-mcp-server/dist/governed-mcp-call.js": {
+      "bytes": 4925,
+      "sha256": "82b3818d364d6f0ebeba3ca9a1034003a6065afb1ef88b38d549aad075afdcbd"
+    },
+    "services/company-os-mcp-server/dist/governed-mcp-call.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/governed-mcp-call.test.js": {
+      "bytes": 3706,
+      "sha256": "ff6f611bf690ed2fa89045934c17d4ce10ccbba519cdeb97e807f193d9442db6"
+    },
+    "services/company-os-mcp-server/dist/http-mcp-server.d.ts": {
+      "bytes": 1966,
+      "sha256": "3537c57d0c0f3e73701819c145a42c2e8ca1bfc360c5a31dfef26e418eff8079"
+    },
+    "services/company-os-mcp-server/dist/http-mcp-server.js": {
+      "bytes": 21460,
+      "sha256": "28bb46c4a884685304058b453d8099665c06d5d2ddb323f8d92eb27bfa8d5fe4"
+    },
+    "services/company-os-mcp-server/dist/http-mcp-server.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/http-mcp-server.test.js": {
+      "bytes": 13567,
+      "sha256": "1451858ab633bda39ca083529b5674eebc523cef56fb4d7ef838d147ee461f0a"
+    },
+    "services/company-os-mcp-server/dist/integration.d.ts": {
+      "bytes": 1978,
+      "sha256": "5e569f93587ac6bbdddc7919519e83398f188d6e26bcd8cdd11a789feccccb46"
+    },
+    "services/company-os-mcp-server/dist/integration.js": {
+      "bytes": 9112,
+      "sha256": "51f934cc8d92aa4f143f14ef6da2368375201b962459f823ec7d105780e44bb3"
+    },
+    "services/company-os-mcp-server/dist/mcp-call-audit.d.ts": {
+      "bytes": 159,
+      "sha256": "a01ab2c0f8b8b74e6ac941464ec624316a76aea7144d436a701ac8312f23699b"
+    },
+    "services/company-os-mcp-server/dist/mcp-call-audit.js": {
+      "bytes": 1672,
+      "sha256": "d2c13242ba776fbeaf6409331f14a6d7ec9d74fe314772a870746446ce583fdd"
+    },
+    "services/company-os-mcp-server/dist/mcp-call-audit.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/mcp-call-audit.test.js": {
+      "bytes": 974,
+      "sha256": "8ecfabc966b980165ee5b1f6926339e5500f7e897eb8b4c5627bbad42b34d957"
+    },
+    "services/company-os-mcp-server/dist/mcp-cli.d.ts": {
+      "bytes": 1920,
+      "sha256": "8493d4156e2f88139bb96d27f5bd642830c2536fe04dd3098e5af8aceeca04dc"
+    },
+    "services/company-os-mcp-server/dist/mcp-cli.js": {
+      "bytes": 29869,
+      "sha256": "0528c67a951d0cbe0c748415963e9f5640d549f44d444e24d6be838642ab9eef"
+    },
+    "services/company-os-mcp-server/dist/mcp-cli.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/mcp-cli.test.js": {
+      "bytes": 8992,
+      "sha256": "b95e88673a0a0efebfcf7870acfb802a011d7d70a1c4d09dcfb044d5d7987ccd"
+    },
+    "services/company-os-mcp-server/dist/mcp-presentation.d.ts": {
+      "bytes": 3632,
+      "sha256": "3762cb283a8a3dbf48f45ead338a5da4bfe88adcb95e5679b4eca4c653b2384a"
+    },
+    "services/company-os-mcp-server/dist/mcp-presentation.js": {
+      "bytes": 26799,
+      "sha256": "d29c82873459272c6b21e24cb9b49232df570563923cfb9f80fbc3a5b934ffbd"
+    },
+    "services/company-os-mcp-server/dist/mcp-presentation.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/mcp-presentation.test.js": {
+      "bytes": 7767,
+      "sha256": "b75842b7cd808daf5848cd827ea5e0645ed1b9b5fa5015abec0418b8a805c756"
+    },
+    "services/company-os-mcp-server/dist/mcp-server.d.ts": {
+      "bytes": 195,
+      "sha256": "1e025a73d5a054609967b5a69b1e48ae2a42ffa77b745a212d24fb226ff22ac9"
+    },
+    "services/company-os-mcp-server/dist/mcp-server.js": {
+      "bytes": 663,
+      "sha256": "872e43307552965303617babf605c0028eb5af921e74c5f0179b38e6e53f4355"
+    },
+    "services/company-os-mcp-server/dist/omp-integration.d.ts": {
+      "bytes": 930,
+      "sha256": "df08e0f12f7e59072783889d4b3432b8806c951606a20a05e42a12217bf34c1c"
+    },
+    "services/company-os-mcp-server/dist/omp-integration.js": {
+      "bytes": 5417,
+      "sha256": "24e0ffb32b2fec833b2783fb48641853560fb7428a068775433f806b3246d8bf"
+    },
+    "services/company-os-mcp-server/dist/omp-integration.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/omp-integration.test.js": {
+      "bytes": 4451,
+      "sha256": "add84bb08aa2b8fa7d36cdb8511b7ae3b1fb362de05ac4b60897b92f3898ba21"
+    },
+    "services/company-os-mcp-server/dist/omp-mcp.d.ts": {
+      "bytes": 248,
+      "sha256": "36065654db9ba8034846096e34a990797dd76c24d3f87e5c9f2bbdecf32750b7"
+    },
+    "services/company-os-mcp-server/dist/omp-mcp.js": {
+      "bytes": 1727,
+      "sha256": "d07af2b8facf15ea807eb80da9d955f9dd603fcb4f6a38e7d8752ad57c7259d8"
+    },
+    "services/company-os-mcp-server/dist/openai-mcp-extensions-compat.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/openai-mcp-extensions-compat.test.js": {
+      "bytes": 5375,
+      "sha256": "f9da3587dc36aa42531aae56bb1bb970560c880db3dfa29fe48c30f82e9e5384"
+    },
+    "services/company-os-mcp-server/dist/openui-tool.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/openui-tool.test.js": {
+      "bytes": 3272,
+      "sha256": "efd904e77a577d6b9bf72ba284541406654cfc6511a56830e0cd2524d669e849"
+    },
+    "services/company-os-mcp-server/dist/operating-contract.d.ts": {
+      "bytes": 6468,
+      "sha256": "c6173aa6775e1132da7c74a03166782bc35c51419667e6661f848c515194972f"
+    },
+    "services/company-os-mcp-server/dist/operating-contract.js": {
+      "bytes": 6412,
+      "sha256": "6275b9bf98424e7659309093c27e328e88d3654e21b33f90f19af6db34baa390"
+    },
+    "services/company-os-mcp-server/dist/operating-contract.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/operating-contract.test.js": {
+      "bytes": 16524,
+      "sha256": "e0b3d5f4ce30e2f1b811374dea47c6c389d2bce3783a1b2f2ec2f44d2666307b"
+    },
+    "services/company-os-mcp-server/dist/papercut-tools.d.ts": {
+      "bytes": 448,
+      "sha256": "6e84489e1e214adc82f14188bc541ce2e133640c462ed4114efcac40a83e52e2"
+    },
+    "services/company-os-mcp-server/dist/papercut-tools.js": {
+      "bytes": 4778,
+      "sha256": "9e089fa002eb913ab1cce6af90b8951d5ec49758b7d9dd7bc7647ea164cf0a5e"
+    },
+    "services/company-os-mcp-server/dist/papercut-tools.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/papercut-tools.test.js": {
+      "bytes": 5695,
+      "sha256": "1d067313802a2826fd23a9631e2230afaef4aba024e82d18b30a3cadf6cf2c4e"
+    },
+    "services/company-os-mcp-server/dist/passport.d.ts": {
+      "bytes": 2247,
+      "sha256": "3773fd410f844f487785ca692186e6e7cbb52a347cddb36740c795c24d42c193"
+    },
+    "services/company-os-mcp-server/dist/passport.js": {
+      "bytes": 8121,
+      "sha256": "ee8573fd8427de7b1a98d8b6d72c691f50734823901e210a8f1ae7d75eb11bf3"
+    },
+    "services/company-os-mcp-server/dist/passport.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/passport.test.js": {
+      "bytes": 4103,
+      "sha256": "16bf4296b53f54c26439efd1a972bb94eecd0d97fda8c9670c3ef1307efdba1d"
+    },
+    "services/company-os-mcp-server/dist/quality-pack.d.ts": {
+      "bytes": 3944,
+      "sha256": "03e623d594d23c716ef6b2bb8a0e43d7d2bad53e7dcf2f21bcd81f730ab9aac3"
+    },
+    "services/company-os-mcp-server/dist/quality-pack.js": {
+      "bytes": 12597,
+      "sha256": "d59ce92d80daecaf8d519b2da4bc4e8591aa8d850829396f51551c180b01011c"
+    },
+    "services/company-os-mcp-server/dist/quality-pack.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/quality-pack.test.js": {
+      "bytes": 5625,
+      "sha256": "0efe65bea6b7fe71b2db0093c2484334af2a705108b92f7ba9086cd7cdb69f1b"
+    },
+    "services/company-os-mcp-server/dist/remote-mcp-config.d.ts": {
+      "bytes": 1869,
+      "sha256": "d0df452f182dab0c648c5809dd3cc5f47269e979e8360fee357d949b8aaf618c"
+    },
+    "services/company-os-mcp-server/dist/remote-mcp-config.js": {
+      "bytes": 6759,
+      "sha256": "291d288b17dff67edab423aed8cfab8fe7705e685dc1e60094145a1071d3762b"
+    },
+    "services/company-os-mcp-server/dist/remote-mcp-config.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/remote-mcp-config.test.js": {
+      "bytes": 2974,
+      "sha256": "573e5d0ede1c4bd8f6f3efd50ad2568144013485f9677f3e3eb3ef5d75a733e1"
+    },
+    "services/company-os-mcp-server/dist/remote-mcp-refusal.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/remote-mcp-refusal.test.js": {
+      "bytes": 4229,
+      "sha256": "8a634d3b59fd32e561802ec35d4d145edc3648d12b49a4323bad5b3c82155a21"
+    },
+    "services/company-os-mcp-server/dist/result-output-schema.d.ts": {
+      "bytes": 7054,
+      "sha256": "cdfbcf0f78ecdfe28f6c03b37a8bbf66b9302cc53bce2116e6cf85444073d389"
+    },
+    "services/company-os-mcp-server/dist/result-output-schema.js": {
+      "bytes": 3445,
+      "sha256": "182619a431dd94f2d56f6c250ac62c8a523a87e01329f7690ffd56b1efd74eef"
+    },
+    "services/company-os-mcp-server/dist/run-grant-file.d.ts": {
+      "bytes": 837,
+      "sha256": "83ed24399347afe95a94729d67ab87bdc4a88e19cbff83fd398528bab19c8e1d"
+    },
+    "services/company-os-mcp-server/dist/run-grant-file.js": {
+      "bytes": 3011,
+      "sha256": "0400c26bc4b572b9cc7e13b5e08e26afd7baa05d17c09db11eea6541fb4c75bf"
+    },
+    "services/company-os-mcp-server/dist/run-grant-file.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/run-grant-file.test.js": {
+      "bytes": 2772,
+      "sha256": "aa8e18b2e2c03fc0c4cc30d603ce4a479d1e1e3c1408a5e38673e423e8bf1d75"
+    },
+    "services/company-os-mcp-server/dist/setup.d.ts": {
+      "bytes": 3058,
+      "sha256": "f57ea03f5b0d8c358e32350dfdd66a1f933482653881b9ac6dc2afc3d8279c43"
+    },
+    "services/company-os-mcp-server/dist/setup.js": {
+      "bytes": 12744,
+      "sha256": "5582157c518a27975d5a3600cc241054558c6f24669a29bbd1b8b4709349c4f7"
+    },
+    "services/company-os-mcp-server/dist/setup.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/setup.test.js": {
+      "bytes": 12491,
+      "sha256": "49d415b88d160e9f45ec6699ad72f2fe2d14acf41c96cebf5c05103f5ccd2fd3"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat-client.d.ts": {
+      "bytes": 562,
+      "sha256": "3bbf5dd3662cacdcc16f26fcab4ae36bee6d53d49b9c0165dce86694b74ea0ad"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat-client.js": {
+      "bytes": 5900,
+      "sha256": "e3da328d1bab555351e9a535de32297ecc92db8e5b6b8507b614fa99dbadd622"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat-client.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat-client.test.js": {
+      "bytes": 11839,
+      "sha256": "ff944fb3ad463a43c49302031472a2f0d27176202b34784d34ca7b86190638bd"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat.d.ts": {
+      "bytes": 324,
+      "sha256": "b301b7544b88946cbdf5ef46ed226432b82dca733eef7bd8ff73b137b7d4f304"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat.js": {
+      "bytes": 7331,
+      "sha256": "c3524698b428920bfafc7ff10069b605e67a9ace87d49fefe3f0a37d223ae5b4"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/terminal-chat.test.js": {
+      "bytes": 2537,
+      "sha256": "ae25af19814f272b0c1c3a28a4cb13aabc50567a6d91266594db9fe6b85133f9"
+    },
+    "services/company-os-mcp-server/dist/tool-contract.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/tool-contract.test.js": {
+      "bytes": 8074,
+      "sha256": "ab9e47935636131a57cb7845e31e7b8ba95482e966e181cb18f704fd77ad3ab2"
+    },
+    "services/company-os-mcp-server/dist/tool-definitions.d.ts": {
+      "bytes": 1876,
+      "sha256": "0100192c9f137fc717950654a0b35fb4cd816c62597aa344ddfdfbf91505ab99"
+    },
+    "services/company-os-mcp-server/dist/tool-definitions.js": {
+      "bytes": 48706,
+      "sha256": "344e365974026c90d8343aedf42ae515cfa103a535f150a089a69d8821f9c7e4"
+    },
+    "services/company-os-mcp-server/dist/tool-scope.d.ts": {
+      "bytes": 375,
+      "sha256": "97faa12e6c6e0358d404cc690112c63982594f2db1c51ec5c68b53153f535844"
+    },
+    "services/company-os-mcp-server/dist/tool-scope.js": {
+      "bytes": 1277,
+      "sha256": "87b4add39eeb8e5087fcfca11a623677555c0a8cfbdd08d7da189585beb743f1"
+    },
+    "services/company-os-mcp-server/dist/tool-scope.test.d.ts": {
+      "bytes": 11,
+      "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+    },
+    "services/company-os-mcp-server/dist/tool-scope.test.js": {
+      "bytes": 1089,
+      "sha256": "c8a3ed9aa3cf148ba02430b605cc0ac9f0a7430be8987f61ab30cb51e17e503e"
+    }
+  },
+  "Node_version": "24.21.0",
+  "focused_checks": "27 passed,0failed,0skipped final attributed fixture",
+  "actual_service_build": "passed tsc+runtimeassets",
+  "Console_typecheck": "passed",
+  "normal_hooks": "passed applicable; skipped non-applicable languages, no no-verify",
+  "drift_warning": "missing uninitialized baseline company-os-sdk gitlink TSsource/tsconfig; no SDK port",
+  "fresh_upgrade_actual_JS_pair": "not yet run",
+  "Rust_build": "not run; no Rust/schema edits",
+  "live_registration_or_approval": "not performed"
+}

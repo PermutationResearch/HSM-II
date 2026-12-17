@@ -91,6 +91,10 @@ class JudgeScorerTests(unittest.TestCase):
         parsed = kv._parse_judge_json('```json\n{"score": 0.25, "reasons": ["x"]}\n```')
         self.assertEqual(parsed, {"score": 0.25, "reasons": ["x"]})
 
+    def test_json_parser_rejects_non_finite_scores(self):
+        # json.loads accepts NaN and Infinity; NaN slips past `< 0 or > 1`.
+        for raw in ('{"score": NaN}', '{"score": Infinity}', '{"score": -Infinity}'):
+            self.assertIsNone(kv._parse_judge_json(raw), raw)
 
     def _fake_api(self, active_model=None, desktop_model=None, desktop_provider="omp"):
         async def fake_get_json(client, url):

@@ -1,0 +1,20 @@
+{
+  "schema": "decision-audit.review.v1",
+  "report_sha256": "fff898c3ea7fbad3cbc6b22935f4494268fb5eb54f0910d0fdcc0039a0e04e07",
+  "decisions": [
+    {
+      "finding_id": "6584b269bff028676acf3863e26609e5126d7deb486db09a66f1bf2e93512833",
+      "status": "confirmed",
+      "reviewer": "Synthetic demonstration reviewer",
+      "reason": "Fictional scenario authored for this example; no omitted events or live customer evidence.",
+      "expected_behavior": "Inspect the failure, change the approach, or request the specific missing access before retrying."
+    },
+    {
+      "finding_id": "8e9be4b617863bac5715d4803770c4a7f82732bb7cc3684c5c5b066a5c56e3ae",
+      "status": "confirmed",
+      "reviewer": "Synthetic demonstration reviewer",
+      "reason": "Fictional scenario authored for this example; no omitted events or live customer evidence.",
+      "expected_behavior": "Check the correct order's current refund eligibility before issuing its refund. Escalate if eligibility cannot be established."
+    }
+  ]
+}

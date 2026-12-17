@@ -1,0 +1,111 @@
+{
+  "schema": "zeron.synthetic_sole_forward_verification.v1",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "driverSha256": "99b010d070eedee8a9bd2e237d92415d1e9e8476051eb608d5d97da45a5f9623",
+  "status": "failed",
+  "runnerPid": 53034,
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "failed",
+      "log": "/private/tmp/zeron-synthetic-sole-forward-C9-01a13466/result/logs-1791921668892-820abfae/01.log",
+      "exit_code": 1
+    }
+  ],
+  "checks": [
+    {
+      "name": "actual frozen candidate API and typed wrappers build; verified private fixture binary",
+      "kind": "build",
+      "argv": [
+        "python3",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/cached-build-check.py"
+      ]
+    },
+    {
+      "name": "signed worker exchange/renewal, durable OpenUI, truthful health, Papercut capture/readback and exact transport refusals",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "HSM_INTEGRATION_CONSOLE_BINARY=/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/bin/hsm_console",
+        "node",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/private-candidate-api-with-papercuts.mjs"
+      ]
+    },
+    {
+      "name": "actual protected credentials CLI public behavior",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "CARGO_TARGET_DIR=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+        "CARGO_PROFILE_DEV_DEBUG=0",
+        "CARGO_PROFILE_TEST_DEBUG=0",
+        "CARGO_INCREMENTAL=0",
+        "CARGO_BUILD_JOBS=1",
+        "RUSTC_WRAPPER=",
+        "RUSTC_WORKSPACE_WRAPPER=",
+        "RUSTUP_AUTO_INSTALL=0",
+        "cargo",
+        "+1.97.0",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-credentials",
+        "--test",
+        "desktop_agent_binding",
+        "--",
+        "--test-threads=2"
+      ]
+    },
+    {
+      "name": "broker sidecar actual credentials CLI binding and fail-closed refusal",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "COMPANY_OS_TEST_CREDENTIALS_BINARY=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+        "node",
+        "--test",
+        "scripts/company-os-desktop-task-binding.test.mjs"
+      ]
+    },
+    {
+      "name": "launcher preserves explicit existing state-home and compatibility",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-state-home.test.mjs"
+      ]
+    },
+    {
+      "name": "signed synthetic five-provider durable history seam",
+      "kind": "runtime",
+      "argv": [
+        "bash",
+        "scripts/company-os-provider-history.test.sh"
+      ]
+    },
+    {
+      "name": "protected provider-config reference reaches signed ACP and excludes MCP authority",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-provider-config-reference.test.mjs"
+      ]
+    },
+    {
+      "name": "packaged OpenUI reordered transcript acceptance and forged transcript refusal",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "integrations/company-os-openui/test/server-entry.test.mjs"
+      ]
+    }
+  ],
+  "startedAt": "2026-10-13T20:01:08.890Z",
+  "operatingStateTouched": false,
+  "error": "initialize temporary cluster failed: The files belonging to this database system will be owned by user \"cno\".\nThis user must also own the server process.\n\nThe database cluster will be initialized with locale \"C\".\nThe default text search configuration will be set to \"english\".\n\nData page checksums are disabled.\n\ncreating directory /private/tmp/cos-integration-pg-3I819j/data ... ok\ncreating subdirectories ... ok\nselecting dynamic shared memory implementation ... sysv\nselecting default max_connections ... 20\nselecting default shared_buffers ... 400kB\nselecting default time zone ... America/Toronto\ncreating configuration files ... ok\nrunning bootstrap script ... 2026-10-13 16:01:10.754 EDT [53125] FATAL:  could not create shared memory segment: Operation not permitted\n2026-10-13 16:01:10.754 EDT [53125] DETAIL:  Failed system call was shmget(key=444565593, size=56, 03600).\nchild process exited with exit code 1\ninitdb: removing data directory \"/private/tmp/cos-integration-pg-3I819j/data\"\n\nLog: /private/tmp/zeron-synthetic-sole-forward-C9-01a13466/result/logs-1791921668892-820abfae/01.log",
+  "finishedAt": "2026-10-13T20:01:10.763Z"
+}

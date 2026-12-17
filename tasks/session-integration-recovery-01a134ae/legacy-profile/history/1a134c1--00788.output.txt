@@ -1,0 +1,178 @@
+20261005020000	20261005020000__company_surface_input_state.sql
+20261006011000	20261006011000__reachable_human_owner_oversight.sql
+20261006030000	20261006030000__summary_tree_merge_pairwise_v2.sql
+20261006031000	20261006031000__chat_summary_source_retention.sql
+20261006032000	20261006032000__summary_nodes_force_rls.sql
+20261006040000	20261006040000__projection_repair_governance_receipts.sql
+20261006041000	20261006041000__review_delivery_sync_governance_events.sql
+20261006120000	20261006120000__company_agent_principal_kind.sql
+20261007140000	20261007140000__beads_outbox_worker_enrollment.sql
+20261007150000	20261007150000__agent_app_sessions.sql
+20261007200000	20261007200000__customer_agent_access.sql
+20261007210000	20261007210000__conversation_memory_tree.sql
+20261008010000	20261008010000__living_world.sql
+20261008020000	20261008020000__human_membership_principal_discovery.sql
+20261008030000	20261008030000__human_crm_capture_agent_exchange.sql
+20261008040000	20261008040000__world_call_grants.sql
+20261008050000	20261008050000__company_configuration_projection_drift_timestamp_normalization.sql
+20261008060000	20261008060000__extension_effect_definer_tenant_helper_grant.sql
+20261009010000	20261009010000__extension_sensitive_core_policy.sql
+20261009020000	20261009020000__replanner_advisory_lineage.sql
+20261009030000	20261009030000__replanner_marker_failure_requeue.sql
+20261009040000	20261009040000__wait_condition_reactivation.sql
+20261009050000	20261009050000__tool_reconciliation_receipt_lookup.sql
+20261009060000	20261009060000__worker_environment_run_fence_helpers.sql
+20261009070000	20261009070000__extension_terminal_task_policy_denial.sql
+20261010010000	20261010010000__company_operating_definition_runtime_update_grants.sql
+20261010011000	20261010011000__world_repair_coordination.sql
+20261010012000	20261010012000__world_repair_projection_and_closure.sql
+20261010013000	20261010013000__world_repair_admission_limits.sql
+20261010014000	20261010014000__world_repair_gate_evidence.sql
+20261010015000	20261010015000__world_repair_reviewed_dependencies.sql
+20261010016000	20261010016000__world_repair_reopen_reconciliation.sql
+20261010017000	20261010017000__world_repair_reproduction_reviews.sql
+20261010018000	20261010018000__world_repair_close_operation_bindings.sql
+20261010019000	20261010019000__world_repair_policy_bindings.sql
+20261010020000	20261010020000__memory_capture_removal.sql
+20261010020001	20261010020001__world_repair_reconciliation_settlement.sql
+20261010021000	20261010021000__world_repair_builder_identity.sql
+20261010022000	20261010022000__world_repair_retry_claim_guard.sql
+20261010030000	20261010030000__trace_skill_separate_activation_rollout.sql
+20261010040000	20261010040000__runtime_policy_rollout_observations.sql
+20261010050000	20261010050000__restore_review_human_gate_definer.sql
+20261011010000	20261011010000__operational_refresh_attempts.sql
+20261012010000	20261012010000__mcp_refresh_credential_purpose.sql
+20261013010100	20261013010100__workbench_helper_company_erasure.sql
+20261013010200	20261013010200__company_erasure_cascade_exception.sql
+20261013020000	20261013020000__outside_agent_consent.sql
+20261013020100	20261013020100__desktop_agent_assignment_scope_forward.sql
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261008030000__human_crm_capture_agent_exchange.sql:32:    DROP CONSTRAINT IF EXISTS company_delegations_active_identity_chk;
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261008030000__human_crm_capture_agent_exchange.sql:34:    ADD CONSTRAINT company_delegations_active_identity_chk CHECK (
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261007150000__agent_app_sessions.sql:29:    DROP CONSTRAINT IF EXISTS company_delegations_active_identity_chk;
+/private/tmp/company-os-integration-active-01a134ae/migrations/20261007150000__agent_app_sessions.sql:31:    ADD CONSTRAINT company_delegations_active_identity_chk CHECK (
+-- bead hsm-external-agent-access-r14t.1.1).
+--
+-- An agent-app session is the same object as a human CLI session
+-- (20260930060000, 20261002010000) with three differences:
+--   * the client is an outside OAuth client identified by an https client_id
+--     URL (Client ID Metadata Document), not the literal companyos-cli;
+--   * the approving owner/admin chooses a non-empty SUBSET of the seven CLI
+--     scopes instead of receiving all seven;
+--   * the session is bound to one protected resource (the MCP endpoint URL),
+--     recorded at consent and returned to the resource server for audience
+--     checks.
+--
+-- Shape: one `agent-app-<20 hex>` worker (role worker, adapter_type agent-app)
+-- per (membership, client_id), holding one human-rooted, non-redelegable
+-- delegation per chosen scope with grant_source='human_agent_app_grant'.
+-- Expiry is clamped to the issuing device authorization, exactly like CLI.
+--
+-- The CLI shape is unchanged: its CHECK branch, its liveness predicate, its
+-- lapse function (still CLI-only, so a CLI re-login never revokes agent apps)
+-- and its issue routine are not modified. The lapse triggers now call both
+-- lapse functions, and the refresh/access/revoke routines accept either worker
+-- shape. Humans still cannot grant to any other principal.
+
+-- 1. Stored shape: main's constraint (CLI and desktop alternatives from
+-- 20261006210000, unchanged) plus a separate agent-app alternative.
+ALTER TABLE public.company_delegations
+    DROP CONSTRAINT IF EXISTS company_delegations_active_identity_chk;
+ALTER TABLE public.company_delegations
+    ADD CONSTRAINT company_delegations_active_identity_chk CHECK (
+        status <> 'active' OR (
+            grantor_id IS NOT NULL
+            AND grantee_id IS NOT NULL
+            AND expires_at IS NOT NULL
+            AND (
+                (
+                    grantor_kind IN ('company_agent','agent_binding')
+                    AND (
+                        grantee_kind IN ('company_agent','agent_binding')
+                        OR (
+                            grantee_kind='human_membership'
+                            AND grantor_kind='company_agent'
+                            AND action_scope='company_os:tools'
+                            AND parent_delegation_id IS NULL
+                            AND redelegable=false
+                        )
+                    )
+                )
+                -- Every comparison is null-safe: a NULL here would make the
+                -- whole CHECK pass.
+                OR (
+                    grantor_kind='human_membership'
+                    AND grantee_kind IS NOT DISTINCT FROM 'company_agent'
+                    AND parent_delegation_id IS NULL
+                    AND depth IS NOT DISTINCT FROM 0
+                    AND redelegable IS FALSE
+                    AND (
+                        (
+                            coalesce(metadata->>'grant_source','')='human_cli_session'
+                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+                        )
+                        OR (
+                            coalesce(metadata->>'grant_source','')='human_desktop_agent'
+                            AND coalesce(action_scope,'')='company_os:tasks'
+                        )
+                        OR (
+                            coalesce(metadata->>'grant_source','')='human_agent_app_grant'
+                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+                            AND coalesce(metadata->>'client_id','') ~ '^https://'
+                        )
+                    )
+                )
+            )
+        )
+    );
+
+-- 2. Live authority predicate. The name is kept because the scope resolver
+-- Device-issued CRM email capture workers.
+--
+-- Capture (services/crm-email-capture) is headless: it reads the synced
+-- mailbox and writes `email-capture` deal suggestions through the governed
+-- external-records route, which needs a company agent holding
+-- `company_os:tasks`. It used to need a principal token that a person issued
+-- in Governance and pasted into a file. People never handle keys, so capture
+-- now enrolls the way the Zeron desktop does (20261006210000): the Console's
+-- device key on this Mac signs `human-access/crm-capture-agent-exchange`, and
+-- a device-authorized owner/admin becomes the root grantor of a
+-- non-redelegable `company_os:tasks` delegation to that device
+-- authorization's own `crm-email-capture-*` worker (role worker, adapter_type
+-- crm-email-capture), separate from any desktop worker.
+--
+-- Enforcement is the desktop agent's, applied to a second worker family:
+--   * the CHECK accepts grant_source human_crm_capture_agent for the tasks
+--     scope only;
+--   * company_human_crm_capture_agent_token_issue is its only writer: one
+--     worker per device authorization, one live delegation, an access token of
+--     at most 60 minutes, no refresh credential (renewal is another
+--     device-signed exchange);
+--   * company_human_desktop_delegation_root_is_live, which the scope resolver
+--     already consults, now accepts a capture root whose worker and grant
+--     source belong to the same family, re-checking the human chain at
+--     resolution time;
+--   * company_human_desktop_agents_lapse, which every lapse trigger already
+--     calls, now also revokes capture workers' delegations and tokens and
+--     deactivates them.
+
+-- 1. Stored shape: 20261007150000's constraint plus the capture alternative.
+ALTER TABLE public.company_delegations
+    DROP CONSTRAINT IF EXISTS company_delegations_active_identity_chk;
+ALTER TABLE public.company_delegations
+    ADD CONSTRAINT company_delegations_active_identity_chk CHECK (
+        status <> 'active' OR (
+            grantor_id IS NOT NULL
+            AND grantee_id IS NOT NULL
+            AND expires_at IS NOT NULL
+            AND (
+                (
+                    grantor_kind IN ('company_agent','agent_binding')
+                    AND (
+                        grantee_kind IN ('company_agent','agent_binding')
+                        OR (
+                            grantee_kind='human_membership'
+                            AND grantor_kind='company_agent'
+                            AND action_scope='company_os:tools'
+                            AND parent_delegation_id IS NULL
+                            AND redelegable=false
+                        )

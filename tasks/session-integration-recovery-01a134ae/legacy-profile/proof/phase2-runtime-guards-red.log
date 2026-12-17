@@ -1,0 +1,459 @@
+✖ refuses a shared database name even on the local host and migration principal (49.041125ms)
+✖ refuses a lane pointed at another cluster (45.386375ms)
+✖ refuses an executor credential substituted into the migration lane (40.739541ms)
+✖ refuses dotenv loading and automatic migrations before launching anything (43.574709ms)
+✖ private database routing alone cannot substitute for a built app (46.685042ms)
+✖ legacy profile refuses an absent or false generated-cluster proof (46.847958ms)
+✖ legacy profile refuses the canonical fixture socket namespace (49.6735ms)
+✖ owned legacy fixture routing still requires actual built app inputs (58.289458ms)
+✖ canonical workflow refuses the legacy-only upgrade_ui kind (55.876583ms)
+✖ upgrade_ui refuses an absent generated legacy proof (48.337292ms)
+✖ owned legacy upgrade_ui still requires built app inputs (47.330083ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 0
+ℹ fail 11
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 597.458458
+
+✖ failing tests:
+
+test at scripts/company-os-integration-runtime.test.mjs:33:1
+✖ refuses a shared database name even on the local host and migration principal (49.041125ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /private workflow database URLs are required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:34:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /private workflow database URLs are required/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:36:1
+✖ refuses a lane pointed at another cluster (45.386375ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /database lanes must share the private cluster/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:39:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /database lanes must share the private cluster/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:41:1
+✖ refuses an executor credential substituted into the migration lane (40.739541ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /private workflow database URLs are required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:44:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /private workflow database URLs are required/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:46:1
+✖ refuses dotenv loading and automatic migrations before launching anything (43.574709ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /private workflow flags are required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:49:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /private workflow flags are required/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:52:1
+✖ private database routing alone cannot substitute for a built app (46.685042ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /built binary and production Console are required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:53:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /built binary and production Console are required/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:56:1
+✖ legacy profile refuses an absent or false generated-cluster proof (46.847958ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /legacy profile requires the owned generated fixture/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:60:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /legacy profile requires the owned generated fixture/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:63:1
+✖ legacy profile refuses the canonical fixture socket namespace (49.6735ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /legacy profile requires its generated fixture socket/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:66:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /legacy profile requires its generated fixture socket/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:68:1
+✖ owned legacy fixture routing still requires actual built app inputs (58.289458ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /built binary and production Console are required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:71:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /built binary and production Console are required/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:74:1
+✖ canonical workflow refuses the legacy-only upgrade_ui kind (55.876583ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /private workflow database kind is required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:76:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /private workflow database kind is required/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:78:1
+✖ upgrade_ui refuses an absent generated legacy proof (48.337292ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /legacy profile requires the owned generated fixture/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:80:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /legacy profile requires the owned generated fixture/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-integration-runtime.test.mjs:82:1
+✖ owned legacy upgrade_ui still requires built app inputs (47.330083ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /built binary and production Console are required/. Input:
+  
+  'node:internal/modules/esm/resolve:272\n' +
+    '    throw new ERR_MODULE_NOT_FOUND(\n' +
+    '          ^\n' +
+    '\n' +
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n" +
+    '    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n' +
+    '    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n' +
+    '    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n' +
+    '    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n' +
+    '    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n' +
+    '    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n' +
+    '    at #resolve (node:internal/modules/esm/loader:687:17)\n' +
+    '    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n' +
+    '    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n' +
+    '    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n' +
+    "  code: 'ERR_MODULE_NOT_FOUND',\n" +
+    "  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n" +
+    '}\n' +
+    '\n' +
+    'Node.js v24.21.0\n'
+  
+      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.test.mjs:84:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: "node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs' imported from /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-runtime.mjs\n    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n    at #resolve (node:internal/modules/esm/loader:687:17)\n    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/legacy493-guard-red-onx72obs/scripts/company-os-integration-papercut.mjs'\n}\n\nNode.js v24.21.0\n",
+    expected: /built binary and production Console are required/,
+    operator: 'match',
+    diff: 'simple'
+  }

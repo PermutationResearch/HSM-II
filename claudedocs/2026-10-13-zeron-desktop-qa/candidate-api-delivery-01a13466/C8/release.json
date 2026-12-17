@@ -1,0 +1,5 @@
+{
+  "allowed": false,
+  "tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "reason": "Root user-priority hold: Simplify session integration; no build or PG release yet"
+}

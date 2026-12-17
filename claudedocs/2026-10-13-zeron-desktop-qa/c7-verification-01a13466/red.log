@@ -1,0 +1,244 @@
+✖ env-cleared readiness uses the protected provider-config reference without executing config (114.209ms)
+✔ explicit provider-config reference takes precedence over a malformed root pointer (82.197583ms)
+✖ refuse root-public provider config before readiness (100.814792ms)
+✖ refuse root-symlink provider config before readiness (113.77ms)
+✖ refuse target-public provider config before readiness (95.275667ms)
+✖ refuse target-symlink provider config before readiness (100.853667ms)
+✖ refuse target-missing provider config before readiness (100.097334ms)
+✖ refuse relative provider config before readiness (101.090542ms)
+✖ refuse dynamic provider config before readiness (121.325459ms)
+✖ refuse duplicate provider config before readiness (137.43225ms)
+✖ refuse target-unowned provider config before readiness (122.148834ms)
+✖ refuse empty provider config before readiness (126.055333ms)
+✔ ordinary default provider values remain supported without a pointer (141.649375ms)
+✖ admitted provider receives provider key while file authority cannot change its immutable grant (78.364416ms)
+✔ MCP sidecar ignores the provider pointer and reconstructs no provider secrets (361.631042ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 3
+ℹ fail 12
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1939.795875
+
+✖ failing tests:
+
+test at scripts/company-os-provider-config-reference.test.mjs:24:1
+✖ env-cleared readiness uses the protected provider-config reference without executing config (114.209ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'login_required'
+  - 'ready'
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:26:51
+      at fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:9)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'login_required',
+    expected: 'ready',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse root-public provider config before readiness (100.814792ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse root-symlink provider config before readiness (113.77ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse target-public provider config before readiness (95.275667ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse target-symlink provider config before readiness (100.853667ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse target-missing provider config before readiness (100.097334ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse relative provider config before readiness (101.090542ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse dynamic provider config before readiness (121.325459ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse duplicate provider config before readiness (137.43225ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse target-unowned provider config before readiness (122.148834ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:36:2
+✖ refuse empty provider config before readiness (126.055333ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 78
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:47:32
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 78,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-provider-config-reference.test.mjs:67:1
+✖ admitted provider receives provider key while file authority cannot change its immutable grant (78.364416ms)
+  AssertionError [ERR_ASSERTION]: Company OS provider broker: OpenRouter API key is unavailable inside the broker
+  
+  
+  78 !== 0
+  
+      at file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:71:89
+      at async fixture (file:///private/tmp/zeron-private-integration-source-01a13466/scripts/company-os-provider-config-reference.test.mjs:20:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 78,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

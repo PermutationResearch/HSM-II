@@ -1,0 +1,95 @@
+HSM Company OS
+Yours to run
+Collapse workspace navigation
+Chat
+Work
+Proof
+Operate
+All workspace areas
+Projects
+Your agents
+System
+Legacy console
+Workspace
+Start
+Runtime
+Auto
+Company
+Company…
+Private integration fresh
+Verified
+Company access
+/
+Private integration fresh Workspace
+Needs attention
+Zeron desktop
+
+What would make this work worthwhile? Describe the outcome, why it matters, and what a useful result should include. You can edit the brief and choose an agent before sending it.
+
+Plan this week’s highest-impact work
+Review blocked tasks and propose next actions
+Research competitors and draft a launch memo
+Work stopped safely
+Work stopped safely
+
+This trace reports actions and receipts. It does not expose private model reasoning.
+
+No supported worker provider is active. Check the runtime in Operate.
+
+Cloud model
+Result
+Evidence
+Task
+
+FIRST USEFUL WORKFLOW
+
+Make Company OS concrete in one outcome.
+3 QUESTIONS
+
+Company OS can do many things. Start with the recurring workflow that costs you the most, and we’ll recommend one bounded first win you can test.
+
+01 · COMPANY TYPE
+Professional services
+Retail & ecommerce
+Property management
+SaaS / software
+Field services
+Other
+02 · COSTLY RECURRING WORKFLOW
+Follow up on customer requests and leads
+Chase invoices and overdue payments
+Triage support issues and route escalations
+Turn incoming work into an owned task
+03 · OUTCOME THAT MATTERS
+
+A number or time target makes the first proof easier to judge.
+
+YOUR FIRST WIN WILL APPEAR HERE
+
+01
+
+Name the work
+
+Pick one recurring workflow that repeatedly consumes attention.
+
+02
+
+Name the change
+
+Describe the observable result that would make it worth fixing.
+
+03
+
+Test one wedge
+
+Use the recommendation as a concrete starting point, not a tour of every feature.
+
+Complete the workflow and outcome fields to get one recommendation. The system stays broad; your first proof does not.
+
+Why this answer is trustworthy
+
+Execution stays disabled until the active worker proves the selected provider; completed work keeps its evidence and verifier outcome attached.
+
+Company search
+
+Search work, memory, agents, activity, and routes

@@ -1,0 +1,21 @@
+/bin/zsh
+-lc
+/usr/bin/python3 -c 'from pathlib import Path; p=Path("/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs"); s=p.read_text(); old="""    let pool =
+        connect_role_url(MIGRATION_URL, &url, 2, \"hsm_company_migration_owner\", true).await?;
+    let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+    profile
+        .verify_or_apply(&pool, crate::migration_history::MigrationIntent::Upgrade)
+        .await?;
+    Ok(Some(pool))"""; new="""    let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+    let pool =
+        connect_role_url(MIGRATION_URL, &url, 2, \"hsm_company_migration_owner\", true).await?;
+    if let Err(error) = profile
+        .verify_or_apply(&pool, crate::migration_history::MigrationIntent::Upgrade)
+        .await
+    {
+        pool.close().await;
+        return Err(error);
+    }
+    Ok(Some(pool))"""; assert old in s; s=s.replace(old,new); old="""        let migration_pool = connect_role_url("""; s=s.replace(old,"""        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+        let migration_pool = connect_role_url(""",1); needle="""        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+        let intent = if run_migrations"""; assert needle in s; s=s.replace(needle,"""        let intent = if run_migrations"""); p.write_text(s)'

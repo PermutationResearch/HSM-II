@@ -1,0 +1,50 @@
+{
+  "schema": "papercut.live-readonly-round2.v1",
+  "api": {
+    "bearer_only_health": 200,
+    "health_with_rejected_principal": 401,
+    "principal_session": 401,
+    "corrected_cli": {
+      "status": "failed",
+      "transport": "verified",
+      "principal": "unverified",
+      "workspace": "unverified",
+      "check": "principal",
+      "http_status": 401,
+      "refreshed": false
+    }
+  },
+  "signing_pair": {
+    "check": "--check-only",
+    "exit_code": 0,
+    "output": "none",
+    "key_rotation": false
+  },
+  "desktop": {
+    "command": "/private/tmp/hsm-binding-check-venv/bin/python scripts/catalog_readiness.py --required company-os --required codex --optional hermes --readiness-timeout3 --catalog-timeout5",
+    "exit_code": 0,
+    "ipc": "ready",
+    "catalogs": [
+      {
+        "harness": "company-os",
+        "status": "catalog_ready",
+        "model_count": 50
+      },
+      {
+        "harness": "codex",
+        "status": "catalog_ready",
+        "model_count": 9
+      },
+      {
+        "harness": "hermes",
+        "status": "not_installed",
+        "required": false
+      }
+    ],
+    "required_catalogs_ready": true
+  },
+  "limits": [
+    "Read-only requests against existing services; no credentials/grants/bindings changed",
+    "Catalogs do not prove provider identity, quota, modelreply, or historical startupcause"
+  ]
+}

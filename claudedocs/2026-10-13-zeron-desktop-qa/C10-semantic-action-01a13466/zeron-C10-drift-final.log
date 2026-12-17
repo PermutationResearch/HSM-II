@@ -1,0 +1,5 @@
+Company OS TypeScript safety: FAIL (2 finding(s))
+- company-os-sdk/typescript/src: required TypeScript source directory is missing
+- company-os-sdk/typescript/tsconfig.json: required tsconfig is missing
+agent red-squiggle: Company OS TypeScript safety gate failed; remove explicit any and unsafe compiler suppressions.
+agent red-squigglies: 1 warning(s)

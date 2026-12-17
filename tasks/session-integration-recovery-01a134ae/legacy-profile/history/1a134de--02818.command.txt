@@ -1,0 +1,11 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+import json,hashlib
+r=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae'); c=Path('/private/tmp/company-os-integration-active-01a134ae')
+for path,pin in json.loads((r/'proof/source-files.json').read_text()).items():
+ assert hashlib.sha256((c/path).read_bytes()).hexdigest()==pin,path
+print('all five active inputs unchanged; proposal patch remains isolated')
+print('patch_bytes=',(r/'legacy493-proposal.patch').stat().st_size)
+PY

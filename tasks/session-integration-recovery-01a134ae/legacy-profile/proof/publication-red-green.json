@@ -1,0 +1,15 @@
+{
+  "status": "fixture_publication_tests_passed_only",
+  "red_exit": 1,
+  "red_cause": "Original verifier omitted two override SQL inputs and registry:546 emitted versus549 required",
+  "green_exit": 0,
+  "green_tests": 11,
+  "green_pass": 11,
+  "green_fail": 0,
+  "green_skip": 0,
+  "fixed_verifier_sha256": "f8a3d8211c33df956b436af4fa4d3914a55f9a75eb2402b1097ca5b4eb9580f4",
+  "fixed_source_restored": true,
+  "network_redirect": "Owned Git fixture only; no real publication",
+  "compiler_started": false,
+  "database_connected": false
+}

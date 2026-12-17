@@ -1,0 +1,55 @@
+{
+  "schema": "company_os.one_shot_http_fixture_source.v1",
+  "copied_from": "/private/tmp/company-os-integration-active-01a134ae/scripts/company-os-integration-runtime.mjs",
+  "copied_from_sha256": "5fa0834ff627683d96882bd947995457ce62f389bad43c4d7fc757137a75ceeb",
+  "runner": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/one-shot-http-test/run-fixture.mjs",
+  "runner_sha256": "50566132adc92ce3b049ceb1f5a6b249debf31aa33cbae2638f18470eac1f355",
+  "production_source_changed": false,
+  "index_changed": false,
+  "runtime_execution": "Meaningful public RED for human approval permission bug; one-shot missing-consumption-link guard not reached.",
+  "isolation": "canonical five-role generated fresh/upgrade DB and localhost API/UI; own Keychain/browser/processes",
+  "main_difference": "Replace unrelated Papercut/OpenUI/task/restart checks after authentic public run renewal with targeted one-shot helper.",
+  "files": [
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/one-shot-http-test/probe.mjs",
+      "sha256": "0f54d918b9237a50428324b81c2f34111a111762546c620a8e90f56487e7df9c",
+      "lines": 102
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/one-shot-http-test/run-fixture.mjs",
+      "sha256": "50566132adc92ce3b049ceb1f5a6b249debf31aa33cbae2638f18470eac1f355",
+      "lines": 356
+    },
+    {
+      "path": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/one-shot-http-test/verify-one-shot.mjs",
+      "sha256": "707a5347f2ebf8845a06544faebb28c941d5d34d6d929ae54af2a39d239ebae1",
+      "lines": 147
+    }
+  ],
+  "syntax_checks": "node --check probe, runtime runner and helper passed",
+  "actual_runtime_status": "Old74bd fresh run joined exit1 at genuine owner approval HTTP500; all owned cleanup passed. Stop on setup failure honored; new1b610 not run.",
+  "login_and_diagnostic_patch_from": "/private/tmp/company-os-integration-active-01a134ae/scripts/company-os-integration-runtime.mjs",
+  "login_and_diagnostic_source_sha256": "0931299be3c3dc737c58ff42f60a2833a8d6e40e9a8cb902b8b2d5d6b9d18391",
+  "runtime_hold": "Await parent review/integration of protected authority fix and new compiled binary; no runtime active.",
+  "cleanup_patch_from": "/private/tmp/company-os-integration-active-01a134ae/scripts/company-os-integration-runtime.mjs",
+  "cleanup_source_sha256": "5345791a7f3063fb85fccfbe13b0b744d42d9ad6572078e0b664bb5ea8f67763",
+  "cleanup_contract": "Accept zero, or confirmed requested SIGTERM with signal SIGTERM/code143; reject SIGKILL or unexpected code143. Record cleanup and separate application assertion receipts.",
+  "postgres_fixture": {
+    "schema": "company_os.owned_external_generated_pg.v1",
+    "source": "/private/tmp/company-os-integration-active-01a134ae/scripts/company-os-integration-postgres.mjs",
+    "source_sha256": "3de653b35e43c54b522a04006a62ff20e8f51ebefca5db9bf81fcebc1572baf5",
+    "fixture_copy": "/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/external-pg/private-postgres.mjs",
+    "copy_sha256": "73ae3f6b2ca0ed5701127365468b9d540a9f405ecfac80a5900a03c3c2c572dc",
+    "exact_change": {
+      "from": "const work = mkdtempSync('/private/tmp/cos-integration-pg-');",
+      "to": "const work = mkdtempSync('/Volumes/HSMAuditBuildCache/cos-pg-01a134ae/pg-');"
+    },
+    "parent": "/Volumes/HSMAuditBuildCache/cos-pg-01a134ae",
+    "parent_uid": 501,
+    "parent_mode": "0o700",
+    "database_scope": "generated private fresh/upgrade only; no operating data or credentials",
+    "unix_socket_path_max_bytes": 75,
+    "verification_status": "prepared; runtime not yet run"
+  },
+  "approval_failure_proposal": "/private/tmp/company-os-human-approval-fix-01a134ae/proposal.md"
+}

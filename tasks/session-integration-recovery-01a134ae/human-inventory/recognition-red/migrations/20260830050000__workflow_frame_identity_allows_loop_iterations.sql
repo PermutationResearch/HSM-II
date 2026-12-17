@@ -1,0 +1,33 @@
+-- Drop the unconditional five-column frame identity key: it contradicts loops.
+--
+-- WHAT WAS BROKEN. `company_workflow_frames` carries two *partial* identity
+-- indexes that encode the real model:
+--
+--   root  : UNIQUE(workflow_run_id, node_id, attempt)                  WHERE parent_frame_id IS NULL
+--   child : UNIQUE(workflow_run_id, parent_frame_id, node_id,
+--                  COALESCE(iteration_index,0), attempt)               WHERE parent_frame_id IS NOT NULL
+--
+-- and `company_workflow_frame_admit` computes `next_attempt` scoped the same
+-- way -- by parent frame and iteration. But the table also declared an
+-- *unconditional*
+--
+--   UNIQUE(company_id, workflow_run_id, workflow_definition_version_id,
+--          node_id, attempt)
+--
+-- which omits both `parent_frame_id` and `iteration_index`. A loop's second
+-- iteration correctly computes attempt=1 for its own iteration and then
+-- collides with iteration 1 on this key, so every iterating workflow failed
+-- with `duplicate key value violates unique constraint
+-- "company_workflow_frames_company_id_workflow_run_id_workflo_key1"`.
+--
+-- WHY DROPPING IT IS SAFE. Its own comment claims it exists so a foreign key
+-- can reference the frame coordinates without the surrogate id. That is not so:
+-- the only FK on those columns is
+-- `run_execution_events_workflow_frame_identity_fk`, which references the
+-- SIX-column key `(..., node_id, attempt, id)` declared just above it. Nothing
+-- references the five-column key -- verified against pg_constraint. Frame
+-- identity stays fully constrained because the two partial indexes are
+-- exhaustive: `parent_frame_id IS NULL` and `IS NOT NULL` cover every row.
+
+ALTER TABLE public.company_workflow_frames
+    DROP CONSTRAINT IF EXISTS company_workflow_frames_company_id_workflow_run_id_workflo_key1;

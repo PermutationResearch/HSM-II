@@ -39,7 +39,10 @@ import { mapWithConcurrency, resolveTtlMs, SingleflightCache } from "@/app/lib/c
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const COMPANY_OS_UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
+const COMPANY_OS_UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(
+  /\/+$/,
+  "",
+);
 
 const COMMAND_TIMEOUT_MS = 5_000;
 const MAX_OUTPUT_BYTES = 768 * 1024;
@@ -133,34 +136,214 @@ const UPSTREAM_BR_COMMANDS = [
 ] as const;
 
 const COMMAND_SPECS: CommandSpec[] = [
-  { key: "ready", label: "Ready ledger", area: "core", command: "br", args: ["ready", "--json"], required: true },
-  { key: "brCapabilities", label: "Upstream capabilities", area: "system", command: "br", args: ["capabilities", "--format", "json"] },
-  { key: "brRobotDocs", label: "Upstream robot docs", area: "system", command: "br", args: ["robot-docs", "guide", "--format", "json"] },
-  { key: "coordination", label: "Coordination status", area: "planning", command: "br", args: ["coordination", "status", "--json"] },
-  { key: "scheduler", label: "Scheduler evidence", area: "planning", command: "br", args: ["scheduler", "--json", "--limit", "10"] },
-  { key: "docs", label: "Robot docs", area: "system", command: "bv", args: ["-robot-docs", "commands"] },
+  {
+    key: "ready",
+    label: "Ready ledger",
+    area: "core",
+    command: "br",
+    args: ["ready", "--json"],
+    required: true,
+  },
+  {
+    key: "brCapabilities",
+    label: "Upstream capabilities",
+    area: "system",
+    command: "br",
+    args: ["capabilities", "--format", "json"],
+  },
+  {
+    key: "brRobotDocs",
+    label: "Upstream robot docs",
+    area: "system",
+    command: "br",
+    args: ["robot-docs", "guide", "--format", "json"],
+  },
+  {
+    key: "coordination",
+    label: "Coordination status",
+    area: "planning",
+    command: "br",
+    args: ["coordination", "status", "--json"],
+  },
+  {
+    key: "scheduler",
+    label: "Scheduler evidence",
+    area: "planning",
+    command: "br",
+    args: ["scheduler", "--json", "--limit", "10"],
+  },
+  {
+    key: "blocked",
+    label: "Blocked work",
+    area: "planning",
+    command: "br",
+    args: ["blocked", "--json"],
+  },
+  {
+    key: "recentlyClosed",
+    label: "Recently closed",
+    area: "planning",
+    command: "br",
+    args: ["list", "--status", "closed", "--sort", "updated_at", "--limit", "25", "--json"],
+  },
+  {
+    key: "docs",
+    label: "Robot docs",
+    area: "system",
+    command: "bv",
+    args: ["-robot-docs", "commands"],
+  },
   { key: "schema", label: "Robot schema", area: "system", command: "bv", args: ["-robot-schema"] },
-  { key: "next", label: "Next bead", area: "core", command: "bv", args: ["-robot-next", "-format", "json"], required: true },
-  { key: "triage", label: "Unified triage", area: "core", command: "bv", args: ["-robot-triage", "-format", "json"], required: true },
-  { key: "triageByLabel", label: "Triage by label", area: "labels", command: "bv", args: ["-robot-triage-by-label", "-format", "json"] },
-  { key: "triageByTrack", label: "Triage by track", area: "planning", command: "bv", args: ["-robot-triage-by-track", "-format", "json"] },
-  { key: "graph", label: "Dependency graph", area: "graph", command: "bv", args: ["-robot-graph", "-format", "json"] },
-  { key: "insights", label: "Graph insights", area: "graph", command: "bv", args: ["-robot-insights", "-format", "json"] },
-  { key: "plan", label: "Execution plan", area: "planning", command: "bv", args: ["-robot-plan", "-format", "json"] },
-  { key: "priority", label: "Priority analysis", area: "planning", command: "bv", args: ["-robot-priority", "-format", "json"] },
-  { key: "suggest", label: "Smart suggestions", area: "planning", command: "bv", args: ["-robot-suggest", "-format", "json"] },
-  { key: "alerts", label: "Alerts", area: "planning", command: "bv", args: ["-robot-alerts", "-format", "json"] },
-  { key: "labelHealth", label: "Label health", area: "labels", command: "bv", args: ["-robot-label-health", "-format", "json"] },
-  { key: "labelFlow", label: "Label flow", area: "labels", command: "bv", args: ["-robot-label-flow", "-format", "json"] },
-  { key: "labelAttention", label: "Label attention", area: "labels", command: "bv", args: ["-robot-label-attention", "-format", "json"] },
-  { key: "history", label: "Git history", area: "history", command: "bv", args: ["-robot-history", "-format", "json"] },
-  { key: "orphans", label: "Orphan commits", area: "history", command: "bv", args: ["-robot-orphans", "-format", "json"] },
-  { key: "drift", label: "Baseline drift", area: "history", command: "bv", args: ["-check-drift", "-robot-drift", "-format", "json"], okStatuses: [0, 1, 2] },
-  { key: "fileHotspots", label: "File hotspots", area: "history", command: "bv", args: ["-robot-file-hotspots", "-format", "json"] },
-  { key: "forecast", label: "Forecast", area: "forecast", command: "bv", args: ["-robot-forecast", "all", "-format", "json"] },
-  { key: "capacity", label: "Capacity", area: "forecast", command: "bv", args: ["-robot-capacity", "-format", "json"] },
-  { key: "sprints", label: "Sprints", area: "forecast", command: "bv", args: ["-robot-sprint-list", "-format", "json"] },
-  { key: "metrics", label: "Runtime metrics", area: "system", command: "bv", args: ["-robot-metrics", "-format", "json"] },
+  {
+    key: "next",
+    label: "Next bead",
+    area: "core",
+    command: "bv",
+    args: ["-robot-next", "-format", "json"],
+    required: true,
+  },
+  {
+    key: "triage",
+    label: "Unified triage",
+    area: "core",
+    command: "bv",
+    args: ["-robot-triage", "-format", "json"],
+    required: true,
+  },
+  {
+    key: "triageByLabel",
+    label: "Triage by label",
+    area: "labels",
+    command: "bv",
+    args: ["-robot-triage-by-label", "-format", "json"],
+  },
+  {
+    key: "triageByTrack",
+    label: "Triage by track",
+    area: "planning",
+    command: "bv",
+    args: ["-robot-triage-by-track", "-format", "json"],
+  },
+  {
+    key: "graph",
+    label: "Dependency graph",
+    area: "graph",
+    command: "bv",
+    args: ["-robot-graph", "-format", "json"],
+  },
+  {
+    key: "insights",
+    label: "Graph insights",
+    area: "graph",
+    command: "bv",
+    args: ["-robot-insights", "-format", "json"],
+  },
+  {
+    key: "plan",
+    label: "Execution plan",
+    area: "planning",
+    command: "bv",
+    args: ["-robot-plan", "-format", "json"],
+  },
+  {
+    key: "priority",
+    label: "Priority analysis",
+    area: "planning",
+    command: "bv",
+    args: ["-robot-priority", "-format", "json"],
+  },
+  {
+    key: "suggest",
+    label: "Smart suggestions",
+    area: "planning",
+    command: "bv",
+    args: ["-robot-suggest", "-format", "json"],
+  },
+  {
+    key: "alerts",
+    label: "Alerts",
+    area: "planning",
+    command: "bv",
+    args: ["-robot-alerts", "-format", "json"],
+  },
+  {
+    key: "labelHealth",
+    label: "Label health",
+    area: "labels",
+    command: "bv",
+    args: ["-robot-label-health", "-format", "json"],
+  },
+  {
+    key: "labelFlow",
+    label: "Label flow",
+    area: "labels",
+    command: "bv",
+    args: ["-robot-label-flow", "-format", "json"],
+  },
+  {
+    key: "labelAttention",
+    label: "Label attention",
+    area: "labels",
+    command: "bv",
+    args: ["-robot-label-attention", "-format", "json"],
+  },
+  {
+    key: "history",
+    label: "Git history",
+    area: "history",
+    command: "bv",
+    args: ["-robot-history", "-format", "json"],
+  },
+  {
+    key: "orphans",
+    label: "Orphan commits",
+    area: "history",
+    command: "bv",
+    args: ["-robot-orphans", "-format", "json"],
+  },
+  {
+    key: "drift",
+    label: "Baseline drift",
+    area: "history",
+    command: "bv",
+    args: ["-check-drift", "-robot-drift", "-format", "json"],
+    okStatuses: [0, 1, 2],
+  },
+  {
+    key: "fileHotspots",
+    label: "File hotspots",
+    area: "history",
+    command: "bv",
+    args: ["-robot-file-hotspots", "-format", "json"],
+  },
+  {
+    key: "forecast",
+    label: "Forecast",
+    area: "forecast",
+    command: "bv",
+    args: ["-robot-forecast", "all", "-format", "json"],
+  },
+  {
+    key: "capacity",
+    label: "Capacity",
+    area: "forecast",
+    command: "bv",
+    args: ["-robot-capacity", "-format", "json"],
+  },
+  {
+    key: "sprints",
+    label: "Sprints",
+    area: "forecast",
+    command: "bv",
+    args: ["-robot-sprint-list", "-format", "json"],
+  },
+  {
+    key: "metrics",
+    label: "Runtime metrics",
+    area: "system",
+    command: "bv",
+    args: ["-robot-metrics", "-format", "json"],
+  },
 ];
 
 const CORE_COMMAND_KEYS = ["ready", "next", "triage", "metrics"] as const;
@@ -168,7 +351,20 @@ const GRAPH_COMMAND_KEYS = ["ready", "next", "triage", "graph", "insights"] as c
 const MODE_COMMAND_KEYS = {
   fast: CORE_COMMAND_KEYS,
   graph: GRAPH_COMMAND_KEYS,
-  planning: ["ready", "next", "triage", "scheduler", "coordination", "plan", "priority", "suggest", "triageByTrack", "alerts"],
+  planning: [
+    "ready",
+    "next",
+    "triage",
+    "scheduler",
+    "coordination",
+    "plan",
+    "priority",
+    "suggest",
+    "triageByTrack",
+    "alerts",
+  ],
+  // The Agent work page: who holds what, what is ready, blocked, and just closed.
+  agents: ["coordination", "ready", "blocked", "recentlyClosed"],
   labels: ["triageByLabel", "labelHealth", "labelFlow", "labelAttention"],
   history: ["history", "orphans", "drift", "fileHotspots"],
   forecast: ["forecast", "capacity", "sprints"],
@@ -181,10 +377,14 @@ const MODE_COMMAND_KEYS = {
 
 function repoRootFromCwd(): string {
   const cwd = process.cwd();
-  if (existsSync(resolve(cwd, ".beads")) || existsSync(resolve(cwd, "scripts", "company-os-up.sh"))) return cwd;
+  if (existsSync(resolve(cwd, ".beads")) || existsSync(resolve(cwd, "scripts", "company-os-up.sh")))
+    return cwd;
 
   const parent = resolve(cwd, "..", "..");
-  if (existsSync(resolve(parent, ".beads")) || existsSync(resolve(parent, "scripts", "company-os-up.sh"))) {
+  if (
+    existsSync(resolve(parent, ".beads")) ||
+    existsSync(resolve(parent, "scripts", "company-os-up.sh"))
+  ) {
     return parent;
   }
 
@@ -342,7 +542,12 @@ function spawnCapture(command: string, args: string[], cwd: string): Promise<Raw
 
     timer = setTimeout(() => {
       child.kill("SIGTERM");
-      finish({ status: null, stdout, stderr, error: new Error(`command timed out after ${COMMAND_TIMEOUT_MS}ms`) });
+      finish({
+        status: null,
+        stdout,
+        stderr,
+        error: new Error(`command timed out after ${COMMAND_TIMEOUT_MS}ms`),
+      });
     }, COMMAND_TIMEOUT_MS);
 
     child.stdout?.setEncoding("utf8");
@@ -370,11 +575,21 @@ const beadsCommandCache = new SingleflightCache({
 
 // Everything the result depends on: where it ran, the exact argv, and which
 // exit statuses count as success.
-function commandCacheKey(cwd: string, command: string, args: string[], okStatuses: number[]): string {
+function commandCacheKey(
+  cwd: string,
+  command: string,
+  args: string[],
+  okStatuses: number[],
+): string {
   return JSON.stringify([cwd, command, args, okStatuses]);
 }
 
-function parseJsonCommand(command: string, args: string[], cwd: string, okStatuses = [0]): JsonCommandResult {
+function parseJsonCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  okStatuses = [0],
+): JsonCommandResult {
   const started = Date.now();
   const display = [command, ...args].join(" ");
   const result = spawnSync(command, args, {
@@ -395,7 +610,12 @@ async function readJsonCommand(
   return beadsCommandCache.run(commandCacheKey(cwd, command, args, okStatuses), async () => {
     const started = Date.now();
     const outcome = await spawnCapture(command, args, cwd);
-    return interpretJsonOutcome([command, ...args].join(" "), Date.now() - started, outcome, okStatuses);
+    return interpretJsonOutcome(
+      [command, ...args].join(" "),
+      Date.now() - started,
+      outcome,
+      okStatuses,
+    );
   });
 }
 
@@ -408,11 +628,14 @@ async function readTextCommand(
   return beadsCommandCache.run(commandCacheKey(cwd, command, args, okStatuses), async () => {
     const started = Date.now();
     const outcome = await spawnCapture(command, args, cwd);
-    return interpretTextOutcome([command, ...args].join(" "), Date.now() - started, outcome, okStatuses);
+    return interpretTextOutcome(
+      [command, ...args].join(" "),
+      Date.now() - started,
+      outcome,
+      okStatuses,
+    );
   });
 }
-
-
 
 function parseSemver(raw: string | null | undefined): [number, number, number] | null {
   const match = raw?.match(/(\d+)\.(\d+)\.(\d+)/);
@@ -431,7 +654,9 @@ function semverLt(left: string | null, right: string): boolean {
 }
 
 function brCommandAvailable(helpText: string, command: string): boolean {
-  return new RegExp(`(^|\\s)${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`, "m").test(helpText);
+  return new RegExp(`(^|\\s)${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`, "m").test(
+    helpText,
+  );
 }
 
 async function detectBeadsRuntime(cwd: string): Promise<BeadsRuntimeCompatibility> {
@@ -459,7 +684,8 @@ async function detectBeadsRuntime(cwd: string): Promise<BeadsRuntimeCompatibilit
     command_contract_version: UPSTREAM_BR_REFERENCE.contract,
     available_upstream_commands: available,
     missing_upstream_commands: missing,
-    upgrade_recommended: semverLt(installedVersion, UPSTREAM_BR_REFERENCE.version) || missing.length > 0,
+    upgrade_recommended:
+      semverLt(installedVersion, UPSTREAM_BR_REFERENCE.version) || missing.length > 0,
     notes,
   };
 }
@@ -487,7 +713,8 @@ function actionTaskId(payload: JsonObject): string | null {
 
 function actionPriority(payload: JsonObject): string | null {
   const value = payload.priority;
-  if (isNumberValue(value) && Number.isInteger(value) && value >= 0 && value <= 4) return String(value);
+  if (isNumberValue(value) && Number.isInteger(value) && value >= 0 && value <= 4)
+    return String(value);
   if (!isStringValue(value)) return null;
   const trimmed = value.trim().toUpperCase();
   if (/^P?[0-4]$/.test(trimmed)) return trimmed.replace(/^P/, "");
@@ -515,7 +742,21 @@ function buildBeadsAction(
     args: [resolve(repoRootFromCwd(), "scripts/verify-beads-ranking-consistency.mjs")],
   });
 
-  if (["claim", "close", "reopen", "update", "add_dependency", "add_comment", "defer", "undefer", "gate_list", "gate_report"].includes(action) && !id) {
+  if (
+    [
+      "claim",
+      "close",
+      "reopen",
+      "update",
+      "add_dependency",
+      "add_comment",
+      "defer",
+      "undefer",
+      "gate_list",
+      "gate_report",
+    ].includes(action) &&
+    !id
+  ) {
     return { error: "valid bead id is required" };
   }
 
@@ -590,8 +831,22 @@ function buildBeadsAction(
       const status = actionString(payload, "status", 16);
       const note = actionString(payload, "note", 1000);
       if (!gate) return { error: "gate is required" };
-      if (status !== "pass" && status !== "fail") return { error: "gate status must be pass or fail" };
-      const args = ["gate", "report", id!, "--gate", gate, "--provider", provider, "--status", status, "--robot", "--actor", actor];
+      if (status !== "pass" && status !== "fail")
+        return { error: "gate status must be pass or fail" };
+      const args = [
+        "gate",
+        "report",
+        id!,
+        "--gate",
+        gate,
+        "--provider",
+        provider,
+        "--status",
+        status,
+        "--robot",
+        "--actor",
+        actor,
+      ];
       if (note) args.push("--note", note);
       return governed(args);
     }
@@ -620,7 +875,12 @@ async function validatePrincipalSession(session: PrincipalSessionRef): Promise<S
   const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/work-packages/principal-session`;
   const response = await withCompanyOsPrincipal(
     session.token,
-    () => companyOsServerFetch(url, { method: "GET", cache: "no-store", signal: AbortSignal.timeout(10_000) }),
+    () =>
+      companyOsServerFetch(url, {
+        method: "GET",
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      }),
     session.companyId,
   );
   const body = await responseJsonObject(response);
@@ -631,9 +891,15 @@ async function validatePrincipalSession(session: PrincipalSessionRef): Promise<S
       error: isStringValue(body.error) ? body.error : "principal session rejected",
     };
   }
-  const upstreamCompanyId = normalizeCompanyId(isStringValue(body.company_id) ? body.company_id : null);
+  const upstreamCompanyId = normalizeCompanyId(
+    isStringValue(body.company_id) ? body.company_id : null,
+  );
   if (upstreamCompanyId !== session.companyId || !isStringValue(body.principal)) {
-    return { ok: false, status: 502, error: "Company OS returned an invalid principal-session binding" };
+    return {
+      ok: false,
+      status: 502,
+      error: "Company OS returned an invalid principal-session binding",
+    };
   }
   return { ok: true, principal: body.principal };
 }
@@ -665,7 +931,9 @@ async function persistMutationReceipt(
       const body = await responseJsonObject(response);
       return {
         ok: false,
-        error: isStringValue(body.error) ? body.error : `governance receipt rejected (${response.status})`,
+        error: isStringValue(body.error)
+          ? body.error
+          : `governance receipt rejected (${response.status})`,
       };
     }
     return { ok: true };
@@ -684,22 +952,43 @@ async function prepareOutbox(
 ): Promise<{ ok: true; operationId: string } | { ok: false; error: string }> {
   const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/beads/outbox/prepare`;
   try {
-    const response = await withCompanyOsPrincipal(session.token, () => companyOsServerFetch(url, {
-      method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ bead_id: beadId, task_id: taskId, run_id: runId, operation: action, idempotency_key: idempotencyKey }), signal: AbortSignal.timeout(10_000),
-    }), session.companyId);
+    const response = await withCompanyOsPrincipal(
+      session.token,
+      () =>
+        companyOsServerFetch(url, {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            bead_id: beadId,
+            task_id: taskId,
+            run_id: runId,
+            operation: action,
+            idempotency_key: idempotencyKey,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        }),
+      session.companyId,
+    );
     const body = await responseJsonObject(response);
     const operation = asRecord(body.operation);
     const operationId = isStringValue(operation?.id) ? operation.id : "";
-    return response.ok && UUID_RE.test(operationId) ? { ok: true, operationId } : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
-  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+    return response.ok && UUID_RE.test(operationId)
+      ? { ok: true, operationId }
+      : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 async function beginOutbox(
   session: { token: string; companyId: string },
   operationId: string,
   executionKey: string,
-): Promise<{ ok: true; created: boolean; attemptId: string; operationStatus: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; created: boolean; attemptId: string; operationStatus: string }
+  | { ok: false; error: string }
+> {
   const token = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN ?? "";
   if (!token) return { ok: false, error: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is not configured" };
   const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/beads/outbox/${encodeURIComponent(operationId)}/begin`;
@@ -722,7 +1011,9 @@ async function beginOutbox(
     return response.ok && UUID_RE.test(attemptId)
       ? { ok: true, created: body.created === true, attemptId, operationStatus }
       : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
-  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 type OutboxObservation = {
@@ -733,23 +1024,33 @@ type OutboxObservation = {
   gate_evidence_digest?: string;
 };
 
-async function observeOutbox(session: { token: string; companyId: string }, operationId: string, observation: OutboxObservation): Promise<{ ok: true } | { ok: false; error: string }> {
+async function observeOutbox(
+  session: { token: string; companyId: string },
+  operationId: string,
+  observation: OutboxObservation,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const token = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN ?? "";
   if (!token) return { ok: false, error: "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is not configured" };
   const url = `${COMPANY_OS_UPSTREAM}/api/company/companies/${encodeURIComponent(session.companyId)}/beads/outbox/${encodeURIComponent(operationId)}/observe`;
   try {
     const response = await companyOsServerFetch(url, {
-      method: "POST", cache: "no-store",
+      method: "POST",
+      cache: "no-store",
       headers: {
         "content-type": "application/json",
         "x-hsm-beads-outbox-executor": token,
         "x-hsm-principal-token": session.token,
       },
-      body: JSON.stringify(observation), signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify(observation),
+      signal: AbortSignal.timeout(10_000),
     });
     const body = await responseJsonObject(response);
-    return response.ok ? { ok: true } : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
-  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+    return response.ok
+      ? { ok: true }
+      : { ok: false, error: isStringValue(body.error) ? body.error : `HTTP ${response.status}` };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 async function responseJsonObject(response: Response): Promise<JsonObject> {
@@ -769,7 +1070,10 @@ function commandSpecsForMode(mode: string, format: string): CommandSpec[] {
   return COMMAND_SPECS.filter((spec) => keys.has(spec.key));
 }
 
-async function buildCommands(cwd: string, specs: CommandSpec[]): Promise<Record<string, JsonCommandResult>> {
+async function buildCommands(
+  cwd: string,
+  specs: CommandSpec[],
+): Promise<Record<string, JsonCommandResult>> {
   const entries = await mapWithConcurrency(specs, BEADS_COMMAND_CONCURRENCY, async (spec) => {
     const result = await readJsonCommand(spec.command, spec.args, cwd, spec.okStatuses);
     return [spec.key, result] as const;
@@ -777,7 +1081,10 @@ async function buildCommands(cwd: string, specs: CommandSpec[]): Promise<Record<
   return Object.fromEntries(entries);
 }
 
-function collectBeadCandidates<T>(value: T, out = new Map<string, BeadCandidate>()): Map<string, BeadCandidate> {
+function collectBeadCandidates<T>(
+  value: T,
+  out = new Map<string, BeadCandidate>(),
+): Map<string, BeadCandidate> {
   if (!value || out.size >= MAX_REPUTATION_CANDIDATES) return out;
   if (Array.isArray(value)) {
     for (const item of value) collectBeadCandidates(item, out);
@@ -789,7 +1096,11 @@ function collectBeadCandidates<T>(value: T, out = new Map<string, BeadCandidate>
   if (id && !out.has(id)) {
     out.set(id, {
       id,
-      title: isStringValue(obj.title) ? obj.title : isStringValue(obj.summary) ? obj.summary : undefined,
+      title: isStringValue(obj.title)
+        ? obj.title
+        : isStringValue(obj.summary)
+          ? obj.summary
+          : undefined,
     });
   }
   for (const nested of Object.values(obj)) collectBeadCandidates(nested, out);
@@ -814,7 +1125,9 @@ function asNumber<T>(value: T): number | null {
 }
 
 function stringArray<T>(value: T): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => isStringValue(item) && item.trim().length > 0) : [];
+  return Array.isArray(value)
+    ? value.filter((item): item is string => isStringValue(item) && item.trim().length > 0)
+    : [];
 }
 
 function idArray<T>(value: T): string[] {
@@ -823,7 +1136,17 @@ function idArray<T>(value: T): string[] {
     .map((item) => {
       if (isStringValue(item) && item.trim()) return item.trim();
       const record = asRecord(item);
-      return record ? firstString(record.ID, record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref) : null;
+      return record
+        ? firstString(
+            record.ID,
+            record.id,
+            record.bead,
+            record.bead_id,
+            record.task_id,
+            record.key,
+            record.ref,
+          )
+        : null;
     })
     .filter((item): item is string => Boolean(item));
 }
@@ -842,8 +1165,20 @@ function metricMap<T>(...values: T[]) {
     for (const item of asArray(value)) {
       const itemRecord = asRecord(item);
       if (!itemRecord) continue;
-      const id = firstString(itemRecord.ID, itemRecord.id, itemRecord.bead, itemRecord.bead_id, itemRecord.task_id, itemRecord.key, itemRecord.ref);
-      const number = asNumber(itemRecord.Value) ?? asNumber(itemRecord.value) ?? asNumber(itemRecord.score) ?? asNumber(itemRecord.rank);
+      const id = firstString(
+        itemRecord.ID,
+        itemRecord.id,
+        itemRecord.bead,
+        itemRecord.bead_id,
+        itemRecord.task_id,
+        itemRecord.key,
+        itemRecord.ref,
+      );
+      const number =
+        asNumber(itemRecord.Value) ??
+        asNumber(itemRecord.value) ??
+        asNumber(itemRecord.score) ??
+        asNumber(itemRecord.rank);
       if (id && number != null) out[id] = number;
     }
   }
@@ -854,7 +1189,12 @@ function metricValue(map: Record<string, number>, id: string): number | null {
   return Object.prototype.hasOwnProperty.call(map, id) ? map[id] : null;
 }
 
-function setMetric(attrs: Record<string, string>, key: string, value: number | null, precision = 4) {
+function setMetric(
+  attrs: Record<string, string>,
+  key: string,
+  value: number | null,
+  precision = 4,
+) {
   if (value == null) return;
   attrs[key] = Number.isInteger(value) ? String(value) : value.toFixed(precision);
 }
@@ -919,7 +1259,14 @@ function scalarAttributes(record: JsonObject, keys: string[]) {
 function itemId<T>(value: T): string | null {
   const record = asRecord(value);
   if (!record) return firstString(value);
-  return firstString(record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref);
+  return firstString(
+    record.id,
+    record.bead,
+    record.bead_id,
+    record.task_id,
+    record.key,
+    record.ref,
+  );
 }
 
 type GraphAccumulator = {
@@ -934,7 +1281,13 @@ type GraphAccumulator = {
 };
 
 function newGraphAccumulator(): GraphAccumulator {
-  return { nodes: new Map(), edges: [], omittedNodeIds: new Set(), omittedEdges: 0, traversalStopped: false };
+  return {
+    nodes: new Map(),
+    edges: [],
+    omittedNodeIds: new Set(),
+    omittedEdges: 0,
+    traversalStopped: false,
+  };
 }
 
 function truncationOf(acc: GraphAccumulator): GraphTruncation {
@@ -947,7 +1300,12 @@ function truncationOf(acc: GraphAccumulator): GraphTruncation {
   });
 }
 
-function addNode(acc: GraphAccumulator, id: string, label?: string | null, attributes: Record<string, string> = {}) {
+function addNode(
+  acc: GraphAccumulator,
+  id: string,
+  label?: string | null,
+  attributes: Record<string, string> = {},
+) {
   if (!id) return;
   if (acc.nodes.size >= MAX_GRAPH_EXPORT_ITEMS) {
     // An id already in the map is shown, not dropped; only new ids are losses.
@@ -1004,16 +1362,42 @@ function collectGraphValue<T>(value: T, acc: GraphAccumulator) {
   const record = asRecord(value);
   if (!record) return;
 
-  const id = firstString(record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref);
+  const id = firstString(
+    record.id,
+    record.bead,
+    record.bead_id,
+    record.task_id,
+    record.key,
+    record.ref,
+  );
   if (id) {
     addNode(
       acc,
       id,
       firstString(record.title, record.summary, record.name, record.label),
-      scalarAttributes(record, ["status", "priority", "score", "issue_type", "type", "assignee", "labels", "label", "parent", "parent_id", "epic", "epic_id", "track"]),
+      scalarAttributes(record, [
+        "status",
+        "priority",
+        "score",
+        "issue_type",
+        "type",
+        "assignee",
+        "labels",
+        "label",
+        "parent",
+        "parent_id",
+        "epic",
+        "epic_id",
+        "track",
+      ]),
     );
     addArrayEdges(acc, id, "blocks", record.blocks ?? record.blocking);
-    addArrayEdges(acc, id, "depends_on", record.depends_on ?? record.dependencies ?? record.blocked_by);
+    addArrayEdges(
+      acc,
+      id,
+      "depends_on",
+      record.depends_on ?? record.dependencies ?? record.blocked_by,
+    );
     addArrayEdges(acc, id, "related_to", record.related ?? record.related_to);
     addArrayEdges(acc, id, "child_of", record.parents ?? record.parent_ids);
     addArrayEdges(acc, id, "parent_of", record.children ?? record.child_ids);
@@ -1021,10 +1405,36 @@ function collectGraphValue<T>(value: T, acc: GraphAccumulator) {
     if (parent) addEdge(acc, id, "child_of", parent);
   }
 
-  const from = firstString(record.from, record.source, record.from_id, record.source_id, record.parent, record.blocker);
-  const to = firstString(record.to, record.target, record.to_id, record.target_id, record.child, record.blocked);
-  const relation = firstString(record.relation, record.rel, record.edge_type, record.kind, record.type);
-  addEdge(acc, from, relation, to, scalarAttributes(record, ["status", "weight", "score", "reason"]));
+  const from = firstString(
+    record.from,
+    record.source,
+    record.from_id,
+    record.source_id,
+    record.parent,
+    record.blocker,
+  );
+  const to = firstString(
+    record.to,
+    record.target,
+    record.to_id,
+    record.target_id,
+    record.child,
+    record.blocked,
+  );
+  const relation = firstString(
+    record.relation,
+    record.rel,
+    record.edge_type,
+    record.kind,
+    record.type,
+  );
+  addEdge(
+    acc,
+    from,
+    relation,
+    to,
+    scalarAttributes(record, ["status", "weight", "score", "reason"]),
+  );
 
   for (const nested of Object.values(record)) collectGraphValue(nested, acc);
 }
@@ -1044,7 +1454,11 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
   const eigenvector = metricMap(fullStats?.eigenvector, insightData?.Influencers);
   const hubs = metricMap(fullStats?.hubs, insightData?.Hubs);
   const authorities = metricMap(fullStats?.authorities, insightData?.Authorities);
-  const criticalPath = metricMap(fullStats?.critical_path_score, insightData?.CriticalPath, insightData?.Keystones);
+  const criticalPath = metricMap(
+    fullStats?.critical_path_score,
+    insightData?.CriticalPath,
+    insightData?.Keystones,
+  );
   const coreNumber = metricMap(fullStats?.core_number, insightData?.Cores);
   const slack = metricMap(fullStats?.slack, insightData?.Slack);
   const inDegree = metricMap(stats?.InDegree);
@@ -1052,7 +1466,10 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
   const topologicalOrder = stringArray(stats?.TopologicalOrder);
   const density = asNumber(stats?.Density) ?? asNumber(insightData?.ClusterDensity) ?? undefined;
   const cycleMemberIds = cycleMembers(insightData?.Cycles);
-  const cycleCount = asArray(insightData?.Cycles).length > 0 ? asArray(insightData?.Cycles).length : asNumber(cycleBreak?.cycle_count) ?? 0;
+  const cycleCount =
+    asArray(insightData?.Cycles).length > 0
+      ? asArray(insightData?.Cycles).length
+      : (asNumber(cycleBreak?.cycle_count) ?? 0);
   const insightSets = [
     ["orphan", idArray(insightData?.Orphans)],
     ["bottleneck", idArray(insightData?.Bottlenecks)],
@@ -1067,7 +1484,12 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
   const computedMetrics = [
     ["PageRank", Object.keys(pagerank).length > 0 || metricComputed(status, "PageRank")],
     ["Betweenness", Object.keys(betweenness).length > 0 || metricComputed(status, "Betweenness")],
-    ["HITS", Object.keys(hubs).length > 0 || Object.keys(authorities).length > 0 || metricComputed(status, "HITS")],
+    [
+      "HITS",
+      Object.keys(hubs).length > 0 ||
+        Object.keys(authorities).length > 0 ||
+        metricComputed(status, "HITS"),
+    ],
     ["Critical Path", Object.keys(criticalPath).length > 0 || metricComputed(status, "Critical")],
     ["Eigenvector", Object.keys(eigenvector).length > 0 || metricComputed(status, "Eigenvector")],
     ["Degree", Object.keys(inDegree).length > 0 || Object.keys(outDegree).length > 0],
@@ -1082,10 +1504,22 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
       const id = firstString(record?.id);
       if (!record || !id) continue;
       const labels = stringArray(record.labels);
-      const nodeInsights = insightSets
-        .filter(([, ids]) => ids.includes(id))
-        .map(([name]) => name);
-      const attrs = scalarAttributes(record, ["status", "priority", "score", "issue_type", "type", "assignee", "labels", "label", "parent", "parent_id", "epic", "epic_id", "track"]);
+      const nodeInsights = insightSets.filter(([, ids]) => ids.includes(id)).map(([name]) => name);
+      const attrs = scalarAttributes(record, [
+        "status",
+        "priority",
+        "score",
+        "issue_type",
+        "type",
+        "assignee",
+        "labels",
+        "label",
+        "parent",
+        "parent_id",
+        "epic",
+        "epic_id",
+        "track",
+      ]);
       const rank = asNumber(record.pagerank) ?? metricValue(pagerank, id);
       const between = metricValue(betweenness, id);
       const influence = metricValue(eigenvector, id);
@@ -1098,14 +1532,19 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
       const outgoing = metricValue(outDegree, id);
       const topologicalIndex = topologicalOrder.indexOf(id);
       const totalDegree = (incoming ?? 0) + (outgoing ?? 0);
-      const role =
-        cycleMemberIds.has(id) ? "cycle" :
-        nodeInsights.includes("bottleneck") || (between ?? 0) > 0 ? "bridge" :
-        (hubScore ?? 0) > (authorityScore ?? 0) && (hubScore ?? 0) > 0 ? "hub" :
-        (authorityScore ?? 0) > (hubScore ?? 0) && (authorityScore ?? 0) > 0 ? "authority" :
-        nodeInsights.includes("keystone") || (criticalScore ?? 0) > 1 ? "keystone" :
-        nodeInsights.includes("orphan") ? "orphan" :
-        "bead";
+      const role = cycleMemberIds.has(id)
+        ? "cycle"
+        : nodeInsights.includes("bottleneck") || (between ?? 0) > 0
+          ? "bridge"
+          : (hubScore ?? 0) > (authorityScore ?? 0) && (hubScore ?? 0) > 0
+            ? "hub"
+            : (authorityScore ?? 0) > (hubScore ?? 0) && (authorityScore ?? 0) > 0
+              ? "authority"
+              : nodeInsights.includes("keystone") || (criticalScore ?? 0) > 1
+                ? "keystone"
+                : nodeInsights.includes("orphan")
+                  ? "orphan"
+                  : "bead";
       attrs.source = "bv -robot-graph";
       if (labels.length > 0) attrs.labels = labels.join(", ");
       setMetric(attrs, "pagerank", rank);
@@ -1129,39 +1568,71 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
     for (const item of asArray(adjacency.edges)) {
       const record = asRecord(item);
       if (!record) continue;
-      const from = firstString(record.from, record.source, record.from_id, record.source_id, record.parent, record.blocker);
-      const to = firstString(record.to, record.target, record.to_id, record.target_id, record.child, record.blocked);
-      const relation = firstString(record.relation, record.rel, record.edge_type, record.kind, record.type, record.label);
-      addEdge(acc, from, relation, to, scalarAttributes(record, ["status", "weight", "score", "reason"]));
+      const from = firstString(
+        record.from,
+        record.source,
+        record.from_id,
+        record.source_id,
+        record.parent,
+        record.blocker,
+      );
+      const to = firstString(
+        record.to,
+        record.target,
+        record.to_id,
+        record.target_id,
+        record.child,
+        record.blocked,
+      );
+      const relation = firstString(
+        record.relation,
+        record.rel,
+        record.edge_type,
+        record.kind,
+        record.type,
+        record.label,
+      );
+      addEdge(
+        acc,
+        from,
+        relation,
+        to,
+        scalarAttributes(record, ["status", "weight", "score", "reason"]),
+      );
     }
 
-  return {
-    source: "bv-robot-graph",
-    nodes: Array.from(acc.nodes.values()),
-    edges: acc.edges,
-    truncation: truncationOf(acc),
-    density,
-    topological_order: topologicalOrder,
-    metric_summary: {
-      density: density ?? 0,
-      cycle_count: cycleCount,
-      critical_path_length: maxMetricValue(criticalPath) ?? 0,
-      computed_metrics: computedMetrics.filter(([, computed]) => computed).map(([name]) => name),
-      missing_metrics: computedMetrics.filter(([, computed]) => !computed).map(([name]) => name),
-      top_pagerank: topMetricId(pagerank) ?? "",
-      top_betweenness: topMetricId(betweenness) ?? "",
-      top_hub: topMetricId(hubs) ?? "",
-      top_authority: topMetricId(authorities) ?? "",
-      top_eigenvector: topMetricId(eigenvector) ?? "",
-      top_critical_path: topMetricId(criticalPath) ?? "",
-    },
-  };
+    return {
+      source: "bv-robot-graph",
+      nodes: Array.from(acc.nodes.values()),
+      edges: acc.edges,
+      truncation: truncationOf(acc),
+      density,
+      topological_order: topologicalOrder,
+      metric_summary: {
+        density: density ?? 0,
+        cycle_count: cycleCount,
+        critical_path_length: maxMetricValue(criticalPath) ?? 0,
+        computed_metrics: computedMetrics.filter(([, computed]) => computed).map(([name]) => name),
+        missing_metrics: computedMetrics.filter(([, computed]) => !computed).map(([name]) => name),
+        top_pagerank: topMetricId(pagerank) ?? "",
+        top_betweenness: topMetricId(betweenness) ?? "",
+        top_hub: topMetricId(hubs) ?? "",
+        top_authority: topMetricId(authorities) ?? "",
+        top_eigenvector: topMetricId(eigenvector) ?? "",
+        top_critical_path: topMetricId(criticalPath) ?? "",
+      },
+    };
   }
 
   for (const key of ["graph", "insights", "plan", "triage", "next", "ready"]) {
     collectGraphValue(commands[key]?.data, acc);
   }
-  return { source: "fallback", nodes: Array.from(acc.nodes.values()), edges: acc.edges, truncation: truncationOf(acc) };
+  return {
+    source: "fallback",
+    nodes: Array.from(acc.nodes.values()),
+    edges: acc.edges,
+    truncation: truncationOf(acc),
+  };
 }
 
 function attrsToText(attrs: Record<string, string>): string {
@@ -1196,7 +1667,9 @@ function renderGraphCsv(projection: GraphProjection): string {
     );
   }
   for (const node of projection.nodes) {
-    rows.push(["node", csvCell(node.label), csvCell(attrsToText(node.attributes)), "", "", ""].join(";"));
+    rows.push(
+      ["node", csvCell(node.label), csvCell(attrsToText(node.attributes)), "", "", ""].join(";"),
+    );
   }
   return `${rows.join("\n")}\n`;
 }
@@ -1234,7 +1707,9 @@ function renderGraphMermaid(projection: GraphProjection): string {
     lines.push(`  ${clean(node.id)}["${node.label.replace(/"/g, "'")}"]`);
   }
   for (const edge of projection.edges.slice(0, MAX_GRAPH_EXPORT_ITEMS)) {
-    lines.push(`  ${clean(edge.from)} -->|"${edge.relation.replace(/"/g, "'")}"| ${clean(edge.to)}`);
+    lines.push(
+      `  ${clean(edge.from)} -->|"${edge.relation.replace(/"/g, "'")}"| ${clean(edge.to)}`,
+    );
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1246,7 +1721,14 @@ function renderNeo4jGraphJson(projection: GraphProjection) {
     graph: {
       nodes: projection.nodes.slice(0, MAX_GRAPH_EXPORT_ITEMS).map((node) => ({
         id: node.id,
-        labels: ["Bead", ...(node.attributes.labels ? String(node.attributes.labels).split(/[,\s]+/).filter(Boolean) : [])],
+        labels: [
+          "Bead",
+          ...(node.attributes.labels
+            ? String(node.attributes.labels)
+                .split(/[,\s]+/)
+                .filter(Boolean)
+            : []),
+        ],
         properties: {
           title: node.label,
           ...node.attributes,
@@ -1299,7 +1781,9 @@ function _renderStandaloneGraphHtml(
   const compactGraph = projection.nodes.length <= 8;
   const nodes = projection.nodes.slice(0, MAX_GRAPH_EXPORT_ITEMS);
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const edges = projection.edges.filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to)).slice(0, MAX_GRAPH_EXPORT_ITEMS);
+  const edges = projection.edges
+    .filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to))
+    .slice(0, MAX_GRAPH_EXPORT_ITEMS);
   const order = new Map((projection.topological_order ?? []).map((id, index) => [id, index]));
   const sortedNodes = nodes.sort((a, b) => {
     const orderA = order.get(a.id) ?? Number.MAX_SAFE_INTEGER;
@@ -1307,7 +1791,9 @@ function _renderStandaloneGraphHtml(
     if (orderA !== orderB) return orderA - orderB;
     return Number(b.attributes?.pagerank ?? 0) - Number(a.attributes?.pagerank ?? 0);
   });
-  const cols = compactGraph ? Math.min(3, Math.max(1, Math.ceil(Math.sqrt(sortedNodes.length || 1)))) : Math.min(6, Math.max(1, Math.ceil(Math.sqrt(sortedNodes.length || 1))));
+  const cols = compactGraph
+    ? Math.min(3, Math.max(1, Math.ceil(Math.sqrt(sortedNodes.length || 1))))
+    : Math.min(6, Math.max(1, Math.ceil(Math.sqrt(sortedNodes.length || 1))));
   const rows = Math.max(1, Math.ceil((sortedNodes.length || 1) / cols));
   const padX = compactGraph ? Math.round(graphWidth * 0.22) : Math.round(graphWidth * 0.09);
   const padY = compactGraph ? Math.round(graphHeight * 0.22) : Math.round(graphHeight * 0.12);
@@ -1344,7 +1830,13 @@ function _renderStandaloneGraphHtml(
       const position = positions.get(node.id);
       if (!position) return "";
       const status = isStringValue(node.attributes.status) ? node.attributes.status : "open";
-      const radius = Math.max(compactGraph ? 28 : 16, Math.min(compactGraph ? 40 : 30, (compactGraph ? 30 : 18) + Number(node.attributes.pagerank ?? 0) * 90));
+      const radius = Math.max(
+        compactGraph ? 28 : 16,
+        Math.min(
+          compactGraph ? 40 : 30,
+          (compactGraph ? 30 : 18) + Number(node.attributes.pagerank ?? 0) * 90,
+        ),
+      );
       const color = statusColor(status);
       return `<g class="graph-node" transform="translate(${position.x.toFixed(1)} ${position.y.toFixed(1)})">
         <circle class="node-glow" r="${(radius + 7).toFixed(1)}" fill="${color}" />
@@ -1361,8 +1853,12 @@ function _renderStandaloneGraphHtml(
     .slice(0, 4)
     .map(([name, count]) => `${name} ${count}`)
     .join(" / ");
-  const sourceLabel = projection.source === "bv-robot-graph" ? "bv robot graph" : "fallback projection";
-  const emptyEdgeCopy = edges.length === 0 ? "No dependency edges returned yet. Showing ready beads as standalone graph nodes." : `${edges.length} dependency edges`;
+  const sourceLabel =
+    projection.source === "bv-robot-graph" ? "bv robot graph" : "fallback projection";
+  const emptyEdgeCopy =
+    edges.length === 0
+      ? "No dependency edges returned yet. Showing ready beads as standalone graph nodes."
+      : `${edges.length} dependency edges`;
 
   return `<!doctype html>
 <html lang="en">
@@ -1534,7 +2030,10 @@ function _renderStandaloneGraphHtml(
 </html>`;
 }
 
-function renderD3StandaloneGraphHtml(projection: GraphProjection, stats: ReturnType<typeof buildGraphStats>): string {
+function renderD3StandaloneGraphHtml(
+  projection: GraphProjection,
+  stats: ReturnType<typeof buildGraphStats>,
+): string {
   const summary = projection.metric_summary ?? {};
   const scalar = (key: string): string => {
     const value = summary[key];
@@ -1554,7 +2053,10 @@ function renderD3StandaloneGraphHtml(projection: GraphProjection, stats: ReturnT
     ["top authority", scalar("top_authority")],
     ["top keystone", scalar("top_critical_path")],
   ]
-    .map(([label, value]) => `<span class="chip"><b>${escapeHtml(label)}</b>${escapeHtml(value)}</span>`)
+    .map(
+      ([label, value]) =>
+        `<span class="chip"><b>${escapeHtml(label)}</b>${escapeHtml(value)}</span>`,
+    )
     .join("");
   const payload = JSON.stringify({
     nodes: projection.nodes.slice(0, MAX_GRAPH_EXPORT_ITEMS).map((node) => ({
@@ -1821,7 +2323,11 @@ function renderD3StandaloneGraphHtml(projection: GraphProjection, stats: ReturnT
 </html>`;
 }
 
-function bvGraphExport(cwd: string, format: "html" | "svg", preset: string): { ok: true; body: string } | { ok: false; error: string } {
+function bvGraphExport(
+  cwd: string,
+  format: "html" | "svg",
+  preset: string,
+): { ok: true; body: string } | { ok: false; error: string } {
   const dir = mkdtempSync(join(tmpdir(), "company-os-bv-graph-"));
   const out = join(dir, `graph.${format}`);
   try {
@@ -1837,11 +2343,19 @@ function bvGraphExport(cwd: string, format: "html" | "svg", preset: string): { o
     );
     if (result.error) return { ok: false, error: result.error.message };
     if (result.status !== 0) {
-      return { ok: false, error: truncate(result.stderr || result.stdout || `bv export exited with status ${result.status}`) };
+      return {
+        ok: false,
+        error: truncate(
+          result.stderr || result.stdout || `bv export exited with status ${result.status}`,
+        ),
+      };
     }
     return { ok: true, body: readFileSync(out, "utf8") };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : "failed to export bv graph" };
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "failed to export bv graph",
+    };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1851,14 +2365,17 @@ function buildGraphStats(projection: GraphProjection, commands: Record<string, J
   const outgoing = new Set(projection.edges.map((edge) => edge.from));
   const incoming = new Set(projection.edges.map((edge) => edge.to));
   const relation_counts: Record<string, number> = {};
-  for (const edge of projection.edges) relation_counts[edge.relation] = (relation_counts[edge.relation] ?? 0) + 1;
+  for (const edge of projection.edges)
+    relation_counts[edge.relation] = (relation_counts[edge.relation] ?? 0) + 1;
   return {
     node_count: projection.nodes.length,
     edge_count: projection.edges.length,
     truncation: projection.truncation,
     truncation_notice: graphTruncationNotice(projection.truncation),
     unique_relation_count: Object.keys(relation_counts).length,
-    orphan_node_count: projection.nodes.filter((node) => !outgoing.has(node.id) && !incoming.has(node.id)).length,
+    orphan_node_count: projection.nodes.filter(
+      (node) => !outgoing.has(node.id) && !incoming.has(node.id),
+    ).length,
     command_count: Object.keys(commands).length,
     command_ready_count: Object.values(commands).filter((command) => command.ok).length,
     relation_counts,
@@ -1868,7 +2385,10 @@ function buildGraphStats(projection: GraphProjection, commands: Record<string, J
 
 async function queryReputation(candidate: BeadCandidate): Promise<ReputationSnapshot> {
   // Tasks are work records, not supported reputation subjects. Do not invent a score.
-  return { ...parseSentinelReputation(null, false, `task:${candidate.id}`), error: "Agent identity is required for outcome reputation" };
+  return {
+    ...parseSentinelReputation(null, false, `task:${candidate.id}`),
+    error: "Agent identity is required for outcome reputation",
+  };
 }
 
 /** POST /api/beads-viewer - allowlisted local br mutations for Workspace Beads. */
@@ -1879,7 +2399,10 @@ export async function POST(request: Request) {
 
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > MAX_ACTION_BODY_BYTES) {
-    return NextResponse.json({ error: "request body too large" }, { status: 413, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { error: "request body too large" },
+      { status: 413, headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   let payload: JsonObject;
@@ -1899,7 +2422,9 @@ export async function POST(request: Request) {
   const forgedKey = forbiddenIdentityKey(payload);
   if (forgedKey) {
     return NextResponse.json(
-      { error: `"${forgedKey}" cannot be supplied: the acting identity is derived from the authenticated principal session` },
+      {
+        error: `"${forgedKey}" cannot be supplied: the acting identity is derived from the authenticated principal session`,
+      },
       { status: 400, headers: { "Cache-Control": "no-store" } },
     );
   }
@@ -1907,35 +2432,60 @@ export async function POST(request: Request) {
   const principalSession = await resolveCompanyPrincipalSession(request);
   const resolved = await resolveBeadsPrincipalSession(principalSession, validatePrincipalSession);
   if (!resolved.ok) {
-    return NextResponse.json({ error: resolved.error }, { status: resolved.status, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { error: resolved.error },
+      { status: resolved.status, headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   const spec = buildBeadsAction(payload, resolved.principal);
   if ("error" in spec) {
-    return NextResponse.json({ error: spec.error }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { error: spec.error },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   // Evaluate close gates before execution, but defer the refusal until after
   // the outbox attempt exists so gate failures are durable and queryable.
-  let closeGate: { failed: boolean; message: string; failing: string[]; digest: string } | null = null;
+  let closeGate: { failed: boolean; message: string; failing: string[]; digest: string } | null =
+    null;
   if (spec.action === "close") {
     const beadId = actionId(payload)!;
     const gates = parseJsonCommand("br", ["gate", "list", beadId, "--robot"], repoRootFromCwd());
-    const digest = evidenceDigest({ ok: gates.ok, status: gates.status ?? null, data: gates.data ?? null });
+    const digest = evidenceDigest({
+      ok: gates.ok,
+      status: gates.status ?? null,
+      data: gates.data ?? null,
+    });
     if (!gates.ok) {
-      closeGate = { failed: true, message: "close refused: gate ledger unreadable", failing: [], digest };
+      closeGate = {
+        failed: true,
+        message: "close refused: gate ledger unreadable",
+        failing: [],
+        digest,
+      };
     } else {
       const failing = failingGateNames(asRecord(gates.data)?.results);
       closeGate = {
         failed: failing.length > 0,
-        message: failing.length > 0 ? `close blocked by failing gates: ${failing.join(", ")}` : "gates passed",
+        message:
+          failing.length > 0
+            ? `close blocked by failing gates: ${failing.join(", ")}`
+            : "gates passed",
         failing,
         digest,
       };
     }
   }
 
-  const receipt = beadsMutationReceipt(resolved.principal, spec.action, spec.command, spec.args, actionId(payload));
+  const receipt = beadsMutationReceipt(
+    resolved.principal,
+    spec.action,
+    spec.command,
+    spec.args,
+    actionId(payload),
+  );
   const persisted = await persistMutationReceipt(resolved, receipt);
   if (!persisted.ok) {
     return NextResponse.json(
@@ -1952,13 +2502,28 @@ export async function POST(request: Request) {
     const beadId = actionId(payload);
     const idempotencyKey = actionString(payload, "idempotency_key", 256);
     const runId = actionString(payload, "run_id", 64);
-    if (!taskId || !beadId || !idempotencyKey || (outboxAction === "close" && (!runId || !UUID_RE.test(runId)))) {
+    if (
+      !taskId ||
+      !beadId ||
+      !idempotencyKey ||
+      (outboxAction === "close" && (!runId || !UUID_RE.test(runId)))
+    ) {
       return NextResponse.json(
-        { error: "claim/close requires valid task_id and idempotency_key; close also requires its successful correlated run_id" },
+        {
+          error:
+            "claim/close requires valid task_id and idempotency_key; close also requires its successful correlated run_id",
+        },
         { status: 400, headers: { "Cache-Control": "no-store" } },
       );
     }
-    const prepared = await prepareOutbox(resolved, outboxAction, beadId, taskId, idempotencyKey, runId || undefined);
+    const prepared = await prepareOutbox(
+      resolved,
+      outboxAction,
+      beadId,
+      taskId,
+      idempotencyKey,
+      runId || undefined,
+    );
     if (!prepared.ok) {
       return NextResponse.json(
         { error: `mutation refused: Beads outbox preparation failed (${prepared.error})` },
@@ -1966,14 +2531,20 @@ export async function POST(request: Request) {
       );
     }
     outboxOperationId = prepared.operationId;
-    outboxExecutionKey = evidenceDigest({ idempotency_key: idempotencyKey, operation_id: prepared.operationId });
+    outboxExecutionKey = evidenceDigest({
+      idempotency_key: idempotencyKey,
+      operation_id: prepared.operationId,
+    });
   }
 
   if (outboxOperationId && outboxExecutionKey) {
     const begun = await beginOutbox(resolved, outboxOperationId, outboxExecutionKey);
     if (!begun.ok) {
       return NextResponse.json(
-        { error: `Beads execution could not begin (${begun.error})`, operation_id: outboxOperationId },
+        {
+          error: `Beads execution could not begin (${begun.error})`,
+          operation_id: outboxOperationId,
+        },
         { status: 409, headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -1984,7 +2555,11 @@ export async function POST(request: Request) {
           generated_at: new Date().toISOString(),
           principal: resolved.principal,
           receipt: { recorded: true, action: receipt.action, subject_id: receipt.subject_id },
-          outbox: { operation_id: outboxOperationId, attempt_id: begun.attemptId, idempotent_replay: true },
+          outbox: {
+            operation_id: outboxOperationId,
+            attempt_id: begun.attemptId,
+            idempotent_replay: true,
+          },
           result: { ok: true, idempotent_replay: true },
         },
         { status: 200, headers: { "Cache-Control": "no-store" } },
@@ -1992,7 +2567,11 @@ export async function POST(request: Request) {
     }
     if (!begun.created) {
       return NextResponse.json(
-        { error: `Beads execution is already ${begun.operationStatus || "started"}; reconcile the durable attempt before any retry`, operation_id: outboxOperationId, attempt_id: begun.attemptId },
+        {
+          error: `Beads execution is already ${begun.operationStatus || "started"}; reconcile the durable attempt before any retry`,
+          operation_id: outboxOperationId,
+          attempt_id: begun.attemptId,
+        },
         { status: 409, headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -2008,7 +2587,9 @@ export async function POST(request: Request) {
     });
     return NextResponse.json(
       {
-        error: observed.ok ? closeGate.message : `${closeGate.message}; outbox settlement failed (${observed.error})`,
+        error: observed.ok
+          ? closeGate.message
+          : `${closeGate.message}; outbox settlement failed (${observed.error})`,
         failing_gates: closeGate.failing,
         operation_id: outboxOperationId,
       },
@@ -2021,18 +2602,34 @@ export async function POST(request: Request) {
   // operator a board that does not include the write they just made.
   beadsCommandCache.invalidate();
   if (outboxOperationId) {
-    const classification = result.ok ? "applied" : result.status == null ? "ambiguous" : "command_failed";
+    const classification = result.ok
+      ? "applied"
+      : result.status == null
+        ? "ambiguous"
+        : "command_failed";
     const observation: OutboxObservation = {
       classification,
-      external_status: result.ok ? (outboxAction === "claim" ? "in_progress" : "closed") : "unknown",
+      external_status: result.ok
+        ? outboxAction === "claim"
+          ? "in_progress"
+          : "closed"
+        : "unknown",
       exit_code: result.status ?? null,
-      result_digest: evidenceDigest({ ok: result.ok, status: result.status ?? null, error_present: Boolean(result.error) }),
+      result_digest: evidenceDigest({
+        ok: result.ok,
+        status: result.status ?? null,
+        error_present: Boolean(result.error),
+      }),
     };
     if (outboxAction === "close" && closeGate) observation.gate_evidence_digest = closeGate.digest;
     const observed = await observeOutbox(resolved, outboxOperationId, observation);
     if (!observed.ok) {
       return NextResponse.json(
-        { error: `Beads command outcome requires reconciliation (${observed.error})`, operation_id: outboxOperationId, result },
+        {
+          error: `Beads command outcome requires reconciliation (${observed.error})`,
+          operation_id: outboxOperationId,
+          result,
+        },
         { status: 502, headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -2061,12 +2658,15 @@ export async function GET(request: Request) {
   if (format === "svg") {
     const exported = bvGraphExport(cwd, "svg", graphPreset);
     if (!exported.ok) {
-      return NextResponse.json({ error: exported.error }, { status: 502, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json(
+        { error: exported.error },
+        { status: 502, headers: { "Cache-Control": "no-store" } },
+      );
     }
     return new Response(exported.body, {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": "inline; filename=\"beads-viewer-graph.svg\"",
+        "Content-Disposition": 'inline; filename="beads-viewer-graph.svg"',
         "Content-Type": "image/svg+xml; charset=utf-8",
         "X-Frame-Options": "SAMEORIGIN",
       },
@@ -2083,7 +2683,7 @@ export async function GET(request: Request) {
     return new Response(renderD3StandaloneGraphHtml(projection, stats), {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": "inline; filename=\"beads-viewer-graph.html\"",
+        "Content-Disposition": 'inline; filename="beads-viewer-graph.html"',
         "Content-Type": "text/html; charset=utf-8",
         "X-Frame-Options": "SAMEORIGIN",
       },
@@ -2094,7 +2694,7 @@ export async function GET(request: Request) {
     return new Response(renderD3StandaloneGraphHtml(projection, stats), {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": "inline; filename=\"beads-viewer-d3-graph.html\"",
+        "Content-Disposition": 'inline; filename="beads-viewer-d3-graph.html"',
         "Content-Type": "text/html; charset=utf-8",
         "X-Frame-Options": "SAMEORIGIN",
       },
@@ -2117,7 +2717,7 @@ export async function GET(request: Request) {
     return new Response(renderGraphDot(projection), {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": "attachment; filename=\"beads-viewer-graph.dot\"",
+        "Content-Disposition": 'attachment; filename="beads-viewer-graph.dot"',
         "Content-Type": "text/vnd.graphviz; charset=utf-8",
       },
     });
@@ -2127,7 +2727,7 @@ export async function GET(request: Request) {
     return new Response(renderGraphCsv(projection), {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": "attachment; filename=\"beads-viewer-graph.csv\"",
+        "Content-Disposition": 'attachment; filename="beads-viewer-graph.csv"',
         "Content-Type": "text/csv; charset=utf-8",
       },
     });
@@ -2137,7 +2737,7 @@ export async function GET(request: Request) {
     return new Response(renderGraphMermaid(projection), {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": "attachment; filename=\"beads-viewer-graph.mmd\"",
+        "Content-Disposition": 'attachment; filename="beads-viewer-graph.mmd"',
         "Content-Type": "text/plain; charset=utf-8",
       },
     });
@@ -2156,7 +2756,10 @@ export async function GET(request: Request) {
   }
 
   if (format !== "json") {
-    return NextResponse.json({ error: "format must be one of json, stats, dot, csv, mermaid, neo4j, svg, html, d3-html" }, { status: 400 });
+    return NextResponse.json(
+      { error: "format must be one of json, stats, dot, csv, mermaid, neo4j, svg, html, d3-html" },
+      { status: 400 },
+    );
   }
 
   const includeReputation = mode === "full" || mode === "reputation";
@@ -2169,11 +2772,19 @@ export async function GET(request: Request) {
       ).slice(0, MAX_REPUTATION_CANDIDATES)
     : [];
   const reputationEntries = await Promise.all(candidates.map(queryReputation));
-  const reputation = Object.fromEntries(candidates.map((candidate, index) => [candidate.id, reputationEntries[index]]));
+  const reputation = Object.fromEntries(
+    candidates.map((candidate, index) => [candidate.id, reputationEntries[index]]),
+  );
   const reputationRouting = {
-    approval: candidates.filter((candidate) => reputation[candidate.id]?.route === "approval").map((candidate) => candidate.id),
-    review: candidates.filter((candidate) => reputation[candidate.id]?.route === "review").map((candidate) => candidate.id),
-    ready: candidates.filter((candidate) => reputation[candidate.id]?.route === "ready").map((candidate) => candidate.id),
+    approval: candidates
+      .filter((candidate) => reputation[candidate.id]?.route === "approval")
+      .map((candidate) => candidate.id),
+    review: candidates
+      .filter((candidate) => reputation[candidate.id]?.route === "review")
+      .map((candidate) => candidate.id),
+    ready: candidates
+      .filter((candidate) => reputation[candidate.id]?.route === "ready")
+      .map((candidate) => candidate.id),
   };
 
   return NextResponse.json(

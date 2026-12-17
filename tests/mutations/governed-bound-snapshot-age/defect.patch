@@ -1,0 +1,11 @@
+--- a/crates/company-os-governed-compiler/src/property/bound/validate.rs
++++ b/crates/company-os-governed-compiler/src/property/bound/validate.rs
+@@ -94,7 +94,7 @@
+         ));
+     }
+     if let SnapshotFreshness::RecentSnapshot { max_age_seconds } = request.query.freshness {
+-        if now.signed_duration_since(captured) > Duration::seconds(i64::from(max_age_seconds)) {
++        if now.signed_duration_since(captured).num_seconds() > i64::from(max_age_seconds) {
+             return Err(error("source_snapshot_stale","snapshot intake exceeds the exact reviewed recent window; this says nothing about external source recency"));
+         }
+     }

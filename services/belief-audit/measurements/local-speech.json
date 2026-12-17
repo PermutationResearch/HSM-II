@@ -1,0 +1,40 @@
+{
+  "verified_at": "2026-11-16T09:31:31.478331+00:00",
+  "source_digest": "sha256:0a5782a965ba64779fd8ff07fb81d0d6861d96f73aedb16cbee2d12b63754d4a",
+  "binary_sha256": "a1a488ab6367e6ce8f540bd5e6755632c788564e951fd9ef9f8b255bfa27a070",
+  "engine": "whisper.cpp",
+  "model": "ggml-tiny.en.bin",
+  "model_sha256": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+  "whisper_cpp_commit": "aba02defd6bb6ff5de63721c21e3456645c153e2",
+  "audio_origin": "macOS synthetic speech; no customer audio",
+  "transcript": {
+    "audio_digest": "sha256:f997957e6ec11254b5be7fa74ba063a02e825dc0f8194ebe0d868d29a9dc5b88",
+    "engine": "whisper.cpp",
+    "model": "ggml-tiny.en.bin",
+    "segments": [
+      {
+        "end_ms": 5480,
+        "start_ms": 0,
+        "text": " We keep finding errors every week, this is urgent, I control the budget, we currently use"
+      },
+      {
+        "end_ms": 8080,
+        "start_ms": 5480,
+        "text": " spreadsheets, we would pay for a replacement."
+      }
+    ],
+    "text": " We keep finding errors every week, this is urgent, I control the budget, we currently use\n spreadsheets, we would pay for a replacement."
+  },
+  "source_receipts": 1,
+  "extraction_receipts": 1,
+  "grounded_statement_receipts": 5,
+  "beliefs": {
+    "problem": "Assumed",
+    "urgency": "Assumed",
+    "budget_owner": "Assumed",
+    "alternative": "Assumed",
+    "willingness_to_pay": "Assumed"
+  },
+  "commercial_status": "unknown",
+  "replay_input_digest": "sha256:0c4bf1a6a7555ae3d80204869a630019d903f3fba9801bfe0d212d93090c5f19"
+}

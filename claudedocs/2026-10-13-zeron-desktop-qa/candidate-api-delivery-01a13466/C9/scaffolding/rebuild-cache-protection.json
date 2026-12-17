@@ -1,0 +1,406 @@
+{
+  "schema": "hsm.private_candidate_cache_protection.v1",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "local_output_links_selected_for_detach": [
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_command_runner-708f70e936280c91",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_command_runner-708f70e936280c91",
+      "sha256": "2a2e1c6bb8d20bbc7bfc69b9cb98dfaafa119fe4caf760a06015c3ea9ea1f0c2",
+      "bytes": 28322016,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905808550651607
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_command_runner-a40a213f940a47fb",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_command_runner-a40a213f940a47fb",
+      "sha256": "ee2c986c01d4639a7396785e4ab51d296595575256b680cb5082cbd8eae70eb3",
+      "bytes": 27040224,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904424042013140
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_credentials-010e1393393cbc19",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_credentials-010e1393393cbc19",
+      "sha256": "a5689c9d7a2d16485c5970c244e53dac3e5f723c616ead7de62698e25730d61d",
+      "bytes": 3577792,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904426741087786
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_credentials-5a85dd3728ca6b9a",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_credentials-5a85dd3728ca6b9a",
+      "sha256": "e17133be29a00750493195faf6e1e344f10c7636ad2bf4e0b703dcc682d10848",
+      "bytes": 3577968,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905807947188443
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_credentials-e0b085b3c376eadf",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_credentials-e0b085b3c376eadf",
+      "sha256": "e9729b4bdb119a5280ee706d82ef43692e04b83820cf53993881965dabb5406c",
+      "bytes": 3578032,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904425259464182
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_provider_broker_cli-020f13fdbd7396bc",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_provider_broker_cli-020f13fdbd7396bc",
+      "sha256": "6f07fb92fe53671a55d5e68ad9059d88b9f977ec12d7fafe14383f32c791a668",
+      "bytes": 745792,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904425471523273
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_provider_evidence-25522399d9a2c778",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_provider_evidence-25522399d9a2c778",
+      "sha256": "9f4f88807f3125c4d156b1ba42b04f3aa9480a5027ba3fdc29824afc28a5d05f",
+      "bytes": 14953888,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905807532794624
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_provider_evidence-6e4241c4cd9f78ee",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_provider_evidence-6e4241c4cd9f78ee",
+      "sha256": "663b4a7a8824ff2f2598ea3ba509f7a24fc701d7ac819012efe9aee75e416767",
+      "bytes": 14023104,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904425023542753
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/desktop_agent_binding-5f07b63c949464c0",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/desktop_agent_binding-5f07b63c949464c0",
+      "sha256": "e4fb6b342e47d43cc9a6b12bd2764b672b45f5b0ecf1cb72f709424eb3aa78c6",
+      "bytes": 1100400,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904426333590285
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/hsm_console-fae5aabf6d7fd737",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/hsm_console-fae5aabf6d7fd737",
+      "sha256": "15e7ee7b51beaf8f944f67197a4179eabba512d8eee8b14187a569012a659217",
+      "bytes": 363791920,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905806175956301
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-23c70196acf3bcc9.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-23c70196acf3bcc9.rlib",
+      "sha256": "fa9acafd9e237bfee4b8efc220fa94c4663a470637c3e1cf58c82cfcca4f9cd9",
+      "bytes": 2457864,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904423222757198
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-23c70196acf3bcc9.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-23c70196acf3bcc9.rmeta",
+      "sha256": "d67dcece3fcefdbb6564ac5b3c1781edfe5120dd1c9a740c06124dbbf9ea9b38",
+      "bytes": 280302,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904422997787672
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-7acec68930ae88ce.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-7acec68930ae88ce.rlib",
+      "sha256": "d9e9e5d00a51a6fa232c17cd9efa474090ffafcc62b6886a8065529b66b7b97d",
+      "bytes": 2580088,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905519231777974
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-7acec68930ae88ce.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-7acec68930ae88ce.rmeta",
+      "sha256": "918c1ea11d7950a2b66b2e8c66a8bae99b8f47eac41469778c8a2ed1e36a39d5",
+      "bytes": 282619,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905518982801172
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-0237fb784a5ab9bd.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-0237fb784a5ab9bd.rlib",
+      "sha256": "702df55cd7fd311e0e121553cd775e087c6d10af4288b16fbef383934ebf80e3",
+      "bytes": 415096,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791899803294286464
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-0237fb784a5ab9bd.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-0237fb784a5ab9bd.rmeta",
+      "sha256": "04c55a868bfde2b4a16596db247d2a50f5aa2d03572dcecc7c5e9b4fd9e99188",
+      "bytes": 27848,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791899803245795764
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-8fdd986305a95238.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-8fdd986305a95238.rlib",
+      "sha256": "d38e8be4de0b73e34eaa1f9bafed0cea71a2d7fc4a7435ea18bf05a53a910ecd",
+      "bytes": 418096,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904426162527130
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-8fdd986305a95238.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-8fdd986305a95238.rmeta",
+      "sha256": "28ba60a881df28f4d67d508019199cb24cf069514e66a9d865d8c267a89b64ff",
+      "bytes": 27811,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904426117353033
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-b0832c49be05713c.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-b0832c49be05713c.rlib",
+      "sha256": "e75f1fbdf0cbec16553955edcff0099d05a0ae183e95217a212d51248b16ca7f",
+      "bytes": 413880,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904421423235659
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-b0832c49be05713c.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-b0832c49be05713c.rmeta",
+      "sha256": "b6053fa2332c268f7ed728d1cbd5ca4b666dfa2c5ac5c0d6359d46a30d132b94",
+      "bytes": 27848,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904421372323489
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-project-cache-01a13466/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "sha256": "09e9fbd368fd5cbca2655dccff1f93a3982ee70ae5299cd1252ac3569cfb5165",
+      "bytes": 791839704,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905786961260538
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-project-cache-01a13466/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "sha256": "cc59faf2e1e919f35b0de8fa984412fdaac6657f6811eb66b31cfc6d91683f78",
+      "bytes": 257693804,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905691636429943
+    }
+  ],
+  "originals": [
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_command_runner-708f70e936280c91",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_command_runner-708f70e936280c91",
+      "sha256": "2a2e1c6bb8d20bbc7bfc69b9cb98dfaafa119fe4caf760a06015c3ea9ea1f0c2",
+      "bytes": 28322016,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905808550651607
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_command_runner-a40a213f940a47fb",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_command_runner-a40a213f940a47fb",
+      "sha256": "ee2c986c01d4639a7396785e4ab51d296595575256b680cb5082cbd8eae70eb3",
+      "bytes": 27040224,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904424042013140
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_credentials-010e1393393cbc19",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_credentials-010e1393393cbc19",
+      "sha256": "a5689c9d7a2d16485c5970c244e53dac3e5f723c616ead7de62698e25730d61d",
+      "bytes": 3577792,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904426741087786
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_credentials-5a85dd3728ca6b9a",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_credentials-5a85dd3728ca6b9a",
+      "sha256": "e17133be29a00750493195faf6e1e344f10c7636ad2bf4e0b703dcc682d10848",
+      "bytes": 3577968,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905807947188443
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_credentials-e0b085b3c376eadf",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_credentials-e0b085b3c376eadf",
+      "sha256": "e9729b4bdb119a5280ee706d82ef43692e04b83820cf53993881965dabb5406c",
+      "bytes": 3578032,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904425259464182
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_provider_broker_cli-020f13fdbd7396bc",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_provider_broker_cli-020f13fdbd7396bc",
+      "sha256": "6f07fb92fe53671a55d5e68ad9059d88b9f977ec12d7fafe14383f32c791a668",
+      "bytes": 745792,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904425471523273
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_provider_evidence-25522399d9a2c778",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_provider_evidence-25522399d9a2c778",
+      "sha256": "9f4f88807f3125c4d156b1ba42b04f3aa9480a5027ba3fdc29824afc28a5d05f",
+      "bytes": 14953888,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905807532794624
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/company_os_provider_evidence-6e4241c4cd9f78ee",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/company_os_provider_evidence-6e4241c4cd9f78ee",
+      "sha256": "663b4a7a8824ff2f2598ea3ba509f7a24fc701d7ac819012efe9aee75e416767",
+      "bytes": 14023104,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904425023542753
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/desktop_agent_binding-5f07b63c949464c0",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/desktop_agent_binding-5f07b63c949464c0",
+      "sha256": "e4fb6b342e47d43cc9a6b12bd2764b672b45f5b0ecf1cb72f709424eb3aa78c6",
+      "bytes": 1100400,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791904426333590285
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/hsm_console-fae5aabf6d7fd737",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-executable-cache-01a13466/deps/hsm_console-fae5aabf6d7fd737",
+      "sha256": "15e7ee7b51beaf8f944f67197a4179eabba512d8eee8b14187a569012a659217",
+      "bytes": 363791920,
+      "uid": 501,
+      "mode": 493,
+      "mtime_ns": 1791905806175956301
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-23c70196acf3bcc9.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-23c70196acf3bcc9.rlib",
+      "sha256": "fa9acafd9e237bfee4b8efc220fa94c4663a470637c3e1cf58c82cfcca4f9cd9",
+      "bytes": 2457864,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904423222757198
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-23c70196acf3bcc9.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-23c70196acf3bcc9.rmeta",
+      "sha256": "d67dcece3fcefdbb6564ac5b3c1781edfe5120dd1c9a740c06124dbbf9ea9b38",
+      "bytes": 280302,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904422997787672
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-7acec68930ae88ce.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-7acec68930ae88ce.rlib",
+      "sha256": "d9e9e5d00a51a6fa232c17cd9efa474090ffafcc62b6886a8065529b66b7b97d",
+      "bytes": 2580088,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905519231777974
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_command_runner-7acec68930ae88ce.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_command_runner-7acec68930ae88ce.rmeta",
+      "sha256": "918c1ea11d7950a2b66b2e8c66a8bae99b8f47eac41469778c8a2ed1e36a39d5",
+      "bytes": 282619,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905518982801172
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-0237fb784a5ab9bd.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-0237fb784a5ab9bd.rlib",
+      "sha256": "702df55cd7fd311e0e121553cd775e087c6d10af4288b16fbef383934ebf80e3",
+      "bytes": 415096,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791899803294286464
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-0237fb784a5ab9bd.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-0237fb784a5ab9bd.rmeta",
+      "sha256": "04c55a868bfde2b4a16596db247d2a50f5aa2d03572dcecc7c5e9b4fd9e99188",
+      "bytes": 27848,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791899803245795764
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-8fdd986305a95238.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-8fdd986305a95238.rlib",
+      "sha256": "d38e8be4de0b73e34eaa1f9bafed0cea71a2d7fc4a7435ea18bf05a53a910ecd",
+      "bytes": 418096,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904426162527130
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-8fdd986305a95238.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-8fdd986305a95238.rmeta",
+      "sha256": "28ba60a881df28f4d67d508019199cb24cf069514e66a9d865d8c267a89b64ff",
+      "bytes": 27811,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904426117353033
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-b0832c49be05713c.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-b0832c49be05713c.rlib",
+      "sha256": "e75f1fbdf0cbec16553955edcff0099d05a0ae183e95217a212d51248b16ca7f",
+      "bytes": 413880,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904421423235659
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libcompany_os_credentials-b0832c49be05713c.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-candidate-small-cache-01a13466/deps/libcompany_os_credentials-b0832c49be05713c.rmeta",
+      "sha256": "b6053fa2332c268f7ed728d1cbd5ca4b666dfa2c5ac5c0d6359d46a30d132b94",
+      "bytes": 27848,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791904421372323489
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-project-cache-01a13466/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "sha256": "09e9fbd368fd5cbca2655dccff1f93a3982ee70ae5299cd1252ac3569cfb5165",
+      "bytes": 791839704,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905786961260538
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "link": "/Volumes/HSMAuditBuildCache/zeron-approved-project-cache-01a13466/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "sha256": "cc59faf2e1e919f35b0de8fa984412fdaac6657f6811eb66b31cfc6d91683f78",
+      "bytes": 257693804,
+      "uid": 501,
+      "mode": 420,
+      "mtime_ns": 1791905691636429943
+    }
+  ],
+  "external_originals_modified": false,
+  "unchanged_dependency_links_modified": false
+}

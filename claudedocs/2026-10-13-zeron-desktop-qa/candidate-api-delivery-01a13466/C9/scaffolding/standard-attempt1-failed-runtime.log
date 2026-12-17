@@ -1,0 +1,28 @@
+AssertionError [ERR_ASSERTION]: synthetic fixture SQL failed: ERROR:  authority tenant context is required
+CONTEXT:  PL/pgSQL function company_authority_assert_tenant(uuid) line 11 at RAISE
+SQL statement "SELECT public.company_authority_assert_tenant(p_company_id)"
+PL/pgSQL function company_authority_append_transition(text,uuid,uuid,jsonb,jsonb) line 13 at PERFORM
+SQL statement "SELECT public.company_authority_append_transition(
+        'delegation', OLD.company_id, OLD.id,
+        public.company_authority_snapshot_from_row('delegation', to_jsonb(OLD)),
+        public.company_authority_snapshot_from_row('delegation', to_jsonb(NEW)))"
+PL/pgSQL function company_delegation_before_update() line 33 at PERFORM
+SQL statement "UPDATE public.company_delegations delegation
+       SET status='revoked', revoked_at=clock_timestamp(),
+           revoked_by='human-membership:'||p_membership_id::text, revocation_reason=p_reason
+     WHERE delegation.company_id=p_company_id
+       AND delegation.status='active'
+       AND delegation.grantee_kind='company_agent'
+       AND delegation.grantee_id=ANY(workers)"
+PL/pgSQL function company_human_desktop_agents_lapse(uuid,uuid,uuid,text) line 27 at SQL statement
+SQL statement "SELECT public.company_human_desktop_agents_lapse(
+        NEW.company_id, NEW.membership_id, NEW.id, 'device_authorization_lapsed')"
+PL/pgSQL function company_device_authorization_cli_lapse() line 5 at PERFORM
+
+
+3 !== 0
+
+    at sql (file:///private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/private-candidate-api-with-papercuts.mjs:81:10)
+    at file:///private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/private-candidate-api-with-papercuts.mjs:233:3
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+private candidate console joined; diagnostics: /private/tmp/zeron-private-api-01a13466-57fKhf

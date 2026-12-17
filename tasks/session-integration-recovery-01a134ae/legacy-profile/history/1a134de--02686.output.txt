@@ -1,0 +1,249 @@
+
+        let file_name = entry.file_name();
+        // This is arguably the wrong choice,
+        // but it really only matters for parsing the version and description.
+        //
+        // Using `.to_str()` and returning an error if the filename is not UTF-8
+        // would be a breaking change.
+        let file_name = file_name.to_string_lossy();
+
+        let parts = file_name.splitn(2, '_').collect::<Vec<_>>();
+
+        if parts.len() != 2 || !parts[1].ends_with(".sql") {
+            // not of the format: <VERSION>_<DESCRIPTION>.<REVERSIBLE_DIRECTION>.sql; ignore
+            continue;
+        }
+
+        let version: i64 = parts[0].parse()
+            .map_err(|_e| ResolveError {
+                message: format!("error parsing migration filename {file_name:?}; expected integer version prefix (e.g. `01_foo.sql`)"),
+                source: None,
+            })?;
+
+        let migration_type = MigrationType::from_filename(parts[1]);
+
+        // remove the `.sql` and replace `_` with ` `
+        let description = parts[1]
+            .trim_end_matches(migration_type.suffix())
+            .replace('_', " ")
+            .to_owned();
+
+        let sql = fs::read_to_string(&entry_path).map_err(|e| ResolveError {
+            message: format!(
+                "error reading contents of migration {}: {e}",
+                entry_path.display()
+            ),
+            source: Some(e),
+        })?;
+
+        // opt-out of migration transaction
+        let no_tx = sql.starts_with("-- no-transaction");
+
+        migrations.push((
+            Migration::new(
+                version,
+                Cow::Owned(description),
+                migration_type,
+                Cow::Owned(sql),
+                no_tx,
+            ),
+            entry_path,
+        ));
+    }
+
+use super::Migrator;
+
+/// Migration Type represents the type of migration
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum MigrationType {
+    /// Simple migration are single file migrations with no up / down queries
+    Simple,
+
+    /// ReversibleUp migrations represents the  add or update part of a reversible migrations
+    /// It is expected the every migration of this type will have a corresponding down file
+    ReversibleUp,
+
+    /// ReversibleDown migrations represents the  delete or downgrade part of a reversible migrations
+    /// It is expected the every migration of this type will have a corresponding up file
+    ReversibleDown,
+}
+
+impl MigrationType {
+    pub fn from_filename(filename: &str) -> Self {
+        if filename.ends_with(MigrationType::ReversibleUp.suffix()) {
+            MigrationType::ReversibleUp
+        } else if filename.ends_with(MigrationType::ReversibleDown.suffix()) {
+            MigrationType::ReversibleDown
+        } else {
+            MigrationType::Simple
+        }
+    }
+
+    pub fn is_reversible(&self) -> bool {
+        match self {
+            MigrationType::Simple => false,
+            MigrationType::ReversibleUp => true,
+            MigrationType::ReversibleDown => true,
+        }
+    }
+
+    pub fn is_up_migration(&self) -> bool {
+        match self {
+            MigrationType::Simple => true,
+            MigrationType::ReversibleUp => true,
+            MigrationType::ReversibleDown => false,
+        }
+    }
+
+    pub fn is_down_migration(&self) -> bool {
+        match self {
+            MigrationType::Simple => false,
+            MigrationType::ReversibleUp => false,
+            MigrationType::ReversibleDown => true,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            MigrationType::Simple => "migrate",
+            MigrationType::ReversibleUp => "migrate",
+            MigrationType::ReversibleDown => "revert",
+        }
+    }
+
+    pub fn suffix(&self) -> &'static str {
+        match self {
+            MigrationType::Simple => ".sql",
+            MigrationType::ReversibleUp => ".up.sql",
+            MigrationType::ReversibleDown => ".down.sql",
+        }
+    }
+
+    pub fn file_content(&self) -> &'static str {
+        match self {
+            MigrationType::Simple => "-- Add migration script here\n",
+            MigrationType::ReversibleUp => "-- Add up migration script here\n",
+            MigrationType::ReversibleDown => "-- Add down migration script here\n",
+        }
+    }
+        pool.close().await;
+        return Err(error);
+    }
+    Ok(Some(pool))
+}
+
+async fn connect_optional_pools_with_migrations(
+    run_migrations: bool,
+) -> anyhow::Result<Option<CompanyDatabasePools>> {
+    let Some(runtime_url) = configured_url(RUNTIME_URL) else {
+        return Ok(None);
+    };
+
+    let migration_url = configured_url(MIGRATION_URL);
+    let executor_url = configured_url(EXECUTOR_URL);
+    let reconciliation_url = configured_url(RECONCILIATION_URL);
+    let read_only_url = configured_url(READ_ONLY_URL);
+
+    anyhow::ensure!(
+        migration_url.is_some(),
+        "exact history preflight requires {MIGRATION_URL} even when auto-migration is disabled; runtime credentials are never a fallback"
+    );
+    for (name, value) in [
+        (EXECUTOR_URL, executor_url.as_ref()),
+        (RECONCILIATION_URL, reconciliation_url.as_ref()),
+        (READ_ONLY_URL, read_only_url.as_ref()),
+    ] {
+        anyhow::ensure!(value.is_some(), "role-separated Company OS requires {name}");
+        anyhow::ensure!(
+            value.map(String::as_str) != Some(runtime_url.as_str()),
+            "{name} must use credentials distinct from {RUNTIME_URL}"
+        );
+    }
+    if let Some(url) = migration_url.as_ref() {
+        anyhow::ensure!(
+            url != &runtime_url,
+            "{MIGRATION_URL} must use credentials distinct from {RUNTIME_URL}"
+        );
+    }
+
+    // Validate every capability lane before connecting any pool: credentials
+    // differ, but all authority lanes must operate on the same ledger.
+    for (name, url) in [
+        (EXECUTOR_URL, executor_url.as_deref()),
+        (RECONCILIATION_URL, reconciliation_url.as_deref()),
+        (READ_ONLY_URL, read_only_url.as_deref()),
+    ] {
+        ensure_lane_target_matches_runtime(&runtime_url, name, url.expect("lane URL checked"))?;
+    }
+
+    if let Some(url) = migration_url.as_deref() {
+        ensure_migration_target_matches_runtime(Some(&runtime_url), url)?;
+        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+        let migration_pool = connect_role_url(
+            MIGRATION_URL,
+            url,
+            2,
+            "hsm_company_migration_owner",
+            run_migrations,
+        )
+        .await?;
+        let intent = if run_migrations {
+            crate::migration_history::MigrationIntent::Upgrade
+        } else {
+            crate::migration_history::MigrationIntent::Serve
+        };
+        let result = profile.verify_or_apply(&migration_pool, intent).await;
+        migration_pool.close().await;
+        result?;
+    }
+
+    let runtime = connect_role_url(
+        RUNTIME_URL,
+        &runtime_url,
+        max_connections("HSM_COMPANY_OS_DB_MAX_CONNECTIONS", 20),
+        "hsm_company_runtime",
+        false,
+    )
+    .await?;
+    let executor = connect_role_url(
+        EXECUTOR_URL,
+{
+  "schema": "hsm.legacy493.required_data_gates.v1",
+  "profile": "legacy493-v1",
+  "implementation_status": "required_domain_fixtures_not_yet_implemented",
+  "fixtures": [
+    {
+      "name": "desktop_task_and_assignment_roots",
+      "public_checks": [
+        "device-authorized owner/admin obtains desktop worker token",
+        "task owner assignment/checkouts/handoffs preserve tasks and assignments scopes",
+        "revoked or expired human/device/delegation refuses mutation with no receipt"
+      ]
+    },
+    {
+      "name": "cli_crm_agent_app_grants",
+      "public_checks": [
+        "existing CLI task/memory/customer/tool/workspace/validation roots remain bounded",
+        "CRM capture task roots retain grant_source and device binding",
+        "agent-app HTTPS client roots preserve scopes and reject another company"
+      ]
+    },
+    {
+      "name": "consent_and_eraser",
+      "public_checks": [
+        "consent root epoch/device/membership lapse invalidates grant",
+        "public company deletion writes retained deletion and erasure outbox receipts",
+        "cascade preserves append-only refusal for direct deletion"
+      ]
+    },
+    {
+      "name": "task_run_receipt_and_auth_refresh",
+      "public_checks": [
+        "existing task/run/evidence IDs and receipt rows remain readable",
+        "refresh rotation and human approval elicitation are company-bound",
+        "all five capability lanes use distinct logins on same target"
+      ]
+    }
+  ],
+  "data_source_requirement": "approved operating-data clone or complete verified rehearsal; independent fixture table is not authority coverage"
+}

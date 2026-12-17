@@ -1,0 +1,1 @@
+text(await tools.exec_command({cmd:"ps -axo pid,ppid,etime,command | rg 'one-shot-http-test|verified-backend-15210|cos-integration-runtime-|cos-pg-01a134ae/pg-HKc0HW|next start'","workdir":"/private/tmp/company-os-integration-active-01a134ae","max_output_tokens":1000}));

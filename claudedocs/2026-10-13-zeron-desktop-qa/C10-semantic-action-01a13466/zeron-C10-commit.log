@@ -1,0 +1,29 @@
+check for merge conflicts................................................Passed
+check for case conflicts.................................................Passed
+check for added large files..............................................Passed
+check yaml...........................................(no files to check)Skipped
+check toml...........................................(no files to check)Skipped
+check json...........................................(no files to check)Skipped
+ruff check...........................................(no files to check)Skipped
+shellcheck...............................................................Passed
+gitleaks (staged diff)...................................................Passed
+rustfmt (staged files only)..........................(no files to check)Skipped
+oxlint (web/company-console).............................................Passed
+
+[complexity signal] Inspecting 1 staged Company Console source file.
+[complexity signal] A score above 20 is a prompt to look, not proof that the code is bad.
+[complexity signal] Ask what the branches mean: mixed responsibilities, policy/state transitions,
+[complexity signal] error or authority paths, and whether named extraction would clarify the domain.
+[complexity signal] Do not refactor merely to make the number smaller.
+
+[codex/zeron-C10-semantic-action-01a13466 abf294a7] Restore native semantic Refresh action CLI and readiness producer
+ 11 files changed, 903 insertions(+)
+ create mode 100644 scripts/company-os-action-cli.test.mjs
+ create mode 100644 scripts/company-os-provider-readiness.mjs
+ create mode 100644 scripts/company-os-provider-readiness.test.mjs
+ create mode 100644 scripts/company-os-readiness.mjs
+ create mode 100644 scripts/company-os-readiness.test.mjs
+ create mode 100644 services/company-os-mcp-server/src/action-cli.ts
+ create mode 100644 services/company-os-mcp-server/src/action-system.test.ts
+ create mode 100644 services/company-os-mcp-server/src/action-system.ts
+ create mode 100644 web/company-console/app/lib/workspace-readiness.ts

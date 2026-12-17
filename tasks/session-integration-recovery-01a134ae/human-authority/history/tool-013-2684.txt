@@ -1,0 +1,1 @@
+text(await tools.exec_command({cmd:"sed -n '40,69p' .git/integration-artifacts/external-pg/private-postgres.mjs; sed -n '110,162p' .git/integration-artifacts/one-shot-http-test/run-fixture.mjs; sed -n '173,182p' .git/integration-artifacts/one-shot-http-test/run-fixture.mjs","workdir":"/private/tmp/company-os-integration-active-01a134ae","max_output_tokens":2000}));

@@ -1,0 +1,58 @@
+{
+  "id": "global-128",
+  "at": "2026-10-13T12:54:06.855824-04:00",
+  "status": "Guarded production patch applied; first actual compiled RED verified; full baseline negatives and GREEN coordinator-owned pending",
+  "owned_files": [
+    "crates/harness/src/pi/mod.rs",
+    "crates/harness/tests/pi_rpc.rs",
+    "crates/harness/tests/fixtures/pi_rpc.rs"
+  ],
+  "independence": "Root Cargo.toml workspace/dependency manifest search has no nested company-os-desktop/zeron packages; root hsm_console build independent of these files.",
+  "preserved_existing_test_delta": "RunRequest.execution_ceiling=None remains",
+  "production_baseline_sha256": "6aa6de84431d970d31c1aa43dcf87b40cbda9fc599fc41ec9d869e1fdd06bd49",
+  "prepared_patch": "/private/tmp/papercut-pi-model-guard.patch",
+  "prepared_source": "/private/tmp/papercut-pi-fixed.rs",
+  "tests": [
+    "model_ack_without_state_change_stops_before_prompt",
+    "model_with_a_different_provider_stops_before_prompt",
+    "model_rejection_stops_before_prompt",
+    "canonical_model_id_with_a_slash_is_accepted",
+    "unique_bare_model_id_is_resolved_to_its_canonical_provider",
+    "unspecified_model_preserves_the_startup_model",
+    "ignored_live_model_switch_has_an_errored_terminal_without_another_prompt",
+    "billing_failure_is_visible_in_the_terminal_with_billing_class"
+  ],
+  "patch_behavior": [
+    "Compare observed get_state provider/id against selected canonical catalog entry after set_model; no inference by splitting model ID.",
+    "Default/unspecified model leaves startup model unchanged.",
+    "Accepted queued configuration failure marks turn active so failure emits one terminal rather than disappearing.",
+    "Terminal errors retain provider class so HTTP402 yields Billing."
+  ],
+  "checks": {
+    "rustfmt_stdin_parse": "passed authored fixture/tests and prepared production snapshot; syntax/format only",
+    "git_diff_check": "passed scoped tests/fixture",
+    "scoped_commit_wrapper": "postapply: passed merge/case/largefile/gitleaks/rustfmt; unmatched language hooks skipped",
+    "rust_compilation": "performed by root coordinator for baselineRED only; worker none",
+    "compiled_red_green": "First real RED verified; full baseline negative cases + GREEN not yet run by coordinator",
+    "live_provider_dispatch": "not run",
+    "shared_tree_doctor": "postapply --attribute exit0; /private/tmp/papercut-pi-shared-tree-doctor-applied.txt"
+  },
+  "red_command": "RUSTC_WRAPPER= CARGO_TARGET_DIR=target/check CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 cargo test --offline --locked -p zeron-harness --features native-fixture --test pi_rpc model_ack_without_state_change_stops_before_prompt -- --exact --test-threads=1",
+  "green_command": "RUSTC_WRAPPER= CARGO_TARGET_DIR=target/check CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 cargo test --offline --locked -p zeron-harness --features native-fixture --test pi_rpc -- --test-threads=1",
+  "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+  "growth": "Unmeasured; preserved harness cache uses installer-fixture, adding native-fixture may invalidate local harness/feature artifacts. Estimate tens-to-hundreds MiB typecheck, linked tests100-200MiB each plus libraries/deps; cannot promise fit.",
+  "limits": "Native Pi public fixture is not original governed pi-acp broker/UI end-to-end proof. No uncompiled assertion claimed as semantic evidence.",
+  "production_after_sha256": "bf7fb2f5ae5ec061752ebad102931ad9f524fdb7311c2393fa441e7dac869f63",
+  "compiled_red": {
+    "executor": "root coordinator",
+    "log": "/private/tmp/papercut-round3-pi-red-resume.log",
+    "exit_code": 101,
+    "test": "model_ack_without_state_change_stops_before_prompt",
+    "observed": "SessionStarted modelmock, replymock/medium, DoneCompleted; expectedErrored/no prompt;1failed21filtered",
+    "warnings": "native library21existingwarnings",
+    "observed_target": "/Volumes/HSMAuditBuildCache/papercut-round3-native-01a13495",
+    "worker_read_log": true,
+    "prior_interrupted_runs": "not counted as RED proof"
+  },
+  "source_handoff": "Root may CAS restore baseline6aa6de... from private snapshot for remaining negative REDs, then CAS restore fixedbf7fb2...; worker will not mutate module while coordinator testing"
+}

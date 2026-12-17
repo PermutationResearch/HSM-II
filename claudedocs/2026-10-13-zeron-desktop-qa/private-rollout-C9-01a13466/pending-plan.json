@@ -1,0 +1,33 @@
+{
+  "schema": "zeron.C9_rollout_pending_inputs.v1",
+  "status": "syntax_valid_source_SQL_draft_only_fixture_contract_pending",
+  "sourceCommit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "expectedTree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "sourceFiles": [
+    "src/company_os/http_ops.rs",
+    "src/company_os/run_capability_actions.rs",
+    "src/company_os/run_capability_actions/mcp_transport.rs"
+  ],
+  "forwardSqlSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "draftSqlSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "baselineRows": 493,
+  "finalMigrationRows": 494,
+  "transactionBodyChanged": false,
+  "requiredCheckCount": 8,
+  "strengthenedApiFixture": "awaiting admission-owned authoritative fixture hashes; no C8 fixture borrowed",
+  "officialC9Prepared": false,
+  "C9Verified": false,
+  "clusterStarted": false,
+  "operatingChanges": false,
+  "helperSyntax": "passed",
+  "runnableVerificationContract": false,
+  "authoritativePapercutSource": {
+    "path": "/private/tmp/company-os-integration-active-01a134ae/scripts/company-os-integration-papercut.mjs",
+    "sha256": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+    "adaptedFixturePinned": false
+  },
+  "positiveOneShotBoundary": "Private C9 has no public World receipt producer; existing desktop issuer does not issue tools scope. Do not hand-widen a token or report positive public one-shot coverage. Await root scope decision.",
+  "finalEightCheckContractPinned": false,
+  "actualCandidateTree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "operatingStateTouched": false
+}

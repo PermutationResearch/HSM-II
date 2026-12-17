@@ -1,0 +1,129 @@
+Fix 6: set the analytics time limit before the first admission read.
+The read-only role has no statement timeout, so the registry, policy and
+certification reads ran unbounded; this sets the 30 s limit as the transaction
+opens. It applies to the uncommitted governed-analytics work (not to HEAD) and
+is already applied in the shared working tree. On a tree without it:
+  git apply claudedocs/fix6-governed-analytics-deadline.patch
+Test (needs Postgres): cargo test --lib analytics_transaction_is_bounded_before_its_first_admission_read
+
+--- a/src/company_os/governed_analytics.rs
++++ b/src/company_os/governed_analytics.rs
+@@ -303,6 +303,30 @@
+     })
+ }
+ 
++/// Begin the read-only analytics transaction with its database deadline
++/// already installed.
++///
++/// The read-only role keeps `statement_timeout` disabled for long analytical
++/// reads (see `company_os_core::database`), and a cancelled client future alone
++/// need not stop PostgreSQL work. Installing the deadline before the first
++/// admission read bounds every statement in the transaction — the registry,
++/// policy and certification reads as well as the approved query — so none can
++/// wait on a lock indefinitely while holding a pooled connection and snapshot.
++/// `set_config(..., true)` is transaction-local: it leaves the pool's session
++/// defaults alone and never takes caller-controlled settings.
++async fn begin_bounded_read_only_transaction(
++    pool: &sqlx::PgPool,
++    company_id: Uuid,
++) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
++    let mut tx =
++        company_os_core::database::begin_read_only_tenant_transaction(pool, company_id).await?;
++    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
++        .bind(format!("{QUERY_TIMEOUT_SECS}s"))
++        .execute(&mut *tx)
++        .await?;
++    Ok(tx)
++}
++
+ async fn run_typed_query(
+     tx: &mut Transaction<'_, Postgres>,
+     definition: &ApprovedQueryDefinition,
+@@ -310,14 +334,6 @@
+     parameter_names: &[String],
+     limit: i64,
+ ) -> Result<Vec<Value>, (StatusCode, Json<Value>)> {
+-    // A cancelled client future alone need not stop PostgreSQL work. Bound the
+-    // statement in the database as well, without changing the pool's session
+-    // defaults or accepting caller-controlled execution settings.
+-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+-        .bind(format!("{QUERY_TIMEOUT_SECS}s"))
+-        .execute(&mut **tx)
+-        .await
+-        .map_err(|error| db_err("set analytics statement deadline", error))?;
+     let sql = definition.sql_text.trim().trim_end_matches(';').trim();
+     let wrapped = format!(
+         "SELECT to_jsonb(__hsm_approved_row) AS row FROM ({sql}) AS __hsm_approved_row LIMIT {limit}"
+@@ -720,10 +736,9 @@
+     }
+     let request_id = body.request_id.unwrap_or_else(Uuid::new_v4);
+ 
+-    let mut tx =
+-        company_os_core::database::begin_read_only_tenant_transaction(read_only_pool, company_id)
+-            .await
+-            .map_err(|error| db_err("begin read-only analytics transaction", error))?;
++    let mut tx = begin_bounded_read_only_transaction(read_only_pool, company_id)
++        .await
++        .map_err(|error| db_err("begin read-only analytics transaction", error))?;
+     let (principal, mut permission_context) =
+         super::tool_catalog::require_governed_principal_read_only_tx(
+             &mut tx,
+--- a/src/company_os/governed_analytics/certifications/handlers.rs
++++ b/src/company_os/governed_analytics/certifications/handlers.rs
+@@ -372,9 +372,11 @@
+             )
+         })?;
+     let pool = state.company_db_read_only.as_ref().ok_or_else(no_db)?;
+-    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+-        .await
+-        .map_err(|error| db_err("semantic contract read", error))?;
++    let mut tx = crate::company_os::governed_analytics::begin_bounded_read_only_transaction(
++        pool, company_id,
++    )
++    .await
++    .map_err(|error| db_err("semantic contract read", error))?;
+     let (principal, governance) =
+         crate::company_os::tool_catalog::require_governed_principal_read_only_tx(
+             &mut tx,
+--- a/src/company_os/governed_analytics/tests.rs
++++ b/src/company_os/governed_analytics/tests.rs
+@@ -220,3 +220,39 @@
+     assert_eq!(receipt.0, "owner");
+     assert_eq!(receipt.1 .0, response["rows"]);
+ }
++
++/// The read-only role keeps `statement_timeout` disabled, so the deadline must
++/// already be in force when the transaction is handed to admission: the
++/// registry, policy and certification reads run before the approved query and
++/// would otherwise wait on a lock indefinitely.
++#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
++async fn analytics_transaction_is_bounded_before_its_first_admission_read(pool: PgPool) {
++    let company_id: Uuid = sqlx::query_scalar(
++        "INSERT INTO companies(slug,display_name) \
++         VALUES('governed-deadline','Governed deadline') RETURNING id",
++    )
++    .fetch_one(&pool)
++    .await
++    .expect("create company");
++
++    let mut tx = begin_bounded_read_only_transaction(&pool, company_id)
++        .await
++        .expect("begin bounded read-only transaction");
++    let deadline: String = sqlx::query_scalar("SHOW statement_timeout")
++        .fetch_one(&mut *tx)
++        .await
++        .expect("read transaction deadline");
++    assert_eq!(
++        deadline,
++        format!("{QUERY_TIMEOUT_SECS}s"),
++        "admission reads must run under the analytics deadline"
++    );
++    let read_only: String = sqlx::query_scalar("SHOW transaction_read_only")
++        .fetch_one(&mut *tx)
++        .await
++        .expect("read transaction mode");
++    assert_eq!(
++        read_only, "on",
++        "the deadline must not replace read-only mode"
++    );
++}

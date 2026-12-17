@@ -9,6 +9,8 @@ const modelCall=async()=>({content:'summary'});
 try{
  let store=createChatMemory({home,modelCall}),memory=store.open(id);
  memory.append([{kind:'user',text:'Investigate NVDA pool quote gap.'},{kind:'talk',text:'I will compare the two rules.'}]);
+ // A summary the compressor fails on is replaced for good by a cut of the message, so the desk keeps the engine's patience: a brief outage must not cost a summary.
+ const {DEFAULT_LIMITS}=await import('../../research/memory/memory-core.mjs');assert.deepEqual({attempts:memory.limits.attempts,retryMs:memory.limits.retryMs},{attempts:DEFAULT_LIMITS.attempts,retryMs:DEFAULT_LIMITS.retryMs},'the desk waits out a short compressor outage as the engine does');
  await memory.settle();assert.match(memory.render(),/NVDA/);assert.match(memory.zoom(0,1),/Investigate NVDA/);store.close();
  store=createChatMemory({home,modelCall});memory=store.open(id);await memory.settle();assert.equal(memory.log.length,2,'messages survive reopening');assert.match(memory.zoom(0,1),/NVDA/,'zoom recovers original message');
  const market={kind:'asset_comparison',asset:'btc',benchmark:'eth',rows:[{time:'2025-01-01',asset_index:100,benchmark_index:100}],source:'fixture'};

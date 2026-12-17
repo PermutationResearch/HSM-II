@@ -1,0 +1,24 @@
+{
+  "schema": "zeron.sole_forward_preparation.v1",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "baselineProof": {
+    "rows": 493,
+    "login": "company_runtime_login",
+    "effectiveRole": "hsm_company_runtime",
+    "readOnly": true,
+    "allVersionsAndChecksumsMatch": true
+  },
+  "forwardVersion": "20261013110000",
+  "migrationFile": "20261013110000__desktop_ui_state_recovery.sql",
+  "migrationSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "sqlFile": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-01a13466/sole-forward-20261013110000.sql",
+  "sqlSha256": "5cf92b82bda78384d15fae4b0517f49941f694951e1e1c9d390122cd4dd97bd4",
+  "sqlxAdvisoryKey": "2568978472073976946",
+  "sqlxDescription": " desktop ui state recovery",
+  "ownerCredentialsRead": false,
+  "operatingDatabaseConnected": false,
+  "operatingDatabaseMutated": false,
+  "applicationRun": false,
+  "requiredFullGate": "integration_verified exact C7 tree",
+  "rollback": "Before COMMIT, errors abort and connection close rolls transaction back; after COMMIT retain forward tables/ledger and history, no automatic down migration."
+}

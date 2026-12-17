@@ -1,0 +1,15 @@
+
+> companyos-pi-durable@0.1.0 test
+> vitest run
+
+
+ RUN  v4.1.11 /private/tmp/tiered-world-call-review/services/companyos-pi-durable
+
+Sourcemap for "/Volumes/HSMAuditBuildCache/zeron-pi-dependencies-01a11964/node_modules/standardwebhooks/dist/index.js" points to missing source files
+NOSENTRY SQLite alarm handler canceled with requestScheduledAlarm.; scheduledTime = 1791464192.552s; localAlarmState.orDefault(kj::UNIX_EPOCH) = 0ns; actorId = 5a56a0b290fb9672aced26976ba0b1576a82948ad9368762831b03202d1e34c7
+
+ Test Files  10 passed (10)
+      Tests  104 passed (104)
+   Start at  08:55:49
+   Duration  63.82s (transform 14.88s, setup 0ms, import 22.39s, tests 26.19s, environment 0ms)
+

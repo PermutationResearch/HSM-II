@@ -1,0 +1,10 @@
+
+running 3 tests
+test desktop_sidecar_refuses_a_readable_worker_secret ... ok
+test desktop_sidecar_resolves_its_admitted_worker_without_replacing_human_selection ... ok
+test desktop_sidecar_refuses_a_missing_or_different_worker_without_human_fallback ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+    Finished `test` profile [unoptimized] target(s) in 4.88s
+     Running tests/desktop_agent_binding.rs (target/company-os-commands/debug/deps/desktop_agent_binding-5f07b63c949464c0)

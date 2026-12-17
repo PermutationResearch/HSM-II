@@ -1,0 +1,2 @@
+active source change check []
+{"check": "read_only_manifest_composition", "baseline": 493, "canonical": 541, "legacy": 542, "pending": 49, "active_source_changes": [], "compiled": false, "postgres_executed": false}

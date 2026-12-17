@@ -1,0 +1,12 @@
+diff --git a/scripts/macos-workspace-pilot/boundary.py b/scripts/macos-workspace-pilot/boundary.py
+--- a/scripts/macos-workspace-pilot/boundary.py
++++ b/scripts/macos-workspace-pilot/boundary.py
+@@ -54,7 +54,7 @@
+         raise ValueError("probe must be inside a real disposable stage")
+     traversal = sorted({p for root in (stage, interpreter) for p in root.parents})
+     return "\n".join([
+-        "(version 1)", "(deny default)",
++        "(version 1)",
+         "(allow process-info* (target self))", "(allow process-fork)",
+         "(allow sysctl-read)",
+         # Fixed constants, quoted unresolved: literal() would follow the cert.pem symlink.

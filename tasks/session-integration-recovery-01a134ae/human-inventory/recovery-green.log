@@ -1,0 +1,33 @@
+✔ protected human authority preserves the existing public inventory boundary (4904.386416ms)
+✔ protected human authority cannot lose its token lock (10461.05025ms)
+✔ protected human authority cannot lose its membership lock (10711.507ms)
+✔ protected human authority cannot lose its identity lock (10598.796416ms)
+✔ protected human authority cannot lose its authorization lock (15372.987667ms)
+✔ protected human authority cannot lose its device lock (11486.401958ms)
+✔ protected human authority cannot lose its role projection (17575.843916ms)
+✔ protected human authority cannot lose its device liveness (17117.50675ms)
+✔ protected human authority cannot lose its tenant assertion (14875.931708ms)
+✔ protected human authority cannot lose its actor binding (13297.71275ms)
+✔ protected human authority cannot lose its authorization version (13899.249167ms)
+✔ protected human authority cannot lose its explicit revocation (12057.936917ms)
+✔ protected human authority cannot lose its expiry mode (10748.057709ms)
+✔ protected human authority cannot lose its definer boundary (10541.922792ms)
+✔ protected human authority cannot lose its safe search path (11865.221ms)
+✔ protected human authority cannot lose its PUBLIC revoke (11549.2405ms)
+✔ protected human authority cannot lose its runtime EXECUTE (10896.531041ms)
+✔ protected human authority rejects a later PUBLIC execution grant (10459.467084ms)
+✔ protected human authority cannot discard the caller expiry argument (10261.653083ms)
+✔ protected standing authority must preserve its expiry policy and human-owner role filter (10109.805292ms)
+✔ protected human authority cannot acquire runtime ownership (9787.45425ms)
+✔ protected human authority proof follows its newest SQL body (10571.444166ms)
+✔ protected human authority cannot borrow a comment-only active approval helper (10820.55525ms)
+✔ protected standing authority cannot borrow a comment-only owner filter (9810.386667ms)
+✔ protected human authority cannot hide runtime ownership behind a quoted role (8864.258334ms)
+ℹ tests 25
+ℹ suites 0
+ℹ pass 25
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 288694.87775

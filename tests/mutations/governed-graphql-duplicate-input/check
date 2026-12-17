@@ -1,0 +1,2 @@
+set -euo pipefail
+HSM_CARGO_ENGINE=cargo RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= bash scripts/cargo-reliable.sh test --locked --offline -p company-os-governed-compiler --test graphql graphql_cr_comment_cannot_hide_duplicate_input_fields_from_the_guard -- --exact

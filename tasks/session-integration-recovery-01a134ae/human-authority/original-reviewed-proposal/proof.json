@@ -1,0 +1,32 @@
+{
+  "schema": "company_os.human_authority_recovered_proposal.v1",
+  "status": "unapplied_recovered_proposal",
+  "recovered_from": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-authority/history",
+  "new_forward_version": 20261013020300,
+  "historical_20202_never_applied": true,
+  "hashes": {
+    "rust-caller.patch": "c7950aa16c2ae43b3a4ecb41b59bc523deab2776fa307b12950dcdced1539bb4",
+    "20261013020300__human_decider_authority_lock.sql": "6dfb6e5666ab7c391449b1dedf26e1ff9c6be8ab57cce6303eecee672b6bbc81",
+    "authority.rs": "cb5f233f2f3ca126b7bb77f6a6ee3c5fca47a13a06361d1f6fefc50bec4d8f8d"
+  },
+  "new_checks_not_run": [
+    "SQL execution",
+    "Cargo",
+    "public HTTP regression"
+  ],
+  "static_checks": {
+    "rustfmt": "passed",
+    "git_apply_check_exact_recovered_12d": "passed",
+    "original_predicates_locks_and_active_standing_callers_preserved": "passed",
+    "candidate_authority_source_sha256": "5284c8832b3730c16ad5bbeaa1e9272a475c94085e7661b9483cf044d2f58449"
+  },
+  "new_actual_public_regression": {
+    "status": "meaningful pre-fix Human HTTP500 RED",
+    "summary": "tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red-public-human-approval-summary.json",
+    "binary_sha256": "1b6106b6ff43b7df55630d2e4bbae5a100c3e38457ededaede1a0b2bbd8dec02",
+    "tree": "12d8121078becb24ecff92632f782b558e871ed6",
+    "fresh_migrations": 541,
+    "cleanup": "passed",
+    "consumption_link_guard_red": false
+  }
+}

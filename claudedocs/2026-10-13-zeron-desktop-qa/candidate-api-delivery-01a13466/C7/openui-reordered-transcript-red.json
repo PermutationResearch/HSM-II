@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.openui_reordered_public_transcript_regression.v1",
+  "status": "old_bundle_failure_proven",
+  "original_property_order": "accepted",
+  "same_JSON_values_recursively_sorted_object_keys": "refused",
+  "error": "Compiler backend transcript mismatch",
+  "authority_widened": false,
+  "provider_or_database_calls": false
+}

@@ -1,0 +1,5 @@
+Fix signed task MCP transport admission without widening approval scope
+
+Bind known task MCP tools to exact HTTP methods and routes while retaining the existing live principal and signed-grant checks. An out-of-ceiling tool requires the exact consumed human approval linked to its unsettled allowed MCP receipt; approval does not widen HTTP transport scope.
+
+Port the reviewed three-file repair to the private baseline using its existing verifier return contract and exact tool-name eligibility. Preserve all 494 migration bytes. Applicable staged hooks and independent source review passed. Compiler, full public runtime and one-shot compatibility verification remain pending under the current native-build hold.

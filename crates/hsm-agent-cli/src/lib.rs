@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
+mod compression;
 pub mod host_handoff;
 mod mcp_bridge;
 
@@ -874,14 +875,9 @@ fn build_runtime_session_with_resume(
                 "governed MCP tools require an append-only provider journal for receipts"
             )
         })?;
-        let tools = mcp_catalog
-            .build_tools()
-            .map_err(|error| anyhow::anyhow!("Company OS MCP tool registry rejected: {error}"))?;
-        let tool_journal = Arc::new(
-            mcp_bridge::McpToolJournal::new(file, config.host_model_binding.clone())
-                .map_err(anyhow::Error::msg)?,
-        );
-        executor = executor.tools(tools).tool_journal(tool_journal);
+        let pilot_enabled = surface == RuntimeSurface::ProtocolAdapter
+            && hsm_agent_transport::task_aware_compression_enabled();
+        executor = compression::install(executor, config, &mcp_catalog, file, pilot_enabled)?;
     }
     let state = Arc::new(Mutex::new(None));
     let executor = StateCapturingExecutor {

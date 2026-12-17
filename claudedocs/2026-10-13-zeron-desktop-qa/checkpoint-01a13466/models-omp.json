@@ -1,0 +1,358 @@
+{
+  "observedAt": "2026-10-13T20:26:04.974Z",
+  "method": "ListModels",
+  "shape": "array",
+  "rows": [
+    {
+      "id": "openrouter/openrouter/free",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "openai-codex/gpt-5.5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "openai-codex/gpt-5.6-luna",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "openai-codex/gpt-5.6-sol",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "openai-codex/gpt-5.6-terra",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-3-5-sonnet-20240620",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "anthropic/claude-3-5-sonnet-20241022",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "anthropic/claude-3-haiku-20240307",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "anthropic/claude-fable-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-fable-5-1",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-haiku-4-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "anthropic/claude-haiku-5-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-mythos-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-mythos-5-1",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4-0",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4-1",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4-20250514",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "anthropic/claude-opus-4-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4-6",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4-7",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-4-8",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-opus-5-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4-0",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4-20250514",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "anthropic/claude-sonnet-4-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4-6",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5-5",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "id": "ollama/qwen2.5:1.5b",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    },
+    {
+      "id": "ollama/qwen2.5:7b",
+      "readiness": {
+        "status": "ready"
+      },
+      "reasoningLevels": []
+    }
+  ]
+}

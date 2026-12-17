@@ -1,0 +1,11 @@
+--- green-acp-mod.rs
++++ red-acp-mod.rs
+@@ -7517,7 +7517,7 @@
+             });
+         let renewal_deadline = governed_runtime
+             .as_deref()
+-            .and_then(GovernedRuntime::renewal_deadline);
++            .and_then(|_| None::<tokio::time::Instant>);
+         tokio::select! {
+             result = async {
+                 governed_runtime.as_deref_mut().expect("guarded runtime").renewal.as_mut().expect("guarded renewal").get_mut().expect("exclusively owned renewal").await

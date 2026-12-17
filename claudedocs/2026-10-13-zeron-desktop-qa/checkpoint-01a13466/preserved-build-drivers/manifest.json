@@ -1,0 +1,18 @@
+[
+  {
+    "file": "claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/preserved-build-drivers/expected-native-inputs.json",
+    "sha256": "dda45baead92d3f0e605818b1008de6db80a2f76918f5e2b9242fde1c922a622"
+  },
+  {
+    "file": "claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/preserved-build-drivers/zeron-final-desktop-build-01a13466.py",
+    "sha256": "7ac2f1dcbfe56809b938659d4ae9f1023ea1a1e858c20971b38e043f1d162726"
+  },
+  {
+    "file": "claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/preserved-build-drivers/zeron-preserve-approved-executable-cache-01a13466.py",
+    "sha256": "3e7fd52c0f43a1630e84342fb70ee97eeaa162368ecb092deeffe356e6f9a969"
+  },
+  {
+    "file": "claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/preserved-build-drivers/zeron-preserve-small-approved-cache-01a13466.py",
+    "sha256": "f9ddb94f433aa876f30681ad071807487256ef9c05079bdee88255e7df688416"
+  }
+]

@@ -1,0 +1,41 @@
+{
+  "@context": "https://permute.ai/hsm-ii/context/v1",
+  "@id": "urn:hsm:memory:00000000-0000-0000-0000-000000000002",
+  "@type": "MemoryEntry",
+  "@graph": [
+    {
+      "@id": "urn:hsm:memory:00000000-0000-0000-0000-000000000002",
+      "@type": "MemoryEntry",
+      "company": { "@id": "urn:hsm:company:00000000-0000-0000-0000-000000000001" },
+      "title": "Refund policy",
+      "scope": "agent",
+      "source": "api",
+      "kind": "general",
+      "version": 2,
+      "isLatest": true,
+      "createdAt": "2026-12-16T00:00:00+00:00",
+      "updatedAt": "2026-12-16T00:00:00+00:00",
+      "tags": ["policy"],
+      "summaryL0": "Refunds",
+      "summaryL1": "Refunds need a receipt",
+      "body": "Refunds need a receipt.",
+      "contextKey": "finance",
+      "artifactType": "policy_snippet",
+      "entityType": "policy",
+      "entityId": "refunds",
+      "agent": { "@id": "urn:hsm:company-agent:00000000-0000-0000-0000-000000000003" },
+      "supersedes": { "@id": "urn:hsm:memory:00000000-0000-0000-0000-000000000004" }
+    },
+    {
+      "@id": "urn:hsm:memory-edge:00000000-0000-0000-0000-000000000005",
+      "@type": "MemoryEdge",
+      "company": { "@id": "urn:hsm:company:00000000-0000-0000-0000-000000000001" },
+      "relationType": "supersedes",
+      "confidence": 1.0,
+      "fromMemory": { "@id": "urn:hsm:memory:00000000-0000-0000-0000-000000000002" },
+      "toMemory": { "@id": "urn:hsm:memory:00000000-0000-0000-0000-000000000004" },
+      "createdAt": "2026-12-16T00:00:00+00:00",
+      "metadata": { "reason": "policy changed" }
+    }
+  ]
+}

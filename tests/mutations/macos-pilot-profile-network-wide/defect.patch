@@ -1,0 +1,12 @@
+diff --git a/scripts/macos-workspace-pilot/boundary.py b/scripts/macos-workspace-pilot/boundary.py
+--- a/scripts/macos-workspace-pilot/boundary.py
++++ b/scripts/macos-workspace-pilot/boundary.py
+@@ -64,7 +64,7 @@
+         f"(allow file-read* file-write* (subpath {literal(stage)}))",
+         '(allow file-write* (literal "/dev/null"))',
+         "(allow process-exec " + " ".join(f"(literal {literal(p)})" for p in sorted(allowed_execs)) + ")",
+-        f'(allow network-outbound (remote tcp "localhost:{port}"))',
++        '(allow network-outbound)',
+     ]) + "\n"
+ 
+ 

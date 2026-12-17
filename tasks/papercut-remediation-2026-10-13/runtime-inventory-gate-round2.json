@@ -1,0 +1,111 @@
+{
+  "schema": "hsm.runtime_inventory.v1",
+  "inventory_rows": 57,
+  "inventory_categories": 8,
+  "rust_binaries": 63,
+  "core_direct_dependencies": [
+    "event-listener",
+    "futures-channel",
+    "futures-util",
+    "serde",
+    "serde_json",
+    "thiserror"
+  ],
+  "core_public_types": [
+    "Agent",
+    "AgentBuilder",
+    "AgentError",
+    "AgentEvent",
+    "AgentEventKind",
+    "AgentEvents",
+    "AgentRuntime",
+    "EventError",
+    "EventSink",
+    "Prompt",
+    "Turn",
+    "TurnCancellation",
+    "TurnExecutor",
+    "TurnResult"
+  ],
+  "adapter_direct_dependencies": [
+    "async-trait",
+    "hsm-agent-context",
+    "hsm-agent-core",
+    "hsm-agent-tools",
+    "hsm-agent-transport",
+    "serde",
+    "serde_json",
+    "sha2",
+    "thiserror"
+  ],
+  "adapter_internal_dependencies": [
+    "hsm-agent-context",
+    "hsm-agent-core",
+    "hsm-agent-tools",
+    "hsm-agent-transport"
+  ],
+  "adapter_public_traits": [
+    "ExecutionAdapter",
+    "GovernanceAdapter",
+    "MemoryAdapter",
+    "PersistenceAdapter"
+  ],
+  "runtime_workspace_dependencies": [
+    "hsm-agent-core"
+  ],
+  "cli_workspace_dependencies": [
+    "hsm-agent-core",
+    "hsm-agent-provider-http",
+    "hsm-agent-runtime",
+    "hsm-agent-tools",
+    "hsm-agent-transport"
+  ],
+  "company_core_direct_dependencies": [
+    "anyhow",
+    "chrono",
+    "company-os-decision-engine",
+    "hsm-api-contract",
+    "serde",
+    "serde_json",
+    "sha2",
+    "sqlx",
+    "uuid"
+  ],
+  "company_api_direct_dependencies": [
+    "chrono",
+    "company-os-core",
+    "hsm-api-contract",
+    "serde",
+    "serde_json",
+    "uuid"
+  ],
+  "api_contract_direct_dependencies": [
+    "chrono",
+    "hsm-core",
+    "serde",
+    "serde_json",
+    "sha2",
+    "uuid"
+  ],
+  "company_core_source_files": 52,
+  "company_api_source_files": 11,
+  "api_contract_source_files": 24,
+  "forbidden_default_adapter_packages": [],
+  "legacy_personal_agent_edges": {
+    "src/bin/hsm_console.rs": 1,
+    "src/console/mod.rs": 4,
+    "src/company_os/company_ralph.rs": 4,
+    "src/company_os/http_companies.rs": 1,
+    "src/company_os/http_ops.rs": 2,
+    "src/company_os/http_worker.rs": 4,
+    "src/company_os/mod.rs": 4,
+    "src/company_os/native_runtime_adapter.rs": 6,
+    "src/company_os/runtime_composition.rs": 3,
+    "src/company_os/trace_router.rs": 2
+  },
+  "retirement_as_of": "2026-10-13",
+  "retirement_slippage_days": {},
+  "retirement_warnings": [],
+  "failures": [],
+  "passed": true
+}

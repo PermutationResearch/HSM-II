@@ -1,0 +1,10 @@
+- 2026-10-13T16:18:50Z [manual] Isolated external-cache Pi Cargo regression compile exited143 during loro-internal before any test ran. No Rust error or disk-watchdog message was emitted; signal origin unproved. Shared caches and other processes were not altered by this task.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T17:25:05Z [manual] Local credential refresh was blocked by a live projection watcher holding the synchronization lock for its full watch lifetime. The watcher also captures authority once at startup. Recovery required one identity-verified watcher termination and the existing lock/CAS refresh; supervised environment reload still needs separate proof.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T17:25:06Z [manual] The report secrets scan flagged four opaque credential-row UUID fields as generic API keys. No credential value was in those reports. Unnecessary row identifiers were redacted, private verification receipts preserved, and the unchanged scanner then passed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T17:25:06Z [manual] The portable PostgreSQL replay initially used the wrong before-query basename, and its first scoped hook run found two unused imports. Correct names/imports were restored; prepare-only replay and scoped Ruff then passed.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII
+- 2026-10-13T17:30:11Z [manual] Private corpus semantic recall for the historical denied-MCP continuation smoke returned five high-scoring boilerplate summaries without run/action IDs or timestamps. A narrower source=codex semantic query then returned 'private corpus search did not execute the required semantic channel'. No lexical fallback or memory promotion was performed; historical identity remains unverified.
+  - Working directory: /Users/cno/hyper-stigmergic-morphogenesisII

@@ -1,0 +1,710 @@
+ ?column? 
+----------
+        1
+(1 row)
+
+ ?column? 
+----------
+        1
+(1 row)
+
+ ?column? 
+----------
+        1
+(1 row)
+
+ setval 
+--------
+      1
+(1 row)
+
+ setval 
+--------
+      1
+(1 row)
+
+ classified_count | stale_cancelled_count 
+------------------+-----------------------
+                0 |                     0
+(1 row)
+
+ reconciled_count | unresolved_group_count 
+------------------+------------------------
+                0 |                      0
+(1 row)
+
+        set_config        
+--------------------------
+ migration:20260904080000
+(1 row)
+
+                    set_config                    
+--------------------------------------------------
+ lifecycle backfill: disposable fixture companies
+(1 row)
+
+        set_config        
+--------------------------
+ migration:20261009020000
+(1 row)
+
+                       set_config                       
+--------------------------------------------------------
+ classify trusted replanner lineage markers as advisory
+(1 row)
+
+                 set_config                 
+--------------------------------------------
+ 20261009020000__replanner_advisory_lineage
+(1 row)
+
+ set_config 
+------------
+ UTC
+(1 row)
+
+NOTICE:  constraint "company_memory_entries_kind_chk" of relation "company_memory_entries" does not exist, skipping
+NOTICE:  extension "vector" already exists, skipping
+NOTICE:  ivfflat index created with little data
+DETAIL:  This will cause low recall.
+HINT:  Drop the index until the table has more data.
+NOTICE:  ivfflat index created with little data
+DETAIL:  This will cause low recall.
+HINT:  Drop the index until the table has more data.
+NOTICE:  constraint "company_memory_entries_artifact_type_chk" of relation "company_memory_entries" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "tasks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "goals" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "projects" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_agents" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_memory_entries" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "governance_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "spend_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_run_traces" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "task_run_snapshots" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "task_handoffs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_credentials" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_eval_packs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "runtime_daemons" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "dead_star_contributors" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "dead_star_royalty_events" does not exist, skipping
+NOTICE:  relation "company_customers" already exists, skipping
+NOTICE:  column "external_ref" of relation "company_customers" already exists, skipping
+NOTICE:  relation "idx_company_customers_company" already exists, skipping
+NOTICE:  column "source_id" of relation "company_products" already exists, skipping
+NOTICE:  column "external_id" of relation "company_products" already exists, skipping
+NOTICE:  column "sku" of relation "company_products" already exists, skipping
+NOTICE:  column "category" of relation "company_products" already exists, skipping
+NOTICE:  column "status" of relation "company_products" already exists, skipping
+NOTICE:  column "unit_price" of relation "company_products" already exists, skipping
+NOTICE:  column "inventory_on_hand" of relation "company_products" already exists, skipping
+NOTICE:  column "raw" of relation "company_products" already exists, skipping
+NOTICE:  column "last_seen_at" of relation "company_products" already exists, skipping
+NOTICE:  column "updated_at" of relation "company_products" already exists, skipping
+NOTICE:  column "source_id" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "external_id" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "status" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "risk_score" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "raw" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "last_seen_at" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "updated_at" of relation "company_suppliers" already exists, skipping
+NOTICE:  column "source_id" of relation "company_orders" already exists, skipping
+NOTICE:  column "external_id" of relation "company_orders" already exists, skipping
+NOTICE:  column "customer_external_id" of relation "company_orders" already exists, skipping
+NOTICE:  column "status" of relation "company_orders" already exists, skipping
+NOTICE:  column "total_amount" of relation "company_orders" already exists, skipping
+NOTICE:  column "currency" of relation "company_orders" already exists, skipping
+NOTICE:  column "raw" of relation "company_orders" already exists, skipping
+NOTICE:  column "last_seen_at" of relation "company_orders" already exists, skipping
+NOTICE:  column "updated_at" of relation "company_orders" already exists, skipping
+NOTICE:  column "source_id" of relation "company_tickets" already exists, skipping
+NOTICE:  column "external_id" of relation "company_tickets" already exists, skipping
+NOTICE:  column "customer_external_id" of relation "company_tickets" already exists, skipping
+NOTICE:  column "status" of relation "company_tickets" already exists, skipping
+NOTICE:  column "priority" of relation "company_tickets" already exists, skipping
+NOTICE:  column "sentiment" of relation "company_tickets" already exists, skipping
+NOTICE:  column "raw" of relation "company_tickets" already exists, skipping
+NOTICE:  column "last_seen_at" of relation "company_tickets" already exists, skipping
+NOTICE:  column "updated_at" of relation "company_tickets" already exists, skipping
+NOTICE:  column "source_id" of relation "company_invoices" already exists, skipping
+NOTICE:  column "external_id" of relation "company_invoices" already exists, skipping
+NOTICE:  column "customer_external_id" of relation "company_invoices" already exists, skipping
+NOTICE:  column "status" of relation "company_invoices" already exists, skipping
+NOTICE:  column "total_amount" of relation "company_invoices" already exists, skipping
+NOTICE:  column "currency" of relation "company_invoices" already exists, skipping
+NOTICE:  column "raw" of relation "company_invoices" already exists, skipping
+NOTICE:  column "last_seen_at" of relation "company_invoices" already exists, skipping
+NOTICE:  column "updated_at" of relation "company_invoices" already exists, skipping
+NOTICE:  constraint "company_memory_canonical_promotion_state_chk" of relation "company_memory_entries" does not exist, skipping
+NOTICE:  trigger "trg_company_validation_proofs_require_passed_attempt" for relation "company_validation_proofs" does not exist, skipping
+NOTICE:  trigger "trg_company_validation_proofs_block_mutation" for relation "company_validation_proofs" does not exist, skipping
+NOTICE:  trigger "trg_company_extensions_identity_immutable" for relation "company_extensions" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_workspace_intents_enforce_update" for relation "company_vcs_workspace_intents" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_workspace_intent_events_block_mutation" for relation "company_vcs_workspace_intent_events" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_workspace_intents_direct_dml" for relation "company_vcs_workspace_intents" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_workspace_events_direct_dml" for relation "company_vcs_workspace_intent_events" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_repositories_direct_dml" for relation "company_vcs_repositories" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_workspace_capabilities_direct_dml" for relation "company_vcs_workspace_capabilities" does not exist, skipping
+NOTICE:  relation "uq_agent_runs_company_id_id" already exists, skipping
+NOTICE:  constraint "agent_runs_native_session_id_chk" of relation "agent_runs" does not exist, skipping
+NOTICE:  constraint "agent_runs_worker_lease_pair_chk" of relation "agent_runs" does not exist, skipping
+NOTICE:  constraint "company_vcs_repositories_source_digest_chk" of relation "company_vcs_repositories" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_rewind_points_enforce_update" for relation "company_vcs_rewind_points" does not exist, skipping
+NOTICE:  trigger "trg_company_vcs_rewind_events_block_mutation" for relation "company_vcs_rewind_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "automation_jobs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "automation_dead_letters" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "improvement_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_go_live_checklists" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "budgets" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_bindings" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "operations_yaml_snapshots" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "policy_rules" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "task_spawn_rules" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "request_idempotency" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_skills" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "dri_assignments" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "run_feedback_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_issue_labels" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "intelligence_signals" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "memory_edges" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "run_failure_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "self_improvement_applies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "self_improvement_proposals" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "self_improvement_skills" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "self_improvement_nudges" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "store_promotions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "memory_artifacts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "memory_chunks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "shared_thread_sessions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_sso_providers" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_roles" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_role_bindings" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "handoff_action_nonces" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_retention_policies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_connectors" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_connector_oauth_states" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_email_operator_queue" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_profiles" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_template_adoption_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_context_repo_publishes" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tool_sources" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tool_catalog" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_autonomy_policies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_schedules" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tool_executions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_approval_requests" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_connector_operation_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_kpi_targets" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_kpi_snapshots" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "chat_threads" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "connector_accounts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "goal_coverage_stats" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "task_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_trigger_subscriptions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_connector_sessions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "si_benchmark_packs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "si_eval_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "si_check_functions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "si_patch_versions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "si_canary_metrics" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "user_identities" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_workflow_states" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "context_policies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "hitl_preferences" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "hitl_override_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_workflow_contract_violations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_llm_gateway_policy" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "llm_gateway_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "sentinel_pattern_memory" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "sentinel_policy_audit" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "sentinel_tenant_baseline" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_connector_session_templates" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_trigger_delivery_log" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_eval_kill_criteria" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_eval_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_eval_reviews" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_eval_promotions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "runtime_policy_deltas" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "runtime_policy_versions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "scheduled_insight_checks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "executive_dashboard_versions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_blob_artifacts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "trace_router_versions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "trace_skill_promotions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "trace_router_export_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "trace_router_decisions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "trace_router_deltas" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "schema_catalog_sources" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "schema_catalog_tables" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "schema_catalog_snapshots" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "schema_migration_changelog" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_promotion_experiments" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "context_map_proposals" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "run_execution_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_snapshots" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "customer_requests" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_reputation_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_external_adapter_installs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_routines" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_agent_squads" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_agent_squad_members" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_routine_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_skill_installs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_sandbox_providers" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tenant_jwt_keys" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_scenarios" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_business_sources" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_scenario_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_scenario_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_scenario_reports" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_data_sync_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_customers" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_products" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_suppliers" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_orders" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tickets" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_invoices" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_business_definitions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_data_quality_checks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_analytics_store_configs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_analytics_signals" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "task_dependencies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_principal_tokens" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_delegations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_validation_keys" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_active_model" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "model_parity_verdicts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_validation_attempts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_validation_proofs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_extensions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_extension_kill_switches" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "bead_task_correlations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channels" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tool_cycle_checkpoints" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channel_cursors" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channel_acks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channel_presence" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channel_moderation_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_tool_cycle_journal_heads" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channel_messages" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_bead_outbox_operations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_flywheel_claim_handoffs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_flywheel_selection_decisions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "agent_channel_members" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_flywheel_bead_evidence" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_agent_file_lease_paths" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_agent_file_lease_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_region_identity" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_agent_file_leases" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_extension_host_run_quotas" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_run_forks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_review_annotations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_os_run_fork_branches" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_web_run_egress_policy" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_flywheel_selection_slate_candidates" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_flywheel_selection_slates" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_flywheel_admission_overrides" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_task_terminal_break_glass" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_trace_derivation_jobs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_terminal_receipt_heads" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_terminal_receipts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "companies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_bead_outbox_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_bead_outbox_attempts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_bead_outbox_attempt_results" does not exist, skipping
+NOTICE:  trigger "tasks_runtime_authority_guard" for relation "tasks" does not exist, skipping
+NOTICE:  trigger "task_events_append_only_trg" for relation "public.task_events" does not exist, skipping
+NOTICE:  trigger "task_events_recovery_identity_trg" for relation "public.task_events" does not exist, skipping
+NOTICE:  constraint "tasks_step_policy_is_object" of relation "tasks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "memory_community_summaries" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "company_memory_admission_receipts" does not exist, skipping
+NOTICE:  trigger "hitl_override_events_append_only_trg" for relation "public.hitl_override_events" does not exist, skipping
+NOTICE:  trigger "run_execution_events_append_only_trg" for relation "public.run_execution_events" does not exist, skipping
+NOTICE:  trigger "company_os_agent_file_lease_events_append_only_trg" for relation "public.company_os_agent_file_lease_events" does not exist, skipping
+NOTICE:  trigger "company_reputation_events_append_only_trg" for relation "public.company_reputation_events" does not exist, skipping
+NOTICE:  trigger "company_scenario_events_append_only_trg" for relation "public.company_scenario_events" does not exist, skipping
+NOTICE:  trigger "company_template_adoption_events_append_only_trg" for relation "public.company_template_adoption_events" does not exist, skipping
+NOTICE:  trigger "dead_star_royalty_events_settlement_only_trg" for relation "public.dead_star_royalty_events" does not exist, skipping
+NOTICE:  trigger "company_signing_keys_revocation_only_trg" for relation "public.company_signing_keys" does not exist, skipping
+NOTICE:  constraint "compaction_guidelines_rule_kind_chk" of relation "compaction_guidelines" does not exist, skipping
+NOTICE:  trigger "company_ledger_checkpoints_forward_only_trg" for relation "public.company_ledger_checkpoints" does not exist, skipping
+NOTICE:  trigger "company_ledger_checkpoints_append_only_trg" for relation "public.company_ledger_checkpoints" does not exist, skipping
+NOTICE:  trigger "company_quality_ratchet_forward_only_trg" for relation "public.company_quality_ratchet" does not exist, skipping
+NOTICE:  trigger "company_quality_ratchet_append_only_trg" for relation "public.company_quality_ratchet" does not exist, skipping
+NOTICE:  trigger "company_eval_instrument_log_append_only_trg" for relation "public.company_eval_instrument_log" does not exist, skipping
+NOTICE:  trigger "company_eval_packs_instrument_change_trg" for relation "public.company_eval_packs" does not exist, skipping
+NOTICE:  trigger "companies_eval_instrument_seed_trg" for relation "public.companies" does not exist, skipping
+NOTICE:  trigger "company_agents_privileged_role_guard_trg" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_agents_reports_to_cycle_guard_trg" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_delegations_subdelegation_guard_trg" for relation "public.company_delegations" does not exist, skipping
+NOTICE:  trigger "company_agents_reparent_revoke_trg" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "projects_parent_cycle_guard_trg" for relation "public.projects" does not exist, skipping
+NOTICE:  trigger "company_agents_event_baseline_before_insert" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_agents_event_before_update" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_agents_event_before_delete" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_agent_events_append_only" for relation "public.company_agent_events" does not exist, skipping
+NOTICE:  trigger "company_agents_identity_immutable_trg" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_agents_reports_to_tenant_guard_trg" for relation "public.company_agents" does not exist, skipping
+NOTICE:  trigger "company_memory_entry_events_provenance_before_insert" for relation "public.company_memory_entry_events" does not exist, skipping
+NOTICE:  trigger "company_memory_edge_events_provenance_before_insert" for relation "public.company_memory_edge_events" does not exist, skipping
+NOTICE:  trigger "company_memory_entries_event_baseline_before_insert" for relation "public.company_memory_entries_stored" does not exist, skipping
+NOTICE:  trigger "company_memory_entries_event_before_update" for relation "public.company_memory_entries_stored" does not exist, skipping
+NOTICE:  trigger "company_memory_entries_event_before_delete" for relation "public.company_memory_entries_stored" does not exist, skipping
+NOTICE:  trigger "company_memory_entries_identity_immutable_trg" for relation "public.company_memory_entries_stored" does not exist, skipping
+NOTICE:  trigger "memory_edges_event_before_insert" for relation "public.memory_edges" does not exist, skipping
+NOTICE:  trigger "memory_edges_event_before_update" for relation "public.memory_edges" does not exist, skipping
+NOTICE:  trigger "memory_edges_event_before_delete" for relation "public.memory_edges" does not exist, skipping
+NOTICE:  trigger "memory_edges_identity_immutable_trg" for relation "public.memory_edges" does not exist, skipping
+NOTICE:  trigger "company_configuration_events_provenance_before_insert" for relation "public.company_configuration_events" does not exist, skipping
+NOTICE:  trigger "companies_configuration_baseline_after_insert" for relation "public.companies" does not exist, skipping
+NOTICE:  trigger "companies_configuration_before_update" for relation "public.companies" does not exist, skipping
+NOTICE:  trigger "companies_configuration_before_delete" for relation "public.companies" does not exist, skipping
+NOTICE:  trigger "companies_configuration_events_append_only" for relation "public.company_configuration_events" does not exist, skipping
+NOTICE:  trigger "agent_runs_lifecycle_baseline_after_insert" for relation "public.agent_runs_stored" does not exist, skipping
+NOTICE:  trigger "agent_runs_lifecycle_before_update" for relation "public.agent_runs_stored" does not exist, skipping
+NOTICE:  trigger "agent_runs_lifecycle_before_delete" for relation "public.agent_runs_stored" does not exist, skipping
+NOTICE:  trigger "company_run_lifecycle_events_append_only" for relation "public.company_run_lifecycle_events" does not exist, skipping
+NOTICE:  trigger "task_run_snapshots_lifecycle_baseline_after_insert" for relation "public.task_run_snapshots" does not exist, skipping
+NOTICE:  trigger "task_run_snapshots_lifecycle_before_update" for relation "public.task_run_snapshots" does not exist, skipping
+NOTICE:  trigger "task_run_snapshots_lifecycle_before_delete" for relation "public.task_run_snapshots" does not exist, skipping
+NOTICE:  trigger "company_task_run_snapshot_events_append_only" for relation "public.company_task_run_snapshot_events" does not exist, skipping
+NOTICE:  trigger "run_wait_conditions_lifecycle_baseline_after_insert" for relation "public.run_wait_conditions" does not exist, skipping
+NOTICE:  trigger "run_wait_conditions_lifecycle_before_update" for relation "public.run_wait_conditions" does not exist, skipping
+NOTICE:  trigger "run_wait_conditions_lifecycle_before_delete" for relation "public.run_wait_conditions" does not exist, skipping
+NOTICE:  trigger "company_wait_condition_events_append_only" for relation "public.company_wait_condition_events" does not exist, skipping
+NOTICE:  identifier "company_os_run_fork_branch_execution_intent_enforce_state_machine" will be truncated to "company_os_run_fork_branch_execution_intent_enforce_state_machi"
+NOTICE:  trigger "company_event_stream_anchors_append_only" for relation "public.company_event_stream_anchors" does not exist, skipping
+NOTICE:  trigger "company_workflow_frames_identity_before_update" for relation "public.company_workflow_frames" does not exist, skipping
+NOTICE:  trigger "company_run_fork_baseline_after_insert" for relation "public.company_os_run_forks" does not exist, skipping
+NOTICE:  trigger "company_run_fork_before_update" for relation "public.company_os_run_forks" does not exist, skipping
+NOTICE:  trigger "company_run_fork_before_delete" for relation "public.company_os_run_forks" does not exist, skipping
+NOTICE:  trigger "company_run_fork_branch_baseline_after_insert" for relation "public.company_os_run_fork_branches" does not exist, skipping
+NOTICE:  trigger "company_run_fork_branch_before_update" for relation "public.company_os_run_fork_branches" does not exist, skipping
+NOTICE:  trigger "company_run_fork_branch_before_delete" for relation "public.company_os_run_fork_branches" does not exist, skipping
+NOTICE:  trigger "company_tool_cycle_journal_heads_identity_guard" for relation "public.company_tool_cycle_journal_heads" does not exist, skipping
+NOTICE:  trigger "company_tool_cycle_journal_heads_no_delete" for relation "public.company_tool_cycle_journal_heads" does not exist, skipping
+NOTICE:  trigger "company_tool_cycle_journal_heads_replay_guard" for relation "public.company_tool_cycle_journal_heads" does not exist, skipping
+NOTICE:  trigger "company_tool_cycle_checkpoints_replay_guard" for relation "public.company_tool_cycle_checkpoints" does not exist, skipping
+NOTICE:  trigger "company_tool_execution_events_provenance_before_insert" for relation "public.company_tool_execution_events" does not exist, skipping
+NOTICE:  trigger "company_tool_executions_baseline_after_insert" for relation "public.company_tool_executions" does not exist, skipping
+NOTICE:  trigger "company_tool_executions_before_update" for relation "public.company_tool_executions" does not exist, skipping
+NOTICE:  trigger "company_tool_executions_before_delete" for relation "public.company_tool_executions" does not exist, skipping
+NOTICE:  trigger "company_tool_execution_events_append_only" for relation "public.company_tool_execution_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_tool_execution_events" does not exist, skipping
+NOTICE:  trigger "company_automation_job_events_provenance_before_insert" for relation "public.company_automation_job_events" does not exist, skipping
+NOTICE:  trigger "company_runtime_daemon_events_provenance_before_insert" for relation "public.company_runtime_daemon_events" does not exist, skipping
+NOTICE:  trigger "company_trigger_subscription_events_provenance_before_insert" for relation "public.company_trigger_subscription_events" does not exist, skipping
+NOTICE:  trigger "company_automation_jobs_baseline_after_insert" for relation "public.automation_jobs" does not exist, skipping
+NOTICE:  trigger "company_automation_jobs_before_update" for relation "public.automation_jobs" does not exist, skipping
+NOTICE:  trigger "company_automation_jobs_before_delete" for relation "public.automation_jobs" does not exist, skipping
+NOTICE:  trigger "company_runtime_daemons_baseline_after_insert" for relation "public.runtime_daemons" does not exist, skipping
+NOTICE:  trigger "company_runtime_daemons_before_update" for relation "public.runtime_daemons" does not exist, skipping
+NOTICE:  trigger "company_runtime_daemons_before_delete" for relation "public.runtime_daemons" does not exist, skipping
+NOTICE:  trigger "company_trigger_subscriptions_baseline_after_insert" for relation "public.company_trigger_subscriptions" does not exist, skipping
+NOTICE:  trigger "company_trigger_subscriptions_before_update" for relation "public.company_trigger_subscriptions" does not exist, skipping
+NOTICE:  trigger "company_trigger_subscriptions_before_delete" for relation "public.company_trigger_subscriptions" does not exist, skipping
+NOTICE:  trigger "company_automation_job_events_append_only" for relation "public.company_automation_job_events" does not exist, skipping
+NOTICE:  trigger "company_runtime_daemons_events_append_only" for relation "public.company_runtime_daemon_events" does not exist, skipping
+NOTICE:  trigger "company_trigger_subscription_events_append_only" for relation "public.company_trigger_subscription_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_automation_job_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_runtime_daemon_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_trigger_subscription_events" does not exist, skipping
+NOTICE:  trigger "company_review_annotation_events_provenance_before_insert" for relation "public.company_review_annotation_events" does not exist, skipping
+NOTICE:  trigger "company_review_annotation_events_append_only" for relation "public.company_review_annotation_events" does not exist, skipping
+NOTICE:  trigger "company_review_annotations_baseline_after_insert" for relation "public.company_os_review_annotations" does not exist, skipping
+NOTICE:  trigger "company_review_annotations_before_update" for relation "public.company_os_review_annotations" does not exist, skipping
+NOTICE:  trigger "company_review_annotations_before_delete" for relation "public.company_os_review_annotations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_review_annotation_events" does not exist, skipping
+NOTICE:  trigger "company_dri_assignments_baseline_after_insert" for relation "public.dri_assignments" does not exist, skipping
+NOTICE:  trigger "company_dri_assignments_before_update" for relation "public.dri_assignments" does not exist, skipping
+NOTICE:  trigger "company_dri_assignments_before_delete" for relation "public.dri_assignments" does not exist, skipping
+NOTICE:  trigger "company_agent_squads_baseline_after_insert" for relation "public.company_agent_squads" does not exist, skipping
+NOTICE:  trigger "company_agent_squads_before_update" for relation "public.company_agent_squads" does not exist, skipping
+NOTICE:  trigger "company_agent_squads_before_delete" for relation "public.company_agent_squads" does not exist, skipping
+NOTICE:  trigger "company_agent_squads_tenant_guard" for relation "public.company_agent_squads" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_members_baseline_after_insert" for relation "public.company_agent_squad_members" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_members_before_update" for relation "public.company_agent_squad_members" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_members_before_delete" for relation "public.company_agent_squad_members" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_members_tenant_guard" for relation "public.company_agent_squad_members" does not exist, skipping
+NOTICE:  trigger "company_dri_assignment_events_provenance_before_insert" for relation "public.company_dri_assignment_events" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_events_provenance_before_insert" for relation "public.company_agent_squad_events" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_member_events_provenance_before_insert" for relation "public.company_agent_squad_member_events" does not exist, skipping
+NOTICE:  trigger "company_dri_assignment_events_append_only" for relation "public.company_dri_assignment_events" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_events_append_only" for relation "public.company_agent_squad_events" does not exist, skipping
+NOTICE:  trigger "company_agent_squad_member_events_append_only" for relation "public.company_agent_squad_member_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_dri_assignment_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_agent_squad_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_agent_squad_member_events" does not exist, skipping
+NOTICE:  trigger "company_connector_session_events_provenance_before_insert" for relation "public.company_connector_session_events" does not exist, skipping
+NOTICE:  trigger "company_connector_session_events_append_only" for relation "public.company_connector_session_events" does not exist, skipping
+NOTICE:  trigger "company_connector_sessions_baseline_after_insert" for relation "public.company_connector_sessions" does not exist, skipping
+NOTICE:  trigger "company_connector_sessions_before_update" for relation "public.company_connector_sessions" does not exist, skipping
+NOTICE:  trigger "company_connector_sessions_before_delete" for relation "public.company_connector_sessions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_connector_session_events" does not exist, skipping
+NOTICE:  trigger "company_routine_events_provenance_before_insert" for relation "public.company_routine_events" does not exist, skipping
+NOTICE:  trigger "company_routine_events_append_only" for relation "public.company_routine_events" does not exist, skipping
+NOTICE:  trigger "company_routine_run_events_provenance_before_insert" for relation "public.company_routine_run_events" does not exist, skipping
+NOTICE:  trigger "company_routine_run_events_append_only" for relation "public.company_routine_run_events" does not exist, skipping
+NOTICE:  trigger "company_routines_baseline_after_insert" for relation "public.company_routines" does not exist, skipping
+NOTICE:  trigger "company_routines_before_update" for relation "public.company_routines" does not exist, skipping
+NOTICE:  trigger "company_routines_before_delete" for relation "public.company_routines" does not exist, skipping
+NOTICE:  trigger "company_routines_tenant_guard" for relation "public.company_routines" does not exist, skipping
+NOTICE:  trigger "company_routine_runs_baseline_after_insert" for relation "public.company_routine_runs" does not exist, skipping
+NOTICE:  trigger "company_routine_runs_before_update" for relation "public.company_routine_runs" does not exist, skipping
+NOTICE:  trigger "company_routine_runs_before_delete" for relation "public.company_routine_runs" does not exist, skipping
+NOTICE:  trigger "company_routine_runs_tenant_guard" for relation "public.company_routine_runs" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_routine_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_routine_run_events" does not exist, skipping
+NOTICE:  trigger "company_hitl_preference_events_provenance_before_insert" for relation "public.company_hitl_preference_events" does not exist, skipping
+NOTICE:  trigger "company_hitl_preference_events_append_only" for relation "public.company_hitl_preference_events" does not exist, skipping
+NOTICE:  trigger "hitl_preferences_after_insert" for relation "public.hitl_preferences" does not exist, skipping
+NOTICE:  trigger "hitl_preferences_before_update" for relation "public.hitl_preferences" does not exist, skipping
+NOTICE:  trigger "hitl_preferences_before_delete" for relation "public.hitl_preferences" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_hitl_preference_events" does not exist, skipping
+NOTICE:  trigger "company_context_policy_events_provenance_before_insert" for relation "public.company_context_policy_events" does not exist, skipping
+NOTICE:  trigger "company_context_policy_events_append_only" for relation "public.company_context_policy_events" does not exist, skipping
+NOTICE:  trigger "context_policies_after_insert" for relation "public.context_policies" does not exist, skipping
+NOTICE:  trigger "context_policies_before_update" for relation "public.context_policies" does not exist, skipping
+NOTICE:  trigger "context_policies_before_delete" for relation "public.context_policies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_context_policy_events" does not exist, skipping
+NOTICE:  trigger "company_shared_thread_session_events_provenance_before_insert" for relation "public.company_shared_thread_session_events" does not exist, skipping
+NOTICE:  trigger "company_shared_thread_session_events_append_only" for relation "public.company_shared_thread_session_events" does not exist, skipping
+NOTICE:  trigger "shared_thread_sessions_after_insert" for relation "public.shared_thread_sessions" does not exist, skipping
+NOTICE:  trigger "shared_thread_sessions_before_update" for relation "public.shared_thread_sessions" does not exist, skipping
+NOTICE:  trigger "shared_thread_sessions_before_delete" for relation "public.shared_thread_sessions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_shared_thread_session_events" does not exist, skipping
+NOTICE:  identifier "company_agent_channel_membership_events_provenance_before_insert" will be truncated to "company_agent_channel_membership_events_provenance_before_inser"
+NOTICE:  trigger "company_agent_channel_membership_events_provenance_before_inser" for relation "public.company_agent_channel_membership_events" does not exist, skipping
+NOTICE:  identifier "company_agent_channel_membership_events_provenance_before_insert" will be truncated to "company_agent_channel_membership_events_provenance_before_inser"
+NOTICE:  trigger "company_agent_channel_membership_events_append_only" for relation "public.company_agent_channel_membership_events" does not exist, skipping
+NOTICE:  trigger "agent_channels_membership_after_insert" for relation "public.agent_channels" does not exist, skipping
+NOTICE:  trigger "agent_channels_membership_before_delete" for relation "public.agent_channels" does not exist, skipping
+NOTICE:  trigger "agent_channel_membership_before_update" for relation "public.agent_channel_members" does not exist, skipping
+NOTICE:  trigger "agent_channel_membership_after_insert" for relation "public.agent_channel_members" does not exist, skipping
+NOTICE:  trigger "agent_channel_membership_after_update" for relation "public.agent_channel_members" does not exist, skipping
+NOTICE:  trigger "agent_channel_membership_after_delete" for relation "public.agent_channel_members" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_agent_channel_membership_events" does not exist, skipping
+NOTICE:  trigger "company_task_operational_events_provenance_before_insert" for relation "public.company_task_operational_events" does not exist, skipping
+NOTICE:  trigger "company_task_operational_events_append_only" for relation "public.company_task_operational_events" does not exist, skipping
+NOTICE:  trigger "company_tasks_operational_baseline_before_insert" for relation "public.tasks" does not exist, skipping
+NOTICE:  trigger "company_tasks_operational_before_update" for relation "public.tasks" does not exist, skipping
+NOTICE:  trigger "company_tasks_operational_before_delete" for relation "public.tasks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_task_operational_events" does not exist, skipping
+NOTICE:  trigger "company_task_context_events_provenance_before_insert" for relation "public.company_task_context_events" does not exist, skipping
+NOTICE:  trigger "company_task_context_events_append_only" for relation "public.company_task_context_events" does not exist, skipping
+NOTICE:  trigger "company_tasks_context_baseline_before_insert" for relation "public.tasks" does not exist, skipping
+NOTICE:  trigger "company_tasks_context_before_update" for relation "public.tasks" does not exist, skipping
+NOTICE:  trigger "company_tasks_context_before_delete" for relation "public.tasks" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_task_context_events" does not exist, skipping
+NOTICE:  trigger "company_connector_account_events_provenance_before_insert" for relation "public.company_connector_account_events" does not exist, skipping
+NOTICE:  trigger "company_connector_account_events_append_only" for relation "public.company_connector_account_events" does not exist, skipping
+NOTICE:  trigger "company_connector_oauth_state_events_provenance_before_insert" for relation "public.company_connector_oauth_state_events" does not exist, skipping
+NOTICE:  trigger "company_connector_oauth_state_events_append_only" for relation "public.company_connector_oauth_state_events" does not exist, skipping
+NOTICE:  trigger "company_connector_account_baseline_before_insert" for relation "public.connector_accounts" does not exist, skipping
+NOTICE:  trigger "company_connector_account_before_update" for relation "public.connector_accounts" does not exist, skipping
+NOTICE:  trigger "company_connector_account_before_delete" for relation "public.connector_accounts" does not exist, skipping
+NOTICE:  trigger "company_connector_oauth_state_baseline_before_insert" for relation "public.company_connector_oauth_states" does not exist, skipping
+NOTICE:  trigger "company_connector_oauth_state_before_update" for relation "public.company_connector_oauth_states" does not exist, skipping
+NOTICE:  trigger "company_connector_oauth_state_before_delete" for relation "public.company_connector_oauth_states" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_connector_account_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_connector_oauth_state_events" does not exist, skipping
+NOTICE:  trigger "company_authority_events_provenance_before_insert" for relation "public.company_authority_events" does not exist, skipping
+NOTICE:  trigger "company_authority_events_append_only" for relation "public.company_authority_events" does not exist, skipping
+NOTICE:  trigger "company_principal_tokens_after_insert" for relation "public.company_principal_tokens" does not exist, skipping
+NOTICE:  trigger "company_principal_tokens_before_update" for relation "public.company_principal_tokens" does not exist, skipping
+NOTICE:  trigger "company_principal_tokens_before_delete" for relation "public.company_principal_tokens" does not exist, skipping
+NOTICE:  trigger "company_delegations_after_insert" for relation "public.company_delegations" does not exist, skipping
+NOTICE:  trigger "company_delegations_before_update" for relation "public.company_delegations" does not exist, skipping
+NOTICE:  trigger "company_delegations_before_delete" for relation "public.company_delegations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_principal_tokens" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_delegations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_authority_events" does not exist, skipping
+NOTICE:  trigger "company_workflow_frame_events_provenance_before_insert" for relation "public.company_workflow_frame_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_task_state_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_task_metadata_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_goal_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_project_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_agent_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_memory_entry_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_memory_edge_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_configuration_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_run_lifecycle_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_task_run_snapshot_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_wait_condition_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_workflow_frame_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_run_fork_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_run_fork_branch_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_run_fork_branch_execution_intent_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_active_model_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_tool_execution_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_automation_job_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_runtime_daemon_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_trigger_subscription_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_review_annotation_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_dri_assignment_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_agent_squad_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_agent_squad_member_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_connector_session_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_routine_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_routine_run_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_hitl_preference_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_context_policy_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_shared_thread_session_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_agent_channel_membership_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_task_operational_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_task_context_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_connector_account_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_connector_oauth_state_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_authority_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_event_command_envelopes" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_event_command_bindings" does not exist, skipping
+NOTICE:  trigger "company_delegations_scope_guard_trg" for relation "public.company_delegations" does not exist, skipping
+NOTICE:  trigger "agent_runs_lifecycle_baseline_before_insert" for relation "public.agent_runs_stored" does not exist, skipping
+NOTICE:  trigger "company_task_state_events_tenant_identity" for relation "public.company_task_state_events" does not exist, skipping
+NOTICE:  trigger "company_task_metadata_events_tenant_identity" for relation "public.company_task_metadata_events" does not exist, skipping
+NOTICE:  trigger "company_goal_events_tenant_identity" for relation "public.company_goal_events" does not exist, skipping
+NOTICE:  trigger "company_project_events_tenant_identity" for relation "public.company_project_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_task_state_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_task_metadata_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_goal_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_project_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_agent_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_memory_entry_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_memory_edge_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_configuration_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_workflow_frame_events" does not exist, skipping
+NOTICE:  trigger "company_deletion_receipts_append_only" for relation "public.company_deletion_receipts" does not exist, skipping
+NOTICE:  trigger "company_tool_catalog_events_provenance_before_insert" for relation "public.company_tool_catalog_events" does not exist, skipping
+NOTICE:  trigger "company_tool_catalog_events_append_only" for relation "public.company_tool_catalog_events" does not exist, skipping
+NOTICE:  trigger "company_tool_catalog_source_tenant_guard" for relation "public.company_tool_catalog" does not exist, skipping
+NOTICE:  trigger "company_tool_catalog_baseline_after_insert" for relation "public.company_tool_catalog" does not exist, skipping
+NOTICE:  trigger "company_tool_catalog_before_update" for relation "public.company_tool_catalog" does not exist, skipping
+NOTICE:  trigger "company_tool_catalog_before_delete" for relation "public.company_tool_catalog" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_tool_catalog_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_tool_catalog_events" does not exist, skipping
+NOTICE:  trigger "company_signing_keys_scheme_immutable_trg" for relation "public.company_signing_keys" does not exist, skipping
+NOTICE:  trigger "company_webauthn_credentials_guard_trg" for relation "public.company_webauthn_credentials" does not exist, skipping
+NOTICE:  trigger "company_webauthn_ceremonies_guard_trg" for relation "public.company_webauthn_ceremonies" does not exist, skipping
+NOTICE:  trigger "hitl_override_webauthn_evidence_guard_trg" for relation "public.hitl_override_events" does not exist, skipping
+NOTICE:  function company_review_record_finding_outcome(uuid,uuid,uuid,uuid,uuid,uuid,text,text,text,text,jsonb,text) does not exist, skipping
+NOTICE:  trigger "trg_review_00_finding_outcome_direct_dml" for relation "company_review_finding_outcomes" does not exist, skipping
+NOTICE:  policy "company_flywheel_selection_slates_company_isolation" for relation "company_flywheel_selection_slates" does not exist, skipping
+NOTICE:  policy "company_flywheel_selection_slate_candidates_company_isolation" for relation "company_flywheel_selection_slate_candidates" does not exist, skipping
+NOTICE:  trigger "company_flywheel_canary_readiness_guard" for relation "company_flywheel_exploration_canary_controls" does not exist, skipping
+NOTICE:  trigger "company_flywheel_canary_decision_readiness_guard" for relation "company_flywheel_exploration_decisions" does not exist, skipping
+NOTICE:  trigger "trg_company_extension_state_enforce_cas_update" for relation "company_extension_state" does not exist, skipping
+NOTICE:  trigger "trg_company_extension_effect_operation_guard" for relation "company_extension_effect_operations" does not exist, skipping
+NOTICE:  trigger "trg_company_extension_effect_event_guard" for relation "company_extension_effect_events" does not exist, skipping
+NOTICE:  trigger "trg_company_extension_effect_operation_requires_event" for relation "company_extension_effect_operations" does not exist, skipping
+NOTICE:  constraint "company_extensions_manifest_hash_chk" of relation "company_extensions" does not exist, skipping
+NOTICE:  trigger "company_run_fork_branch_run_identity_guard" for relation "public.company_os_run_fork_branches" does not exist, skipping
+NOTICE:  trigger "spend_events_fork_branch_identity" for relation "public.spend_events" does not exist, skipping
+NOTICE:  trigger "trg_company_extension_capability_token_guard" for relation "public.company_extension_capability_tokens" does not exist, skipping
+NOTICE:  trigger "spend_events_fork_branch_append_only" for relation "public.spend_events" does not exist, skipping
+NOTICE:  identifier "company_os_run_fork_budget_finalization_branch_finalization_fork_fk" will be truncated to "company_os_run_fork_budget_finalization_branch_finalization_for"
+NOTICE:  policy "company_isolation" for relation "public.company_os_run_fork_budget_finalizations" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_run_fork_budget_finalization_branches" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_run_fork_gate_transition_authorizations" does not exist, skipping
+NOTICE:  trigger "company_run_fork_gate_only_transition" for relation "public.company_os_run_forks" does not exist, skipping
+NOTICE:  trigger "company_run_fork_branch_gate_only_transition" for relation "public.company_os_run_fork_branches" does not exist, skipping
+NOTICE:  trigger "company_flywheel_choice_run_fork_finalization_policy_guard" for relation "public.company_flywheel_choice_class_policies" does not exist, skipping
+NOTICE:  trigger "company_flywheel_choice_run_fork_finalization_control_guard" for relation "public.company_flywheel_choice_class_controls" does not exist, skipping
+NOTICE:  trigger "company_terminal_receipt_replay_guard" for relation "public.company_terminal_receipts" does not exist, skipping
+NOTICE:  relation "uq_governance_events_stored_company_id_id" already exists, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_delegation_expiry_warning_windows" does not exist, skipping
+NOTICE:  trigger "company_delegation_expiry_alerts_append_only" for relation "public.company_delegation_expiry_alerts" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_delegation_expiry_alerts" does not exist, skipping
+NOTICE:  trigger "company_passport_receipts_append_only" for relation "public.company_passport_receipts" does not exist, skipping
+NOTICE:  relation "uq_agent_runs_stored_company_id_id" already exists, skipping
+NOTICE:  relation "uq_agent_run_traces_company_id_id" already exists, skipping
+NOTICE:  relation "uq_run_failure_events_company_id_id" already exists, skipping
+NOTICE:  relation "uq_self_improvement_proposals_company_id_id" already exists, skipping
+NOTICE:  relation "uq_si_eval_runs_company_id_id" already exists, skipping
+NOTICE:  relation "uq_company_quality_ratchet_company_id_id" already exists, skipping
+NOTICE:  relation "uq_trace_skill_promotions_company_id_id" already exists, skipping
+NOTICE:  relation "uq_company_skills_company_id_id" already exists, skipping
+NOTICE:  relation "uq_self_improvement_applies_company_id_id" already exists, skipping
+NOTICE:  relation "uq_governance_events_stored_company_id_id" already exists, skipping
+NOTICE:  column "skill_snapshot_skill_id" of relation "agent_run_traces" already exists, skipping
+NOTICE:  column "skill_snapshot_version" of relation "agent_run_traces" already exists, skipping
+NOTICE:  column "skill_snapshot_content_sha256" of relation "agent_run_traces" already exists, skipping
+NOTICE:  column "trace_id" of relation "self_improvement_proposals" already exists, skipping
+NOTICE:  relation "uq_self_improvement_proposals_company_trace" already exists, skipping
+NOTICE:  column "self_improvement_proposal_id" of relation "trace_skill_promotions" already exists, skipping
+NOTICE:  column "effectiveness_matured_at" of relation "self_improvement_applies" already exists, skipping
+NOTICE:  column "rollback_eligible" of relation "self_improvement_applies" already exists, skipping
+NOTICE:  column "rollback_eligibility" of relation "self_improvement_applies" already exists, skipping
+NOTICE:  relation "company_observed_si_cycles" already exists, skipping
+NOTICE:  relation "company_observed_si_cycles_identity_uq" already exists, skipping
+NOTICE:  relation "company_observed_si_cycles_company_created_idx" already exists, skipping
+NOTICE:  trigger "agent_runs_host_model_binding_immutable" for relation "public.agent_runs_stored" does not exist, skipping
+NOTICE:  constraint "run_execution_events_idempotency_key_chk" of relation "run_execution_events" does not exist, skipping
+NOTICE:  trigger "company_os_subagent_spawns_identity_immutable" for relation "public.company_os_subagent_spawns" does not exist, skipping
+NOTICE:  trigger "trace_router_decision_update_immutable" for relation "public.trace_router_decisions" does not exist, skipping
+NOTICE:  trigger "company_principal_tokens_human_authority_immutable" for relation "public.company_principal_tokens" does not exist, skipping
+NOTICE:  trigger "company_os_pack_versions_immutable_trg" for relation "public.company_os_pack_versions" does not exist, skipping
+NOTICE:  trigger "company_os_pack_bindings_touch_updated_at_trg" for relation "public.company_os_pack_bindings" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_pack_versions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_pack_bindings" does not exist, skipping
+NOTICE:  trigger "company_os_demo_events_immutable_trg" for relation "public.company_os_demo_events" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_demo_trials" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_demo_sessions" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_os_demo_events" does not exist, skipping
+NOTICE:  trigger "company_command_execution_receipts_immutable_trg" for relation "public.company_command_execution_receipts" does not exist, skipping
+NOTICE:  trigger "company_command_execution_claims_immutable_trg" for relation "public.company_command_execution_claims" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_transport_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_command_shape_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_args_bound_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_env_refs_shape_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_protocol_version_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_executor_namespace_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_source_digest_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_directory_pin_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_trust_state_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_auth_state_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_connection_state_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_trusted_actor_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  constraint "company_mcp_connectors_auth_header_check" of relation "company_mcp_connectors" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.spend_events" does not exist, skipping
+NOTICE:  policy "spend_events_global_read" for relation "public.spend_events" does not exist, skipping
+NOTICE:  policy "spend_events_tenant_insert" for relation "public.spend_events" does not exist, skipping
+NOTICE:  trigger "agent_runs_trace_stream_notify" for relation "agent_runs_stored" does not exist, skipping
+NOTICE:  trigger "run_execution_events_trace_stream_notify" for relation "run_execution_events" does not exist, skipping
+NOTICE:  trigger "task_events_trace_stream_notify" for relation "task_events" does not exist, skipping
+NOTICE:  trigger "company_device_authorizations_cli_lapse" for relation "public.company_device_authorizations" does not exist, skipping
+NOTICE:  trigger "company_human_memberships_cli_lapse" for relation "public.company_human_memberships" does not exist, skipping
+NOTICE:  trigger "human_devices_cli_lapse" for relation "public.human_devices" does not exist, skipping
+NOTICE:  trigger "human_identities_cli_lapse" for relation "public.human_identities" does not exist, skipping
+NOTICE:  trigger "company_approval_request_events_provenance_before_insert" for relation "public.company_approval_request_events" does not exist, skipping
+NOTICE:  trigger "company_approval_request_events_append_only" for relation "public.company_approval_request_events" does not exist, skipping
+NOTICE:  trigger "company_approval_requests_event_after_insert" for relation "public.company_approval_requests" does not exist, skipping
+NOTICE:  trigger "company_approval_requests_event_before_update" for relation "public.company_approval_requests" does not exist, skipping
+NOTICE:  trigger "company_approval_requests_event_before_delete" for relation "public.company_approval_requests" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_approval_request_events" does not exist, skipping
+NOTICE:  trigger "company_autonomy_policy_events_provenance_before_insert" for relation "public.company_autonomy_policy_events" does not exist, skipping
+NOTICE:  trigger "company_autonomy_policy_events_append_only" for relation "public.company_autonomy_policy_events" does not exist, skipping
+NOTICE:  trigger "company_autonomy_policies_event_after_insert" for relation "public.company_autonomy_policies" does not exist, skipping
+NOTICE:  trigger "company_autonomy_policies_event_before_update" for relation "public.company_autonomy_policies" does not exist, skipping
+NOTICE:  trigger "company_autonomy_policies_event_before_delete" for relation "public.company_autonomy_policies" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_autonomy_policy_events" does not exist, skipping
+NOTICE:  trigger "company_gateway_policy_events_provenance_before_insert" for relation "public.company_gateway_policy_events" does not exist, skipping
+NOTICE:  trigger "company_gateway_policy_events_append_only" for relation "public.company_gateway_policy_events" does not exist, skipping
+NOTICE:  trigger "company_llm_gateway_policy_event_after_insert" for relation "public.company_llm_gateway_policy" does not exist, skipping
+NOTICE:  trigger "company_llm_gateway_policy_event_before_update" for relation "public.company_llm_gateway_policy" does not exist, skipping
+NOTICE:  trigger "company_llm_gateway_policy_event_before_delete" for relation "public.company_llm_gateway_policy" does not exist, skipping
+NOTICE:  policy "company_isolation" for relation "public.company_gateway_policy_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_approval_request_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_autonomy_policy_events" does not exist, skipping
+NOTICE:  trigger "company_event_command_after_insert" for relation "public.company_gateway_policy_events" does not exist, skipping
+NOTICE:  relation "uq_company_agents_company_id_id" already exists, skipping
+NOTICE:  column "family" of relation "governance_events_stored" already exists, skipping
+NOTICE:  trigger "company_world_events_append_only" for relation "public.company_world_events" does not exist, skipping
+NOTICE:  trigger "company_world_versions_guard" for relation "public.company_world_versions" does not exist, skipping
+NOTICE:  trigger "company_human_only_decider" for relation "public.company_world_versions" does not exist, skipping
+NOTICE:  trigger "company_human_only_decider" for relation "public.company_world_heads" does not exist, skipping
+NOTICE:  policy "company_world_versions_tenant_isolation" for relation "public.company_world_versions" does not exist, skipping
+NOTICE:  policy "company_world_heads_tenant_isolation" for relation "public.company_world_heads" does not exist, skipping
+NOTICE:  policy "company_world_state_tenant_isolation" for relation "public.company_world_state" does not exist, skipping
+NOTICE:  policy "company_world_events_tenant_isolation" for relation "public.company_world_events" does not exist, skipping
+NOTICE:  company erasure exception added to 129 append-only guard functions
+NOTICE:  constraint "company_autonomy_policies_max_active_tasks_per_agent_chk" of relation "company_autonomy_policies" does not exist, skipping

@@ -1,0 +1,13 @@
+--- private-candidate-api-with-papercuts.mjs
++++ proposed-private-candidate-api-tenant-context.mjs
+@@ -230,7 +230,9 @@
+ VALUES(${quote(otherCompanyId)},${quote(`private-negative-${kind}-${otherCompanyId}`)},'Private negative tenant');`);
+   const papercut = await verifyCandidatePapercut({ request, apiBase: origin, databaseKind: database,
+     companyId, otherCompanyId, runId: admitted.run.id, principal: principal.principal, grant: renewed.run_capability_grant });
+-  sql(`SET ROLE hsm_company_migration_owner; UPDATE company_device_authorizations SET status='revoked',revoked_at=clock_timestamp(),revocation_reason='Synthetic integration refusal' WHERE id=${quote(authorizationId)};`);
++  sql(`BEGIN; SET LOCAL ROLE hsm_company_migration_owner;
++SELECT company_set_tenant_context(${quote(companyId)});
++UPDATE company_device_authorizations SET status='revoked',revoked_at=clock_timestamp(),revocation_reason='Synthetic integration refusal' WHERE id=${quote(authorizationId)}; COMMIT;`);
+   await request(exchangePath, { method: 'POST', body: '', headers: deviceHeaders(exchangePath), expected: [403], principal: undefined });
+   const report = { schema: 'hsm.private_candidate_api_verification.v1', status: 'passed', database_kind: kind, database, company_id: companyId, fixture, passed: ['signed owner-device exchange','exact tasks+assignments worker scopes','company_agent worker discovery','signed public run admission','same-run exact-ceiling grant renewal','default Papercut capture/read grants without remediation','OpenUI compile and durable publish replay','actor input save/read/idempotent replay and second-device isolation','operational health truthful empty metrics and provenance','one admission with two signed grants','signed Papercut capture settlement/readback and method/route/tool/tenant/settled refusals + signed task/Papercut reads','revoked device refused'], provider_execution: false, native_ui: false, production_promoted: false, papercut };
+   await writeFile(join(fixture, 'verification.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });

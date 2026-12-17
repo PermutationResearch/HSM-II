@@ -7,3 +7,19 @@ useDefault = true
 description = "Public EVM addresses (0x + 40 hex)"
 regexTarget = "secret"
 regexes = ['''^0x[0-9a-fA-F]{40}$''']
+
+# Unit-test placeholders in the session-integration-recovery fixtures. These are literal fake values
+# ("123456789", a repeated hex string) used to exercise credential handling; none is a real credential.
+[[allowlists]]
+description = "Fake credentials in the session-integration-recovery test fixtures"
+paths = ['''tasks/session-integration-recovery-01a134ae/.*''']
+regexTarget = "secret"
+regexes = ['''^(sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY|sk_live_canonical_secret_123456789|bl_key_123456789|hsmp_abcdef0123456789abcdef0123456789|aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY)$''']
+
+# The Zeron desktop QA receipts record SHA-256 (and git tree) hashes of build inputs. The generic-api-key
+# rule reads those 40/64-hex values as keys because the surrounding field names say "api"/"apiFixture".
+[[allowlists]]
+description = "Input hashes in the Zeron desktop QA receipts"
+paths = ['''claudedocs/2026-10-13-zeron-desktop-qa/.*''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{40}([0-9a-f]{24})?$''']

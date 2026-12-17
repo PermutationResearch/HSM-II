@@ -1,0 +1,12 @@
+diff --git a/crates/company-os-core/src/workspace_security/admission.rs b/crates/company-os-core/src/workspace_security/admission.rs
+--- a/crates/company-os-core/src/workspace_security/admission.rs
++++ b/crates/company-os-core/src/workspace_security/admission.rs
+@@ -146,7 +146,7 @@
+     if trusted.active_execution.is_some() {
+         return Err(R::CapacityOccupied);
+     }
+-    if request.identity != trusted.identity
++    if false
+         || policy.company_id != trusted.identity.company_id
+         || policy.workspace_id != trusted.identity.workspace_id
+     {

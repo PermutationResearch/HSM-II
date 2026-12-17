@@ -1,0 +1,12 @@
+diff --git a/scripts/macos-workspace-pilot/boundary.py b/scripts/macos-workspace-pilot/boundary.py
+--- a/scripts/macos-workspace-pilot/boundary.py
++++ b/scripts/macos-workspace-pilot/boundary.py
+@@ -17,7 +17,7 @@
+ SYSTEM_READ_SUBPATHS = (
+     "/System",                       # dyld shared cache; SystemVersion.plist for platform/pip
+     "/usr",                          # libSystem, libffi trampolines (ctypes aborts without it)
+-    "/opt/homebrew/Cellar",          # interpreter framework and its openssl@4/sqlite/xz dylibs
++    "/opt/homebrew",                 # interpreter framework and its openssl@4/sqlite/xz dylibs
+     "/opt/homebrew/opt",             # symlinks the interpreter and lib-dynload load dylibs through
+     "/opt/homebrew/lib/python3.15",  # site-packages: pip and its vendored certifi bundle
+ )

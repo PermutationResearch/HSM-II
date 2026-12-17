@@ -1,0 +1,32 @@
+/bin/zsh
+-lc
+/usr/bin/python3 -c 'from pathlib import Path; root=Path("/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed"); p=root/"crates/company-os-core/src/lib.rs"; s=p.read_text().replace("pub mod migration_provenance;","pub mod migration_provenance;\npub mod migration_profile;\npub mod migration_history;\nmod migration_profile_provenance;"); p.write_text(s); p=root/"crates/company-os-core/src/database.rs"; s=p.read_text(); s=s.replace("    let migrator = sqlx::migrate!(\"../../migrations\");\n    guard_unpublished_migrations(&migrator, &pool).await?;\n    migrator.run(&pool).await?;", "    let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;\n    profile.verify_or_apply(&pool, crate::migration_history::MigrationIntent::Upgrade).await?;"); a=s.index("/// Refuse to advance shared schema"); b=s.index("async fn connect_optional_pools_with_migrations",a); s=s[:a]+s[b:]; s=s.replace("        !run_migrations || migration_url.is_some(),\n        \"auto-migration requires {MIGRATION_URL}; use a separately authenticated migration principal\"", "        migration_url.is_some(),\n        \"exact history preflight requires {MIGRATION_URL} even when auto-migration is disabled; runtime credentials are never a fallback\""); old="""        let migrator = sqlx::migrate!(\"../../migrations\");
+        // Judge provenance even when startup is not applying migrations: a
+        // clean binary must not serve a schema whose applied source it cannot
+        // reproduce. When applying, this check still runs before `migrator.run`.
+        guard_unpublished_migrations(&migrator, &migration_pool).await?;
+        if run_migrations {
+            migrator.run(&migration_pool).await?;
+        }
+        migration_pool.close().await;"""; new="""        let profile = crate::migration_profile::MigrationProfile::from_environment()?.resolve()?;
+        let intent = if run_migrations {
+            crate::migration_history::MigrationIntent::Upgrade
+        } else {
+            crate::migration_history::MigrationIntent::Serve
+        };
+        let result = profile.verify_or_apply(&migration_pool, intent).await;
+        migration_pool.close().await;
+        result?;"""; assert old in s; s=s.replace(old,new); p.write_text(s); p=root/"crates/company-os-core/src/migration_provenance.rs"; s=p.read_text(); marker="/// Classify pending migrations against the compile-time source tree."; at=s.index(marker); inserted="""/// Publication for the selected immutable profile; canonical rules are unchanged.
+pub(crate) fn verify_selected_profile(
+    profile: &crate::migration_profile::ResolvedMigrationProfile,
+) -> anyhow::Result<()> {
+    if profile.kind == crate::migration_profile::MigrationProfile::Legacy493 {
+        return crate::migration_profile_provenance::verify(profile);
+    }
+    let versions = profile.migrations().map(|m| m.version).collect();
+    let blocked = classify_runtime(&versions);
+    anyhow::ensure!(blocked.is_empty(), \"{}\", refusal_message(&blocked));
+    Ok(())
+}
+
+"""; s=s[:at]+inserted+s[at:]; p.write_text(s)'

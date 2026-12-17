@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.private_candidate_build_interruption.v1",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "status": "incomplete",
+  "tool_exit_code": 120,
+  "driver_final_receipt_written": false,
+  "stale_receipt_tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "owned_cargo_pid": 68237,
+  "owned_process_group_empty_confirmed": true,
+  "compiler_errors_observed": false,
+  "last_available_KiB": 328532,
+  "cause": "not established; disk observed below500MiB floor; no driver completion receipt",
+  "operating_writes": false
+}

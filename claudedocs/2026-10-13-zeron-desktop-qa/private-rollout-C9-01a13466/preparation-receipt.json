@@ -1,0 +1,112 @@
+{
+  "schema": "zeron.C9_supported_rollout_preparation.v1",
+  "status": "standard_C9_and_actual_sole_forward_rehearsal_passed_joined",
+  "sourceCommit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "expectedTree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "orderedPicks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+    "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+    "62541642a023b0ab099b4f03329f654b9353be52",
+    "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+    "8882846e1b279f7003ed923119984f1069cb9ba9"
+  ],
+  "reviewStatus": "reviewed",
+  "scopeDecision": "Root explicit decision: eight supported runnable gates; preserve but do not import World/tools positive helper or add authority",
+  "limitations": {
+    "ledgerRefusalConformance": "unverified",
+    "worldToolsPositiveOneShot": "inapplicable to private493\u2192494 baseline; helper preserved, not imported or executed"
+  },
+  "exactFixturePins": {
+    "api": "123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb",
+    "papercut": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+    "checks": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d"
+  },
+  "checkCount": 8,
+  "requiredFreshBuild": true,
+  "requiredRuntimeChecksOnEachSchema": 7,
+  "syntax": "passed",
+  "plans": "passed",
+  "contractTests": {
+    "passed": 11,
+    "failed": 0,
+    "withoutGuardFailed": 9
+  },
+  "actualCandidateTree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "officialC9Prepared": true,
+  "C9Verified": true,
+  "baselineRows": 493,
+  "finalMigrationRows": 494,
+  "forwardMigrationSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "draftSqlSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "transactionBodyChanged": false,
+  "provisionalEvidencePreserved": true,
+  "C7C8EvidencePreserved": true,
+  "operatingChanges": false,
+  "clusterStarted": false,
+  "providerRequests": 0,
+  "contractSha256": "4c73c9a562f19d820f81924f7bdc96a70c51a58569fd657d2149c1346af8f2fe",
+  "helperHashes": {
+    "verification-contract.test.mjs": "d30d415c5112d4008bc67058ccbb4dcbc55e640f5eea4d76a5c222fe88dba0cb",
+    "apply-single-forward.mjs": "377f706262b5a41efb2c21cfc530c82ffd9c585d048275fca34d941a44a4fbb1",
+    "verification-contract.mjs": "919d93ef64d5b0f9e6ea3ebf176c5e4e8f3c8bd5ad30a7382110a1b1d4b3bf5d",
+    "prepare-runtime-config.mjs": "f442292ac6f30e098aa75528b6d900b2b7e210b8580f2d1eff7fe1c2177ad8e0",
+    "verify-ledger.mjs": "95811a77a3d12c66c04243f2c9aecf238cc8617f653569037b268a1a73f51979",
+    "plan-scaffolding.mjs": "511b33f6f65f89fb0a44f0705fdd90eb2770f9be9c40db0b4a22feacb0f13154",
+    "prepare-single-forward.mjs": "b0feaac95ffdf928e4ff0193fabf0d7fed4e8ec3d63f07d7bf60ff412c69d491",
+    "verify-ledger.test.mjs": "0d23a1db7807159c31ad501cbc8d704ed18c9474cdf181cb03d47aeddd6c4309",
+    "read-operating-ledger.mjs": "7ba791b9470e92ce512e5fa8087795e9c9b9e83e25a4dc2049a19ac4027f87b4",
+    "pending-plan.mjs": "2f4b16efc76fe99138528c5b649b2a944ceaa172349125ba4db17514ebd950c0"
+  },
+  "syntheticHashes": {
+    "run.mjs": "3ed1ecbff609a8655429207636a2a745fa51019aa2bbf68e9b9f8ff135069e74",
+    "prepare.mjs": "ab3c75a38b9de5213e95a6ce7dabcf171825f0937094e42a907f527ea1e99c86",
+    "driver.mjs": "99b010d070eedee8a9bd2e237d92415d1e9e8476051eb608d5d97da45a5f9623"
+  },
+  "candidateManifestSha256": "6c0b3f243f40072645cc8f2de1a83f65b2a22495ba57781a51868232ef6834f2",
+  "officialSQLPrepared": true,
+  "officialSQLSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "officialSQLMatchesReviewedDraft": true,
+  "runtimeConfigPlan": "passed_no_blockers",
+  "destinationEnvAbsent": true,
+  "savedLedger493Validated": true,
+  "liveDatabaseQueried": false,
+  "configApplied": false,
+  "sqlApplied": false,
+  "apiFixtureSha256": "79cfc0e7b596432caf5ac1c0f9da209e34dc8f08a6037a02197da508eb590297",
+  "standardVerification": {
+    "sha256": "be9b8ecc24876f0f54e28fd21fcdf467a3ef9ce50af051e86cdce14a2c4f705a",
+    "gateCount": 27,
+    "status": "integration_verified",
+    "finishedAt": "2026-10-13T19:57:46.506Z"
+  },
+  "rehearsal": {
+    "receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/synthetic-sole-forward-C9-01a13466/result/receipt.json",
+    "sha256": "66d1b60d47d32b9addab8e6855eee502c3408439cfc28bacf9df19c86bbb0477",
+    "status": "passed",
+    "gateCount": 28,
+    "runnerPid": 58294,
+    "supervisorPid": 58292,
+    "finishedAt": "2026-10-13T20:07:22.701Z",
+    "joinExitCode": 0,
+    "temporaryPgCleanup": "passed",
+    "resourceFloorGiB": 2.5,
+    "resourceFloorCrossed": false,
+    "mainReleaseRestoredHeld": true
+  },
+  "helperContractTests": {
+    "passed": 14,
+    "failed": 0,
+    "newRefusalsWithoutGuardsFailed": 2
+  },
+  "sourceRecovery": "surviving durable candidate C1 HEAD, original888C9 object and staged b108 tree; vanished TMP source not required",
+  "operatingScope": "Parent released exact current private C9 493\u2192494 only; future canonical bridge excluded",
+  "postEditOwnedDrift": "passed",
+  "sharedTreeDoctor": {
+    "fatal": 0,
+    "warnings": 3,
+    "scope": "existing unrelated shared-tree untracked migrations"
+  }
+}

@@ -119,6 +119,23 @@ pub trait EvidenceReducer: Send + Sync {
         source: &str,
         max_quote_lines: usize,
     ) -> Result<EvidenceReduction, String>;
+
+    /// Current goal and call metadata are advisory selection hints, never authority.
+    async fn reduce_for_task(
+        &self,
+        source: &str,
+        max_quote_lines: usize,
+        _context: &EvidenceReductionContext,
+    ) -> Result<EvidenceReduction, String> {
+        self.reduce(source, max_quote_lines).await
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EvidenceReductionContext {
+    pub task_goal: String,
+    pub tool_name: String,
+    pub tool_arguments: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,12 +236,32 @@ impl PendingObservationProjection {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn from_spilled_with_reducer(
         policy: ObservationProjectionPolicy,
         full: String,
         spilled: &SpilledToolResult,
         succeeded: bool,
         reducer: Option<&dyn EvidenceReducer>,
+    ) -> Self {
+        Self::from_spilled_with_task_reducer(
+            policy,
+            full,
+            spilled,
+            succeeded,
+            reducer,
+            &EvidenceReductionContext::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn from_spilled_with_task_reducer(
+        policy: ObservationProjectionPolicy,
+        full: String,
+        spilled: &SpilledToolResult,
+        succeeded: bool,
+        reducer: Option<&dyn EvidenceReducer>,
+        context: &EvidenceReductionContext,
     ) -> Self {
         let mut projection = Self::from_spilled(policy, full.clone(), spilled, succeeded);
         let ObservationProjectionPolicy::VerifiedEvidenceReceipt { max_quote_lines } = policy
@@ -239,10 +276,15 @@ impl PendingObservationProjection {
         if spilled.locator.is_empty()
             || contains_suspected_credential(&full)
             || digest(&full) != spilled.content_digest
+            || contains_suspected_credential(&context.task_goal)
+            || contains_suspected_credential(&context.tool_arguments.to_string().replace('"', ""))
         {
             return projection;
         }
-        let Ok(reduction) = reducer.reduce(&full, max_quote_lines).await else {
+        let Ok(reduction) = reducer
+            .reduce_for_task(&full, max_quote_lines, context)
+            .await
+        else {
             return projection;
         };
         let Some(receipt) = verified_evidence_receipt_from_quotes(
@@ -334,9 +376,11 @@ fn verified_evidence_receipt_from_quotes(
         return None;
     }
     if exact_quotes.is_empty()
-        || exact_quotes
-            .iter()
-            .any(|quote| !source.lines().any(|line| line.trim() == quote))
+        || exact_quotes.iter().any(|quote| {
+            !source
+                .lines()
+                .any(|line| line == quote || line.trim() == quote)
+        })
     {
         return None;
     }
@@ -528,6 +572,42 @@ pub async fn spill_tool_result(
     content: &str,
     preview_bytes: usize,
 ) -> Result<SpilledToolResult, SpillError> {
+    let locator = format!(
+        "hsm-spill://{}/{}/{}",
+        encode_segment(session_id),
+        turn,
+        encode_segment(call_id)
+    );
+    persist_preview(store, session_id, call_id, content, preview_bytes, locator).await
+}
+
+/// A landing has its own path component, so it cannot overwrite a detached
+/// stub or alias a provider-chosen call id (call-id slashes are encoded).
+pub(crate) async fn spill_landed_tool_result(
+    store: Arc<dyn SpillStore>,
+    session_id: &str,
+    turn: u64,
+    call_id: &str,
+    content: &str,
+    preview_bytes: usize,
+) -> Result<SpilledToolResult, SpillError> {
+    let locator = format!(
+        "hsm-spill://{}/{}/landed/{}",
+        encode_segment(session_id),
+        turn,
+        encode_segment(call_id)
+    );
+    persist_preview(store, session_id, call_id, content, preview_bytes, locator).await
+}
+
+async fn persist_preview(
+    store: Arc<dyn SpillStore>,
+    session_id: &str,
+    call_id: &str,
+    content: &str,
+    preview_bytes: usize,
+    locator: String,
+) -> Result<SpilledToolResult, SpillError> {
     if session_id.trim().is_empty() || call_id.trim().is_empty() {
         return Err(SpillError::InvalidIdentity);
     }
@@ -540,12 +620,6 @@ pub async fn spill_tool_result(
             content_digest: digest(content),
         });
     }
-    let locator = format!(
-        "hsm-spill://{}/{}/{}",
-        encode_segment(session_id),
-        turn,
-        encode_segment(call_id)
-    );
     store
         .put(&locator, session_id, call_id, content)
         .await
@@ -647,10 +721,12 @@ fn safe_suffix(value: &str, max_bytes: usize) -> String {
 
 fn encode_segment(value: &str) -> String {
     value
-        .chars()
-        .map(|ch| match ch {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => ch,
-            _ => '_',
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
         })
         .collect()
 }
@@ -751,6 +827,34 @@ mod tests {
         .await
         .expect_err("cross-session recall is refused");
         assert!(matches!(error, RecallError::OutOfScope));
+    }
+
+    #[tokio::test]
+    async fn distinct_session_names_cannot_alias_recall_scope() {
+        let store = Arc::new(MemorySpillStore::default());
+        let spill = spill_tool_result(
+            store.clone(),
+            "native/session",
+            1,
+            "call",
+            "private original",
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                recall_tool_result(
+                    store,
+                    "native_session",
+                    &spill.locator,
+                    &spill.content_digest
+                )
+                .await,
+                Err(RecallError::OutOfScope)
+            ),
+            "distinct identities must not share a recall namespace"
+        );
     }
 
     #[tokio::test]

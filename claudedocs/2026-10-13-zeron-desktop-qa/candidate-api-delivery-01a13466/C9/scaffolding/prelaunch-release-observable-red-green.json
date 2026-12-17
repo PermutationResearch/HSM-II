@@ -1,0 +1,24 @@
+{
+  "status": "passed",
+  "regression": "observable late process launch after controlled prelude revocation",
+  "red": {
+    "source": "prior",
+    "source_sha256": "5f0bd0e7d458e023ea1eaaa76e5e648ab51301febd0f72a6aa95cef4997b5bac",
+    "fixture_sha256": "c62efcf9ca30b4229cef2ce485ac237f212eac04a747cb4bb0f9c211ac1efbfd",
+    "exit": 0,
+    "process_launched_after_release_revoked": true,
+    "receipt_status": "passed",
+    "abort": null
+  },
+  "green": {
+    "source": "current",
+    "source_sha256": "5dfa7f2780d5063fbc1c7130b636d45b65d004977c3be2f429b20816164682f3",
+    "fixture_sha256": "392e5fd860146993b5362e2037115b95e450cfe14b5c294918464efa88c027a1",
+    "exit": 75,
+    "process_launched_after_release_revoked": false,
+    "receipt_status": "failed",
+    "abort": "parent release revoked before Cargo launch"
+  },
+  "real_Cargo_PG_started": false,
+  "scope": "exact driver with only disposable paths/git/process seams transformed; no production source change"
+}

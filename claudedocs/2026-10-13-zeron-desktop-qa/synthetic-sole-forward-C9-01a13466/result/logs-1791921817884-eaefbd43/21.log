@@ -1,0 +1,38 @@
+{
+  "schema": "hsm.private_candidate_api_verification.v1",
+  "status": "passed",
+  "database_kind": "upgrade",
+  "database": "integration_upgrade",
+  "company_id": "b072d738-87da-4124-9f31-05cf7696a26c",
+  "fixture": "/private/tmp/zeron-private-api-01a13466-C0QfMU",
+  "passed": [
+    "signed owner-device exchange",
+    "exact tasks+assignments worker scopes",
+    "company_agent worker discovery",
+    "signed public run admission",
+    "same-run exact-ceiling grant renewal",
+    "default Papercut capture/read grants without remediation",
+    "OpenUI compile and durable publish replay",
+    "actor input save/read/idempotent replay and second-device isolation",
+    "operational health truthful empty metrics and provenance",
+    "one admission with two signed grants",
+    "signed Papercut capture settlement/readback and method/route/tool/tenant/settled refusals + signed task/Papercut reads",
+    "revoked device refused"
+  ],
+  "provider_execution": false,
+  "native_ui": false,
+  "production_promoted": false,
+  "papercut": {
+    "source": "isolated_actual_api_protocol",
+    "company_id": "b072d738-87da-4124-9f31-05cf7696a26c",
+    "run_id": "e0f0127f-ca67-431d-b8a6-20aa9074db44",
+    "papercut_id": "a983867c-7a75-4e9c-97ba-0767434f9de5",
+    "occurrence_count": 2,
+    "signed_capture_actions_settled": 2,
+    "signed_task_and_papercut_reads_settled": 3,
+    "method_route_tool_tenant_and_settled_refusals": true,
+    "native_ui_verified": false,
+    "stdio_mcp_verified": false
+  }
+}
+private candidate console joined; diagnostics: /private/tmp/zeron-private-api-01a13466-C0QfMU

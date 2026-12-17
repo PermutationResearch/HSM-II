@@ -6664,6 +6664,25 @@ async fn run_admitted_agent_chat_inner(
         registry.set_harness_context(Some(harness_context));
         registry.set_principal_scope_enforcement(turn_context.enforce_scopes);
 
+        let spill_store = Arc::new(
+            super::agent_transport_adapter::CompanyOsSpillStore::new(
+                (*pool).clone(),
+                company_id,
+                run_id,
+                None,
+                None,
+                actor.clone(),
+                turn_context.governance.clone(),
+            )
+            .map_err(|error| error.to_string())?
+            .with_recall_session(session_id.clone()),
+        );
+        super::agent_transport_adapter::install_tool_output_recall(
+            &mut registry,
+            spill_store.clone(),
+            session_id.clone(),
+        );
+
         let registry = Arc::new(tokio::sync::Mutex::new(registry));
         // The background-job tool resolves inner tools through this same
         // registry (weakly, to avoid a cycle) and checks them against the
@@ -6743,18 +6762,6 @@ async fn run_admitted_agent_chat_inner(
         );
         let tool_journal =
             Arc::new(super::agent_transport_adapter::RunScopeToolExecutionJournal::new(run_scope));
-        let spill_store: Arc<dyn hsm_agent_transport::SpillStore> = Arc::new(
-            super::agent_transport_adapter::CompanyOsSpillStore::new(
-                (*pool).clone(),
-                company_id,
-                run_id,
-                None,
-                None,
-                actor.clone(),
-                turn_context.governance.clone(),
-            )
-            .map_err(|error| error.to_string())?,
-        );
         let guardrail_contract = gateway.guardrail_contract.clone();
         // The sealed contract owns the tool-disclosure mode. Reading it here keeps
         // `require_deferred_tool_discovery` authoritative instead of inert: the

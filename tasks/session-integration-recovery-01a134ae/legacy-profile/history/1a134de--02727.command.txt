@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+sed -n '298,400p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs; sed -n '555,650p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs

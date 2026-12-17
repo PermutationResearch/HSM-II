@@ -1,0 +1,14 @@
+{
+  "source": "exact reviewed shared index, not workingtree",
+  "inputs": {
+    "web/company-console/app/lib/company-access-broker.ts": {
+      "blob": "70fe1accb97248c76c4d6c177eef780eaedb8ba8",
+      "sha256": "830fc7f2683b66a594f6cf0bccd93c79f8d70f07094a6153e5de5043b6522bb5"
+    },
+    "web/company-console/app/api/human-session/route.ts": {
+      "blob": "2fbe82cf9e09792444a0990a6af7efa3e6cb7ed6",
+      "sha256": "5dbee4e5bcebb08e4f2059248e599b53676fbe4c9779e3411b713e127d782824"
+    }
+  },
+  "reviewed_test_missing": true
+}

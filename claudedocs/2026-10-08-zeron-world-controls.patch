@@ -1,0 +1,923 @@
+diff --git a/crates/engine/src/company_surfaces/world.rs b/crates/engine/src/company_surfaces/world.rs
+new file mode 100644
+index 00000000..5da9308e
+--- /dev/null
++++ b/crates/engine/src/company_surfaces/world.rs
+@@ -0,0 +1,311 @@
++//! Narrow, human-authenticated world governance. Renderer never chooses a URL or principal.
++use super::*;
++use serde_json::json;
++
++#[derive(serde::Deserialize)]
++#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
++pub(super) enum WorldAction {
++    Definition {
++        version_id: String,
++        decision: String,
++    },
++    IssueGrant {
++        agent_id: String,
++        name: String,
++        key_prefix: String,
++        ttl_seconds: i64,
++        call_budget: i64,
++        write_budget: i64,
++        expected_snapshot: Value,
++    },
++    RevokeGrant {
++        grant_id: String,
++    },
++    Undo {
++        event_id: String,
++    },
++    NativeApproval {
++        approval_request_id: String,
++        decision: String,
++    },
++    Approval {
++        approval_key: String,
++        decision: String,
++        reason: Option<String>,
++    },
++}
++impl WorldAction {
++    fn request(self) -> Result<(String, Value), String> {
++        let id = |value: &str| records::record_uuid(value).map_err(str::to_owned);
++        Ok(match self {
++            Self::Definition {
++                version_id,
++                decision,
++            } => {
++                if !matches!(decision.as_str(), "accept" | "reject") {
++                    return Err("Choose accept or reject".into());
++                }
++                (
++                    format!("world/definitions/{}/decision", id(&version_id)?),
++                    json!({"decision":decision}),
++                )
++            }
++            Self::IssueGrant {
++                agent_id,
++                name,
++                key_prefix,
++                ttl_seconds,
++                call_budget,
++                write_budget,
++                expected_snapshot,
++            } => {
++                if name.trim().is_empty()
++                    || name.len() > 512
++                    || key_prefix.is_empty()
++                    || key_prefix.len() > 512
++                    || !(1..=86400).contains(&ttl_seconds)
++                    || !(1..=100000).contains(&call_budget)
++                    || !(1..=1000000).contains(&write_budget)
++                {
++                    return Err(
++                        "Enter a definition, key prefix, and positive bounded duration and budgets"
++                            .into(),
++                    );
++                }
++                let snapshot = expected_snapshot
++                    .as_object()
++                    .ok_or_else(|| "Refresh before issuing a grant".to_owned())?;
++                if snapshot.is_empty()
++                    || snapshot
++                        .values()
++                        .any(|v| v.as_str().is_none_or(|v| records::record_uuid(v).is_err()))
++                {
++                    return Err("Refresh before issuing a grant".into());
++                }
++                (
++                    "world/grants".into(),
++                    json!({"agent_id":id(&agent_id)?,"name":name,"key_prefix":key_prefix,"ttl_seconds":ttl_seconds,"call_budget":call_budget,"write_budget":write_budget,"expected_snapshot":expected_snapshot}),
++                )
++            }
++            Self::RevokeGrant { grant_id } => {
++                (format!("world/grants/{}/revoke", id(&grant_id)?), json!({}))
++            }
++            Self::Undo { event_id } => (format!("world/calls/{}/undo", id(&event_id)?), json!({})),
++            Self::NativeApproval {
++                approval_request_id,
++                decision,
++            } => {
++                if !matches!(decision.as_str(), "approve" | "reject") {
++                    return Err("Invalid native action approval decision".into());
++                }
++                (
++                    format!(
++                        "native-action-approvals/{}/decision",
++                        id(&approval_request_id)?
++                    ),
++                    json!({"decision":decision}),
++                )
++            }
++            Self::Approval {
++                approval_key,
++                decision,
++                reason,
++            } => {
++                let hash = approval_key.strip_prefix("approval:v1:").unwrap_or("");
++                if hash.len() != 64
++                    || !hash
++                        .bytes()
++                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
++                    || !matches!(decision.as_str(), "approve" | "reject")
++                    || reason.as_ref().is_some_and(|r| r.len() > 1024)
++                {
++                    return Err("Invalid exact approval decision".into());
++                }
++                (
++                    "tool-call-approvals/decision".into(),
++                    json!({"approval_key":approval_key,"decision":decision,"reason":reason}),
++                )
++            }
++        })
++    }
++}
++impl CompanySurfacesClient {
++    async fn world_json(mut response: reqwest::Response) -> Result<Value, String> {
++        const LIMIT: usize = 2 * 1024 * 1024;
++        if response.content_length().is_some_and(|n| n > LIMIT as u64) {
++            return Err("World record exceeds the desktop review limit".into());
++        }
++        let mut bytes = Vec::new();
++        while let Some(chunk) = response
++            .chunk()
++            .await
++            .map_err(|_| "Company OS could not finish the world record".to_owned())?
++        {
++            if bytes.len().saturating_add(chunk.len()) > LIMIT {
++                return Err("World record exceeds the desktop review limit".into());
++            }
++            bytes.extend_from_slice(&chunk);
++        }
++        serde_json::from_slice(&bytes)
++            .map_err(|_| "Company OS returned an invalid world record".into())
++    }
++    async fn world_read(&self, path: &str) -> Result<Value, String> {
++        let mut response = self
++            .auth(self.http.get(self.url(path)))
++            .send()
++            .await
++            .map_err(|_| "Company OS connection is unavailable".to_owned())?;
++        if response.status().as_u16() == 401 {
++            if let Ok(binding) = CompanyOsBinding::from_environment() {
++                if let Ok(binding) = binding.ensure_current().await {
++                    if binding.company_id != self.config.company_id {
++                        return Err("Company OS renewal changed the selected company".into());
++                    }
++                    response = self
++                        .http
++                        .get(self.url(path))
++                        .bearer_auth(binding.api_bearer_token)
++                        .header(PRINCIPAL_TOKEN_HEADER, binding.principal_token)
++                        .send()
++                        .await
++                        .map_err(|_| "Company OS connection is unavailable".to_owned())?;
++                }
++            }
++        }
++        let status = response.status();
++        let value = Self::world_json(response).await?;
++        if !status.is_success() {
++            return Err(format!(
++                "Company OS refused world review (HTTP {}): {}",
++                status.as_u16(),
++                value["code"]
++                    .as_str()
++                    .map(sanitize_public_text)
++                    .unwrap_or_default()
++            ));
++        }
++        Ok(value)
++    }
++    pub(super) async fn read_world_controls(&self) -> Result<Value, String> {
++        let active = self.world_read("world").await?;
++        let expected_company = uuid::Uuid::parse_str(&self.config.company_id).ok();
++        let actual_company = active["company_id"]
++            .as_str()
++            .and_then(|id| uuid::Uuid::parse_str(id).ok());
++        if expected_company.is_none() || actual_company != expected_company {
++            return Err("World record belongs to another company".into());
++        }
++        let definitions = self.world_read("world/definitions?limit=100").await?;
++        let grants = self.world_read("world/grants").await?;
++        let events = self.world_read("world/events?limit=50").await?;
++        let approvals = self.world_read("world/approvals").await?;
++        Ok(redact_json(
++            json!({"schema":"hsm.company_os.world_controls.v1","company_id":self.config.company_id,"versions":definitions["versions"],"active_definitions":active["definitions"],"snapshot":active["snapshot"],"grants":grants["grants"],"events":events["events"],"approvals":approvals["requests"]}),
++        ))
++    }
++    pub(super) async fn mutate_world_controls(&self, action: WorldAction) -> Result<Value, String> {
++        let (path, body) = action.request()?;
++        let mut request = self.auth(self.http.post(self.url(&path)).json(&body));
++        // Human controls may stay open beyond the device token lifetime. Renew
++        // before a write, never retry an uncertain mutation after transport.
++        if let Ok(binding) = CompanyOsBinding::from_environment() {
++            if binding.company_id == self.config.company_id {
++                let binding = binding.ensure_current().await.map_err(|_| {
++                    "Reconnect Company OS before submitting this decision".to_owned()
++                })?;
++                if binding.company_id != self.config.company_id {
++                    return Err("Company OS renewal changed the selected company".into());
++                }
++                request = request
++                    .bearer_auth(binding.api_bearer_token)
++                    .header(PRINCIPAL_TOKEN_HEADER, binding.principal_token);
++            }
++        }
++        let response = request
++            .send()
++            .await
++            .map_err(|_| "Company OS connection is unavailable".to_owned())?;
++        let status = response.status();
++        let value = Self::world_json(response).await?;
++        // Refusals are data: retain the exact code and pending request id instead of
++        // rewriting every 403 as an authority error. Never expose request credentials.
++        Ok(json!({"ok":status.is_success(),"status":status.as_u16(),"receipt":redact_json(value)}))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    #[tokio::test]
++    async fn world_rpc_rejects_target_override_before_transport() {
++        let rpc = CompanySurfacesRpc::new(CompanySurfacesConfig {
++            api_base: "http://127.0.0.1:1".into(),
++            company_id: "00000000-0000-0000-0000-000000000001".into(),
++            api_bearer_token: None,
++            principal_token: None,
++        });
++        assert!(matches!(
++            rpc.handle(methods::READ_COMPANY_WORLD, json!({"company_id":"other"}))
++                .await,
++            Err(RpcError::BadParams(_))
++        ));
++        assert!(matches!(
++            rpc.handle(
++                methods::MUTATE_COMPANY_WORLD,
++                json!({"action":"undo","event_id":"../other"})
++            )
++            .await,
++            Err(RpcError::Failed(_))
++        ));
++    }
++    #[tokio::test]
++    async fn world_rpc_preserves_exact_refusal_and_uses_selected_human_headers() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let company = "00000000-0000-0000-0000-000000000001";
++        let event = "00000000-0000-0000-0000-000000000002";
++        let rpc = CompanySurfacesRpc::new(CompanySurfacesConfig {
++            api_base: format!("http://{}", listener.local_addr().unwrap()),
++            company_id: company.into(),
++            api_bearer_token: Some("fixture-bearer".into()),
++            principal_token: Some("fixture-human".into()),
++        });
++        let server = async {
++            let (mut socket, _) = listener.accept().await.unwrap();
++            let mut request = Vec::new();
++            let mut buffer = [0; 4096];
++            while !request.windows(4).any(|b| b == b"\r\n\r\n") {
++                let n = socket.read(&mut buffer).await.unwrap();
++                assert!(n > 0 && request.len() < 16384);
++                request.extend_from_slice(&buffer[..n]);
++            }
++            let request = String::from_utf8(request).unwrap().to_lowercase();
++            assert!(request.starts_with(&format!(
++                "post /api/company/companies/{company}/world/calls/{event}/undo http/1.1"
++            )));
++            assert!(request.contains("authorization: bearer fixture-bearer"));
++            assert!(request.contains("x-hsm-principal-token: fixture-human"));
++            let body=json!({"code":"world_undo_conflict","error":"A later write prevents undo","approval_request_id":event}).to_string();
++            socket.write_all(format!("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
++        };
++        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
++            tokio::join!(
++                rpc.handle(
++                    methods::MUTATE_COMPANY_WORLD,
++                    json!({"action":"undo","event_id":event})
++                ),
++                server
++            )
++        })
++        .await
++        .unwrap();
++        let RpcReply::Value(value) = result.unwrap() else {
++            panic!("expected receipt")
++        };
++        assert_eq!(value["ok"], false);
++        assert_eq!(value["status"], 403);
++        assert_eq!(value["receipt"]["code"], "world_undo_conflict");
++        assert_eq!(value["receipt"]["approval_request_id"], event);
++        assert!(!value.to_string().contains("fixture-human"));
++    }
++}
+diff --git a/crates/engine/src/company_surfaces.rs b/crates/engine/src/company_surfaces.rs
+index 40d46ece..ae00115c 100644
+--- a/crates/engine/src/company_surfaces.rs
++++ b/crates/engine/src/company_surfaces.rs
+@@ -37,6 +37,7 @@ mod connector_sign_in;
+ mod desktop_control;
+ mod records;
+ mod recurring_overrides;
++mod world;
+ 
+ #[cfg(test)]
+ mod connector_sign_in_tests;
+@@ -4227,6 +4228,8 @@ impl CompanySurfacesRpc {
+         matches!(
+             method,
+             methods::READ_COMPANY_HOME
++                | methods::READ_COMPANY_WORLD
++                | methods::MUTATE_COMPANY_WORLD
+                 | methods::READ_COMPANY_FIRST_RUN
+                 | methods::READ_REPOSITORY_BEADS
+                 | methods::READ_COMPANY_IDENTITY
+@@ -4352,6 +4355,29 @@ impl RpcService for CompanySurfacesRpc {
+         }
+         let client = self.resolved_client().map_err(RpcError::Failed)?;
+         match method {
++            methods::READ_COMPANY_WORLD => {
++                if params != serde_json::json!({}) {
++                    return Err(RpcError::BadParams(
++                        "World read accepts no target override".into(),
++                    ));
++                }
++                RpcReply::value(
++                    &client
++                        .read_world_controls()
++                        .await
++                        .map_err(RpcError::Failed)?,
++                )
++            }
++            methods::MUTATE_COMPANY_WORLD => {
++                let action = serde_json::from_value(params)
++                    .map_err(|error| RpcError::BadParams(error.to_string()))?;
++                RpcReply::value(
++                    &client
++                        .mutate_world_controls(action)
++                        .await
++                        .map_err(RpcError::Failed)?,
++                )
++            }
+             methods::READ_COMPANY_IDENTITY => {
+                 if !params.as_object().is_some_and(|object| object.is_empty()) {
+                     return Err(RpcError::BadParams(
+diff --git a/crates/rpc/src/lib.rs b/crates/rpc/src/lib.rs
+index e3460cb7..2c7dc3f9 100644
+--- a/crates/rpc/src/lib.rs
++++ b/crates/rpc/src/lib.rs
+@@ -218,6 +218,10 @@ pub mod methods {
+     pub const AUTHENTICATE_COMPANY_MCP_CONNECTOR: &str = "AuthenticateCompanyMcpConnector";
+     /// Establish and retain a live MCP session after trust and authentication.
+     pub const CONNECT_COMPANY_MCP_CONNECTOR: &str = "ConnectCompanyMcpConnector";
++    /// Read human world governance: current definitions, grants, approvals and public history.
++    pub const READ_COMPANY_WORLD: &str = "ReadCompanyWorld";
++    /// Submit a constrained human world decision; preserve structured refusal receipts.
++    pub const MUTATE_COMPANY_WORLD: &str = "MutateCompanyWorld";
+     /// Read the bounded provider-neutral workflow catalog and one selected
+     /// server-authoritative run story for the native graph/replay surface.
+     pub const READ_COMPANY_WORKFLOWS: &str = "ReadCompanyWorkflows";
+diff --git a/crates/ui/src/company/agent_groups.rs b/crates/ui/src/company/agent_groups.rs
+index ff68206e..dd7661a4 100644
+--- a/crates/ui/src/company/agent_groups.rs
++++ b/crates/ui/src/company/agent_groups.rs
+@@ -333,6 +333,7 @@ fn default_group_title(agents: &[CompanyAgentProjection], selected: &HashSet<Str
+ 
+ pub struct CompanyAgentGroupsPage {
+     state: Entity<AppState>,
++    world_controls: Option<Entity<super::world::WorldControls>>,
+     title_input: Entity<ComposerInput>,
+     message_input: Entity<ComposerInput>,
+     search_input: Entity<ComposerInput>,
+@@ -384,6 +385,7 @@ impl CompanyAgentGroupsPage {
+         });
+         Self {
+             state,
++            world_controls: None,
+             title_input,
+             message_input,
+             search_input,
+@@ -1263,6 +1265,28 @@ impl CompanyAgentGroupsPage {
+ impl Render for CompanyAgentGroupsPage {
+     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+         let theme = Theme::of(cx).clone();
++        if let Some(controls) = &self.world_controls {
++            return div()
++                .size_full()
++                .flex()
++                .flex_col()
++                .child(
++                    div()
++                        .id("world-back-to-bots")
++                        .role(gpui::Role::Button)
++                        .aria_label("Back to Bots")
++                        .tab_index(0)
++                        .p(px(12.0))
++                        .cursor_pointer()
++                        .on_click(cx.listener(|page, _, _, cx| {
++                            page.world_controls = None;
++                            cx.notify();
++                        }))
++                        .child("Back to Bots"),
++                )
++                .child(controls.clone())
++                .into_any_element();
++        }
+         if self.showing_group() {
+             return self.render_conversation(&theme, cx);
+         }
+@@ -1352,6 +1376,23 @@ impl Render for CompanyAgentGroupsPage {
+                     )
+                     .into_any_element()
+             });
++        let header = header.child(
++            div()
++                .id("bots-world-permissions")
++                .role(gpui::Role::Button)
++                .aria_label("World permissions")
++                .tab_index(0)
++                .cursor_pointer()
++                .on_click(cx.listener(|page, _, _, cx| {
++                    let state = page.state.clone();
++                    let agents = page.agents.clone();
++                    let controls = cx.new(|cx| super::world::WorldControls::new(state, agents, cx));
++                    controls.update(cx, |controls, cx| controls.refresh(cx));
++                    page.world_controls = Some(controls);
++                    cx.notify();
++                }))
++                .child("World permissions"),
++        );
+         let shell = div()
+             .id("company-agent-groups")
+             .size_full()
+diff --git a/crates/ui/src/company/world.rs b/crates/ui/src/company/world.rs
+new file mode 100644
+index 00000000..68deae76
+--- /dev/null
++++ b/crates/ui/src/company/world.rs
+@@ -0,0 +1,449 @@
++//! Native operator controls; Company OS owns admission, budgets and undo eligibility.
++use super::*;
++use serde_json::{json, Value};
++use zeron_rpc::methods;
++
++pub(super) struct WorldControls {
++    state: Entity<AppState>,
++    agents: Vec<CompanyAgentProjection>,
++    snapshot: Option<Value>,
++    inputs: Vec<Entity<ComposerInput>>,
++    selected_agent: Option<(String, String)>,
++    selected_definition: Option<(String, String)>,
++    armed: Option<Value>,
++    busy: bool,
++    message: Option<String>,
++    request: Option<Task<()>>,
++}
++impl WorldControls {
++    pub(super) fn new(
++        state: Entity<AppState>,
++        agents: Vec<CompanyAgentProjection>,
++        cx: &mut Context<Self>,
++    ) -> Self {
++        let inputs = [
++            "Key prefix (e.g. sales/)",
++            "Duration in seconds (up to 86400)",
++            "Call budget",
++            "Write budget",
++        ]
++        .into_iter()
++        .map(|label| cx.new(|cx| ComposerInput::new(label, cx).with_single_line()))
++        .collect();
++        Self {
++            state,
++            agents,
++            snapshot: None,
++            inputs,
++            selected_agent: None,
++            selected_definition: None,
++            armed: None,
++            busy: false,
++            message: None,
++            request: None,
++        }
++    }
++    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
++        self.perform(None, cx);
++    }
++    fn perform(&mut self, action: Option<Value>, cx: &mut Context<Self>) {
++        if self.busy {
++            return;
++        }
++        let Some(engine) = self.state.read(cx).engine().cloned() else {
++            self.message = Some("Connect to Company OS to review world permissions.".into());
++            cx.notify();
++            return;
++        };
++        self.busy = true;
++        self.armed = None;
++        cx.notify();
++        self.request = Some(cx.spawn(async move |this, cx| {
++            let client = engine.client();
++            let result = async {
++                let receipt = match action {
++                    Some(action) => Some(
++                        client
++                            .call(methods::MUTATE_COMPANY_WORLD, action)
++                            .await
++                            .map_err(|e| e.to_string())?,
++                    ),
++                    None => None,
++                };
++                let snapshot = client
++                    .call(methods::READ_COMPANY_WORLD, json!({}))
++                    .await
++                    .map_err(|e| match receipt.as_ref() {
++                        Some(r) if r["ok"]==true => format!("Company OS recorded the decision, but refresh failed: {e}. Refresh to inspect the new state."),
++                        Some(r)=>format!("{}: {}. Refresh failed: {e}",r["receipt"]["code"].as_str().unwrap_or("refused"),r["receipt"]["error"].as_str().unwrap_or("Company OS refused this operation")),
++                        None=>e.to_string(),
++                    })?;
++                if snapshot["schema"] != "hsm.company_os.world_controls.v1" {
++                    return Err("Update Company OS to use world controls.".into());
++                }
++                Ok::<_, String>((snapshot, receipt))
++            }
++            .await;
++            let _ = this.update(cx, |page, cx| {
++                page.busy = false;
++                match result {
++                    Ok((snapshot, receipt)) => {
++                        page.snapshot = Some(snapshot);
++                        page.message = receipt.as_ref().map(|r| {
++                            if r["ok"] == true {
++                                "Company OS recorded the decision.".into()
++                            } else {
++                                format!(
++                                    "{}: {}",
++                                    r["receipt"]["code"].as_str().unwrap_or("refused"),
++                                    r["receipt"]["error"]
++                                        .as_str()
++                                        .unwrap_or("Company OS refused this operation")
++                                )
++                            }
++                        });
++                        if receipt.as_ref().is_some_and(|r|r["receipt"]["code"]=="world_grant_review_stale") {page.selected_definition=None; page.message=Some("Definitions changed while you reviewed this grant. Review the refreshed definitions and choose again.".into());}
++                    }
++                    Err(error) => page.message = Some(error),
++                }
++                cx.notify();
++            });
++        }));
++    }
++    fn arm(&mut self, action: Value, cx: &mut Context<Self>) {
++        if !self.busy {
++            self.armed = Some(action);
++            cx.notify();
++        }
++    }
++    fn issue(&mut self, cx: &mut Context<Self>) {
++        let Some((agent_id, _)) = &self.selected_agent else {
++            self.message = Some("Select a bot first.".into());
++            cx.notify();
++            return;
++        };
++        let Some((name, _version_id)) = &self.selected_definition else {
++            self.message = Some("Select an accepted write definition first.".into());
++            cx.notify();
++            return;
++        };
++        let values: Vec<_> = self
++            .inputs
++            .iter()
++            .map(|input| input.read(cx).text().trim().to_owned())
++            .collect();
++        let numbers: Result<Vec<i64>, _> = values[1..].iter().map(|value| value.parse()).collect();
++        match numbers {Ok(n)=>self.arm(json!({"action":"issue_grant","agent_id":agent_id,"name":name,"key_prefix":values[0],"ttl_seconds":n[0],"call_budget":n[1],"write_budget":n[2],"expected_snapshot":self.snapshot.as_ref().map(|s|s["snapshot"].clone()).unwrap_or_default()}),cx),Err(_)=>{self.message=Some("Enter whole numbers for duration and budgets.".into());cx.notify();}}
++    }
++    fn review_description(&self, action: &Value) -> String {
++        match action["action"].as_str().unwrap_or("") {
++            "issue_grant" => format!(
++                "Allow {} to call {} and write under {} for {} seconds, with at most {} calls and {} key writes. This grant binds every accepted definition version: {}",
++                self.selected_agent
++                    .as_ref()
++                    .map(|(_, name)| name.as_str())
++                    .unwrap_or("this bot"),
++                action["name"],
++                action["key_prefix"],
++                action["ttl_seconds"],
++                action["call_budget"],
++                action["write_budget"],
++                action["expected_snapshot"]
++            ),
++            "definition" => format!(
++                "{} definition version {}. Review its source, examples and check results above.",
++                action["decision"], action["version_id"]
++            ),
++            "revoke_grant" => format!(
++                "Revoke standing grant {}. Future calls must obtain other valid authority.",
++                action["grant_id"]
++            ),
++            "undo" => format!(
++                "Restore the prior state of call {}. Company OS refuses if its written keys changed or undo exceeds capacity.",
++                action["event_id"]
++            ),
++            "native_approval" => format!(
++                "{} native action request {}. Review its targets, command, egress and required authority. Approval permits the matching pending action.",
++                action["decision"], action["approval_request_id"]
++            ),
++            "approval" => format!(
++                "{} this exact pending call, identified by {}. Review its arguments and write keys below. Approval permits one matching call.",
++                action["decision"], action["approval_key"]
++            ),
++            _ => "Review this operation.".into(),
++        }
++    }
++    fn button(
++        &self,
++        id: String,
++        label: String,
++        action: Value,
++        cx: &mut Context<Self>,
++    ) -> AnyElement {
++        let disabled = self.busy;
++        div()
++            .id(SharedString::from(id))
++            .role(gpui::Role::Button)
++            .aria_label(SharedString::from(label.clone()))
++            .tab_index(if disabled { -1 } else { 0 })
++            .px(px(10.0))
++            .py(px(7.0))
++            .rounded(px(6.0))
++            .bg(Theme::of(cx).surface_card)
++            .cursor_pointer()
++            .when(disabled, |d| d.opacity(0.4))
++            .on_click(cx.listener(move |page, _, _, cx| page.arm(action.clone(), cx)))
++            .child(SharedString::from(label))
++            .into_any_element()
++    }
++}
++impl Render for WorldControls {
++    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++        let theme = Theme::of(cx).clone();
++        let mut root=div().id("world-controls-scroll").overflow_y_scroll().size_full().p(px(18.0)).flex().flex_col().gap(px(12.0)).child(div().text_size(px(20.0)).child("World permissions"))
++            .child(div().text_color(theme.text_muted).child("Review definitions, bound each bot's routine writes, and inspect recorded calls. Company OS checks your authority and undo eligibility."))
++            .child(div().id("world-refresh").role(gpui::Role::Button).aria_label("Refresh world permissions").tab_index(0).cursor_pointer().on_click(cx.listener(|page,_,_,cx|page.refresh(cx))).child(if self.busy {"Loading…"}else{"Refresh"}));
++        if let Some(message) = &self.message {
++            root = root.child(div().child(SharedString::from(message.clone())));
++        }
++        if let Some(action) = self.armed.clone() {
++            root = root
++                .child(
++                    div()
++                        .p(px(12.0))
++                        .border_1()
++                        .border_color(theme.border)
++                        .child("Review this exact operation before confirming:")
++                        .child(div().child(SharedString::from(self.review_description(&action))))
++                        .child(
++                            div()
++                                .id("world-confirm")
++                                .role(gpui::Role::Button)
++                                .aria_label("Confirm world operation")
++                                .tab_index(0)
++                                .cursor_pointer()
++                                .on_click(cx.listener(move |page, _, _, cx| {
++                                    page.perform(Some(action.clone()), cx)
++                                }))
++                                .child("Confirm"),
++                        ),
++                )
++                .child(
++                    div()
++                        .id("world-cancel")
++                        .role(gpui::Role::Button)
++                        .aria_label("Cancel world operation")
++                        .tab_index(0)
++                        .cursor_pointer()
++                        .on_click(cx.listener(|page, _, _, cx| {
++                            page.armed = None;
++                            cx.notify();
++                        }))
++                        .child("Cancel"),
++                );
++        }
++        let snapshot = self.snapshot.clone().unwrap_or_default();
++        root = root.child(div().child("Definitions · first 100 versions"));
++        for version in snapshot["versions"].as_array().into_iter().flatten() {
++            let id = version["id"].as_str().unwrap_or("").to_owned();
++            let name = version["name"].as_str().unwrap_or("").to_owned();
++            let mut row = div()
++                .p(px(12.0))
++                .border_1()
++                .border_color(theme.border)
++                .child(SharedString::from(format!(
++                    "{} · {} · {}",
++                    name,
++                    version["status"].as_str().unwrap_or(""),
++                    version["effect"].as_str().unwrap_or("")
++                )))
++                .child(div().text_size(px(12.0)).child(SharedString::from(
++                    version["source"].as_str().unwrap_or("").to_owned(),
++                )));
++            row = row.child(div().text_size(px(12.0)).child(SharedString::from(format!(
++                "Checks: {} · Examples: {}",
++                version["check_report"], version["examples"]
++            ))));
++            if version["status"] == "pending_review" {
++                for decision in ["accept", "reject"] {
++                    row = row.child(self.button(
++                        format!("world-{decision}-{id}"),
++                        decision.into(),
++                        json!({"action":"definition","version_id":id,"decision":decision}),
++                        cx,
++                    ));
++                }
++            }
++            if version["status"] == "accepted"
++                && version["effect"] == "writes_state"
++                && snapshot["active_definitions"]
++                    .as_array()
++                    .into_iter()
++                    .flatten()
++                    .any(|head| head["version_id"] == version["id"])
++            {
++                let selected = self
++                    .selected_definition
++                    .as_ref()
++                    .is_some_and(|(_, v)| v == &id);
++                row = row.child(
++                    div()
++                        .id(SharedString::from(format!("world-select-{id}")))
++                        .role(gpui::Role::Button)
++                        .aria_label("Choose write definition")
++                        .tab_index(0)
++                        .cursor_pointer()
++                        .on_click(cx.listener(move |page, _, _, cx| {
++                            page.selected_definition = Some((name.clone(), id.clone()));
++                            cx.notify();
++                        }))
++                        .child(if selected {
++                            "Selected for grant"
++                        } else {
++                            "Use for grant"
++                        }),
++                );
++            }
++            root = root.child(row);
++        }
++        root = root.child(div().child("Issue a bounded grant"));
++        // Roster selection comes from the same company projection used by Bots.
++        for agent in &self.agents {
++            let id = agent.agent_id.clone();
++            let name = agent.name.clone();
++            let label = format!(
++                "{}{}",
++                name,
++                if self.selected_agent.as_ref().is_some_and(|(a, _)| a == &id) {
++                    " · selected"
++                } else {
++                    ""
++                }
++            );
++            root = root.child(
++                div()
++                    .id(SharedString::from(format!("world-agent-{id}")))
++                    .role(gpui::Role::Button)
++                    .aria_label(SharedString::from(label.clone()))
++                    .tab_index(0)
++                    .cursor_pointer()
++                    .on_click(cx.listener(move |page, _, _, cx| {
++                        page.selected_agent = Some((id.clone(), name.clone()));
++                        cx.notify();
++                    }))
++                    .child(SharedString::from(label)),
++            );
++        }
++        for input in &self.inputs {
++            root = root.child(input.clone());
++        }
++        root = root.child(
++            div()
++                .id("world-issue")
++                .role(gpui::Role::Button)
++                .aria_label("Review new standing grant")
++                .tab_index(0)
++                .cursor_pointer()
++                .on_click(cx.listener(|page, _, _, cx| page.issue(cx)))
++                .child("Review grant"),
++        );
++        for grant in snapshot["grants"].as_array().into_iter().flatten() {
++            let id = grant["id"].as_str().unwrap_or("");
++            let mut row = div()
++                .p(px(12.0))
++                .border_1()
++                .border_color(theme.border)
++                .child(SharedString::from(format!(
++                    "{} · bot {} · prefix {} · {} calls / {} writes left · expires {}",
++                    grant["name"],
++                    grant["agent_id"],
++                    grant["key_prefix"],
++                    grant["remaining_calls"],
++                    grant["remaining_writes"],
++                    grant["expires_at"]
++                )));
++            if grant["revoked_at"].is_null() {
++                row = row.child(self.button(
++                    format!("world-revoke-{id}"),
++                    "Review revoke".into(),
++                    json!({"action":"revoke_grant","grant_id":id}),
++                    cx,
++                ));
++            } else {
++                row = row.child("Revoked");
++            }
++            root = root.child(row);
++        }
++        root = root.child(div().child("Exact approvals"));
++        root = root.child(div().text_color(theme.text_muted).child("Requests and arguments come from bots. Verify the intended effect before approving one matching call."));
++        for approval in snapshot["approvals"].as_array().into_iter().flatten() {
++            let id = approval["id"].as_str().unwrap_or("");
++            let mut row = div().child(SharedString::from(format!(
++                "{} · requester {} · expires {} · call {} · write keys {} · arguments {} · expression {}",
++                approval["summary"],
++                approval["requested_by"],
++                approval["expires_at"],
++                approval["world_call"]["name"],
++                approval["world_call"]["write_keys"],
++                approval["world_call"]["args"],
++                approval["world_call"]["expression"].as_str().unwrap_or("Named definition")
++            )));
++            let native = approval["action_type"].as_str() == Some("native_action");
++            if native {
++                let action = &approval["native_action"];
++                row = row.child(div().child(SharedString::from(format!(
++                    "Kind {} · targets {} · command {} · egress {} · risk {} · effect {} · required authority {} · run {} · task {}",
++                    action["kind"], action["targets"], action["command"], action["egress_domain"], action["risk_score"], action["effect_class"], action["required_authority"], approval["run_id"], approval["task_id"]
++                ))));
++            }
++            for decision in ["approve", "reject"] {
++                let action = if native {
++                    json!({"action":"native_approval","approval_request_id":id,"decision":decision})
++                } else {
++                    json!({"action":"approval","approval_key":approval["approval_key"],"decision":decision,"reason":null})
++                };
++                row = row.child(self.button(
++                    format!("world-approval-{decision}-{id}"),
++                    decision.into(),
++                    action,
++                    cx,
++                ));
++            }
++            root = root.child(row);
++        }
++        root = root.child(div().child("Call history · latest 50 events"));
++        for event in snapshot["events"].as_array().into_iter().flatten() {
++            let id = event["id"].as_str().unwrap_or("");
++            let mut row = div().child(SharedString::from(format!(
++                "{} · {} · {}",
++                event["kind"], event["name"], event["created_at"]
++            )));
++            row = row.child(div().text_size(px(12.0)).child(SharedString::from(format!(
++                "Actor: {} · Written keys: {}",
++                event["actor"], event["payload"]["writes"]
++            ))));
++            if event["kind"] == "called"
++                && event["payload"]["ok"] == true
++                && !snapshot["events"]
++                    .as_array()
++                    .into_iter()
++                    .flatten()
++                    .any(|other| {
++                        other["kind"] == "undone" && other["payload"]["undo_of"] == event["id"]
++                    })
++                && event["payload"]["writes"]
++                    .as_array()
++                    .is_some_and(|w| !w.is_empty())
++            {
++                row = row.child(self.button(
++                    format!("world-undo-{id}"),
++                    "Review undo (server checks eligibility)".into(),
++                    json!({"action":"undo","event_id":id}),
++                    cx,
++                ));
++            }
++            root = root.child(row);
++        }
++        root.into_any_element()
++    }
++}
+diff --git a/crates/ui/src/company.rs b/crates/ui/src/company.rs
+index 5d0f2092..70b8b8ee 100644
+--- a/crates/ui/src/company.rs
++++ b/crates/ui/src/company.rs
+@@ -1576,6 +1576,7 @@ mod agent_builder;
+ mod agent_capabilities;
+ mod agent_chat;
+ mod agent_groups;
++mod world;
+ pub(crate) use agent_groups::BotChatSeed;
+ mod agent_settings;
+ mod agent_work;

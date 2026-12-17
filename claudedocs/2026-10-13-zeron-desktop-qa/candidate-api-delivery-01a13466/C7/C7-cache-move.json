@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.private_candidate_exact_cache_preservation.v1",
+  "previous_tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "new_tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "previous_source": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5-superseded-C6/checkout/target/company-os-commands",
+  "literal_target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "method": "rename exact same directory/inode back to same compile-time target path",
+  "inode": 443363007,
+  "copied": false,
+  "pending_full_sha_verification": false,
+  "full_sha_files": 4294,
+  "full_sha_status": "matched",
+  "bytes": 1346297271
+}

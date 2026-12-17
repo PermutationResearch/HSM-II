@@ -66,6 +66,7 @@ pub mod security;
 pub mod shell_tools;
 pub mod subprocess_env;
 pub mod tool_permissions;
+pub(crate) mod workspace_baseline;
 pub use harness_gate::HarnessPolicyGate;
 pub mod bundle;
 pub use bundle::ToolBundle;
@@ -209,6 +210,7 @@ pub use company_goal_tools::CompanyPlanMaterializeTool;
 /// Company OS human inbox + memory pool HTTP tools.
 pub(crate) mod application_authority;
 pub mod company_application;
+pub mod company_belief_audit;
 pub mod company_instance_tools;
 mod company_os_command_tool;
 pub mod company_os_tools;
@@ -220,6 +222,7 @@ pub use company_instance_tools::{
 };
 pub mod decision_engine_tools;
 pub use company_application::CompanyApplicationTool;
+pub use company_belief_audit::CompanyBeliefAuditTool;
 pub use company_os_command_tool::CompanyOsCommandTool;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
@@ -425,7 +428,11 @@ impl ToolAnnotations {
         // Read-only tools are idempotent by contract: their stale outputs may
         // be cleared from context and re-run on demand. Everything else is
         // pinned so an effect's evidence is never dropped by microcompaction.
-        let compaction = if effect == "read_only" {
+        // Original-output recall and exact semantic contracts retain their evidence.
+        let compaction = if effect == "read_only"
+            && !tool_name.eq_ignore_ascii_case("recall_tool_output")
+            && !tool_name.eq_ignore_ascii_case("company_analytics_contract_get")
+        {
             "rerun"
         } else {
             "pinned"
@@ -450,7 +457,12 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
             .get("properties")
             .is_some_and(Value::is_object);
     match name.as_str() {
+        "company_belief_audit" => match params_or_schema.get("action").and_then(Value::as_str) {
+            Some("read") if !is_schema => "network_request",
+            _ => "external_mutation",
+        },
         "read"
+        | "recall_tool_output"
         | "read_file"
         | "file_view"
         | "file_info"
@@ -527,6 +539,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_schema_catalog"
         | "company_schema_search"
         | "company_schema_describe"
+        | "company_analytics_contract_get"
         | "company_sql_query"
         | "company_schema_evolution"
         | "company_validation_claims_list"
@@ -632,6 +645,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "browser_close"
         | "browser_webmcp_list_tools" => "network_request",
         "company_create_task"
+        | "company_analytics_compile"
         | "company_delegate_subagent"
         | "company_update_task"
         | "company_os_application"
@@ -744,7 +758,9 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "company_schema_catalog"
             | "company_schema_search"
             | "company_schema_describe"
+            | "company_analytics_contract_get"
             | "company_sql_query"
+            | "recall_tool_output"
             | "company_schema_evolution" => vec!["database:read"],
             _ => Vec::new(),
         },
@@ -1222,6 +1238,7 @@ mod descriptor_tests {
     fn company_os_annotations_distinguish_real_mutations_from_reads() {
         for name in [
             "company_create_task",
+            "company_analytics_compile",
             "company_delegate_subagent",
             "company_update_task",
             "company_memory_append",
@@ -1577,6 +1594,12 @@ pub(crate) fn register_all_tools_with_file_tools(
     ));
     registry.register(Arc::new(schema_catalog_tools::CompanySqlQueryTool::new()));
     registry.register(Arc::new(
+        schema_catalog_tools::CompanyAnalyticsContractGetTool::new(),
+    ));
+    registry.register(Arc::new(
+        schema_catalog_tools::CompanyAnalyticsCompileTool::new(),
+    ));
+    registry.register(Arc::new(
         schema_catalog_tools::CompanySchemaEvolutionTool::new(),
     ));
     registry.register(Arc::new(CompanyMemorySearchTool::new()));
@@ -1593,6 +1616,8 @@ pub(crate) fn register_all_tools_with_file_tools(
     registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
     #[cfg(feature = "scenario-lab")]
     registry.register(Arc::new(CompanyScenarioRunTool::new()));
+    #[cfg(feature = "scenario-lab")]
+    registry.register(Arc::new(CompanyBeliefAuditTool::new()));
     registry.register(Arc::new(
         decision_engine_tools::CompanyDecisionSolveTool::new(),
     ));

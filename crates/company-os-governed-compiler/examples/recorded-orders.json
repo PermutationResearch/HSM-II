@@ -1,0 +1,13 @@
+{
+  "context": {
+    "company_id": "10000000-0000-0000-0000-000000000001",
+    "source_id": "20000000-0000-0000-0000-000000000001"
+  },
+  "query": {
+    "metric": "recorded_amount_total",
+    "currency": "USD",
+    "recorded_from": "2026-11-01T00:00:00Z",
+    "recorded_to": "2026-12-01T00:00:00Z",
+    "dimensions": ["customer_segment"]
+  }
+}

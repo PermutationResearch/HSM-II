@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.private_candidate_prelaunch_hold.v1",
+  "status": "passed",
+  "runtime_refusal_exit": 1,
+  "reason": "C9 execution held; no PG started",
+  "compiler_PG_started": false,
+  "previous_verifier_sha256": "57df34d4e2c21bd8370c32cace2284047ff57a9121573c0ab8c3ebea2b79ac16",
+  "verifier_sha256": "780847138e719f6fabe5d4635392b7a67239e1e99860c3e808d507e9eece6c0a"
+}

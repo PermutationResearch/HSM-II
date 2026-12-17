@@ -1,0 +1,29 @@
+{
+  "status": "complete",
+  "explicit_user_authorization": "Allow this repair build cache on LaCie",
+  "project_code_transferred": true,
+  "credentials_or_history_transferred": false,
+  "available_before": 2103971840,
+  "entries": [
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "logical": 791839704,
+      "physical": 791842816,
+      "approved_project_cache": true,
+      "sha256": "09e9fbd368fd5cbca2655dccff1f93a3982ee70ae5299cd1252ac3569cfb5165",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-project-cache-01a13466/libhyper_stigmergy-4652b3be37a06159.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/deps/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "logical": 257693804,
+      "physical": 106041344,
+      "approved_project_cache": true,
+      "sha256": "cc59faf2e1e919f35b0de8fa984412fdaac6657f6811eb66b31cfc6d91683f78",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-project-cache-01a13466/libhyper_stigmergy-4652b3be37a06159.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    }
+  ],
+  "available_latest": 2078191616,
+  "available_after": 2078244864
+}

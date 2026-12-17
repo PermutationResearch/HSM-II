@@ -1,0 +1,52 @@
+{
+  "source_head": "0784b69a20e15cae6fe4c7810ce79173123fdbff",
+  "private_base": "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+  "files": [
+    {
+      "path": "crates/company-os-credentials/tests/desktop_agent_binding.rs",
+      "source_sha256": "4581c5a4b5b1e710ddec3bf0e97a7512c980030a4fcda73063dc61bb46e6b866",
+      "final_private_sha256": "4581c5a4b5b1e710ddec3bf0e97a7512c980030a4fcda73063dc61bb46e6b866"
+    },
+    {
+      "path": "scripts/company-os-provider-history.test.sh",
+      "source_sha256": "7b30b240aea40f5f11e66d4a42c05e5caf8a951db83c2e5da230054e3412826d",
+      "final_private_sha256": "7b30b240aea40f5f11e66d4a42c05e5caf8a951db83c2e5da230054e3412826d"
+    },
+    {
+      "path": "scripts/company-os-desktop-task-binding.test.mjs",
+      "source_sha256": "f3f968ec6608d05275b319cec1965a92ae51ab77716fdda83f585a18da2c540b",
+      "final_private_sha256": "8c5a62e6462d1360684f3fe5e54dbba4c0d98bda59e8fc5ede72a3a24c17428d"
+    },
+    {
+      "path": "crates/company-os-credentials/src/lib.rs",
+      "original_snapshot_sha256": "0ecf6029cafe425703d5b09df04996b0cbbfba6857132b6fd05e10ec6da34519",
+      "private_owned_sha256": "0ecf6029cafe425703d5b09df04996b0cbbfba6857132b6fd05e10ec6da34519",
+      "selection": "full exact owned adapter/helper",
+      "final_private_sha256": "0ecf6029cafe425703d5b09df04996b0cbbfba6857132b6fd05e10ec6da34519"
+    },
+    {
+      "path": "crates/company-os-credentials/src/main.rs",
+      "original_snapshot_sha256": "5200a510da7b40adaec98f0ad97f746778430950c40b17363d65085b5fe49f77",
+      "private_owned_sha256": "5200a510da7b40adaec98f0ad97f746778430950c40b17363d65085b5fe49f77",
+      "selection": "full exact owned adapter/helper",
+      "final_private_sha256": "5200a510da7b40adaec98f0ad97f746778430950c40b17363d65085b5fe49f77"
+    },
+    {
+      "path": "scripts/provider-session-history.py",
+      "original_snapshot_sha256": "2e019bb215d83ae239f068733527215f0a8a53fae863aa3891275ef3a583fc35",
+      "private_owned_sha256": "2e019bb215d83ae239f068733527215f0a8a53fae863aa3891275ef3a583fc35",
+      "selection": "full exact owned adapter/helper",
+      "final_private_sha256": "2e019bb215d83ae239f068733527215f0a8a53fae863aa3891275ef3a583fc35"
+    },
+    {
+      "path": "scripts/provider-broker-implementation",
+      "original_snapshot_sha256": "c2c7f89d83cc583ffce21873203e4c26a9dda4511cc7a3d5979d9549eb26b4d6",
+      "private_owned_sha256": "967010c66a123a8e6fdb82e77a643225a751c3c98ccc9873cbd7e2f7d8060e77",
+      "selection": "explicit task-worker/history hunks; C4 tool defaults preserved; unrelated TUI start omitted",
+      "final_private_sha256": "1434ac78388c78615087eaf14adea16b6dff223f67117e5ed48da635ded43508"
+    }
+  ],
+  "commit": "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+  "tree": "4088d2c35dd054a00e21e1b7b0a96f7e015f5b17",
+  "source_clean": true
+}

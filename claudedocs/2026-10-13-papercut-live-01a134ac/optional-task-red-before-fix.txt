@@ -1,0 +1,32 @@
+✖ an admitted run without a task accepts only absent occurrence task links (1.832584ms)
+✔ an invented task link fails proof when the admitted run has no task (0.179ms)
+✔ a missing occurrence task link fails proof when the run has an admitted task (0.191041ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 51.524791
+
+✖ failing tests:
+
+test at claudedocs/2026-10-13-papercut-live-01a134ac/native-proof.test.mjs:131:1
+✖ an admitted run without a task accepts only absent occurrence task links (1.832584ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  false !== true
+  
+      at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-papercut-live-01a134ac/native-proof.test.mjs:136:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

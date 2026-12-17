@@ -1,0 +1,176 @@
+{
+  "captured_at": "2026-11-07T00:14:14.395Z",
+  "summary": [
+    {
+      "name": "label_stats",
+      "ms": 447,
+      "isError": false,
+      "keys": [
+        "summary",
+        "perfect_foresight",
+        "label",
+        "warnings"
+      ]
+    },
+    {
+      "name": "signal_lab",
+      "ms": 256,
+      "isError": false,
+      "keys": [
+        "meta",
+        "threshold_sweep",
+        "window_grid",
+        "regression"
+      ]
+    },
+    {
+      "name": "check_data",
+      "ms": 634,
+      "isError": false,
+      "keys": [
+        "summary",
+        "per_column",
+        "metric_coverage",
+        "bottleneck",
+        "checks",
+        "data_issues",
+        "cv_setup",
+        "locked",
+        "dropped_metrics"
+      ]
+    },
+    {
+      "name": "find_signals",
+      "ms": 137,
+      "isError": true,
+      "keys": [
+        "message"
+      ]
+    },
+    {
+      "name": "find_signals",
+      "ms": 137,
+      "isError": false,
+      "keys": [
+        "job_id",
+        "status",
+        "n_completed",
+        "n_total",
+        "queue_position",
+        "next"
+      ]
+    },
+    {
+      "name": "get_job",
+      "ms": 144,
+      "isError": false,
+      "keys": [
+        "job_id",
+        "status",
+        "n_completed",
+        "n_total",
+        "next"
+      ]
+    },
+    {
+      "name": "get_job",
+      "ms": 148,
+      "isError": false,
+      "keys": [
+        "job_id",
+        "status",
+        "n_completed",
+        "n_total",
+        "next"
+      ]
+    },
+    {
+      "name": "get_job",
+      "ms": 361,
+      "isError": false,
+      "keys": [
+        "job_id",
+        "status",
+        "n_completed",
+        "n_total",
+        "model_id",
+        "signals",
+        "config",
+        "ui_url"
+      ]
+    },
+    {
+      "name": "get_heuristics",
+      "ms": 1013,
+      "isError": false,
+      "keys": [
+        "asset",
+        "period",
+        "sorted_by",
+        "n_rules",
+        "n_near_duplicates_dropped",
+        "returned",
+        "rows"
+      ]
+    },
+    {
+      "heuristic_structure": [
+        "asset",
+        "period",
+        "sorted_by",
+        "n_rules",
+        "n_near_duplicates_dropped",
+        "returned",
+        "rows"
+      ],
+      "array_keys": [
+        {
+          "key": "rows",
+          "count": 3,
+          "first_keys": [
+            "id",
+            "path_index",
+            "axis",
+            "single",
+            "tree_index",
+            "fx",
+            "fy",
+            "fx_label",
+            "fy_label",
+            "prob_class_1",
+            "n_samples_tree",
+            "rule_x",
+            "rule_y",
+            "x_lower",
+            "x_upper",
+            "y_lower",
+            "y_upper",
+            "prob_sample_1",
+            "prob_sample_1_in",
+            "prob_sample_1_oos",
+            "n_signal_full",
+            "n_sample_1",
+            "n_sample_0",
+            "in_sample",
+            "holdout",
+            "full",
+            "n_signal_in",
+            "n_signal_oos",
+            "near_duplicates"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "feature_importance",
+      "ms": 139,
+      "isError": false,
+      "keys": [
+        "method",
+        "features",
+        "n_features",
+        "by_metric"
+      ]
+    }
+  ]
+}

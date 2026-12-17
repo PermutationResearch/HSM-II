@@ -1,0 +1,201 @@
+   Compiling zeron-harness v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness)
+warning: variable does not need to be mutable
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:7069:26
+     |
+7069 |         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
+     |                          ----^^^^^^^^^^^^^^^^
+     |                          |
+     |                          help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:7007:9
+     |
+7007 |         mut request,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `executable`
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/mod.rs:1064:9
+     |
+1064 |         executable,
+     |         ^^^^^^^^^^ help: try ignoring the field: `executable: _`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `voice_context`
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/mod.rs:1240:35
+     |
+1240 |     let (thread_id, mut children, voice_context) = tokio::select! {
+     |                                   ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_voice_context`
+
+warning: fields `devin_selection` and `devin_catalog` are never read
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:4047:5
+     |
+4033 | struct Session {
+     |        ------- fields in this struct
+...
+4047 |     devin_selection: Option<devin_models::Selection>,
+     |     ^^^^^^^^^^^^^^^
+4048 |     /// Devin: the catalog a later model switch selects its group from.
+4049 |     devin_catalog: Option<DevinCatalog>,
+     |     ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `wait_for_model` is never used
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/devin_models.rs:30:21
+   |
+30 | pub(super) async fn wait_for_model(
+   |                     ^^^^^^^^^^^^^^
+
+warning: fields `cwd` and `model_provider` are never read
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:21:9
+   |
+20 | pub(super) struct ThreadContext {
+   |                   ------------- fields in this struct
+21 |     pub cwd: String,
+   |         ^^^
+22 |     pub model_provider: Option<String>,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `ThreadContext` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `audio_abort` and `invalidated` are never read
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:56:5
+   |
+55 | pub struct RealtimeControls {
+   |            ---------------- fields in this struct
+56 |     audio_abort: AudioAbort,
+   |     ^^^^^^^^^^^
+57 |     invalidated: Arc<std::sync::atomic::AtomicBool>,
+   |     ^^^^^^^^^^^
+
+warning: struct `BridgeTask` is never constructed
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:150:19
+    |
+150 | pub(crate) struct BridgeTask(tokio::task::JoinHandle<()>);
+    |                   ^^^^^^^^^^
+
+warning: struct `VoiceSubscription` is never constructed
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:159:8
+    |
+159 | struct VoiceSubscription {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `attach` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:169:15
+    |
+169 | pub(super) fn attach(
+    |               ^^^^^^
+
+warning: enum `Started` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:337:6
+    |
+337 | enum Started {
+    |      ^^^^^^^
+
+warning: function `probe` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:342:10
+    |
+342 | async fn probe(
+    |          ^^^^^
+
+warning: function `probe_mode` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:349:10
+    |
+349 | async fn probe_mode(
+    |          ^^^^^^^^^^
+
+warning: function `probe_details` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:362:10
+    |
+362 | async fn probe_details(
+    |          ^^^^^^^^^^^^^
+
+warning: function `start` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:424:10
+    |
+424 | async fn start(
+    |          ^^^^^
+
+warning: function `start_external` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:483:10
+    |
+483 | async fn start_external(
+    |          ^^^^^^^^^^^^^^
+
+warning: function `stop` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:518:10
+    |
+518 | async fn stop(client: &RpcClient, thread: &str) -> Result<(), VoiceRejection> {
+    |          ^^^^
+
+warning: function `normalize` is never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/realtime.rs:531:15
+    |
+531 | pub(crate) fn normalize(
+    |               ^^^^^^^^^
+
+warning: field `voice_router` is never read
+  --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/jsonrpc.rs:70:5
+   |
+65 | pub(crate) struct RpcClient {
+   |                   --------- field in this struct
+...
+70 |     voice_router: Arc<Mutex<Option<VoiceRouter>>>,
+   |     ^^^^^^^^^^^^
+   |
+   = note: `RpcClient` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `subscribe_voice` and `unsubscribe_voice` are never used
+   --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/jsonrpc.rs:114:12
+    |
+ 73 | impl RpcClient {
+    | -------------- methods in this implementation
+...
+114 |     pub fn subscribe_voice(
+    |            ^^^^^^^^^^^^^^^
+...
+130 |     pub fn unsubscribe_voice(&self, overflow: &Arc<AtomicBool>) {
+    |            ^^^^^^^^^^^^^^^^^
+
+warning: `zeron-harness` (lib) generated 21 warnings (run `cargo fix --lib -p zeron-harness` to apply 4 suggestions)
+   Compiling zeron-acp-production-renewal v0.0.0 (/private/tmp/zeron-acp-production-renewal)
+warning: associated function `company_adopted_fallback` is never used
+  --> src/company_auth_source.rs:90:19
+   |
+84 | impl HostModelBinding {
+   | --------------------- associated function in this implementation
+...
+90 |     pub(crate) fn company_adopted_fallback(model: &str) -> Result<Self, String> {
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `NativeActionStatus` is never constructed
+   --> src/company_auth_source.rs:300:19
+    |
+300 | pub(crate) struct NativeActionStatus {
+    |                   ^^^^^^^^^^^^^^^^^^
+
+warning: methods `check_provider_runtime_policy`, `admit_provider_runtime`, and `runtime_action_status` are never used
+    --> src/company_auth_source.rs:823:25
+     |
+ 519 | impl CompanyOsBinding {
+     | --------------------- methods in this implementation
+...
+ 823 |     pub(crate) async fn check_provider_runtime_policy(
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 886 |     pub async fn admit_provider_runtime(
+     |                  ^^^^^^^^^^^^^^^^^^^^^^
+...
+1295 |     pub(crate) async fn runtime_action_status(
+     |                         ^^^^^^^^^^^^^^^^^^^^^
+
+warning: `zeron-acp-production-renewal` (lib test) generated 3 warnings
+    Finished `test` profile [unoptimized] target(s) in 2m 43s
+  Executable unittests src/lib.rs (/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_acp_production_renewal-c3d871209dc83938)

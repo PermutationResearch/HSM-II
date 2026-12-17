@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/source-files.json; sed -n '1,190p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_provenance.rs; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/original/infrastructure/docker/Dockerfile | head -110; sed -n '1,180p' /private/tmp/company-os-operating-upgrade-plan-01a134ae.md

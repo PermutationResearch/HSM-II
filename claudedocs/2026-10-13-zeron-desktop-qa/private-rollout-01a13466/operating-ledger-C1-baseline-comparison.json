@@ -1,0 +1,14 @@
+{
+  "schema": "zeron.operating_ledger_private_baseline_comparison.v1",
+  "read_receipt": "operating-ledger-before.json",
+  "candidate_tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "baseline": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "expected_rows": 493,
+  "observed_rows": 493,
+  "missing_versions": [],
+  "extra_versions": [],
+  "checksum_or_success_differences": [],
+  "status": "matched",
+  "readOnly": true,
+  "operatingDatabaseMutated": false
+}

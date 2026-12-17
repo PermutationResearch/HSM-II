@@ -1,0 +1,9 @@
+{
+  "removed_owned_variant": "/private/tmp/zeron-ui-green-test-executable-01a13466",
+  "bytes": 347623264,
+  "sha256": "b24c8fbecdcd20a63dd2b61a167f72fae502a2bfbb50f2b0c7d01adb6c453c2f",
+  "before_free_bytes": 1331216384,
+  "after_free_bytes": 1679327232,
+  "immediate_free_delta_bytes": 348110848,
+  "current_target_binary_preserved": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4"
+}

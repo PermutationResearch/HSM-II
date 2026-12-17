@@ -274,12 +274,19 @@ const centralAdmissionRequirements = [
   ["src/company_os/http_ops.rs", admissionSource, "explicit_company_id(path)"],
   ["src/company_os/http_ops.rs", admissionSource, "delegation_enforced_tx"],
   // Tenant authority must never reach a global route, delegated or not. A wildcard route is
-  // admissible only through a separately registered platform principal.
+  // admissible only through a separately registered platform principal, with one exception:
+  // an owner or admin may DELETE (erase) their own company root. PATCH of that root can
+  // repoint `hsmii_home`, so the exception is pinned to DELETE of the caller's own company.
   ["src/company_os/http_ops.rs", admissionSource, "verified_platform_principal(headers)"],
   [
     "src/company_os/http_ops.rs",
     admissionSource,
     "configured platform authority required for global mutation",
+  ],
+  [
+    "src/company_os/http_ops.rs",
+    admissionSource,
+    "*method != Method::DELETE || company_root_resource_id(path) != Some(company_id)",
   ],
   [
     "src/company_os/http_ops.rs",
@@ -362,7 +369,6 @@ for (const [file, defs] of defsByFile) {
 // same-named handlers cannot lend one another authorization evidence.
 const childModules = new Map();
 const parentModules = new Map();
-const importsByFile = new Map();
 const inheritsParent = new Set();
 for (const [file, source] of sources) {
   const children = new Map();
@@ -382,28 +388,75 @@ for (const [file, source] of sources) {
   }
   // Index source syntax only. Resolution still depends on the current traversal's seen set.
   if (/\buse\s+super::\*\s*;/.test(source)) inheritsParent.add(file);
-  const bindings = new Map();
-  // Compatibility facades re-export the authoritative guard's original module.
-  for (const match of source.matchAll(
-    /\buse\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)::\{([\s\S]*?)\}\s*;/g,
-  )) {
-    for (const binding of match[2].split(",")) {
-      const imported = /^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$/.exec(
-        binding,
-      );
-      if (!imported) continue;
-      const name = imported[2] ?? imported[1];
-      if (!bindings.has(name)) bindings.set(name, []);
-      bindings.get(name).push(`${match[1]}::${imported[1]}`);
-    }
-  }
-  importsByFile.set(file, bindings);
   childModules.set(file, children);
 }
+// Flatten Rust use trees, including grouped module aliases such as
+// `use super::{store::{self, Admission}, helper as local};`. Globs remain
+// unresolved; conflicting local bindings stay ambiguous rather than borrowing
+// a same-named function from another module.
+function useBindings(source) {
+  const out = new Map();
+  const bind = (segments, alias) => {
+    const name = segments.at(-1);
+    const local = alias ?? name;
+    if (!name || !local || name === "*") return;
+    out.set(local, out.has(local) ? null : { path: segments.slice(0, -1), name });
+  };
+  for (const match of source.matchAll(/\buse\s+([^;]+);/g)) {
+    const tokens = match[1].match(/::|[A-Za-z_][A-Za-z0-9_]*|[{},*]/g) ?? [];
+    let cursor = 0;
+    const tree = (prefix) => {
+      const segments = [...prefix];
+      while (cursor < tokens.length) {
+        const token = tokens[cursor++];
+        if (token === "{") {
+          while (cursor < tokens.length && tokens[cursor] !== "}") {
+            tree(segments);
+            if (tokens[cursor] === ",") cursor += 1;
+            else if (tokens[cursor] !== "}") return;
+          }
+          if (tokens[cursor] === "}") cursor += 1;
+          return;
+        }
+        if (token === "*" || token === "}" || token === ",") return;
+        segments.push(token);
+        if (tokens[cursor] === "::") {
+          cursor += 1;
+          continue;
+        }
+        let alias;
+        if (tokens[cursor] === "as") {
+          cursor += 1;
+          alias = tokens[cursor++];
+        }
+        if (segments.at(-1) === "self") segments.pop();
+        bind(segments, alias);
+        return;
+      }
+    };
+    tree([]);
+  }
+  return out;
+}
+
+const importedBindings = new Map([...sources].map(([file, source]) => [file, useBindings(source)]));
 function resolveFunction(file, expression, seen = new Set()) {
   const parts = expression.split("::");
   const name = parts.pop();
   let target = file;
+  if (parts.length && !["self", "super", "crate"].includes(parts[0])) {
+    const binding = importedBindings.get(file)?.get(parts[0]);
+    if (binding) {
+      const key = `${file}::${expression}`;
+      if (seen.has(key)) return undefined;
+      seen.add(key);
+      return resolveFunction(
+        file,
+        [...binding.path, binding.name, ...parts.slice(1), name].join("::"),
+        seen,
+      );
+    }
+  }
   for (const part of parts) {
     target =
       part === "self"
@@ -417,8 +470,14 @@ function resolveFunction(file, expression, seen = new Set()) {
   if (functionEntries.has(localKey)) return functionEntries.get(localKey);
   if (seen.has(target)) return undefined;
   seen.add(target);
-  for (const binding of importsByFile.get(target)?.get(name) ?? []) {
-    const resolved = resolveFunction(target, binding, new Set(seen));
+  // Compatibility facades and grouped imports retain the original module.
+  const imported = importedBindings.get(target)?.get(name);
+  if (imported) {
+    const resolved = resolveFunction(
+      target,
+      [...imported.path, imported.name].join("::"),
+      new Set(seen),
+    );
     if (resolved) return resolved;
   }
   if (inheritsParent.has(target)) {
@@ -434,8 +493,8 @@ function resolveFunction(file, expression, seen = new Set()) {
 }
 
 // Bodies of the functions a given body calls, resolved one level deep and ACROSS
-// files. The handler-owned binding check resolves same-file delegates only, which is
-// right for it — but a claim about what a route WRITES has to follow the call, because
+// files. The handler-owned binding check follows scoped module delegates, while
+// a claim about what a route WRITES also has to follow the call, because
 // a helper in another module is exactly where the rewind-restore write was (tbh.1.2.3).
 // Callee names are extracted from the body first and then looked up, so this stays
 // proportional to the calls made rather than to the size of the function index.
@@ -1726,6 +1785,7 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
     "codex_recommendation_admission_tx",
     ["src/company_os/decision_episodes_http/codex_recommendation.rs"],
   ],
+  ["compiled_mutation_tx", ["src/company_os/governed_analytics/compiled.rs"]],
   // Enterprise-context mutation routes share one helper that opens the transaction, takes the
   // canonical company lock, and revalidates before handing that transaction back to the handler.
   ["begin_mutation", ["src/company_os/enterprise_context.rs"]],
@@ -1794,7 +1854,7 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ["prepare_operation", ["src/company_os/dialogue_continuation.rs"]],
   ["authorize_transition_tx", ["src/company_os/dialogue_continuation.rs"]],
   ["prepare_catalog_effect", ["src/company_os/governed_effect.rs"]],
-  ["record_execution_receipt", ["src/company_os/governed_analytics.rs"]],
+  ["record_execution_receipt", ["src/company_os/governed_analytics/receipts.rs"]],
   ["record_override_inner", ["src/company_os/hitl_scheduler.rs"]],
   // The operator hold verbs' shared guard on the caller's transaction: canonical
   // SCOPE_TASKS lock, admission revalidation, a hard principal-token requirement
@@ -1855,6 +1915,8 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  // Curation publication returns its still-open tenant transaction. Human
+  // transitions additionally require a live device-authorized owner/admin.
   [
     "curation_tx",
     {
@@ -1899,6 +1961,25 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
         /revalidate_mutation_admission_tx\s*\(\s*&mut\s+tx\s*,\s*headers\s*,\s*admission\s*,\s*SCOPE_TASKS\s*\)/,
         /active_human_decider_authority_tx\s*\(/,
         /role_is_owner_or_admin\s*\(/,
+        /Ok\s*\(\s*\(\s*tx\s*,/,
+      ],
+    },
+  ],
+  // Compiler drafts and human reviews retain this transaction through registry
+  // writes and their receipt. Human reviews additionally recheck owner/admin
+  // membership under the protected human authority lock.
+  [
+    "compiled_mutation_tx",
+    {
+      site: "src/company_os/governed_analytics/compiled.rs",
+      params: [/&'a\s+PgPool/],
+      body: [
+        /\bbegin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+        /\block_mutation_authority_tx\s*\(/,
+        /\brevalidate_mutation_admission_envelope_tx\s*\(/,
+        /\bHUMAN_APPROVAL_SCOPE\b/,
+        /\bactive_human_decider_authority_tx\s*\(/,
+        /\brole_is_owner_or_admin\s*\(/,
         /Ok\s*\(\s*\(\s*tx\s*,/,
       ],
     },
@@ -2350,7 +2431,8 @@ for (const row of handlerOwnedRoutes) {
   const evidenceFile = row.handler_file ?? row.file;
   const defs = defsByFile.get(join(root, evidenceFile));
   const fn = defs.get(row.handler);
-  // Follow same-file request/transaction delegates transitively. Pool helpers
+  // Follow scoped request/transaction delegates transitively, including parent
+  // imports used by child codecs. Pool helpers
   // are credited separately by their reviewed transaction/lock/revalidation proof.
   const delegates = [];
   const pending = fn ? [{ file: join(root, evidenceFile), fn }] : [];

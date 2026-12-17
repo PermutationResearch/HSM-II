@@ -1,0 +1,158 @@
+{
+  "schema": "hsm.integration_verification.v1",
+  "base": "9ac1990911670f8e085c0340a42c848ada35e134",
+  "picks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+    "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+    "62541642a023b0ab099b4f03329f654b9353be52"
+  ],
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "started_at": "2026-10-13T15:41:05.546Z",
+  "status": "failed",
+  "checks": [
+    {
+      "name": "actual frozen candidate API and typed wrappers build; verified private fixture binary",
+      "kind": "build",
+      "argv": [
+        "python3",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/cached-build-check.py"
+      ]
+    },
+    {
+      "name": "signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "HSM_INTEGRATION_CONSOLE_BINARY=/private/tmp/zeron-candidate-api-acceptance-01a13466/bin/hsm_console",
+        "node",
+        "/private/tmp/zeron-candidate-api-acceptance-01a13466/private-candidate-api.mjs"
+      ]
+    },
+    {
+      "name": "actual protected credentials CLI public behavior",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "CARGO_TARGET_DIR=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+        "CARGO_PROFILE_DEV_DEBUG=0",
+        "CARGO_PROFILE_TEST_DEBUG=0",
+        "CARGO_INCREMENTAL=0",
+        "CARGO_BUILD_JOBS=1",
+        "RUSTC_WRAPPER=",
+        "RUSTC_WORKSPACE_WRAPPER=",
+        "RUSTUP_AUTO_INSTALL=0",
+        "cargo",
+        "+1.97.0",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "company-os-credentials",
+        "--test",
+        "desktop_agent_binding",
+        "--",
+        "--test-threads=2"
+      ]
+    },
+    {
+      "name": "broker sidecar actual credentials CLI binding and fail-closed refusal",
+      "kind": "runtime",
+      "argv": [
+        "env",
+        "COMPANY_OS_TEST_CREDENTIALS_BINARY=/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+        "node",
+        "--test",
+        "scripts/company-os-desktop-task-binding.test.mjs"
+      ]
+    },
+    {
+      "name": "launcher preserves explicit existing state-home and compatibility",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-state-home.test.mjs"
+      ]
+    },
+    {
+      "name": "signed synthetic five-provider durable history seam",
+      "kind": "runtime",
+      "argv": [
+        "bash",
+        "scripts/company-os-provider-history.test.sh"
+      ]
+    },
+    {
+      "name": "protected provider-config reference reaches signed ACP and excludes MCP authority",
+      "kind": "runtime",
+      "argv": [
+        "node",
+        "--test",
+        "scripts/company-os-provider-config-reference.test.mjs"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh build: actual frozen candidate API and typed wrappers build; verified private fixture binary",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/07.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health",
+      "status": "failed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/08.log",
+      "exit_code": 1
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/09.log",
+      "exit_code": 0
+    }
+  ],
+  "production_promoted": false,
+  "upgrade_scope": "baseline schema replay; no operating data copied",
+  "error": "integration_fresh runtime: signed desktop worker exchange, exact same-run renewal, durable OpenUI and truthful health failed: node:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: PostgreSQL psql must be installed\n    at file:///private/tmp/zeron-candidate-api-acceptance-01a13466/private-candidate-api.mjs:72:8 {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: undefined,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v24.21.0\n\nLog: /Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/logs-1791906065553-d0f1e7b8/08.log",
+  "finished_at": "2026-10-13T15:41:40.068Z"
+}

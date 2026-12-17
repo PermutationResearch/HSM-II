@@ -1,0 +1,17 @@
+{
+  "schema": "hsm.private_candidate_api_plan.v1",
+  "mutates": "only supplied generated integration_fresh/integration_upgrade DB",
+  "stages": [
+    "reject operating DB/API ports and non-generated lanes",
+    "migration-owner seed synthetic owner and Ed25519 device",
+    "own/join candidate binary with private HOME and generated transport/signing keys",
+    "signed exchange and worker principal session",
+    "public run admission and same-external-id signed renewal",
+    "Papercut task-floor positive + method/route/tool/tenant/settled refusal + signed read checks after empty health assertions",
+    "OpenUI compile/publish/actor draft save/read/idempotent replay",
+    "operational health empty metrics and coverage",
+    "revoked device refuses new exchange"
+  ],
+  "provider_execution": false,
+  "native_ui": false
+}

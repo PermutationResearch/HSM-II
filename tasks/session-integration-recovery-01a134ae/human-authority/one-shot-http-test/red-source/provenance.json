@@ -1,0 +1,11 @@
+{
+  "exact_red_source_hashes_verified": {
+    "probe.mjs": "d95853c15374c2513f269e26c8fb3d6d414e229c2c96b65b46e71e9ecb9c8bed",
+    "run-fixture.mjs": "7bad787e3170990b0e9b3896237842059109802c1e6b2c5022d5e4db8cd6caf1",
+    "verify-one-shot.mjs": "6a06641600ed9beccc82f6043f699023aba91bd8cf2131dc4b1275fbbbc70741",
+    "verify-authority-sql.mjs": "519c0fce99b32dbd04f5e2cff0a962ee837b75627b4fd4bb505bbe4a4bd5debb"
+  },
+  "original_red_proof": "tasks/session-integration-recovery-01a134ae/human-authority/one-shot-http-test/red-fixture-proof.json",
+  "runtime_post_red_layout_correction": "kept only in Green prepared runner; exact Red bytes preserved here",
+  "not_executed_again": true
+}

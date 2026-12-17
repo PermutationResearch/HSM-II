@@ -1,0 +1,25 @@
+{
+  "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+  "mode": "refresh",
+  "credential_disclosed": false,
+  "binding_refreshed": false,
+  "principal_session_usage_stamp": true,
+  "executor_admission": "not_probed",
+  "checks": [],
+  "result": {
+    "schema": "hsm.company_os.beads_binding_check.v1",
+    "status": "failed",
+    "transport": "unverified",
+    "principal": "unverified",
+    "workspace": "unverified",
+    "refreshed": false,
+    "claim_boundary": "Transport, principal identity and workspace only; executor heartbeat/claim/close admission is unverified.",
+    "check": "binding",
+    "code": "binding_locked"
+  },
+  "only_principal_value_changed": false,
+  "company_preserved": true,
+  "executor_preserved": true,
+  "private_mode_preserved": true,
+  "status": "failed"
+}

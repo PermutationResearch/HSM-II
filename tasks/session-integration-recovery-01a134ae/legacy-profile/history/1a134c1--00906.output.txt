@@ -1,0 +1,34 @@
+✔ gate fails closed when the agent-principal lock routine stops taking its share lock (9956.725917ms)
+✔ historical agent-principal lock changes cannot replace the installed authority proof (10178.037458ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20174.93075
+--- a/scripts/company-os-mutation-auth-inventory.test.mjs
++++ b/scripts/company-os-mutation-auth-inventory.test.mjs
+@@ -452,9 +452,11 @@
+     // replaces: `require_company_agent_principal_tx` qualifies only while it still binds
+     // the presented token to a LIVE agent row under a share lock. That lock now lives in the
+     // SECURITY DEFINER routine because the runtime role cannot take it directly; remove the SQL
+-    // proof the inventory actually validates. The identity can then be revoked between the check
+-    // and mutation, so the class must stop qualifying and take its routes with it.
+-    patch('migrations/20260806170000__claim_principal_lock_definer.sql', (source) => {
++    // proof in the latest hardening migration that the runtime actually installs.
++    // Earlier definitions remain immutable historical inputs. Without the current
++    // lock an identity can be revoked between check and mutation, so this class
++    // must stop qualifying and take its routes with it.
++    patch('migrations/20260810178000__authority_boundary_hardening.sql', (source) => {
+       const routine = source.indexOf(
+         'CREATE OR REPLACE FUNCTION public.company_principal_agent_lock',
+       )
+@@ -794,3 +796,4 @@
+     assertGateRejects(fixture, 'company_outside_agent_human_authority')
+   })
+ })
++
+/private/tmp/company-os-round3-inventory-proof-01a134ae.json
+frozen owned hashes unchanged True

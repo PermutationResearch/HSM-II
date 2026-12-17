@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= HSM_CARGO_ENGINE=cargo bash scripts/cargo-reliable.sh test -p company-os-core --test workspace_security workspace_admission_matches_shared_fixtures -- --exact

@@ -313,3 +313,21 @@ test('an annualization constant under a square root is not a figure to cite', as
   for (const text of ['BTC fell 365 dollars.', 'There were 252 trading days with gains.', 'A √2 move.'])
     assert.equal(hasNumericClaim(text), true, `${text}: still a figure outside an annualizing square root`);
 });
+
+test('a price cannot be presented as the size of a move', async () => {
+  const refs = createNumericReferences(); refs.add('get_quote', { symbol: 'AAPL', price: 42.5 });
+  assert.match((await checkClaims('AAPL lost 42.5 dollars.', { refs })).text, PARTIAL_ANSWER, 'a price is not the amount lost');
+  assert.match((await checkClaims('The price gained {{value:a}}%.', { refs })).text, PARTIAL_ANSWER, 'a price is not a percent gain');
+  assert.match((await checkClaims('AAPL price was 42.5 dollars.', { refs })).text, /42\.5 \(get_quote: price\)/, 'a price stated as a price is cited');
+});
+
+test('a move between two prices reads both ends from one result, in the stated direction', async () => {
+  const refs = createNumericReferences();
+  const rows = refs.add('get_free_crypto_metrics', { rows: [{ values: { PriceUSD: 100 } }, { values: { PriceUSD: 90 } }] });
+  const first = rows.find(row => row.path === 'rows[0].values.PriceUSD').token, last = rows.find(row => row.path === 'rows[1].values.PriceUSD').token;
+  assert.doesNotMatch((await checkClaims(`BTC price fell from ${first} to ${last}.`, { refs })).text, PARTIAL_ANSWER);
+  assert.doesNotMatch((await checkClaims(`The series declined from ${first} USD to ${last} USD.`, { refs })).text, PARTIAL_ANSWER);
+  assert.match((await checkClaims(`The series declined from ${last} USD to ${first} USD.`, { refs })).text, PARTIAL_ANSWER, 'the direction contradicts the values');
+  const other = refs.add('get_free_crypto_metrics', { rows: [{ values: { PriceUSD: 80 } }] }).find(row => row.path === 'rows[0].values.PriceUSD').token;
+  assert.match((await checkClaims(`BTC price fell from ${first} to ${other}.`, { refs })).text, PARTIAL_ANSWER, 'the two ends come from different results');
+});

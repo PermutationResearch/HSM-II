@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'company_auth::device_refresh::tests::desktop_task_exchange_reports_an_old_runtime_without_caching_authority' (15203776) panicked at /private/tmp/zeron-auth-renewal-check/device-refresh-scope-red.rs:521:9:
+runtime incompatibility must explain the repair: Company OS returned desktop access outside the task-only worker scope
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test company_auth::device_refresh::tests::desktop_task_exchange_reports_an_old_runtime_without_caching_authority ... FAILED
+
+failures:
+
+failures:
+    company_auth::device_refresh::tests::desktop_task_exchange_reports_an_old_runtime_without_caching_authority
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 2.04s
+

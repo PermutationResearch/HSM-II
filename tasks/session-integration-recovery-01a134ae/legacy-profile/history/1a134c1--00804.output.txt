@@ -1,0 +1,141 @@
+--- /private/tmp/company-os-legacy-profile-proposal-01a134ae/original/infrastructure/docker/Dockerfile	2026-10-13 06:35:29
++++ /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/Dockerfile	2026-10-13 13:06:01
+@@ -79,9 +79,12 @@
+ # `sqlx::migrate!("../../migrations")` embeds every migration into the binary at
+ # compile time, so the running image carries its own schema history.
+ COPY migrations ./migrations
++COPY migration_profiles/legacy493 ./migration_profiles/legacy493
+ COPY infrastructure/docker/verify-migration-release.sh /tmp/verify-migration-release.sh
++COPY infrastructure/docker/verify-legacy493-release.sh /tmp/verify-legacy493-release.sh
+ # Verify publication before compiling SQL into a release image.
+-RUN sh /tmp/verify-migration-release.sh "$VCS_REF" /build/migrations /tmp/company-os-migration-provenance
++RUN sh /tmp/verify-migration-release.sh "$VCS_REF" /build/migrations /tmp/company-os-migration-provenance \
++    && sh /tmp/verify-legacy493-release.sh "$VCS_REF" /build /tmp/company-os-legacy493-provenance
+ 
+ # `include_str!` reaches outside src/ for the architecture blueprint, review
+ # eval pack, and two console TypeScript modules the agent-chat contract tests
+@@ -95,7 +98,7 @@
+ # shipping the whole plugin ring (docs/company-os/PLUGIN_RING.md).
+ RUN --mount=type=cache,target=/usr/local/cargo/registry \
+     --mount=type=cache,target=/build/target \
+-    HSM_VERIFIED_MIGRATION_MANIFEST=/tmp/company-os-migration-provenance CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console --features full,otlp-telemetry \
++    HSM_VERIFIED_MIGRATION_MANIFEST=/tmp/company-os-migration-provenance HSM_VERIFIED_LEGACY493_MANIFEST=/tmp/company-os-legacy493-provenance CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console --features full,otlp-telemetry \
+     && cp target/release/hsm_console /usr/local/bin/hsm_console
+ 
+ # ---------------------------------------------------------------------------
+@@ -147,6 +150,7 @@
+ COPY company-files ./company-files
+ COPY agent_tools ./agent_tools
+ COPY migrations ./migrations
++COPY migration_profiles/legacy493 ./migration_profiles/legacy493
+ COPY infrastructure/docker/postgres-init ./infrastructure/docker/postgres-init
+ COPY services/company-os-credential-gateway ./services/company-os-credential-gateway
+ 
+    55	                    AND parent_delegation_id IS NULL
+    56	                    AND depth IS NOT DISTINCT FROM 0
+    57	                    AND redelegable IS FALSE
+    58	                    AND (
+    59	                        (
+    60	                            coalesce(metadata->>'grant_source','')='human_cli_session'
+    61	                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+    62	                        )
+    63	                        OR (
+    64	                            coalesce(metadata->>'grant_source','')='human_desktop_agent'
+    65	                            AND coalesce(action_scope,'')='company_os:tasks'
+    66	                        )
+    67	                        OR (
+    68	                            coalesce(metadata->>'grant_source','')='human_agent_app_grant'
+    69	                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:memory','company_os:customers','company_os:connectors','company_os:tools','company_os:workspace_files','company_os:validation')
+    70	                            AND coalesce(metadata->>'client_id','') ~ '^https://'
+   248	    )
+   249	    .fetch_all(&pool)
+   250	    .await
+   251	    .expect("capture upgraded ledger");
+   252	    assert_eq!(upgraded.len(), profile.migrations().count());
+   253	    assert_eq!(
+   254	        upgraded
+   255	            .iter()
+   256	            .filter(|row| baseline.contains(&row.0))
+   257	            .cloned()
+   258	            .collect::<Vec<_>>(),
+   259	        original
+   260	    );
+   261	    let payload: String =
+   262	        sqlx::query_scalar("SELECT payload FROM public.legacy_profile_data_fixture WHERE id=1")
+   263	            .fetch_one(&pool)
+   264	            .await
+   265	            .expect("read preserved data");
+   266	    assert_eq!(payload, "preserved operating fixture");
+   267	    let before_repeat = fingerprint(&pool).await;
+   268	    profile
+   269	        .verify_or_apply(&pool, MigrationIntent::Upgrade)
+   270	        .await
+   271	        .expect("idempotent replay");
+   272	    assert_eq!(fingerprint(&pool).await, before_repeat);
+   273	}
+   274	
+   275	#[sqlx::test(migrations = false)]
+   276	async fn public_legacy_upgrade_resumes_a_real_committed_prefix(pool: sqlx::PgPool) {
+   277	    let profile = MigrationProfile::Legacy493.resolve().expect("legacy");
+   278	    let baseline: BTreeSet<_> = profile.baseline_versions().collect();
+   279	    let first_pending: BTreeSet<_> = profile
+   280	        .migrations()
+   281	        .filter(|m| !baseline.contains(&m.version))
+   282	        .take(3)
+   283	        .map(|m| m.version)
+   284	        .collect();
+   285	    let setup = sqlx::migrate::Migrator {
+   286	        migrations: std::borrow::Cow::Owned(
+   287	            profile
+   288	                .migrations()
+   289	                .filter(|m| baseline.contains(&m.version) || first_pending.contains(&m.version))
+   290	                .cloned()
+   291	                .collect(),
+   292	        ),
+   293	        ..sqlx::migrate::Migrator::DEFAULT
+   294	    };
+   295	    setup
+   296	        .run(&pool)
+   297	        .await
+   298	        .expect("execute baseline and three actual backfills");
+   299	    profile
+   300	        .preflight_database(&pool, MigrationIntent::Upgrade)
+   301	        .await
+   302	        .expect("approved prefix");
+   303	    assert!(
+   304	        profile
+    82	    }
+    83	
+    84	    /// Read-only public completion seam. This does not authorize subsequent DDL.
+    85	    pub async fn preflight_database(&self, pool: &PgPool, intent: MigrationIntent) -> Result<()> {
+    86	        let mut connection = pool.acquire().await?;
+    87	        self.validate_ledger(&read_ledger(&mut connection).await?, intent)
+    88	    }
+    89	
+    90	    // Caller owns SQLx's session lock. Shared with the legacy ownership cutover
+    91	    // so even that existing bootstrap DDL follows the exact history preflight.
+    92	    pub(crate) async fn preflight_published_connection(
+    93	        &self,
+    94	        connection: &mut PgConnection,
+    95	        intent: MigrationIntent,
+    96	    ) -> Result<()> {
+    97	        self.validate_ledger(&read_ledger(connection).await?, intent)?;
+    98	        crate::migration_provenance::verify_selected_profile(self)
+    99	    }
+   100	
+   101	    /// Preflight and SQLx execution share SQLx's own session advisory lock.
+   102	    /// A detached connection closes on cancellation; a held advisory lock cannot
+   103	    /// be returned accidentally to the pool for another request.
+   104	    pub async fn verify_or_apply(&self, pool: &PgPool, intent: MigrationIntent) -> Result<()> {
+   105	        let mut connection = pool.acquire().await?.detach();
+   106	        let result: Result<()> = async {
+   107	            connection.lock().await?;
+   108	            // PostgreSQL searches pg_catalog implicitly; public is the creation
+   109	            // namespace so SQLx never attempts to create its ledger in pg_catalog.
+   110	            sqlx::query("SET search_path = public")
+   111	                .execute(&mut connection)
+   112	                .await?;
+   113	            self.preflight_published_connection(&mut connection, intent)
+   114	                .await?;
+   115	            if intent == MigrationIntent::Upgrade {
+   116	                let migrator = Migrator {

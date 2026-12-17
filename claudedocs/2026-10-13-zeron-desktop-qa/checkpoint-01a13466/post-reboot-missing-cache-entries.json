@@ -1,0 +1,416 @@
+[
+  {
+    "path": "debug/deps/libcompany_os_viewport-5ce09ab834590528.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905556013,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcompany_os_viewport-5ce09ab834590528.rlib"
+  },
+  {
+    "path": "debug/deps/libcompany_os_viewport-5ce09ab834590528.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906097595,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcompany_os_viewport-5ce09ab834590528.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_doc-fee0ece9a025f95a.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907539549,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_doc-fee0ece9a025f95a.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_doc-fee0ece9a025f95a.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906166428,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_doc-fee0ece9a025f95a.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_engine-d339bf8ad25303d2.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907022842,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_engine-d339bf8ad25303d2.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_engine-d339bf8ad25303d2.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906975343,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_engine-d339bf8ad25303d2.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_harness-5c093353dbbe7b8d.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906828635,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-5c093353dbbe7b8d.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_harness-5c093353dbbe7b8d.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906282803,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-5c093353dbbe7b8d.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_harness-8eb60c032c4f5dd3.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905917179,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-8eb60c032c4f5dd3.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_harness-8eb60c032c4f5dd3.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907086009,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-8eb60c032c4f5dd3.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_harness-a7dfa44a15e76188.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906532219,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-a7dfa44a15e76188.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_harness-a7dfa44a15e76188.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906590260,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-a7dfa44a15e76188.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_markdown-2a5cfa823f293d89.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906397302,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_markdown-2a5cfa823f293d89.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_markdown-2a5cfa823f293d89.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907331967,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_markdown-2a5cfa823f293d89.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_mcp-2facbda3825f338b.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907284383,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_mcp-2facbda3825f338b.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_mcp-2facbda3825f338b.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905620638,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_mcp-2facbda3825f338b.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_orb-87b8f366515b2a56.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905973970,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_orb-87b8f366515b2a56.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_orb-87b8f366515b2a56.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907379633,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_orb-87b8f366515b2a56.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_preview-85503a2423eae078.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905494888,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_preview-85503a2423eae078.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_preview-85503a2423eae078.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907804174,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_preview-85503a2423eae078.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_proto-7e2cf9288ef1c9cc.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907707507,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7e2cf9288ef1c9cc.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_proto-7e2cf9288ef1c9cc.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906782760,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7e2cf9288ef1c9cc.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_proto-7fb88f2b86af10b6.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906226053,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7fb88f2b86af10b6.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_proto-7fb88f2b86af10b6.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905361305,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7fb88f2b86af10b6.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_rpc-a035b30fb936ab92.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906032428,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-a035b30fb936ab92.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_rpc-a035b30fb936ab92.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905693179,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-a035b30fb936ab92.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_rpc-b633afb79644d2fb.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906478469,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-b633afb79644d2fb.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_rpc-b633afb79644d2fb.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906877885,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-b633afb79644d2fb.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_sync-5c1d2d6323aea19a.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907186634,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-5c1d2d6323aea19a.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_sync-5c1d2d6323aea19a.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905750846,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-5c1d2d6323aea19a.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_sync-ed628cbaeef7e4a8.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906691427,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-ed628cbaeef7e4a8.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_sync-ed628cbaeef7e4a8.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906737177,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-ed628cbaeef7e4a8.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_syntax-32074aab0a3707cf.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907598424,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_syntax-32074aab0a3707cf.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_syntax-32074aab0a3707cf.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907650049,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_syntax-32074aab0a3707cf.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_theme-1e9a9c7b609bdae1.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906929259,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_theme-1e9a9c7b609bdae1.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_theme-1e9a9c7b609bdae1.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905431513,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_theme-1e9a9c7b609bdae1.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_update-8f62d1feca377a0d.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905862221,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_update-8f62d1feca377a0d.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_update-8f62d1feca377a0d.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905805346,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_update-8f62d1feca377a0d.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_media-917449ec1d2c17e1.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907755049,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_media-917449ec1d2c17e1.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_media-917449ec1d2c17e1.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407905233722,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_voice_media-917449ec1d2c17e1.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_media-c5b5105bbbaf17f9.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906643969,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_media-c5b5105bbbaf17f9.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_media-c5b5105bbbaf17f9.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907433050,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_voice_media-c5b5105bbbaf17f9.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_session-5668a0ed7fb54f4b.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907239384,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_session-5668a0ed7fb54f4b.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_session-5668a0ed7fb54f4b.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907483216,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_voice_session-5668a0ed7fb54f4b.rmeta"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_session-aef7ca656c9e6682.rlib",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407906340969,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_session-aef7ca656c9e6682.rlib"
+  },
+  {
+    "path": "debug/deps/libzeron_voice_session-aef7ca656c9e6682.rmeta",
+    "uid": 501,
+    "gid": 0,
+    "mode": 493,
+    "mtime_ns": 1791914407907136342,
+    "kind": "link",
+    "target": "/Volumes/HSMAuditBuildCache/zeron-approved-native-small-cache-01a13466/debug/deps/libzeron_voice_session-aef7ca656c9e6682.rmeta"
+  }
+]

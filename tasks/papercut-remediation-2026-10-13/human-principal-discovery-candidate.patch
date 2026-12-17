@@ -1,0 +1,44 @@
+--- installed/find_active.sql
++++ candidate/find_active.sql
+@@ -28,6 +28,7 @@
+            CASE token.principal_kind
+                WHEN 'company_agent' THEN agent.name
+                WHEN 'agent_binding' THEN binding.label
++               WHEN 'human_membership' THEN 'human-membership:' || membership.id::text
+            END,
+            token.principal_kind,
+            token.principal_id
+@@ -42,13 +43,32 @@
+        AND binding.id = token.principal_id
+        AND binding.status = 'active'
+        AND token.principal_kind = 'agent_binding'
++      LEFT JOIN public.company_human_memberships AS membership
++        ON membership.company_id = token.company_id
++       AND membership.id = token.principal_id
++       AND membership.status = 'active'
++       AND token.principal_kind = 'human_membership'
++      LEFT JOIN public.human_identities AS human_identity
++        ON human_identity.id = membership.human_identity_id
++       AND human_identity.status = 'active'
++      LEFT JOIN public.company_device_authorizations AS device_authorization
++        ON device_authorization.id = token.device_authorization_id
++       AND device_authorization.company_id = token.company_id
++       AND device_authorization.membership_id = membership.id
++       AND device_authorization.status = 'active'
++       AND (device_authorization.expires_at IS NULL
++            OR device_authorization.expires_at > clock_timestamp())
+      WHERE token.token_hash = p_token_hash
+        AND NOT EXISTS (SELECT 1 FROM public.company_cli_refresh_credentials purpose WHERE purpose.token_id=token.id)
+        AND token.status = 'active'
+        AND (token.expires_at IS NULL OR token.expires_at > clock_timestamp())
+        AND (bound_company_id IS NULL OR token.company_id = bound_company_id)
+        AND ((token.principal_kind = 'company_agent' AND agent.id IS NOT NULL)
+-            OR (token.principal_kind = 'agent_binding' AND binding.id IS NOT NULL))
++            OR (token.principal_kind = 'agent_binding' AND binding.id IS NOT NULL)
++            OR (token.principal_kind = 'human_membership'
++                AND human_identity.id IS NOT NULL
++                AND device_authorization.id IS NOT NULL
++                AND token.authorization_version = membership.authorization_version))
+      ORDER BY token.company_id, token.id
+      LIMIT 2;
+ END

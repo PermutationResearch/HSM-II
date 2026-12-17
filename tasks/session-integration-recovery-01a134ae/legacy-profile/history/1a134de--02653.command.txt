@@ -1,0 +1,22 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+import re,hashlib
+c=Path('/private/tmp/company-os-integration-active-01a134ae/migrations/20261008020000__human_membership_principal_discovery.sql').read_text()
+p=Path('/Users/cno/hyper-stigmergic-morphogenesisII/migrations/20261013020000__human_principal_discovery_parity.sql').read_text()
+def normalize(s):
+ s=re.sub(r'--[^\n]*','',s)
+ s=s[s.index('CREATE OR REPLACE FUNCTION'):]
+ s=s.replace('$function$','$$').replace('human_identity','identity')
+ return re.sub(r'\s+','',s).lower()
+a,b=normalize(c),normalize(p)
+print('normalized_function_equal=',a==b)
+print('candidate_sha384=',hashlib.sha384(c.encode()).hexdigest())
+print('pending_sha384=',hashlib.sha384(p.encode()).hexdigest())
+if a!=b:
+ import difflib
+ print('\n'.join(difflib.unified_diff(a.split(';'),b.split(';'))))
+PY
+rg -n 'company_find_active_principal_token|human_membership|authorization_version|human_identity.status|identity.status|device_authorization.status' migrations/20261002010000__cli_refresh_token_purpose.sql migrations/20261008020000__human_membership_principal_discovery.sql
+rg -n '541|542|545|49|48|cpSync|migration_profiles' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.test.mjs

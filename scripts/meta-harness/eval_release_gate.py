@@ -26,6 +26,16 @@ SURFACES = ("empty", "deferred", "full")
 MODEL_TIERS = ("hosted", "local", "mid_tier")
 COMPACTION_ROUNDS = (1, 5)
 MIN_SAMPLES = 5
+# The gate's own pass marks. A candidate may declare a stricter value, never a looser one.
+# ("min" fields must be at least the limit; "max" fields at most the limit.)
+GATE_THRESHOLD_LIMITS: dict[str, tuple[str, float]] = {
+    "min_success_rate": ("min", 0.8),
+    "max_p95_latency_ms": ("max", 5_000.0),
+    "max_mean_cost_usd": ("max", 0.05),
+    "max_success_rate_drop": ("max", 0.05),
+    "max_p95_latency_regression_ratio": ("max", 0.2),
+    "max_mean_cost_regression_ratio": ("max", 0.2),
+}
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 GIT_COMMIT_RE = re.compile(r"^[a-f0-9]{40,64}$")
 @dataclass(frozen=True)
@@ -205,8 +215,13 @@ def _nonnegative_float(value: Any) -> float | None:
     return float(value) if _nonnegative_number(value) else None
 
 
-def _positive_float(value: Any) -> float | None:
-    return float(value) if _positive_number(value) else None
+def _effective_threshold(thresholds: dict[str, Any], field: str) -> float:
+    """The stricter of the candidate's declared value and the gate's own limit."""
+    kind, limit = GATE_THRESHOLD_LIMITS[field]
+    declared = _nonnegative_float(thresholds.get(field))
+    if declared is None:
+        return limit
+    return max(declared, limit) if kind == "min" else min(declared, limit)
 
 
 def _nearest_rank(values: list[float], percentile: float) -> float:
@@ -346,6 +361,17 @@ def _validate_thresholds(document: dict[str, Any], evaluation: GateEvaluation) -
         value = thresholds.get(field)
         if not _positive_number(value):
             evaluation.add("threshold_invalid", "threshold must be positive", field=field, actual=value)
+    for field, (kind, limit) in GATE_THRESHOLD_LIMITS.items():
+        declared = _nonnegative_float(thresholds.get(field))
+        if declared is not None and _effective_threshold(thresholds, field) != declared:
+            evaluation.add(
+                "threshold_looser_than_gate",
+                "candidate declares a looser threshold than the gate's own limit",
+                field=field,
+                declared=declared,
+                gate_limit=limit,
+                bound=kind,
+            )
     return thresholds
 
 
@@ -613,14 +639,14 @@ def _validate_cells(
         )
         measured[key] = (cell, metrics)
         if enforce_thresholds:
-            min_success_rate = _nonnegative_float(thresholds.get("min_success_rate"))
-            if min_success_rate is not None and metrics.success_rate < min_success_rate:
+            min_success_rate = _effective_threshold(thresholds, "min_success_rate")
+            if metrics.success_rate < min_success_rate:
                 evaluation.add("success_rate_below_gate", "candidate cell success rate is below the release threshold", cell=_key_label(key), actual=metrics.success_rate, minimum=min_success_rate)
-            max_p95_latency_ms = _positive_float(thresholds.get("max_p95_latency_ms"))
-            if max_p95_latency_ms is not None and metrics.p95_latency_ms > max_p95_latency_ms:
+            max_p95_latency_ms = _effective_threshold(thresholds, "max_p95_latency_ms")
+            if metrics.p95_latency_ms > max_p95_latency_ms:
                 evaluation.add("latency_over_gate", "candidate cell p95 latency exceeds the release threshold", cell=_key_label(key), actual=metrics.p95_latency_ms, maximum=max_p95_latency_ms)
-            max_mean_cost_usd = _positive_float(thresholds.get("max_mean_cost_usd"))
-            if max_mean_cost_usd is not None and metrics.mean_cost_usd > max_mean_cost_usd:
+            max_mean_cost_usd = _effective_threshold(thresholds, "max_mean_cost_usd")
+            if metrics.mean_cost_usd > max_mean_cost_usd:
                 evaluation.add("cost_over_gate", "candidate cell mean cost exceeds the release threshold", cell=_key_label(key), actual=metrics.mean_cost_usd, maximum=max_mean_cost_usd)
     return measured
 
@@ -691,16 +717,16 @@ def evaluate(
                 if candidate_cell.get(field) != baseline_cell.get(field):
                     evaluation.add("model_identity_drift", "candidate and baseline cells must use the same model identity", cell=_key_label(key), field=field)
             success_drop = previous.success_rate - current.success_rate
-            max_success_drop = _nonnegative_float(thresholds.get("max_success_rate_drop"))
-            if max_success_drop is not None and success_drop > max_success_drop:
+            max_success_drop = _effective_threshold(thresholds, "max_success_rate_drop")
+            if success_drop > max_success_drop:
                 evaluation.add("success_rate_regression", "candidate success rate regressed beyond tolerance", cell=_key_label(key), baseline=previous.success_rate, candidate=current.success_rate, maximum_drop=max_success_drop)
             latency_ratio = (current.p95_latency_ms - previous.p95_latency_ms) / previous.p95_latency_ms if previous.p95_latency_ms > 0 else (math.inf if current.p95_latency_ms > 0 else 0.0)
-            max_latency_ratio = _nonnegative_float(thresholds.get("max_p95_latency_regression_ratio"))
-            if max_latency_ratio is not None and latency_ratio > max_latency_ratio:
+            max_latency_ratio = _effective_threshold(thresholds, "max_p95_latency_regression_ratio")
+            if latency_ratio > max_latency_ratio:
                 evaluation.add("latency_regression", "candidate p95 latency regressed beyond tolerance", cell=_key_label(key), baseline=previous.p95_latency_ms, candidate=current.p95_latency_ms, regression_ratio=latency_ratio, maximum_ratio=max_latency_ratio)
             cost_ratio = (current.mean_cost_usd - previous.mean_cost_usd) / previous.mean_cost_usd if previous.mean_cost_usd > 0 else (math.inf if current.mean_cost_usd > 0 else 0.0)
-            max_cost_ratio = _nonnegative_float(thresholds.get("max_mean_cost_regression_ratio"))
-            if max_cost_ratio is not None and cost_ratio > max_cost_ratio:
+            max_cost_ratio = _effective_threshold(thresholds, "max_mean_cost_regression_ratio")
+            if cost_ratio > max_cost_ratio:
                 evaluation.add("cost_regression", "candidate mean cost regressed beyond tolerance", cell=_key_label(key), baseline=previous.mean_cost_usd, candidate=current.mean_cost_usd, regression_ratio=cost_ratio, maximum_ratio=max_cost_ratio)
 
     metrics = {key_label: metrics.as_dict() for key, (_, metrics) in candidate_cells.items() if (key_label := _key_label(key))}

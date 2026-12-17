@@ -1,0 +1,2 @@
+set -euo pipefail
+HSM_CARGO_ENGINE=cargo RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= bash scripts/cargo-reliable.sh test --locked --offline -p company-os-governed-compiler --test bound bound_recent_snapshot_age_uses_exact_duration_without_flooring -- --exact

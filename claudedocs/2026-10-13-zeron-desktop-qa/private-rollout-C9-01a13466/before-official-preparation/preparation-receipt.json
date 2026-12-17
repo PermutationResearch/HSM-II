@@ -1,0 +1,68 @@
+{
+  "schema": "zeron.C9_supported_rollout_preparation.v1",
+  "status": "sealed_supported_gate_plan_execution_held",
+  "sourceCommit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "expectedTree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "orderedPicks": [
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "0b6d806fce6c3661063de6fa250b6c2b306a4565",
+    "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+    "62541642a023b0ab099b4f03329f654b9353be52",
+    "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+    "8882846e1b279f7003ed923119984f1069cb9ba9"
+  ],
+  "reviewStatus": "reviewed",
+  "scopeDecision": "Root explicit decision: eight supported runnable gates; preserve but do not import World/tools positive helper or add authority",
+  "limitations": {
+    "ledgerRefusalConformance": "unverified",
+    "worldToolsPositiveOneShot": "inapplicable to private493\u2192494 baseline; helper preserved, not imported or executed"
+  },
+  "exactFixturePins": {
+    "api": "123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb",
+    "papercut": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+    "checks": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d"
+  },
+  "checkCount": 8,
+  "requiredFreshBuild": true,
+  "requiredRuntimeChecksOnEachSchema": 7,
+  "syntax": "passed",
+  "plans": "passed",
+  "contractTests": {
+    "passed": 11,
+    "failed": 0,
+    "withoutGuardFailed": 9
+  },
+  "actualCandidateTree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "officialC9Prepared": false,
+  "C9Verified": false,
+  "baselineRows": 493,
+  "finalMigrationRows": 494,
+  "forwardMigrationSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "draftSqlSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "transactionBodyChanged": false,
+  "provisionalEvidencePreserved": true,
+  "C7C8EvidencePreserved": true,
+  "operatingChanges": false,
+  "clusterStarted": false,
+  "providerRequests": 0,
+  "contractSha256": "56e0500ee03d9db7c4567d1faa5c6accf0e99ed460f0186336e164cb0b55ef78",
+  "helperHashes": {
+    "verification-contract.test.mjs": "2802954e0682574b84d7d43bd710551b1e69c66fb08f7889ea416880aa06be8f",
+    "apply-single-forward.mjs": "377f706262b5a41efb2c21cfc530c82ffd9c585d048275fca34d941a44a4fbb1",
+    "verification-contract.mjs": "ddfa062bfb2eea2d97c582135ecfbf6dc176eeb9e22d1e4ebaf3614f19d944fd",
+    "prepare-runtime-config.mjs": "f442292ac6f30e098aa75528b6d900b2b7e210b8580f2d1eff7fe1c2177ad8e0",
+    "verify-ledger.mjs": "95811a77a3d12c66c04243f2c9aecf238cc8617f653569037b268a1a73f51979",
+    "plan-scaffolding.mjs": "1128d3306815b2949a67eec4c5e83b13ccd1273b4dc54140fe27d3c450bbc586",
+    "prepare-single-forward.mjs": "b0feaac95ffdf928e4ff0193fabf0d7fed4e8ec3d63f07d7bf60ff412c69d491",
+    "verify-ledger.test.mjs": "0d23a1db7807159c31ad501cbc8d704ed18c9474cdf181cb03d47aeddd6c4309",
+    "read-operating-ledger.mjs": "7ba791b9470e92ce512e5fa8087795e9c9b9e83e25a4dc2049a19ac4027f87b4",
+    "pending-plan.mjs": "2f4b16efc76fe99138528c5b649b2a944ceaa172349125ba4db17514ebd950c0"
+  },
+  "syntheticHashes": {
+    "run.mjs": "6a48f1df82f5dc51ed349670d8d83fd4929fa4fa761584dbb1b4f7e8a1a66652",
+    "prepare.mjs": "b211fcaa2d10bc0d69053ea85e4ccc8e3e7ab6f1b17e0bb28e8678cb91a59719",
+    "driver.mjs": "99b010d070eedee8a9bd2e237d92415d1e9e8476051eb608d5d97da45a5f9623"
+  }
+}

@@ -43,8 +43,8 @@ use std::path::{Path, PathBuf};
 use crate::tools::file_revision::{require_revision, PublicationGuard, RevisionError};
 use anyhow::{anyhow, Context, Result};
 use hsm_hashline::{
-    apply_edit, take_snapshot, AnchorRef, ChangedFileProof, EditOp, EditPolicy, EditRequest,
-    Snapshot, SnapshotPolicy,
+    apply_edit_for_publish, take_snapshot, AnchorRef, ChangedFileProof, EditOp, EditPolicy,
+    EditRequest, Snapshot, SnapshotPolicy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -269,7 +269,7 @@ async fn apply_hashline_edit_guarded(
     }
     let created = current.is_none();
     let current = current.unwrap_or_default();
-    let outcome = match apply_edit(
+    let outcome = match apply_edit_for_publish(
         &current,
         u64::try_from(lease.generation).unwrap_or(0),
         &lease.fence,
@@ -381,7 +381,7 @@ fn split_content_lines(content: &str) -> Vec<String> {
 /// Builds the single anchored op that replaces the whole file's content with
 /// `new_lines`, using the first and last snapshot anchors. This is the exact
 /// collision-safe form of "overwrite this file": if the file changed since the
-/// snapshot, the digest/anchor checks in [`apply_edit`] refuse the whole edit.
+/// snapshot, the digest/anchor checks in [`apply_edit_for_publish`] refuse the whole edit.
 fn whole_file_ops(snapshot: &Snapshot, new_lines: Vec<String>) -> Vec<EditOp> {
     let count = snapshot.lines.len();
     if count == 0 {

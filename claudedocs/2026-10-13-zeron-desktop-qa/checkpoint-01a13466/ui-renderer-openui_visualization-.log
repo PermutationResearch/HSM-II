@@ -1,0 +1,8 @@
+
+running 3 tests
+test openui_visualization::tests::compiled_visual_uses_opaque_runtime_and_acknowledged_host_events ... ok
+test openui_visualization::tests::openui_model_source_limit_excludes_the_packaged_runtime ... ok
+test openui_visualization::tests::openui_source_remains_data_in_the_opaque_sandbox ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1526 filtered out; finished in 0.05s
+

@@ -1,0 +1,56 @@
+{
+  "schema": "hsm.legacy493.required_data_gates.v1",
+  "profile": "legacy493-v1",
+  "implementation_status": "required_domain_fixtures_not_yet_implemented",
+  "fixtures": [
+    {
+      "name": "desktop_task_and_assignment_roots",
+      "public_checks": [
+        "device-authorized owner/admin obtains desktop worker token",
+        "task owner assignment/checkouts/handoffs preserve tasks and assignments scopes",
+        "revoked or expired human/device/delegation refuses mutation with no receipt"
+      ]
+    },
+    {
+      "name": "cli_crm_agent_app_grants",
+      "public_checks": [
+        "existing CLI task/memory/customer/tool/workspace/validation roots remain bounded",
+        "CRM capture task roots retain grant_source and device binding",
+        "agent-app HTTPS client roots preserve scopes and reject another company"
+      ]
+    },
+    {
+      "name": "consent_and_eraser",
+      "public_checks": [
+        "consent root epoch/device/membership lapse invalidates grant",
+        "public company deletion writes retained deletion and erasure outbox receipts",
+        "cascade preserves append-only refusal for direct deletion"
+      ]
+    },
+    {
+      "name": "task_run_receipt_and_auth_refresh",
+      "public_checks": [
+        "existing task/run/evidence IDs and receipt rows remain readable",
+        "refresh rotation and human approval elicitation are company-bound",
+        "all five capability lanes use distinct logins on same target"
+      ]
+    }
+  ],
+  "data_source_requirement": "approved operating-data clone or complete verified rehearsal; independent fixture table is not authority coverage"
+}
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.sh
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/Dockerfile
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.test.mjs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/baseline-0251-0493.tsv
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/canonical-backfills.tsv
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/20261013020200__company_erasure_outbox.sql
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/baseline-0001-0250.tsv
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile_provenance.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history/tests.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_provenance.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/lib.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile.rs
+/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/build.rs

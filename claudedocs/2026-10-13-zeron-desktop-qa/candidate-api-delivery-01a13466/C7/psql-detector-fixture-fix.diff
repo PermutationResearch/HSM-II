@@ -1,0 +1,20 @@
+--- originalfixture92645
++++ portablefixture3239a6eaec63
+@@ -4,7 +4,7 @@
+ import { spawn, spawnSync } from 'node:child_process';
+ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from 'node:crypto';
+ import { access, mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises';
+-import { constants } from 'node:fs';
++import { accessSync, constants } from 'node:fs';
+ import { isAbsolute, join } from 'node:path';
+ import { createConnection } from 'node:net';
+ import { setTimeout as delay } from 'node:timers/promises';
+@@ -67,7 +67,7 @@
+ const secrets = Object.values(urls).flatMap(url => [decodeURIComponent(url.password), url.href]);
+ const redact = value => secrets.reduce((text, secret) => text.replaceAll(secret, '<redacted>'), String(value));
+ const psqlExecutable = ['/opt/homebrew/opt/postgresql@16/bin/psql', '/usr/local/opt/postgresql@16/bin/psql', ...String(supplied.PATH ?? '').split(':').filter(Boolean).map(path => join(path, 'psql'))].find(path => {
+-  const result = spawnSync('/usr/bin/test', ['-x', path]); return result.status === 0;
++  try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+ });
+ assert.ok(psqlExecutable, 'PostgreSQL psql must be installed');
+ function sql(statement, lane = 'HSM_COMPANY_OS_MIGRATION_DATABASE_URL') {

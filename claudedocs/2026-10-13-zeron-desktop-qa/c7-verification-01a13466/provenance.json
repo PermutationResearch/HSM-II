@@ -1,0 +1,22 @@
+{
+  "privateSource": "/private/tmp/zeron-private-integration-source-01a13466",
+  "base": "a6a0b3754c4bf5755b7dbb6041afab9869d488dc",
+  "commit": "62541642a023b0ab099b4f03329f654b9353be52",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "clean": true,
+  "red": {
+    "passed": 3,
+    "failed": 12
+  },
+  "green": {
+    "passed": 15,
+    "failed": 0
+  },
+  "providerSpend": 0,
+  "productionStateTouched": false,
+  "historyLanesPassed": 5,
+  "taskBindingFixturePassed": true,
+  "normalHooks": "passed",
+  "doctor": "0 fatal,0 warning",
+  "drift": "PASS"
+}

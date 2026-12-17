@@ -1,0 +1,19 @@
+55:                            coalesce(metadata->>'grant_source','')='human_cli_session'
+59:                            coalesce(metadata->>'grant_source','')='human_desktop_agent'
+68:CREATE OR REPLACE FUNCTION public.company_human_desktop_delegation_root_is_live(
+113:           AND delegation.metadata->>'grant_source'='human_desktop_agent'
+121:CREATE OR REPLACE FUNCTION public.company_human_desktop_agent_token_issue(
+227:           AND delegation.metadata->>'grant_source'='human_desktop_agent'
+243:                    'grant_source','human_desktop_agent',
+281:CREATE OR REPLACE FUNCTION public.company_desktop_agent_assignment_root_is_live(
+297:           AND delegation.metadata->>'grant_source'='human_desktop_agent'
+host_agent_app_auth_exchanges None
+company_human_agent_app_session_issue None
+company_human_agent_app_sessions_lapse None
+company_agent_app_code_replay_revoke None
+company_human_crm_capture_agent_token_issue None
+company_cli_bind_refresh_actor ('FUNCTION', '20261002010000', '20261002010000__cli_refresh_token_purpose.sql')
+company_cli_authenticate_refresh_token ('FUNCTION', '20261002010000', '20261002010000__cli_refresh_token_purpose.sql')
+company_human_desktop_delegation_root_is_live ('FUNCTION', '20261013010000', '20261013010000__desktop_agent_assignment_scope.sql')
+company_human_desktop_agent_token_issue ('FUNCTION', '20261013010000', '20261013010000__desktop_agent_assignment_scope.sql')
+company_human_desktop_agents_lapse ('FUNCTION', '20261006210000', '20261006210000__human_desktop_agent_exchange.sql')

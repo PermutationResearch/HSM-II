@@ -1,0 +1,22 @@
+{
+  "args": [
+    "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+    "composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip",
+    "--exact",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "exit": 0,
+  "seconds": 1.0180055829696357,
+  "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-composer-restored-green-conversation_resize_reflows_the_live_draft_and_preserves_the_flip.log",
+  "disk": [
+    {
+      "seconds": 0.0,
+      "free_bytes": 2371801088
+    }
+  ],
+  "source_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "55872dcb541286cade592218833c2e961dbacf59fd6a5dbc2f5191f9d10f18f1",
+  "binary_bytes": 347676784
+}

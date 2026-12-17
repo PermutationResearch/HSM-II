@@ -127,6 +127,11 @@ bundle="$bundle_tmp/Company OS.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$SOURCE_BINARY" "$bundle/Contents/MacOS/company-os-desktop"
 printf '%s\n' "$HSM_ROOT" >"$bundle/Contents/Resources/hsmii-home"
+mkdir -p "$bundle/Contents/Resources/licenses"
+if [[ -f "$DESKTOP_ROOT/crates/ui/src/pickers/metrics.LICENSE" ]]; then
+  install -m 644 "$DESKTOP_ROOT/crates/ui/src/pickers/metrics.LICENSE" \
+    "$bundle/Contents/Resources/licenses/model-comparison.LICENSE"
+fi
 mkdir -p "$bundle/Contents/Resources/company-os-stack"
 install -m 755 "$HSM_ROOT/install.sh" \
   "$bundle/Contents/Resources/company-os-stack/install.sh"

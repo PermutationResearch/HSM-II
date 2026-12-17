@@ -1,0 +1,12 @@
+toraniko workbench browser: ok
+✔ web/market-desk/tests/toraniko-workbench-browser.test.mjs (2981.241292ms)
+volatility explorer browser: ok
+✔ web/market-desk/tests/volatility-explorer-browser.test.mjs (3725.93675ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3731.497083

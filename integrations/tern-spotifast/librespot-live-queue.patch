@@ -1,0 +1,11 @@
+diff --git a/connect/src/spirc.rs b/connect/src/spirc.rs
+--- a/connect/src/spirc.rs
++++ b/connect/src/spirc.rs
+@@ -2009,6 +2009,7 @@
+ 
+     async fn notify(&mut self) -> Result<(), Error> {
+         self.connect_state.set_status(&self.play_status);
++        self.emit_set_queue_event();
+ 
+         if self.connect_state.is_playing() {
+             self.connect_state

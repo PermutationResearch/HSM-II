@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/manifest-composition.json; sed -n '1,150p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql; cat /private/tmp/company-os-integration-active-01a134ae/migrations/20261013020100__desktop_agent_assignment_scope.sql | head -120; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile_provenance.rs

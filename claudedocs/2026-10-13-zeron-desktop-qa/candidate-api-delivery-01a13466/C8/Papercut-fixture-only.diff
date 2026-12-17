@@ -1,0 +1,32 @@
+--- C7portableb8fixture
++++ C8Papercutacbfixture
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env node
+ // Private integration acceptance fixture. Never reads operating auth/configuration.
+ import assert from 'node:assert/strict';
++import { verifyCandidatePapercut } from './candidate-papercut-check.mjs';
+ import { spawn, spawnSync } from 'node:child_process';
+ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from 'node:crypto';
+ import { access, mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises';
+@@ -10,7 +11,7 @@
+ import { setTimeout as delay } from 'node:timers/promises';
+ 
+ if (process.argv.includes('--plan')) {
+-  console.log(JSON.stringify({ schema: 'hsm.private_candidate_api_plan.v1', mutates: 'only supplied generated integration_fresh/integration_upgrade DB', stages: ['reject operating DB/API ports and non-generated lanes', 'migration-owner seed synthetic owner and Ed25519 device', 'own/join candidate binary with private HOME and generated transport/signing keys', 'signed exchange and worker principal session', 'public run admission and same-external-id signed renewal', 'Papercut grant includes capture and two reads, excludes remediation; no Papercut call executed', 'OpenUI compile/publish/actor draft save/read/idempotent replay', 'operational health empty metrics and coverage', 'revoked device refuses new exchange'], provider_execution: false, native_ui: false }, null, 2));
++  console.log(JSON.stringify({ schema: 'hsm.private_candidate_api_plan.v1', mutates: 'only supplied generated integration_fresh/integration_upgrade DB', stages: ['reject operating DB/API ports and non-generated lanes', 'migration-owner seed synthetic owner and Ed25519 device', 'own/join candidate binary with private HOME and generated transport/signing keys', 'signed exchange and worker principal session', 'public run admission and same-external-id signed renewal', 'Papercut default grant checks; actual signed capture/dedup/inbox/history after empty health assertions', 'OpenUI compile/publish/actor draft save/read/idempotent replay', 'operational health empty metrics and coverage', 'revoked device refuses new exchange'], provider_execution: false, native_ui: false }, null, 2));
+   process.exit(0);
+ }
+ process.umask(0o077);
+@@ -222,9 +223,11 @@
+   assert.deepEqual(health.oauth.recent_attempts, []); assert.deepEqual(health.tool_search.evidence, []);
+   const counts = JSON.parse(sql(`SET ROLE hsm_company_migration_owner; SELECT company_set_tenant_context(${quote(companyId)}); SELECT json_build_object('runs',(SELECT count(*) FROM agent_runs WHERE company_id=${quote(companyId)}),'grants',(SELECT count(*) FROM governance_events WHERE company_id=${quote(companyId)} AND action='run_capability_grant_issued'),'admissions',(SELECT count(*) FROM governance_events WHERE company_id=${quote(companyId)} AND action='agent_run_created'));`).split('\n').at(-1));
+   assert.deepEqual(counts, { runs: 1, grants: 2, admissions: 1 });
++  const papercut = await verifyCandidatePapercut({ request, apiBase: origin, databaseKind: database,
++    companyId, runId: admitted.run.id, principal: principal.principal, grant: renewed.run_capability_grant });
+   sql(`SET ROLE hsm_company_migration_owner; UPDATE company_device_authorizations SET status='revoked',revoked_at=clock_timestamp(),revocation_reason='Synthetic integration refusal' WHERE id=${quote(authorizationId)};`);
+   await request(exchangePath, { method: 'POST', body: '', headers: deviceHeaders(exchangePath), expected: [403], principal: undefined });
+-  const report = { schema: 'hsm.private_candidate_api_verification.v1', status: 'passed', database_kind: kind, database, company_id: companyId, fixture, passed: ['signed owner-device exchange','exact tasks+assignments worker scopes','company_agent worker discovery','signed public run admission','same-run exact-ceiling grant renewal','default Papercut capture/read grants without remediation','OpenUI compile and durable publish replay','actor input save/read/idempotent replay and second-device isolation','operational health truthful empty metrics and provenance','one admission with two signed grants','revoked device refused'], provider_execution: false, native_ui: false, production_promoted: false };
++  const report = { schema: 'hsm.private_candidate_api_verification.v1', status: 'passed', database_kind: kind, database, company_id: companyId, fixture, passed: ['signed owner-device exchange','exact tasks+assignments worker scopes','company_agent worker discovery','signed public run admission','same-run exact-ceiling grant renewal','default Papercut capture/read grants without remediation','OpenUI compile and durable publish replay','actor input save/read/idempotent replay and second-device isolation','operational health truthful empty metrics and provenance','one admission with two signed grants','signed Papercut capture settlement and independent two-occurrence readback','revoked device refused'], provider_execution: false, native_ui: false, production_promoted: false, papercut };
+   await writeFile(join(fixture, 'verification.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+   console.log(JSON.stringify(report, null, 2));
+ } catch (error) {

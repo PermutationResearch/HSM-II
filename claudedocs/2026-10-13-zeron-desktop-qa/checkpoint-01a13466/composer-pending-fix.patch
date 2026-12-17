@@ -1,0 +1,114 @@
+diff --git a/crates/ui/src/composer.rs b/crates/ui/src/composer.rs
+index f32d2652..614919cf 100644
+--- a/crates/ui/src/composer.rs
++++ b/crates/ui/src/composer.rs
+@@ -5281,7 +5281,9 @@ fn mention_error_message(err: &RpcError) -> SharedString {
+                 .into()
+         }
+         RpcError::Transport(_) | RpcError::Closed => "The session's device is unreachable".into(),
+-        RpcError::BadParams(_) | RpcError::Failed(_) => "File search failed".into(),
++        RpcError::BadParams(_) | RpcError::Failed(_) | RpcError::Capability(_) => {
++            "File search failed".into()
++        }
+     }
+ }
+ 
+@@ -5386,7 +5388,7 @@ fn slash_error_message(err: &RpcError, skill: bool) -> SharedString {
+             }
+         }
+         RpcError::Transport(_) | RpcError::Closed => "The session's device is unreachable".into(),
+-        RpcError::BadParams(_) | RpcError::Failed(_) => {
++        RpcError::BadParams(_) | RpcError::Failed(_) | RpcError::Capability(_) => {
+             if skill {
+                 "Couldn't load this agent's skills".into()
+             } else {
+@@ -8691,6 +8693,7 @@ impl Composer {
+                         sandbox: SandboxLevel::WorkspaceWrite,
+                         auto_approve: false,
+                         resume: None,
++                        execution_ceiling: None,
+                         attachments: attachment_paths,
+                         worktree: run_worktree,
+                     },
+@@ -10388,8 +10391,8 @@ impl Render for Composer {
+         let model_travel = (surface_width
+             - PILL_BORDER_V
+             - action_inset
+-            - 28.0
+-            - ACTION_UTILITY_GAP
++            // Attachment and voice both precede the model in the expanded row.
++            - 2.0 * (28.0 + ACTION_UTILITY_GAP)
+             - self
+                 .model_bounds
+                 .get()
+@@ -10838,8 +10841,20 @@ mod tests {
+                         window.draw(cx).clear();
+                     })
+                     .unwrap();
+-                    // Inspect the first painted frame before TestAppContext
+-                    // flushes effects and automatically draws dirty views.
++                    // Active route phases are inspected at their first paint.
++                    // At an endpoint, the separate reflow correction must also
++                    // finish before its settled height is observable.
++                    if amount == if docked { 1.0 } else { 0.0 } {
++                        let deadline = Instant::now() + Duration::from_secs(2);
++                        while handle.read_with(cx, |composer, _| composer.dock_reflow.active()).unwrap() {
++                            assert!(Instant::now() < deadline, "dock reflow did not complete");
++                            std::thread::sleep(Duration::from_millis(16));
++                            cx.update_window(handle.into(), |_, window, cx| {
++                                window.refresh();
++                                window.draw(cx).clear();
++                            }).unwrap();
++                        }
++                    }
+                     handle.read_with(cx, |composer, cx| {
+                     assert_eq!(composer.input, input);
+                     let surface = composer.surface_bounds.get().unwrap();
+@@ -10850,8 +10865,8 @@ mod tests {
+                         "editor jumped: docked={docked}, amount={amount}, origin={origin:?}, surface={surface:?}");
+                     let model = composer.model_bounds.get().unwrap();
+                     let inset = motion::lerp(12.0, 8.0, amount);
+-                    let left = surface.left() + px(1.0 + inset + 28.0 + ACTION_UTILITY_GAP);
+-                    let travel = surface.size.width - px(2.0 + inset + 28.0 + ACTION_UTILITY_GAP
++                    let left = surface.left() + px(1.0 + inset + 2.0 * (28.0 + ACTION_UTILITY_GAP));
++                    let travel = surface.size.width - px(2.0 + inset + 2.0 * (28.0 + ACTION_UTILITY_GAP)
+                         + ACTION_PRIMARY_GAP + 28.0 + inset) - model.size.width;
+                     let (side, _, drift) = model_handoff(amount);
+                     let expected_x = left + travel * side + px(drift);
+@@ -10859,7 +10874,10 @@ mod tests {
+                         "model jumped: docked={docked}, amount={amount}, actual={model:?}, expected={expected_x:?}");
+                     let expected = if docked { COMPACT_TOTAL_HEIGHT } else { COMPOSER_MIN_HEIGHT };
+                     assert!((composer.last_rendered_height + composer.dock_clearance_correction - expected).abs() < 0.1);
+-                    assert!((composer.last_rendered_height - motion::lerp(COMPOSER_MIN_HEIGHT, COMPACT_TOTAL_HEIGHT, amount)).abs() < 0.1);
++                    assert!((composer.last_rendered_height - motion::lerp(COMPOSER_MIN_HEIGHT, COMPACT_TOTAL_HEIGHT, amount)).abs() < 0.1,
++                        "skinny route height: thread_width={thread_width}, docked={docked}, amount={amount}, actual={}, expected={}, target={}, expanded={}, reflow={}",
++                        composer.last_rendered_height, motion::lerp(COMPOSER_MIN_HEIGHT, COMPACT_TOTAL_HEIGHT, amount),
++                        composer.last_target_height, composer.expanded_mode, composer.dock_reflow.active());
+                         }).unwrap();
+                     });
+                 }
+@@ -11014,7 +11032,9 @@ mod tests {
+                         (f32::from(composer.model_bounds.get().unwrap().left() - model_before))
+                             .abs()
+                             <= 1.0,
+-                        "model selector jumped on the compact/expanded commit"
++                        "model selector jumped on the compact/expanded commit: before={model_before:?}, after={:?}, surface={:?}, handoff={}, height={}",
++                        composer.model_bounds.get().unwrap(), composer.surface_bounds.get().unwrap(),
++                        composer.model_handoff_position, composer.last_rendered_height
+                     );
+                 })
+                 .unwrap();
+@@ -11103,10 +11123,11 @@ mod tests {
+             .read_with(cx, |composer, _| {
+                 let surface = composer.surface_bounds.get().unwrap();
+                 let model = composer.model_bounds.get().unwrap();
+-                let left = surface.left() + px(1.0 + 12.0 + 28.0 + ACTION_UTILITY_GAP);
++                let left = surface.left() + px(1.0 + 12.0 + 2.0 * (28.0 + ACTION_UTILITY_GAP));
+                 assert!(
+                     (f32::from(model.left() - left)).abs() <= 1.0,
+-                    "expanded controls must finish on the left"
++                    "expanded controls must finish on the left: model={model:?}, surface={surface:?}, expected={left:?}, handoff={}, reflow={}, flip={:?}",
++                    composer.model_handoff_position, composer.dock_reflow.active(), composer.flip_morph
+                 );
+             })
+             .unwrap();

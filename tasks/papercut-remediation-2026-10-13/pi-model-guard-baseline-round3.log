@@ -1,0 +1,59 @@
+
+running 22 tests
+test a_model_switch_applies_to_the_live_process ... ok
+test billing_failure_is_visible_in_the_terminal_with_billing_class ... FAILED
+test canonical_model_id_with_a_slash_is_accepted ... ok
+test discovers_model_specific_thinking_and_extension_commands ... ok
+test extension_dialogs_roundtrip_without_autoaccepting_and_preserve_editor_text ... ok
+test handled_input_between_steers_keeps_its_own_delivery_receipt ... ok
+test idle_mailbox_starts_another_turn_without_restarting_process ... ok
+test ignored_live_model_switch_has_an_errored_terminal_without_another_prompt ... FAILED
+test late_extension_notifications_do_not_reopen_completed_turns ... ok
+test model_ack_without_state_change_stops_before_prompt ... FAILED
+test model_rejection_stops_before_prompt ... ok
+test model_with_a_different_provider_stops_before_prompt ... FAILED
+test nested_agent_environment_is_not_inherited ... ok
+test resumes_the_same_session_after_process_shutdown ... ok
+test rpc_control_commands_finish_without_waiting_for_agent_settled ... ok
+test steering_burst_reaches_one_model_step_and_confirms_each_message_on_consumption ... ok
+test steering_mode_is_selected_only_while_unconfigured ... ok
+test steers_confirm_on_consumption_and_interrupt_is_terminal_once ... ok
+test terminal_contract_handles_normal_errors_retries_compaction_and_consumed_prompts ... ok
+test unique_bare_model_id_is_resolved_to_its_canonical_provider ... ok
+test unrestorable_session_starts_fresh_with_a_visible_notice ... ok
+test unspecified_model_preserves_the_startup_model ... ok
+
+failures:
+
+---- billing_failure_is_visible_in_the_terminal_with_billing_class stdout ----
+
+thread 'billing_failure_is_visible_in_the_terminal_with_billing_class' (18590452) panicked at crates/harness/tests/pi_rpc.rs:273:5:
+[AvailableCommands { commands: [SlashCommand { name: "noop", description: "handled", input_hint: None }, SlashCommand { name: "skill:probe", description: "skill", input_hint: None }, SlashCommand { name: "compact", description: "Compact context", input_hint: None }, SlashCommand { name: "session", description: "Session statistics", input_hint: None }, SlashCommand { name: "name", description: "Set session name", input_hint: None }, SlashCommand { name: "export", description: "Export session to HTML", input_hint: None }, SlashCommand { name: "autocompact", description: "Toggle automatic compaction", input_hint: None }, SlashCommand { name: "steering", description: "Steering queue mode", input_hint: None }, SlashCommand { name: "follow-up", description: "Follow-up queue mode", input_hint: None }] }, SessionStarted { harness: Pi, model: "mock", tools: [], cwd: "/Volumes/HSMAuditBuildCache/papercut-round3-native-01a13495/tmp/.tmpO8PQHQ", session_id: "pi-fixture-session", assistant_message_id: "c36b6dd8-bc2b-4466-bfc3-e3fd14246359" }, Done { status: Errored, result: None, error: Some("HTTP 402 Payment Required: mock provider credit balance exhausted"), session_id: Some("pi-fixture-session"), error_class: None }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- ignored_live_model_switch_has_an_errored_terminal_without_another_prompt stdout ----
+
+thread 'ignored_live_model_switch_has_an_errored_terminal_without_another_prompt' (18590912) panicked at crates/harness/tests/pi_rpc.rs:253:5:
+assertion `left == right` failed: [AvailableCommands { commands: [SlashCommand { name: "noop", description: "handled", input_hint: None }, SlashCommand { name: "skill:probe", description: "skill", input_hint: None }, SlashCommand { name: "compact", description: "Compact context", input_hint: None }, SlashCommand { name: "session", description: "Session statistics", input_hint: None }, SlashCommand { name: "name", description: "Set session name", input_hint: None }, SlashCommand { name: "export", description: "Export session to HTML", input_hint: None }, SlashCommand { name: "autocompact", description: "Toggle automatic compaction", input_hint: None }, SlashCommand { name: "steering", description: "Steering queue mode", input_hint: None }, SlashCommand { name: "follow-up", description: "Follow-up queue mode", input_hint: None }] }, SessionStarted { harness: Pi, model: "mock", tools: [], cwd: "/Volumes/HSMAuditBuildCache/papercut-round3-native-01a13495/tmp/.tmpkGIw7V", session_id: "pi-fixture-session", assistant_message_id: "dac285fb-b114-4569-a493-41f4c81484e4" }, TextDelta { text: "reply:" }, TextDelta { text: "mock/medium" }, Usage { input_tokens: 12, output_tokens: 3 }, ContextUsage { tokens: Some(15), window: Some(128000) }, Done { status: Completed, result: None, error: None, session_id: Some("pi-fixture-session"), error_class: None }, Steered { assistant_message_id: Some("dac285fb-b114-4569-a493-41f4c81484e4"), next_assistant_message_id: Some("97a836d0-c89f-410c-9eb8-acb9a555c0eb") }, TextDelta { text: "reply:" }, TextDelta { text: "mock/medium" }, Usage { input_tokens: 12, output_tokens: 3 }, ContextUsage { tokens: Some(15), window: Some(128000) }, Done { status: Completed, result: None, error: None, session_id: Some("pi-fixture-session"), error_class: None }]
+  left: [Completed, Completed]
+ right: [Completed, Errored]
+
+---- model_ack_without_state_change_stops_before_prompt stdout ----
+
+thread 'model_ack_without_state_change_stops_before_prompt' (18590980) panicked at crates/harness/tests/pi_rpc.rs:85:5:
+[AvailableCommands { commands: [SlashCommand { name: "noop", description: "handled", input_hint: None }, SlashCommand { name: "skill:probe", description: "skill", input_hint: None }, SlashCommand { name: "compact", description: "Compact context", input_hint: None }, SlashCommand { name: "session", description: "Session statistics", input_hint: None }, SlashCommand { name: "name", description: "Set session name", input_hint: None }, SlashCommand { name: "export", description: "Export session to HTML", input_hint: None }, SlashCommand { name: "autocompact", description: "Toggle automatic compaction", input_hint: None }, SlashCommand { name: "steering", description: "Steering queue mode", input_hint: None }, SlashCommand { name: "follow-up", description: "Follow-up queue mode", input_hint: None }] }, SessionStarted { harness: Pi, model: "mock", tools: [], cwd: "/Volumes/HSMAuditBuildCache/papercut-round3-native-01a13495/tmp/.tmpRJBv5k", session_id: "pi-fixture-session", assistant_message_id: "86b3c2d3-187e-4d08-a8e4-ebf6e3a30ed7" }, TextDelta { text: "reply:" }, TextDelta { text: "mock/medium" }, Usage { input_tokens: 12, output_tokens: 3 }, ContextUsage { tokens: Some(15), window: Some(128000) }, Done { status: Completed, result: None, error: None, session_id: Some("pi-fixture-session"), error_class: None }]
+
+---- model_with_a_different_provider_stops_before_prompt stdout ----
+
+thread 'model_with_a_different_provider_stops_before_prompt' (18591025) panicked at crates/harness/tests/pi_rpc.rs:103:5:
+[AvailableCommands { commands: [SlashCommand { name: "noop", description: "handled", input_hint: None }, SlashCommand { name: "skill:probe", description: "skill", input_hint: None }, SlashCommand { name: "compact", description: "Compact context", input_hint: None }, SlashCommand { name: "session", description: "Session statistics", input_hint: None }, SlashCommand { name: "name", description: "Set session name", input_hint: None }, SlashCommand { name: "export", description: "Export session to HTML", input_hint: None }, SlashCommand { name: "autocompact", description: "Toggle automatic compaction", input_hint: None }, SlashCommand { name: "steering", description: "Steering queue mode", input_hint: None }, SlashCommand { name: "follow-up", description: "Follow-up queue mode", input_hint: None }] }, SessionStarted { harness: Pi, model: "mock-2", tools: [], cwd: "/Volumes/HSMAuditBuildCache/papercut-round3-native-01a13495/tmp/.tmp2ojmeG", session_id: "pi-fixture-session", assistant_message_id: "aa75909e-435d-46b5-bfbe-e6f92547f5e2" }, TextDelta { text: "reply:" }, TextDelta { text: "mock-2/medium" }, Usage { input_tokens: 12, output_tokens: 3 }, ContextUsage { tokens: Some(15), window: Some(128000) }, Done { status: Completed, result: None, error: None, session_id: Some("pi-fixture-session"), error_class: None }]
+
+
+failures:
+    billing_failure_is_visible_in_the_terminal_with_billing_class
+    ignored_live_model_switch_has_an_errored_terminal_without_another_prompt
+    model_ack_without_state_change_stops_before_prompt
+    model_with_a_different_provider_stops_before_prompt
+
+test result: FAILED. 18 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.65s
+

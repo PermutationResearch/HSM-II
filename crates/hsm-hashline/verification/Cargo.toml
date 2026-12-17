@@ -1,0 +1,16 @@
+[package]
+name = "hsm-hashline-proofs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+path = "path.rs"
+
+[dependencies]
+hsm-hashline = { path = ".." }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

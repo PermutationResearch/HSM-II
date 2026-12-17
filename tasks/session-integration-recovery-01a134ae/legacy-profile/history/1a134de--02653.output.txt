@@ -1,0 +1,43 @@
+normalized_function_equal= False
+candidate_sha384= e9bad1b158def3c19a9318040549310acbf1e48146122a1e7b05b2334651b0137dd631ee263ced043fdda7fc6a75f660
+pending_sha384= 7892055f7292f97919458758d9dec62bea97c9b02e9814d016b5fd86ca864fc10b7e584309bd658e16044d85bf07b1f6
+--- 
+
++++ 
+
+@@ -1,4 +1,4 @@
+
+-createorreplacefunctionpublic.company_find_active_principal_token(p_token_hashtext)returnstable(company_iduuid,token_iduuid,principaltext,principal_kindtext,principal_iduuid)languageplpgsqlstablesecuritydefinersetsearch_path=pg_catalog,publicas$$declarebound_company_iduuid:=public.app_current_company_id()
++createorreplacefunctionpublic.company_find_active_principal_token(p_token_hashtext)returnstable(company_iduuid,token_iduuid,principaltext,principal_kindtext,principal_iduuid)languageplpgsqlstablesecuritydefinersetsearch_pathto'pg_catalog','public'as$$declarebound_company_iduuid:=public.app_current_company_id()
+ beginifnot(pg_has_role(session_user,'hsm_company_runtime','member')orpg_has_role(session_user,'hsm_company_readonly','member')orpg_has_role(session_user,'hsm_company_migration_owner','member')orexists(select1frompg_catalog.pg_roleswhererolname=session_userandrolsuper))thenraiseexception'runtimecapabilityrequiredtoresolveprincipaltoken'usingerrcode='insufficient_privilege'
+ endif
+ ifp_token_hashisnullorp_token_hash!~'^[0-9a-f]{64}$'thenreturn
+rg: migrations/20261008020000__human_membership_principal_discovery.sql: No such file or directory (os error 2)
+migrations/20261002010000__cli_refresh_token_purpose.sql:83:       AND delegation.grantor_kind='human_membership'
+migrations/20261002010000__cli_refresh_token_purpose.sql:195:      JOIN public.company_human_memberships membership
+migrations/20261002010000__cli_refresh_token_purpose.sql:207:       AND device.status='active' AND identity.status='active'
+migrations/20261002010000__cli_refresh_token_purpose.sql:269:            'human_membership',authorized_membership_id,'company_agent',new_agent_id,
+migrations/20261002010000__cli_refresh_token_purpose.sql:328:            SELECT m.id,'human_membership'::text,'human-membership:'||m.id::text
+migrations/20261002010000__cli_refresh_token_purpose.sql:329:             FROM public.company_human_memberships m
+migrations/20261002010000__cli_refresh_token_purpose.sql:336:              LEFT JOIN public.company_human_memberships membership
+migrations/20261002010000__cli_refresh_token_purpose.sql:337:                ON membership.id=t.principal_id AND t.principal_kind='human_membership'
+migrations/20261002010000__cli_refresh_token_purpose.sql:345:               AND (t.principal_kind<>'human_membership' OR (
+migrations/20261002010000__cli_refresh_token_purpose.sql:346:                    da.id IS NOT NULL AND t.authorization_version=membership.authorization_version
+migrations/20261002010000__cli_refresh_token_purpose.sql:363:          LEFT JOIN public.company_human_memberships m ON m.company_id=t.company_id AND m.id=t.principal_id
+migrations/20261002010000__cli_refresh_token_purpose.sql:364:             AND m.status='active' AND t.principal_kind='human_membership'
+migrations/20261002010000__cli_refresh_token_purpose.sql:374:             OR (t.principal_kind='human_membership' AND h.id IS NOT NULL AND da.id IS NOT NULL
+migrations/20261002010000__cli_refresh_token_purpose.sql:375:                 AND t.authorization_version=m.authorization_version));
+migrations/20261002010000__cli_refresh_token_purpose.sql:384:CREATE OR REPLACE FUNCTION public.company_find_active_principal_token(
+migrations/20261002010000__cli_refresh_token_purpose.sql:587:          AND (delegation.grantor_kind<>'human_membership'
+4:import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+8:const verifier = resolve('infrastructure/docker/verify-legacy493-release.sh');
+12:  const directory = mkdtempSync(join(tmpdir(), 'legacy493-publication-'));
+17:  for (const path of ['migrations', 'migration_profiles/legacy493']) {
+18:    cpSync(resolve(path), join(published, path), { recursive: true });
+27:  cpSync(published, input, { recursive: true });
+38:test('published exact profile emits all 545 SQL and descriptor source checksums', t => {
+43:  assert.ok(manifest.includes('profile\tlegacy493-v1\n'));
+44:  assert.equal(manifest.split('\n').filter(line => line.startsWith('source\t')).length, 545);
+45:  assert.ok(manifest.includes('source\tmigration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql\t'));
+46:  assert.ok(manifest.includes('source\tmigration_profiles/legacy493/20261013020200__company_erasure_outbox.sql\t'));
+54:    writeFileSync(join(f.input, 'migration_profiles/legacy493', name), 'unpublished change\n');

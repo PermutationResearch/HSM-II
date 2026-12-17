@@ -1,0 +1,117 @@
+{
+  "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+  "observed_at": "2026-10-13T17:25:32.059Z",
+  "maintenance": {
+    "signal_count": 1,
+    "signaled_pid": 35746,
+    "binding_refreshed": true,
+    "only_principal_value_changed": true,
+    "company_preserved": true,
+    "executor_preserved": true,
+    "private_mode_preserved": true,
+    "actual_cli": {
+      "exit_code": 0,
+      "status": "verified",
+      "refreshed": false
+    }
+  },
+  "process_signals_sent": false,
+  "process_environment_read": false,
+  "source_changes": false,
+  "credential_disclosed": false,
+  "watcher": {
+    "pid": 40724,
+    "lock_matches_pid": true,
+    "changed_from_terminated": true,
+    "supervisor_pid": 34997,
+    "process_alive": true,
+    "matching_parent": true,
+    "owned_uid": true,
+    "state": "SN",
+    "elapsed": "05:40",
+    "exact_repo_script": true,
+    "watch_mode": true,
+    "argv_disclosed": false
+  },
+  "logs": [
+    {
+      "name": "beads-projection-sync.log",
+      "modified_at": "2026-10-13T17:23:52.135Z",
+      "after_maintenance": true,
+      "last_line_http401": true,
+      "projection_health401": true,
+      "success_summary_last_line": false,
+      "raw_log_disclosed": false
+    },
+    {
+      "name": "beads-outbox-worker.log",
+      "modified_at": "2026-10-13T17:25:13.052Z",
+      "after_maintenance": true,
+      "last_line_http401": true,
+      "projection_health401": false,
+      "success_summary_last_line": false,
+      "raw_log_disclosed": false
+    }
+  ],
+  "health_status": 200,
+  "worker_status": {},
+  "runtime_recovered": false,
+  "status": "runtime401-persists-despite-verified-saved-binding",
+  "findings": {
+    "saved_binding_recovered": true,
+    "runtime_credential_reload_recovered": false,
+    "actual_env_or_secret_material_inspected": false,
+    "cause_status": "Source-grounded inherited credential precedence/reload hypothesis; exact failing ambient credential not read or directly identified.",
+    "source_chain": [
+      "scripts/company-os-up.sh:124-153 exports dotenv once, including .env.br-bv.local",
+      "scripts/company-os-up.sh:1438 starts projection watcher; supervisor restarts it with the existing shell environment",
+      "scripts/sync-br-bv-company-os.mjs:285-288 captures env-first principal and binding at startup",
+      "scripts/sync-br-bv-company-os.mjs:894-923 holds projection single-writer lock for entire watch lifetime",
+      "scripts/company-os-beads-outbox-worker.mjs:30-45 selects dedicated executor principal, then generic ambient principal, then binding",
+      "scripts/company-os-beads-outbox-worker.mjs:312-343 resolves once and reuses config; heartbeat rejection exits and supervisor respawns"
+    ]
+  },
+  "deferred_followup": {
+    "status": "plan-only-unapproved-source-change-on-integration-hold",
+    "first_minimal_slice": {
+      "files": [
+        "scripts/sync-br-bv-company-os.mjs",
+        "scripts/company-os-beads-outbox-worker.mjs",
+        "focused corresponding worker/binding tests"
+      ],
+      "behavior": [
+        "For an explicitly file-bound unattended watcher, read principal from the selected protected binding instead of stale generic HSM_PRINCIPAL_TOKEN inherited from the launcher. Preserve intentional dedicated HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN authority and require its company binding.",
+        "Retain maintenance CLI selection through explicit HSM_PRINCIPAL_TOKEN/selectedPrincipalToken; changing all global precedence would break documented refresh behavior. Limit the policy change to unattended file-bound modes.",
+        "Reload one coherent protected binding snapshot at each cycle boundary, keep admitted company/workspace pinned, and fail closed on unexpected company change, unsafe/symlinked file, malformed/ambiguous credential, or incomplete atomic replacement.",
+        "Outbox must keep the same instanceId, actor/version and active-operation config through reload; do not generate new random instance IDs each poll.",
+        "Retain existing transport, server-side scope/delegation/executor admission and claim/close idempotency/readback guards. No grant, rebind or API authority change."
+      ],
+      "activation": "After source review/tests and integration release, root must review any needed bounded watcher maintenance. Existing running code cannot hot-load a source edit; no further signals or API/supervisor restart in this read-only task."
+    },
+    "separate_lock_lifetime_slice": {
+      "reason": "Current approved refresh required graceful termination because watch owns sync.lock forever. Source credential reload alone does not remove this recurring maintenance blockage.",
+      "proposal": "Keep a distinct process-singleton watch lock for the watch lifetime and use the existing writer lock around each coherent sync cycle. Refresh acquires that same writer lock between cycles; re-read the selected principal before subsequent writes so a watcher never restores a superseded credential.",
+      "authority_safety": "No simultaneous writers, no manual live-lock deletion, no wildcard bypass, no silent second watcher. Preserve lock/CAS tests."
+    },
+    "required_red_green_public_tests": [
+      "A fixture watcher inheriting an expired ambient generic token selects the new credential from its same-company private binding after the fix; baseline emits stale token.",
+      "Maintenance mode still honors an explicitly selected replacement token and preserves company/executor/unknown fields/mode.",
+      "A second cycle after atomic credential replacement sends fresh principal, with unchanged company and stable worker instanceId; no live requests/providers/Beads mutations.",
+      "Dedicated explicit worker principal remains selected; mismatched scope and company reject rather than adopting ambient or active-company alternatives.",
+      "Concurrent refresh during an in-flight write is refused; between-cycle refresh succeeds and the next write never restores old credential.",
+      "A second watch process remains refused by lifetime singleton while writer lock is temporarily released.",
+      "Missing, symlinked, ambiguous or company-changed binding refuses before any heartbeat/dispatch/claim/close."
+    ],
+    "not_run": [
+      "No source patch applied",
+      "No follow-up fixture test written or run",
+      "No additional process maintenance",
+      "No actual live claims/close/provider dispatch"
+    ]
+  },
+  "migration_hold": {
+    "file": "migrations/20261013020000__human_principal_discovery_parity.sql",
+    "status": "Frozen, unapplied local candidate",
+    "integration_evidence": "Parent reports equivalent canonical migration20261008020000 in independent integration candidate. This local file is not needed for that port; do not apply or edit it in this task."
+  }
+}

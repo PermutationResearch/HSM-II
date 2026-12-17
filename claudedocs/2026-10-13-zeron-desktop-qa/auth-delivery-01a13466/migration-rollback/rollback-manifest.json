@@ -1,0 +1,6 @@
+{
+  "version": 20261013010000,
+  "rollback_sql_sha256": "3fc87ffd33678f121c35793b357d21ad37bced45c28ebbcfe506c2119991e3d9",
+  "applied_state_snapshot_sha256": "d14b76975f6bf596953c33d85a89452deb07c13edbd746e7e25554125fd750de",
+  "original_snapshot_sha256": "cdb92518d1863db6f6e05c27cfb5e419bccedfc021998a9e6ce98045e93ee346"
+}

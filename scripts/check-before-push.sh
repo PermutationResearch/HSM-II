@@ -2,7 +2,7 @@
 # The commit hooks over everything this branch changed, plus checks too slow
 # for every commit. .githooks/pre-push runs it; run it by hand any time:
 #
-#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + typechecks + touched tests
+#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + ontology checks + typechecks + touched tests
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #   bash scripts/check-before-push.sh --company-brain   # macOS release verification
 #
@@ -150,6 +150,21 @@ fi
 if [ -n "$(git diff --name-only "$base" HEAD -- .codex/hooks .cass)" ]; then
   step "agent hook tests (.codex/hooks)"
   python3 -m unittest discover -s .codex/hooks -p 'test_*.py' || status=1
+fi
+
+if [ -n "$(git diff --name-only "$base" HEAD -- docs/company-os/hsm-ii-*-v1.* docs/company-os/eval-pack-and-scoring-contract.md \
+  scripts/ontology scripts/company-os-failure-report.mjs scripts/company-os-failure-report.test.mjs \
+  tests/fixtures/memory_export.jsonld scripts/meta-harness/failure_taxonomy.py crates/company-os-run-diagnostics/src/lib.rs \
+  src/company_os/self_improvement.rs src/company_os/trace2skill_bridge.rs src/company_os/native_api.rs \
+  src/personal/enhanced_agent.rs)" ]; then
+  step "ontology: SHACL shapes and failure class mappings"
+  node --test scripts/company-os-failure-report.test.mjs || status=1
+  if command -v uv >/dev/null 2>&1; then
+    uv run scripts/ontology/validate_jsonld.py || status=1
+  else
+    printf 'uv is missing, so the SHACL checks cannot run. Install: brew install uv\n' >&2
+    status=1
+  fi
 fi
 
 for service_dir in services/*/; do

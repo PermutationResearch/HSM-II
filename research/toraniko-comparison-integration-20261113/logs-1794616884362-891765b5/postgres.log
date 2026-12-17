@@ -1,0 +1,7 @@
+2026-11-13 19:41:26.311 EST [84487] LOG:  starting PostgreSQL 16.14 (Homebrew) on aarch64-apple-darwin25.4.0, compiled by Apple clang version 21.0.0 (clang-2100.0.123.102), 64-bit
+2026-11-13 19:41:26.312 EST [84487] LOG:  listening on IPv4 address "127.0.0.1", port 62151
+2026-11-13 19:41:26.312 EST [84487] LOG:  listening on Unix socket "/private/tmp/cos-integration-pg-EjpaEh/socket/.s.PGSQL.62151"
+2026-11-13 19:41:26.315 EST [84490] LOG:  database system was shut down at 2026-11-13 19:41:26 EST
+2026-11-13 19:41:26.318 EST [84487] LOG:  database system is ready to accept connections
+2026-11-13 19:41:53.627 EST [84487] LOG:  received immediate shutdown request
+2026-11-13 19:41:53.656 EST [84487] LOG:  database system is shut down

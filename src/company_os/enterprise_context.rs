@@ -6,7 +6,7 @@
 //! reconstructable enterprise context.
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{rejection::JsonRejection, DefaultBodyLimit, Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -20,6 +20,8 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::{bad_request, db_err, no_db, verify_company};
+
+mod retained_documents;
 
 const ENTITY_KINDS: &[&str] = &[
     "customer",
@@ -66,6 +68,8 @@ struct SnapshotBody {
     record_counts: Option<Value>,
     #[serde(default)]
     manifest: Option<Value>,
+    #[serde(default)]
+    retained_documents: Option<Vec<retained_documents::RetainedDocumentInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,7 +152,8 @@ pub fn router() -> Router<ConsoleState> {
         )
         .route(
             "/api/company/companies/:company_id/intelligence/enterprise-context/snapshots",
-            post(record_snapshot),
+            post(record_snapshot)
+                .layer(DefaultBodyLimit::max(retained_documents::MAX_REQUEST_BYTES)),
         )
         .route(
             "/api/company/companies/:company_id/intelligence/enterprise-context/lineage",
@@ -257,8 +262,21 @@ async fn record_snapshot(
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
-    Json(body): Json<SnapshotBody>,
+    body: Result<Json<SnapshotBody>, JsonRejection>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = record_snapshot_inner(&st, company_id, &headers, &admission, body).await;
+    retained_documents::record_refusal(&st, company_id, &admission.actor, &result).await;
+    result
+}
+
+async fn record_snapshot_inner(
+    st: &ConsoleState,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    admission: &super::http_api::VerifiedMutationAdmission,
+    body: Result<Json<SnapshotBody>, JsonRejection>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Json(body) = body.map_err(|error| retained_documents::invalid_request(error.status()))?;
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -272,11 +290,18 @@ async fn record_snapshot(
     )?;
     let schema_version =
         non_empty(body.schema_version.as_deref()).unwrap_or_else(|| "unknown".into());
+    let prepared = body
+        .retained_documents
+        .map(|documents| {
+            retained_documents::validate_capture_time(body.captured_at.as_ref())?;
+            retained_documents::prepare(body.manifest.as_ref(), documents)
+        })
+        .transpose()?;
     let mut tx = begin_mutation(
         pool,
         company_id,
-        &headers,
-        &admission,
+        headers,
+        admission,
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
@@ -311,17 +336,43 @@ async fn record_snapshot(
             ));
         }
     };
+    let bindings = if let Some(documents) = prepared {
+        let snapshot_id = snapshot["id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| {
+                retained_documents::refusal(
+                    "retained_document_storage_integrity_failed",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "new source snapshot identity is invalid",
+                )
+            })?;
+        Some(retained_documents::insert_tx(&mut tx.tx, company_id, snapshot_id, documents).await?)
+    } else {
+        None
+    };
+    let mut receipt_payload =
+        json!({"source_id": body.source_id, "classification": snapshot["classification"]});
+    if let Some(bindings) = &bindings {
+        receipt_payload["retained_document_bindings"] = json!(bindings);
+        receipt_payload["document_byte_integrity"] = json!(retained_documents::INTEGRITY);
+    }
     receipt(
         &mut tx,
         company_id,
         "enterprise_context_snapshot_recorded",
         "business_source_snapshot",
         &snapshot["id"].to_string(),
-        json!({"source_id": body.source_id, "classification": snapshot["classification"]}),
+        receipt_payload,
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"snapshot": snapshot})))
+    let mut response = json!({"snapshot": snapshot});
+    if let Some(bindings) = bindings {
+        response["retained_document_bindings"] = json!(bindings);
+        response["document_byte_integrity"] = json!(retained_documents::INTEGRITY);
+    }
+    Ok(Json(response))
 }
 
 async fn record_lineage(

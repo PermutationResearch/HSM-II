@@ -1,0 +1,22 @@
+[
+  {
+    "mode": "default",
+    "pid": 95623,
+    "elapsed_seconds": 8.006,
+    "timed_out": true,
+    "exit_code": -9,
+    "owned_child_joined": true,
+    "stdout_bytes": 0,
+    "stderr_bytes": 0
+  },
+  {
+    "mode": "shared_region_avoid",
+    "pid": 96480,
+    "elapsed_seconds": 8.006,
+    "timed_out": true,
+    "exit_code": -9,
+    "owned_child_joined": true,
+    "stdout_bytes": 0,
+    "stderr_bytes": 0
+  }
+]

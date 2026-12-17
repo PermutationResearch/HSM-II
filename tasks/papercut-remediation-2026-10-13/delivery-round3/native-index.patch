@@ -1,0 +1,369 @@
+diff --git a/crates/harness/src/pi/mod.rs b/crates/harness/src/pi/mod.rs
+index 1cd3d0bc..6f312e5a 100644
+--- a/crates/harness/src/pi/mod.rs
++++ b/crates/harness/src/pi/mod.rs
+@@ -488,7 +488,13 @@ impl Runner {
+             result: None,
+             error: self.norm.error.clone(),
+             session_id: (!self.session.is_empty()).then(|| self.session.clone()),
+-            error_class: None,
++            error_class: self.norm.error.as_ref().map(|message| {
++                HarnessError::Provider {
++                    code: None,
++                    message: message.clone(),
++                }
++                .provider_error_class()
++            }),
+         })
+         .await
+     }
+@@ -591,6 +597,21 @@ impl Runner {
+                     backlog,
+                 )
+                 .await?;
++            let state = self
++                .process
++                .query(json!({"type":"get_state"}), backlog)
++                .await?;
++            if state["model"]["provider"] != found["provider"]
++                || state["model"]["id"] != found["id"]
++            {
++                return Err(HarnessError::Protocol(format!(
++                    "Pi requested model {}/{} but observed {}/{} after set_model",
++                    string(found, "provider"),
++                    string(found, "id"),
++                    string(&state["model"], "provider"),
++                    string(&state["model"], "id"),
++                )));
++            }
+         }
+         if thinking_selected(request) {
+             let supported = self
+@@ -696,6 +717,11 @@ impl Runner {
+                             }))
+                 }) {
+                     if let Some(steer) = self.queued.pop_front() {
++                        if !self.active {
++                            self.norm.reset();
++                            // Configuration failure must settle this accepted turn too.
++                            self.active = true;
++                        }
+                         // A changed model or thinking level applies on the
+                         // live process before the message it was sent with.
+                         if let Some(next) = &steer.config {
+@@ -708,9 +734,6 @@ impl Runner {
+                                 self.frame(frame).await?;
+                             }
+                         }
+-                        if !self.active {
+-                            self.norm.reset();
+-                        }
+                         self.epoch += 1;
+                         self.active = true;
+                         // Atomic Pi operation: queue at a step boundary if busy, start if idle.
+diff --git a/crates/harness/tests/pi_rpc.rs b/crates/harness/tests/pi_rpc.rs
+index ab9b5d7e..bd02714b 100644
+--- a/crates/harness/tests/pi_rpc.rs
++++ b/crates/harness/tests/pi_rpc.rs
+@@ -60,6 +61,225 @@ async fn collect(prompt: &str) -> Vec<AgentEvent> {
+         .await
+         .unwrap()
+ }
++
++async fn collect_request(request: RunRequest) -> Vec<AgentEvent> {
++    let (c, tx, _) = controls();
++    drop(tx);
++    let stream = harness()
++        .with_session_store(std::path::Path::new(&request.cwd).join("index"))
++        .run(request, c)
++        .await
++        .unwrap();
++    tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
++        .await
++        .unwrap()
++}
++
++#[tokio::test]
++async fn model_ack_without_state_change_stops_before_prompt() {
++    let dir = tempfile::tempdir().unwrap();
++    std::fs::write(dir.path().join("pi-model-switch-mode"), "ignore").unwrap();
++    let mut req = request(dir.path(), "which-model");
++    req.model = Some("mock/mock-2".into());
++    let events = collect_request(req).await;
++    assert!(
++        matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, error: Some(error), .. })
++        if error.contains("mock/mock-2") && error.contains("mock/mock")),
++        "{events:?}"
++    );
++    assert!(
++        !dir.path().join("pi-prompts").exists(),
++        "a contradictory model must not receive the prompt"
++    );
++}
++
++#[tokio::test]
++async fn model_with_a_different_provider_stops_before_prompt() {
++    let dir = tempfile::tempdir().unwrap();
++    std::fs::write(dir.path().join("pi-model-switch-mode"), "wrong-provider").unwrap();
++    let mut req = request(dir.path(), "which-model");
++    req.model = Some("mock/mock-2".into());
++    let events = collect_request(req).await;
++    assert!(
++        matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, error: Some(error), .. })
++        if error.contains("different-provider/mock-2")),
++        "{events:?}"
++    );
++    assert!(
++        !dir.path().join("pi-prompts").exists(),
++        "matching model IDs from another provider must fail closed"
++    );
++}
++
++#[tokio::test]
++async fn model_rejection_stops_before_prompt() {
++    let dir = tempfile::tempdir().unwrap();
++    std::fs::write(dir.path().join("pi-model-switch-mode"), "reject").unwrap();
++    let mut req = request(dir.path(), "which-model");
++    req.model = Some("mock/mock-2".into());
++    let events = collect_request(req).await;
++    assert!(
++        matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, error: Some(error), .. })
++        if error.contains("requested model rejected")),
++        "{events:?}"
++    );
++    assert!(!dir.path().join("pi-prompts").exists());
++}
++
++#[tokio::test]
++async fn canonical_model_id_with_a_slash_is_accepted() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut req = request(dir.path(), "which-model");
++    req.model = Some("openrouter/stealth/ox-alpha".into());
++    let events = collect_request(req).await;
++    assert!(
++        events
++            .iter()
++            .any(|event| matches!(event, AgentEvent::TextDelta { text }
++        if text.contains("stealth/ox-alpha/medium"))),
++        "{events:?}"
++    );
++    assert!(
++        matches!(
++            events.last(),
++            Some(AgentEvent::Done {
++                status: DoneStatus::Completed,
++                ..
++            })
++        ),
++        "{events:?}"
++    );
++}
++
++#[tokio::test]
++async fn unique_bare_model_id_is_resolved_to_its_canonical_provider() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut req = request(dir.path(), "which-model");
++    req.model = Some("mock-2".into());
++    let events = collect_request(req).await;
++    assert!(
++        events
++            .iter()
++            .any(|event| matches!(event, AgentEvent::TextDelta { text }
++        if text.contains("mock-2/medium"))),
++        "{events:?}"
++    );
++    assert!(
++        matches!(
++            events.last(),
++            Some(AgentEvent::Done {
++                status: DoneStatus::Completed,
++                ..
++            })
++        ),
++        "{events:?}"
++    );
++}
++
++#[tokio::test]
++async fn unspecified_model_preserves_the_startup_model() {
++    let dir = tempfile::tempdir().unwrap();
++    std::fs::write(dir.path().join("pi-startup-model"), "mock-2").unwrap();
++    let events = collect_request(request(dir.path(), "which-model")).await;
++    assert!(
++        events
++            .iter()
++            .any(|event| matches!(event, AgentEvent::TextDelta { text }
++        if text.contains("mock-2/medium"))),
++        "{events:?}"
++    );
++    assert!(
++        matches!(
++            events.last(),
++            Some(AgentEvent::Done {
++                status: DoneStatus::Completed,
++                ..
++            })
++        ),
++        "{events:?}"
++    );
++}
++
++#[tokio::test]
++async fn ignored_live_model_switch_has_an_errored_terminal_without_another_prompt() {
++    let dir = tempfile::tempdir().unwrap();
++    let (c, tx, _) = controls();
++    let mut tx = Some(tx);
++    let mut opening = request(dir.path(), "which-model");
++    opening.model = Some("mock/mock".into());
++    let mut switched = opening.clone();
++    switched.model = Some("mock/mock-2".into());
++    let mut stream = harness()
++        .with_session_store(dir.path().join("index"))
++        .run(opening, c)
++        .await
++        .unwrap();
++    let events = tokio::time::timeout(Duration::from_secs(5), async {
++        let mut events = Vec::new();
++        while let Some(event) = stream.next().await {
++            let event = event.unwrap();
++            if tx.is_some()
++                && matches!(
++                    event,
++                    AgentEvent::Done {
++                        status: DoneStatus::Completed,
++                        ..
++                    }
++                )
++            {
++                std::fs::write(dir.path().join("pi-model-switch-mode"), "ignore").unwrap();
++                tx.take()
++                    .unwrap()
++                    .send(SteerMessage {
++                        config: Some(Box::new(switched.clone())),
++                        ..SteerMessage::text("which-model")
++                    })
++                    .await
++                    .unwrap();
++            }
++            events.push(event);
++        }
++        events
++    })
++    .await
++    .expect("the failed switch must close its stream");
++    let statuses: Vec<_> = events
++        .iter()
++        .filter_map(|event| match event {
++            AgentEvent::Done { status, .. } => Some(*status),
++            _ => None,
++        })
++        .collect();
++    assert_eq!(
++        statuses,
++        [DoneStatus::Completed, DoneStatus::Errored],
++        "{events:?}"
++    );
++    assert_eq!(
++        std::fs::read_to_string(dir.path().join("pi-prompts")).unwrap(),
++        "which-model\n",
++        "a failed live switch must not submit another turn"
++    );
++}
++
++#[tokio::test]
++async fn billing_failure_is_visible_in_the_terminal_with_billing_class() {
++    let events = collect("billing").await;
++    let terminal: Vec<_> = events
++        .iter()
++        .filter(|event| matches!(event, AgentEvent::Done { .. }))
++        .collect();
++    assert_eq!(terminal.len(), 1, "{events:?}");
++    assert!(
++        matches!(terminal[0], AgentEvent::Done {
++        status: DoneStatus::Errored,
++        error: Some(error),
++        error_class: Some(zeron_proto::ProviderErrorClass::Billing),
++        ..
++    } if error.contains("HTTP 402 Payment Required")),
++        "{events:?}"
++    );
++}
+ #[tokio::test]
+ async fn terminal_contract_handles_normal_errors_retries_compaction_and_consumed_prompts() {
+     for (prompt, status) in [
+diff --git a/crates/harness/tests/fixtures/pi_rpc.rs b/crates/harness/tests/fixtures/pi_rpc.rs
+index 1f7d151c..217a9a2d 100644
+--- a/crates/harness/tests/fixtures/pi_rpc.rs
++++ b/crates/harness/tests/fixtures/pi_rpc.rs
+@@ -68,25 +68,41 @@ fn main() {
+     let abort = Arc::new(AtomicBool::new(false));
+     let steering_all = Arc::new(AtomicBool::new(false));
+     let mut dialog = None;
+-    let mut model = "mock".to_string();
++    let mut model = std::fs::read_to_string("pi-startup-model").unwrap_or_else(|_| "mock".into());
++    let mut provider = "mock".to_string();
+     let mut thinking = "medium".to_string();
+     for line in std::io::stdin().lock().lines() {
+         let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+         match v["type"].as_str().unwrap_or("") {
+             "get_state" => response(
+                 &v,
+-                json!({"sessionId":session,"sessionFile":file,"isStreaming":active.load(Ordering::SeqCst),"isCompacting":false,"model":{"id":model,"provider":"mock","contextWindow":128000},"thinkingLevel":thinking}),
++                json!({"sessionId":session,"sessionFile":file,"isStreaming":active.load(Ordering::SeqCst),"isCompacting":false,"model":{"id":model,"provider":provider,"contextWindow":128000},"thinkingLevel":thinking}),
+             ),
+             "get_available_models" => response(
+                 &v,
+-                json!({"models":[{"id":"mock","provider":"mock","name":"Mock","reasoning":true,"contextWindow":128000},{"id":"mock-2","provider":"mock","name":"Mock 2","reasoning":true,"contextWindow":128000}]}),
++                json!({"models":[{"id":"mock","provider":"mock","name":"Mock","reasoning":true,"contextWindow":128000},{"id":"mock-2","provider":"mock","name":"Mock 2","reasoning":true,"contextWindow":128000},{"id":"stealth/ox-alpha","provider":"openrouter","name":"Slash model ID","reasoning":true,"contextWindow":128000}]}),
+             ),
+             "get_available_thinking_levels" => {
+                 response(&v, json!({"levels":["off","low","medium","high"]}))
+             }
+             "set_model" => {
+-                model = v["modelId"].as_str().unwrap().into();
+-                response(&v, json!({"id":model}));
++                let mode = std::fs::read_to_string("pi-model-switch-mode").unwrap_or_default();
++                if mode == "reject" {
++                    emit(
++                        json!({"type":"response","id":v["id"],"command":"set_model","success":false,"error":"requested model rejected"}),
++                    );
++                    continue;
++                }
++                if mode != "ignore" {
++                    model = v["modelId"].as_str().unwrap().into();
++                    provider = if mode == "wrong-provider" {
++                        "different-provider".into()
++                    } else {
++                        v["provider"].as_str().unwrap().into()
++                    };
++                }
++                // A successful ACK alone does not prove the model changed.
++                response(&v, json!({"id":v["modelId"],"provider":v["provider"]}));
+             }
+             "set_thinking_level" => {
+                 thinking = v["level"].as_str().unwrap().into();
+@@ -104,6 +120,13 @@ fn main() {
+             ),
+             "prompt" => {
+                 let mut text = v["message"].as_str().unwrap_or("").to_owned();
++                let mut prompts = std::fs::OpenOptions::new()
++                    .create(true)
++                    .append(true)
++                    .open("pi-prompts")
++                    .unwrap();
++                writeln!(prompts, "{text}").unwrap();
++                prompts.flush().unwrap();
+                 if text == "env" {
+                     text = format!("env:{}", std::env::var_os("CLAUDECODE").is_some());
+                 }
+@@ -209,6 +232,10 @@ fn main() {
+                             message("", "aborted");
+                         } else if text == "error" {
+                             message("", "error");
++                        } else if text == "billing" {
++                            emit(
++                                json!({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"HTTP 402 Payment Required: mock provider credit balance exhausted"}}),
++                            );
+                         } else {
+                             emit(json!({"type":"message_start","message":{"role":"assistant"}}));
+                             emit(

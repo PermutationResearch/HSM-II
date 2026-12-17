@@ -1,0 +1,19 @@
+{
+  "installer": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/scripts/install-company-os-desktop-app.sh",
+  "sha256": "471f80214e3a363973a0a2721e64403242eae04dd8a0fa8625bd6d76b623bf31",
+  "desktop_source": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop",
+  "native_binary": "/Volumes/HSMAuditBuildCache/zeron-native-target-01a13466/debug/company-os-desktop",
+  "candidate_api_binary": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/hsm_console",
+  "migration_allowlist": [
+    "20261013010000",
+    "20261013110000"
+  ],
+  "status": "prepared inputs only; build/runtime/forward gate required; no install",
+  "code_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "pairing_review": "candidate installer writes candidate code_root to app hsmii-home; exact desktop/binary/RTK overrides retained",
+  "native_verified": {
+    "bytes": 340634032,
+    "sha256": "cb05da9568d33c9ac274d1e7c7d6fdfec0d6a01627f4606a52b00f5276636a1f",
+    "receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/native-build-passed-1908/receipt.json"
+  }
+}

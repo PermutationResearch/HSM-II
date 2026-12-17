@@ -16,11 +16,9 @@ const FILE_DIGEST_DOMAIN: &[u8] = b"hsm-hashline-file-v1\0";
 /// Domain separator for per-line anchor hashes.
 const LINE_HASH_DOMAIN: &[u8] = b"hsm-hashline-line-v1\0";
 
-/// Shortest anchor prefix offered to the model, in hex chars.
-const MIN_ANCHOR_LEN: usize = 4;
-/// Full SHA-256 hex length; the adaptive search is guaranteed to terminate
-/// here because distinct contents have distinct full hashes.
-const MAX_ANCHOR_LEN: usize = 64;
+/// Two digest bytes give the shortest four-character anchor.
+const MIN_ANCHOR_BYTES: usize = 2;
+pub(crate) type LineDigest = [u8; 32];
 
 /// Size bounds for snapshot creation. Every limit fails closed.
 #[derive(Clone, Copy, Debug)]
@@ -86,8 +84,8 @@ pub struct Snapshot {
 
 /// Internal parsed line: content bytes plus its own terminator.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RawLine {
-    pub content: String,
+pub(crate) struct RawLine<'a> {
+    pub content: &'a str,
     pub terminator: Terminator,
 }
 
@@ -156,16 +154,22 @@ pub fn file_digest(bytes: &[u8]) -> String {
 /// Full per-line hash (content without terminator), hex-encoded.
 #[must_use]
 pub fn line_hash(content: &str) -> String {
+    hex(&line_digest(content))
+}
+
+pub(crate) fn line_digest(content: &str) -> LineDigest {
     let mut hasher = Sha256::new();
     hasher.update(LINE_HASH_DOMAIN);
     hasher.update(content.as_bytes());
-    hex(&hasher.finalize())
+    hasher.finalize().into()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
+    for &byte in bytes {
+        out.push(DIGITS[usize::from(byte >> 4)] as char);
+        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
     }
     out
 }
@@ -175,7 +179,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Invalid UTF-8 is rejected outright (explicit policy per the bead's
 /// acceptance criteria): editing bytes we cannot faithfully re-encode is how
 /// content gets corrupted silently.
-pub(crate) fn split_lines(bytes: &[u8]) -> Result<Vec<RawLine>, HashlineError> {
+pub(crate) fn split_lines(bytes: &[u8]) -> Result<Vec<RawLine<'_>>, HashlineError> {
     let text = std::str::from_utf8(bytes).map_err(|error| HashlineError::InvalidUtf8 {
         offset: error.valid_up_to(),
     })?;
@@ -191,7 +195,7 @@ pub(crate) fn split_lines(bytes: &[u8]) -> Result<Vec<RawLine>, HashlineError> {
                 (index, Terminator::Lf)
             };
             lines.push(RawLine {
-                content: text[start..content_end].to_owned(),
+                content: &text[start..content_end],
                 terminator,
             });
             start = index + 1;
@@ -200,14 +204,14 @@ pub(crate) fn split_lines(bytes: &[u8]) -> Result<Vec<RawLine>, HashlineError> {
     }
     if start < raw.len() {
         lines.push(RawLine {
-            content: text[start..].to_owned(),
+            content: &text[start..],
             terminator: Terminator::None,
         });
     }
     Ok(lines)
 }
 
-pub(crate) fn newline_kind(lines: &[RawLine]) -> NewlineKind {
+pub(crate) fn newline_kind(lines: &[RawLine<'_>]) -> NewlineKind {
     let mut saw_lf = false;
     let mut saw_crlf = false;
     for line in lines {
@@ -225,32 +229,20 @@ pub(crate) fn newline_kind(lines: &[RawLine]) -> NewlineKind {
     }
 }
 
-/// Smallest even prefix length in `[MIN_ANCHOR_LEN, MAX_ANCHOR_LEN]` such
-/// that no two DISTINCT line contents share a prefix. Lines with identical
-/// content share their full hash by construction and are disambiguated by
-/// line number, so they do not force the length up.
-pub(crate) fn adaptive_anchor_len(hashes: &[String]) -> usize {
-    let mut distinct: Vec<&str> = hashes.iter().map(String::as_str).collect();
+/// Shortest whole-byte prefix distinguishing all distinct digests. Repeated
+/// lines are disambiguated by line number, so they don't force longer anchors.
+pub(crate) fn anchor_bytes(mut distinct: Vec<LineDigest>) -> usize {
     distinct.sort_unstable();
     distinct.dedup();
-    let mut len = MIN_ANCHOR_LEN;
-    while len < MAX_ANCHOR_LEN {
-        let mut seen: Vec<&str> = Vec::with_capacity(distinct.len());
-        let mut collided = false;
-        for hash in &distinct {
-            let prefix = &hash[..len];
-            if seen.contains(&prefix) {
-                collided = true;
-                break;
-            }
-            seen.push(prefix);
+    // Equal prefixes are contiguous in sorted order. Once a pair needs
+    // a longer prefix, no later pair can lower that minimum.
+    let mut len = MIN_ANCHOR_BYTES;
+    for pair in distinct.windows(2) {
+        while pair[0][..len] == pair[1][..len] {
+            len += 1;
         }
-        if !collided {
-            return len;
-        }
-        len += 2;
     }
-    MAX_ANCHOR_LEN
+    len
 }
 
 /// Builds a bounded versioned snapshot of `bytes`.
@@ -266,6 +258,21 @@ pub fn take_snapshot(
     fence: &str,
     policy: &SnapshotPolicy,
 ) -> Result<Snapshot, HashlineError> {
+    let raw_lines = checked_lines(path, bytes, policy)?;
+    Ok(snapshot_from_lines(
+        path,
+        file_digest(bytes),
+        &raw_lines,
+        generation,
+        fence,
+    ))
+}
+
+pub(crate) fn checked_lines<'a>(
+    path: &str,
+    bytes: &'a [u8],
+    policy: &SnapshotPolicy,
+) -> Result<Vec<RawLine<'a>>, HashlineError> {
     validate_path(path)?;
     if bytes.len() > policy.max_bytes {
         return Err(HashlineError::TooLarge {
@@ -275,48 +282,76 @@ pub fn take_snapshot(
         });
     }
     let raw_lines = split_lines(bytes)?;
-    if raw_lines.len() > policy.max_lines {
-        return Err(HashlineError::TooLarge {
-            what: "file lines",
-            actual: raw_lines.len(),
-            limit: policy.max_lines,
-        });
+    policy.check_line_count(raw_lines.len())?;
+    Ok(raw_lines)
+}
+
+impl SnapshotPolicy {
+    pub(crate) fn check_line_count(&self, actual: usize) -> Result<(), HashlineError> {
+        if actual > self.max_lines {
+            return Err(HashlineError::TooLarge {
+                what: "file lines",
+                actual,
+                limit: self.max_lines,
+            });
+        }
+        Ok(())
     }
-    let hashes: Vec<String> = raw_lines
-        .iter()
-        .map(|line| line_hash(&line.content))
-        .collect();
-    let anchor_len = adaptive_anchor_len(&hashes);
+}
+
+/// Build from the digest and exact lines of an already validated file.
+pub(crate) fn snapshot_from_lines(
+    path: &str,
+    file_digest: String,
+    raw_lines: &[RawLine<'_>],
+    generation: u64,
+    fence: &str,
+) -> Snapshot {
+    // Share digests only within this snapshot. Each edit still authenticates
+    // its own current bytes and computes a fresh set of anchors.
+    let mut by_content = std::collections::HashMap::with_capacity(raw_lines.len());
+    let mut hashes = Vec::with_capacity(raw_lines.len());
+    let mut indices = Vec::with_capacity(raw_lines.len());
+    for line in raw_lines {
+        let index = by_content.entry(line.content).or_insert_with(|| {
+            hashes.push(line_digest(line.content));
+            hashes.len() - 1
+        });
+        indices.push(*index);
+    }
+    drop(by_content);
+    let prefix_bytes = anchor_bytes(hashes.clone());
     let trailing_newline = raw_lines
         .last()
         .is_none_or(|line| line.terminator != Terminator::None);
+    let newline = newline_kind(raw_lines);
     let lines = raw_lines
         .iter()
-        .zip(&hashes)
+        .zip(indices)
         .enumerate()
-        .map(|(index, (line, hash))| LineAnchor {
+        .map(|(index, (line, digest_index))| LineAnchor {
             number: u32::try_from(index + 1).unwrap_or(u32::MAX),
-            anchor: hash[..anchor_len].to_owned(),
-            content: line.content.clone(),
+            anchor: hex(&hashes[digest_index][..prefix_bytes]),
+            content: line.content.to_owned(),
         })
         .collect();
-    Ok(Snapshot {
+    Snapshot {
         path: path.to_owned(),
-        newline: newline_kind(&raw_lines),
+        newline,
         trailing_newline,
-        file_digest: file_digest(bytes),
+        file_digest,
         generation,
         fence: fence.to_owned(),
-        anchor_len: u8::try_from(anchor_len).unwrap_or(u8::MAX),
+        anchor_len: u8::try_from(prefix_bytes * 2).unwrap_or(u8::MAX),
         lines,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        adaptive_anchor_len, newline_kind, split_lines, take_snapshot, validate_path, NewlineKind,
-        SnapshotPolicy, Terminator,
+        newline_kind, split_lines, take_snapshot, validate_path, NewlineKind, SnapshotPolicy,
+        Terminator,
     };
     use crate::HashlineError;
 
@@ -350,15 +385,15 @@ mod tests {
         let lines = split_lines(b"a\nb\r\nc").unwrap();
         assert_eq!(lines.len(), 3);
         assert_eq!(
-            (lines[0].content.as_str(), lines[0].terminator),
+            (lines[0].content, lines[0].terminator),
             ("a", Terminator::Lf)
         );
         assert_eq!(
-            (lines[1].content.as_str(), lines[1].terminator),
+            (lines[1].content, lines[1].terminator),
             ("b", Terminator::Crlf)
         );
         assert_eq!(
-            (lines[2].content.as_str(), lines[2].terminator),
+            (lines[2].content, lines[2].terminator),
             ("c", Terminator::None)
         );
         assert_eq!(newline_kind(&lines), NewlineKind::Mixed);
@@ -399,17 +434,34 @@ mod tests {
 
     #[test]
     fn adaptive_length_grows_under_forced_prefix_collision() {
-        // Deliberately forced short-hash collision: hashes share MIN prefix.
-        let hashes = vec![
-            format!("{}{}", "abcd", "0".repeat(60)),
-            format!("{}{}", "abce", "0".repeat(60)),
-        ];
-        assert_eq!(adaptive_anchor_len(&hashes), 4);
-        let colliding = vec![
-            format!("{}{}", "abcdef", "0".repeat(58)),
-            format!("{}{}", "abcd11", "1".repeat(58)),
-        ];
-        assert_eq!(adaptive_anchor_len(&colliding), 6);
+        let snapshot = take_snapshot(
+            "f.txt",
+            b"line 59\nline 187\n",
+            1,
+            "fence",
+            &SnapshotPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.anchor_len, 6);
+        assert_eq!(snapshot.lines[0].anchor, "4f1bfd");
+        assert_eq!(snapshot.lines[1].anchor, "4f1b50");
+    }
+
+    #[test]
+    fn nonadjacent_lines_can_require_multiple_prefix_extensions() {
+        // These two different contents share the first three digest bytes.
+        let snapshot = take_snapshot(
+            "f.txt",
+            b"line 157\nother\nline 5504\nline 157\n",
+            1,
+            "fence",
+            &SnapshotPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.anchor_len, 8);
+        assert_eq!(snapshot.lines[0].anchor, "51a0e263");
+        assert_eq!(snapshot.lines[2].anchor, "51a0e232");
+        assert_eq!(snapshot.lines[3].anchor, snapshot.lines[0].anchor);
     }
 
     #[test]
@@ -437,9 +489,10 @@ mod tests {
         let a = take_snapshot("f.txt", b"x\n", 1, "fence", &SnapshotPolicy::default()).unwrap();
         let b = take_snapshot("f.txt", b"y\n", 1, "fence", &SnapshotPolicy::default()).unwrap();
         assert_ne!(a.file_digest, b.file_digest);
-        // Domain separation: the digest is not the plain sha256 of contents.
-        use sha2::{Digest, Sha256};
-        let plain = format!("{:x}", Sha256::digest(b"x\n"));
-        assert_ne!(a.file_digest, plain);
+        // Independent fixture: printf 'hsm-hashline-file-v1\000x\n' | shasum -a 256
+        assert_eq!(
+            a.file_digest,
+            "08771f323edaa1d3212b047d6ae5a984296dc97cf12e9979f24ba6b234302359"
+        );
     }
 }

@@ -1,0 +1,1 @@
+Error writing files: failed to resolve mod `security_regression_tests`: /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/security_regression_tests.rs does not exist

@@ -1,0 +1,12 @@
+{
+  "private-candidate-api-with-papercuts.mjs": "79cfc0e7b596432caf5ac1c0f9da209e34dc8f08a6037a02197da508eb590297",
+  "candidate-papercut-check.mjs": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+  "checks-C9.json": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d",
+  "build-driver.py": "7ebde9a4da23a8febad7853b9a3a33133fd2f8b99be821be56768b3d4ad13dc5",
+  "cached-build-check.py": "ead0abdfb95754399603040adf14bdbee41f25e56c1eace3011069bc2061d9d7",
+  "copy-api-binary.py": "b972d4120de628e4543670c437bd1250f6e3a9a06fbbe4c075b0bfa1add5faed",
+  "protect-rebuild-cache.py": "12a6f733fd72021da292f82fb6097e14c5186dfc6eae122a39edc064006526c9",
+  "framework/company-os-integrate.mjs": "78a6429212117cd483cc89d4ace62c13e50af92113f35f0abcd0ecde5a28bc12",
+  "framework/company-os-integration-postgres.mjs": "5a0c850021796ead9836414525d2f3ef6c89779da320340dd209682bae0a8aa2",
+  "verify-driver.py": "aa693995963865424478b602e185451a002f235e44174c251f78c0d6678c028b"
+}

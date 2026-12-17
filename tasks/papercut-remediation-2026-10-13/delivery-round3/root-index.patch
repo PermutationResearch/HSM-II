@@ -1,0 +1,2586 @@
+diff --git a/src/company_os/http_ops.rs b/src/company_os/http_ops.rs
+index 75a329aa..d85c166a 100644
+--- a/src/company_os/http_ops.rs
++++ b/src/company_os/http_ops.rs
+@@ -2406,6 +2406,9 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+     // holding the company lock across an extension invocation is the same
+     // pool-starvation shape as the RLM bridge below.
+     MutationRoutePattern::template("/api/company/companies/*/extensions/lifecycle"),
++    // The applications codec dispatches through the same company-bound token
++    // host; state mutation revalidates that token inside the guarded CAS transaction.
++    MutationRoutePattern::template("/api/company/companies/*/extensions/applications"),
+     // The operator canary's only durable effects are append-only: one receipt per
+     // canary and a monotonic heartbeat stamp, neither a read-modify-write the
+     // company lock orders.
+diff --git a/src/company_os/http_tasks.rs b/src/company_os/http_tasks.rs
+index 27ac048c..7a8063ea 100644
+--- a/src/company_os/http_tasks.rs
++++ b/src/company_os/http_tasks.rs
+@@ -31,6 +31,7 @@ use super::http_goals::compute_goal_ancestry_tx;
+ use super::http_governance::normalize_decision;
+ use super::no_db;
+ use super::reputation_v1::{query, record_event, ReputationSubject};
++use super::run_status::RunStatus;
+ use super::separate_verifier;
+ use super::work_package_governance::{
+     delegation_enforced_tx, governance_context_tx, hash_principal_token, redact_secret_text,
+@@ -780,6 +786,23 @@ pub(crate) struct TaskRunSnapRow {
+     pub(crate) updated_at: chrono::DateTime<chrono::Utc>,
+ }
+ 
++fn task_projection_terminal_run_statuses() -> Vec<&'static str> {
++    [
++        RunStatus::Idle,
++        RunStatus::Running,
++        RunStatus::Waiting,
++        RunStatus::Deferred,
++        RunStatus::SettlementPending,
++        RunStatus::Success,
++        RunStatus::Error,
++        RunStatus::Cancelled,
++    ]
++    .into_iter()
++    .filter(|status| status.is_finished())
++    .map(RunStatus::as_str)
++    .collect()
++}
++
+ async fn upsert_run_snapshot_running(
+     tx: &mut Transaction<'_, Postgres>,
+     company_id: Uuid,
+@@ -1712,13 +1735,28 @@ async fn get_task(
+         )
+     })?;
+     let snapshot = sqlx::query_as::<_, TaskRunSnapRow>(
+-        r#"SELECT task_id, run_id, dispatch_generation, run_status, tool_calls,
+-                  log_tail, finished_at, updated_at
+-             FROM task_run_snapshots
+-            WHERE company_id=$1 AND task_id=$2"#,
++        r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
++                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
++                       THEN CASE WHEN canonical.status=$4 THEN $5 ELSE canonical.status END
++                       ELSE snapshot.run_status END AS run_status,
++                  snapshot.tool_calls, snapshot.log_tail,
++                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
++                       THEN COALESCE(canonical.finished_at, snapshot.finished_at)
++                       ELSE snapshot.finished_at END AS finished_at,
++                  snapshot.updated_at
++             FROM task_run_snapshots snapshot
++             LEFT JOIN agent_runs canonical
++               ON canonical.company_id=snapshot.company_id
++              AND canonical.task_id=snapshot.task_id
++              AND canonical.id=snapshot.run_id
++            WHERE snapshot.company_id=$1 AND snapshot.task_id=$2"#,
+     )
+     .bind(company_id)
+     .bind(task_id)
++    .bind(task_projection_terminal_run_statuses())
++    .bind(RunStatus::Cancelled.as_str())
++    .bind(RunStatus::Error.as_str())
++    .bind(RunStatus::Running.as_str())
+     .fetch_optional(pool)
+     .await
+     .map_err(task_db_err)?;
+@@ -2145,12 +2183,22 @@ async fn list_tasks(
+     let task_ids = rows.iter().map(|task| task.id).collect::<Vec<_>>();
+     let snaps = sqlx::query_as::<_, TaskRunSnapRow>(
+         r#"SELECT snapshot.task_id, snapshot.run_id, snapshot.dispatch_generation,
+-                  snapshot.run_status, snapshot.tool_calls,
+-                  snapshot.log_tail, snapshot.finished_at, snapshot.updated_at
++                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
++                       THEN CASE WHEN canonical.status=$4 THEN $5 ELSE canonical.status END
++                       ELSE snapshot.run_status END AS run_status,
++                  snapshot.tool_calls, snapshot.log_tail,
++                  CASE WHEN snapshot.run_status=$6 AND canonical.status=ANY($3)
++                       THEN COALESCE(canonical.finished_at, snapshot.finished_at)
++                       ELSE snapshot.finished_at END AS finished_at,
++                  snapshot.updated_at
+            FROM task_run_snapshots snapshot
+            JOIN tasks task
+              ON task.company_id=snapshot.company_id
+             AND task.id=snapshot.task_id
++           LEFT JOIN agent_runs canonical
++             ON canonical.company_id=snapshot.company_id
++            AND canonical.task_id=snapshot.task_id
++            AND canonical.id=snapshot.run_id
+            WHERE snapshot.company_id = $1
+              AND snapshot.task_id=ANY($2)
+            AND (
+@@ -2165,6 +2213,10 @@ async fn list_tasks(
+     )
+     .bind(company_id)
+     .bind(&task_ids)
++    .bind(task_projection_terminal_run_statuses())
++    .bind(RunStatus::Cancelled.as_str())
++    .bind(RunStatus::Error.as_str())
++    .bind(RunStatus::Running.as_str())
+     .fetch_all(pool)
+     .await
+     .map_err(|e| {
+diff --git a/scripts/company-os-mutation-auth-inventory.mjs b/scripts/company-os-mutation-auth-inventory.mjs
+index 6279e877..f8d335ba 100755
+--- a/scripts/company-os-mutation-auth-inventory.mjs
++++ b/scripts/company-os-mutation-auth-inventory.mjs
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env node
+ 
+ import { existsSync, readFileSync, readdirSync } from 'node:fs'
+-import { join, relative, resolve } from 'node:path'
++import { basename, dirname, join, relative, resolve } from 'node:path'
+ 
+ const root = resolve(import.meta.dirname, '..')
+ // The inventory must walk the SERVED application, not one subtree of it.
+@@ -124,12 +124,14 @@ function productionSource(source) {
+   return output + source.slice(cursor)
+ }
+ 
+-function functions(source) {
++function functions(source, includeSync = false) {
+   const out = new Map()
+   // The optional `<...>` admits generic/lifetime parameters between the name and the
+   // parameter list (`async fn f<'a>(...)`); `[^(]` keeps the match from running past
+   // the `(` that `balancedSlice` below is anchored on.
+-  const pattern = /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
++  const pattern = includeSync
++    ? /(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
++    : /(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+([A-Za-z0-9_]+)\s*(?:<[^(]*>)?\s*\(/g
+   for (const match of source.matchAll(pattern)) {
+     // The match ends on the parameter list's own `(`. Searching from `match.index` instead finds
+     // the `(` in a `pub(crate)` qualifier, which silently parsed every `pub(crate) async fn` with
+@@ -214,7 +216,7 @@ const mutationScopeRules = [
+     // the runtime had one, and read `resilience/provider-observations` as SCOPE_VALIDATION
+     // through the `/intelligence/` fallback when the runtime scopes it SCOPE_TASKS. A rule
+     // this parser cannot see is a rule the gate silently models wrong.
+-    /MutationScopeRule::(exact|prefix|contains)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
++    /MutationScopeRule::(exact|prefix|contains|template)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
+   ),
+ ].map((match) => ({
+   kind: match[1],
+@@ -233,6 +235,12 @@ function routeScope(path) {
+   const rule = mutationScopeRules.find((candidate) => {
+     if (candidate.kind === 'exact') return path === candidate.pattern
+     if (candidate.kind === 'prefix') return path.startsWith(candidate.pattern)
++    if (candidate.kind === 'template') {
++      const want = candidate.pattern.split('/').filter(Boolean)
++      const got = path.split('/').filter(Boolean)
++      return want.length === got.length && want.every((segment, index) =>
++        segment === '*' ? got[index].length > 0 : segment === got[index])
++    }
+     if (candidate.kind === 'company_root') {
+       const suffix = path.startsWith(candidate.pattern) ? path.slice(candidate.pattern.length) : ''
+       return suffix.length > 0 && !suffix.includes('/')
+@@ -328,9 +336,117 @@ for (const [file, defs] of defsByFile) {
+   }
+ }
+ 
++// Rust child modules have their own namespace. Resolve explicit module paths
++// and `use super::*` before considering globally unique function names, so
++// same-named handlers cannot lend one another authorization evidence.
++const childModules = new Map()
++const parentModules = new Map()
++for (const [file, source] of sources) {
++  const children = new Map()
++  const moduleDir = ['mod.rs', 'lib.rs', 'main.rs'].includes(basename(file))
++    ? dirname(file) : file.replace(/\.rs$/, '')
++  for (const match of source.matchAll(
++    /(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g,
++  )) {
++    const candidates = match[1]
++      ? [resolve(dirname(file), match[1])]
++      : [join(moduleDir, `${match[2]}.rs`), join(moduleDir, match[2], 'mod.rs')]
++    const child = candidates.find((candidate) => sources.has(candidate))
++    if (!child) continue
++    children.set(match[2], child)
++    parentModules.set(child, file)
++  }
++  childModules.set(file, children)
++}
++function resolveFunction(file, expression, seen = new Set()) {
++  const parts = expression.split('::')
++  const name = parts.pop()
++  let target = file
++  for (const part of parts) {
++    target = part === 'self' ? target
++      : part === 'super' ? parentModules.get(target)
++        : childModules.get(target)?.get(part)
++    if (!target) return undefined
++  }
++  const localKey = `${target}::${name}`
++  if (functionEntries.has(localKey)) return functionEntries.get(localKey)
++  if (parts.length > 0 || seen.has(target)) return undefined
++  seen.add(target)
++  if (/\buse\s+super::\*\s*;/.test(sources.get(target) ?? '')) {
++    const parent = parentModules.get(target)
++    if (parent) {
++      const inherited = resolveFunction(parent, name, seen)
++      if (inherited) return inherited
++    }
++  }
++  const candidates = functionRefs.get(name) ?? []
++  return candidates.length === 1 ? functionEntries.get(candidates[0]) : undefined
++}
++
++const migrationSql = readdirSync(join(root, 'migrations'))
++  .filter((name) => name.endsWith('.sql'))
++  .sort()
++  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8'))
++  .join('\n')
++const latestSqlFunction = (routine) => {
++  if (!/^[a-z_][a-z0-9_]*$/.test(routine)) return undefined
++  return [...migrationSql.matchAll(new RegExp(
++    `CREATE(?: OR REPLACE)? FUNCTION (?:public\\.)?${routine}\\b[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`, 'g',
++  ))].at(-1)
++}
++function reachesFunction(start, target) {
++  const pending = start ? [{ entry: start, depth: 0 }] : []
++  const seen = new Set()
++  while (pending.length > 0) {
++    const { entry, depth } = pending.pop()
++    const key = `${entry.file}::${entry.name}`
++    if (seen.has(key)) continue
++    seen.add(key)
++    if (key === `${target.file}::${target.name}`) return true
++    if (depth >= 12) continue
++    for (const match of entry.fn.body.matchAll(
++      /\b([a-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/g,
++    )) {
++      // Pure security checks (PKCE and tool mode allowlists) are synchronous.
++      // They can prove an explicit same-module helper, never a global namesake.
++      if (match[1] === target.name && (entry.file === target.file
++          || (/\buse\s+super::\*\s*;/.test(sources.get(entry.file) ?? '')
++            && parentModules.get(entry.file) === target.file))) return true
++      const called = resolveFunction(entry.file, match[1])
++      if (called) pending.push({ entry: called, depth: depth + 1 })
++    }
++  }
++  return false
++}
++const classificationEvidenceHolds = (entry, evidence) => {
++  if (typeof evidence === 'string') return Boolean(entry?.fn.body.includes(evidence))
++  if (!evidence || !Array.isArray(evidence.includes) || evidence.includes.length === 0
++      || !evidence.includes.every((value) => typeof value === 'string' && value.length > 0)) return false
++  let at = entry
++  if (evidence.helper) {
++    const file = join(root, evidence.file ?? '')
++    at = functionEntries.get(`${file}::${evidence.helper}`)
++    if (!at && sources.has(file)) {
++      const fn = functions(sources.get(file), true).get(evidence.helper)
++      if (fn) at = { file, name: evidence.helper, fn }
++    }
++    if (!at || !reachesFunction(entry, at)
++        || (evidence.requires_transaction !== false && !/Transaction\s*<'?_?/.test(at.fn.params))) return false
++  }
++  if (evidence.routine) {
++    const routine = latestSqlFunction(evidence.routine)
++    const caller = evidence.via_routine ? latestSqlFunction(evidence.via_routine) : routine
++    return Boolean(routine && /SECURITY DEFINER/.test(routine[0])
++      && at?.fn.body.includes(evidence.call)
++      && caller && (!evidence.via_routine || caller[1].includes(`public.${evidence.routine}(`))
++      && evidence.includes.every((value) => routine[1].includes(value)))
++  }
++  return Boolean(evidence.helper && evidence.includes.every((value) => at.fn.body.includes(value)))
++}
++
+ // Bodies of the functions a given body calls, resolved one level deep and ACROSS
+-// files. The handler-owned binding check resolves same-file delegates only, which is
+-// right for it — but a claim about what a route WRITES has to follow the call, because
++// files. The handler-owned binding check follows scoped module delegates, while
++// a claim about what a route WRITES also has to follow the call, because
+ // a helper in another module is exactly where the rewind-restore write was (tbh.1.2.3).
+ // Callee names are extracted from the body first and then looked up, so this stays
+ // proportional to the calls made rather than to the size of the function index.
+@@ -389,7 +505,7 @@ for (const file of sourceFiles) {
+   const source = sources.get(file)
+   const defs = defsByFile.get(file)
+   const localRouteBindings = new Map(
+-    [...source.matchAll(/\blet\s+([A-Za-z0-9_]+)\s*=\s*"([^"]+)"\s*;/g)]
++    [...source.matchAll(/\b(?:let\s+|const\s+)([A-Za-z0-9_]+)\s*(?::\s*&str\s*)?=\s*"([^"]+)"\s*;/g)]
+       .map((match) => [match[1], match[2]]),
+   )
+   // Resolve `let x = format!("{base}/suffix");` chains so a route composed by interpolation is
+@@ -429,12 +545,8 @@ for (const file of sourceFiles) {
+     )]
+     for (const match of mutations) {
+       const handler = match[2].split('::').at(-1)
+-      const localHandlerKey = `${file}::${handler}`
+-      const handlerCandidates = functionEntries.has(localHandlerKey)
+-        ? [localHandlerKey]
+-        : (functionRefs.get(handler) ?? [])
+-      const handlerKey = handlerCandidates.length === 1 ? handlerCandidates[0] : undefined
+-      const handlerEntry = handlerKey ? functionEntries.get(handlerKey) : undefined
++      const handlerEntry = resolveFunction(file, match[2])
++      const handlerKey = handlerEntry ? `${handlerEntry.file}::${handler}` : undefined
+       const fn = handlerEntry?.fn
+       const tenantBinding = Boolean(
+         fn
+@@ -478,7 +590,8 @@ for (const row of rows) {
+   const evidenceFile = row.handler_file ?? row.file
+   const fn = defsByFile.get(join(root, evidenceFile))?.get(row.handler)
+   for (const evidence of classification.evidence) {
+-    if (typeof evidence !== 'string' || !fn?.body.includes(evidence)) {
++    const entry = functionEntries.get(`${join(root, evidenceFile)}::${row.handler}`)
++    if (!classificationEvidenceHolds(entry, evidence)) {
+       classificationErrors.push(`classification evidence not found for ${key}: ${JSON.stringify(evidence)}`)
+     }
+   }
+@@ -722,15 +835,8 @@ const REVALIDATION_EQUIVALENTS = [
+ // lock. Deleting `FOR SHARE` from the SQL fails the gate exactly as deleting it
+ // from the Rust used to. Duck-typed as a RegExp (`test`/`toString`) so it drops
+ // into a `requires` array unchanged.
+-const migrationSql = readdirSync(join(root, 'migrations'))
+-  .filter((name) => name.endsWith('.sql'))
+-  .map((name) => readFileSync(join(root, 'migrations', name), 'utf8'))
+-  .join('\n')
+-
+ const definerBackedProperty = ({ call, routine, proof }) => {
+-  const body = new RegExp(
+-    `CREATE OR REPLACE FUNCTION public\\.${routine}\\b[\\s\\S]*?\\$\\$([\\s\\S]*?)\\$\\$`,
+-  ).exec(migrationSql)
++  const body = latestSqlFunction(routine)
+   const provenInSql = Boolean(body) && proof.test(body[1])
+   return {
+     test: (source) => call.test(source) && provenInSql,
+@@ -1457,22 +1563,25 @@ for (const row of handlerOwnedRoutes) {
+   const evidenceFile = row.handler_file ?? row.file
+   const defs = defsByFile.get(join(root, evidenceFile))
+   const fn = defs.get(row.handler)
+-  // Follow same-file request/transaction delegates transitively. Pool helpers
++  // Follow scoped request/transaction delegates transitively, including parent
++  // imports used by child codecs. Pool helpers
+   // are credited separately by their reviewed transaction/lock/revalidation proof.
+   const delegates = []
+-  const pending = fn ? [fn] : []
+-  const seen = new Set([row.handler])
++  const pending = fn ? [{ file: join(root, evidenceFile), fn }] : []
++  const seen = new Set([`${evidenceFile}::${row.handler}`])
+   while (pending.length > 0) {
+     const caller = pending.pop()
+-    for (const match of caller.body.matchAll(/\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
+-      const name = match[1]
+-      const candidate = defs.get(name)
+-      if (seen.has(name) || !candidate) continue
++    for (const match of caller.fn.body.matchAll(/\b([a-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/g)) {
++      const entry = resolveFunction(caller.file, match[1])
++      if (!entry) continue
++      const name = `${relative(root, entry.file)}::${entry.name}`
++      const candidate = entry.fn
++      if (seen.has(name)) continue
+       if (!(/Transaction\s*<'?_?/.test(candidate.params)
+         || /\bConsoleState\b/.test(candidate.params))) continue
+       seen.add(name)
+       delegates.push([name, candidate])
+-      pending.push(candidate)
++      pending.push(entry)
+     }
+   }
+   const provides = (evidence) =>
+diff --git a/scripts/company-os-mutation-auth-inventory.test.mjs b/scripts/company-os-mutation-auth-inventory.test.mjs
+index 5eef484b..70bbddd2 100644
+--- a/scripts/company-os-mutation-auth-inventory.test.mjs
++++ b/scripts/company-os-mutation-auth-inventory.test.mjs
+@@ -34,6 +34,38 @@ test('mutation authorization inventory proves the executable runtime boundary',
+   assert.ok(inventory.summary.central_admission_guarded > 0)
+ })
+ 
++test('inventory resolves local route constants and qualified child handlers', () => {
++  const result = runInventory(root, ['--all'])
++  assert.equal(result.status, 0, result.stderr || result.stdout)
++  const inventory = JSON.parse(result.stdout)
++  const base = '/api/company/companies/:company_id/human-access/outside-agents'
++  const register = inventory.routes.find((row) => row.path === `${base}/clients`)
++  assert.ok(register, 'served outside-agent client route must retain its tenant prefix')
++  assert.equal(register.handler_file, 'src/company_os/outside_agents/clients.rs')
++  const revoke = inventory.routes.find((row) => row.path === `${base}/grants/:grant_id/revoke`)
++  assert.equal(revoke?.handler_file, 'src/company_os/outside_agents/consent.rs')
++  assert.equal(register.route_scope, 'company_os:policy')
++})
++
++test('inventory resolves the runtime template scope before broader sibling scope rules', () => {
++  const result = runInventory(root, ['--all'])
++  const inventory = JSON.parse(result.stdout)
++  const application = inventory.routes.find((row) =>
++    row.path === '/api/company/companies/:company_id/extensions/applications' && row.method === 'POST')
++  assert.equal(application?.route_scope, 'company_os:tools')
++  const siblings = inventory.routes.filter((row) => row.path.includes('/extensions/')
++    && !row.path.endsWith('/applications'))
++  assert.ok(siblings.length > 0)
++  assert.ok(siblings.every((row) => row.route_scope === 'company_os:policy'))
++})
++
++test('inventory follows OpenUI delegation to the parent Surface authorization', () => {
++  const result = runInventory()
++  const inventory = JSON.parse(result.stdout)
++  assert.ok(!inventory.classification_errors.some((error) => error.includes('/openui handle')),
++    'a child using super::* must reach the parent handlers that own its writes')
++})
++
+ // A gate that only ever passes proves nothing. Each case below reproduces a real weakening of the
+ // runtime against an isolated copy of the tree and requires the gate to fail closed.
+ const FIXTURE_PATHS = [
+@@ -79,6 +111,116 @@ function assertGateRejects(fixture, expected) {
+   )
+ }
+ 
++test('outside-agent routes cannot borrow an unrelated same-named handler', () => {
++  withFixture(({ fixture, patch }) => {
++    patch('src/company_os/outside_agents.rs', (source) =>
++      source.replace('post(clients::register)', 'post(unregistered::register)'))
++    assertGateRejects(fixture, '/outside-agents/clients')
++  })
++})
++
++test('outside-agent special authority fails when its reachable bridge verifier is removed', () => {
++  withFixture(({ fixture, patch }) => {
++    patch('src/company_os/outside_agents.rs', (source) =>
++      source.replace('verify_principal_token_read_only_tx(tx, company, token)',
++        'unverified_bridge_principal(tx, company, token)'))
++    assertGateRejects(fixture, 'authenticate')
++  })
++})
++
++test('outside-agent human consent cannot lose its protected authority row lock', () => {
++  withFixture(({ fixture, patch }) => {
++    patch('migrations/20261012020000__outside_agent_consent.sql', (source) =>
++      source.replace('FOR SHARE OF m,h,a,d', ''))
++    assertGateRejects(fixture, 'company_outside_agent_human_authority')
++  })
++})
++
++test('outside-agent grant liveness cannot discard the sealed human authority epoch', () => {
++  withFixture(({ fixture, patch }) => {
++    patch('migrations/20261012020000__outside_agent_consent.sql', (source) =>
++      source.replace('AND he.epoch=g.human_identity_epoch', ''))
++    assertGateRejects(fixture, 'company_outside_agent_grant_is_live')
++  })
++})
++
++test('outside-agent code exchange must retain real PKCE and the action mode allowlist', () => {
++  withFixture(({ fixture, patch }) => {
++    const restore = patch('src/company_os/outside_agents/credentials.rs', (source) =>
++      source.replace('URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge',
++        'true'))
++    assertGateRejects(fixture, 'verify_pkce')
++    restore()
++    patch('src/company_os/outside_agents/credentials.rs', (source) =>
++      source.replace('mode == "manage_chats"', 'true'))
++    assertGateRejects(fixture, 'tool_allowed')
++  })
++})
++
++test('CLI grant proof uses the newest SQL issuer definition rather than historical lock text', () => {
++  withFixture(({ fixture, patch }) => {
++    // The older issuer remains in the migration history. It must not lend its
++    // lock to a weaker replacement that the runtime actually installs last.
++    patch('migrations/20261002010000__cli_refresh_token_purpose.sql', (source) =>
++      source.replace('FOR UPDATE OF device_auth, membership;', ';'))
++    assertGateRejects(fixture, 'company_human_cli_session_issue')
++  })
++})
++
++test('MCP credential issuance cannot lose its active session lock or actor hash binding', () => {
++  withFixture(({ fixture, patch }) => {
++    const restore = patch('src/company_os/cli_auth.rs', (source) =>
++      source.slice(0, source.indexOf('async fn issue_mcp_credential('))
++      + source.slice(source.indexOf('async fn issue_mcp_credential(')).replace(
++        'lock_cli_session_tx(&mut tx, body.company_id, agent_id).await?;',
++        'unlocked_cli_session(&mut tx, body.company_id, agent_id).await?;'))
++    assertGateRejects(fixture, '/cli-auth/mcp-credential')
++    restore()
++    patch('migrations/20261002010000__cli_refresh_token_purpose.sql', (source) =>
++      source.slice(0, source.indexOf('CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor('))
++      + source.slice(source.indexOf('CREATE OR REPLACE FUNCTION public.company_cli_bind_refresh_actor('))
++        .replace("(token.principal_kind = 'company_agent' AND agent.name = p_actor)",
++          "(token.principal_kind = 'company_agent')"))
++    assertGateRejects(fixture, 'company_cli_bind_refresh_actor')
++  })
++})
++
++test('application invocation must retain token-bound company and state transaction authority', () => {
++  withFixture(({ fixture, patch }) => {
++    const restore = patch('src/company_os/extension_transport.rs', (source) =>
++      source.replace('invocation.token.company_id != self.company_id', 'false'))
++    assertGateRejects(fixture, '/extensions/applications')
++    restore()
++    patch('src/company_os/extension_state.rs', (source) =>
++      source.replace('verify_capability_token_tx(tx, extension_row_id, context, token, Utc::now()).await?;',
++        'unverified_state_token(tx, extension_row_id, context, token, Utc::now()).await?;'))
++    assertGateRejects(fixture, 'authorize_state_tx')
++  })
++})
++
++test('application invocation cannot discard resource authority or its refusal receipt', () => {
++  withFixture(({ fixture, patch }) => {
++    const restore = patch('src/company_os/extension_state.rs', (source) =>
++      source.slice(0, source.indexOf('async fn authorize_state_tx('))
++      + source.slice(source.indexOf('async fn authorize_state_tx(')).replace(
++        'require_token_resource(token, required_capability, effect, resource)?;',
++        'unchecked_state_resource(token, required_capability, effect, resource)?;'))
++    assertGateRejects(fixture, 'authorize_state_tx')
++    restore()
++    patch('src/company_os/extension_transport.rs', (source) =>
++      source.replaceAll('extension_application_refused', 'unreceipted_application_refusal'))
++    assertGateRejects(fixture, 'extension_application_refused')
++  })
++})
++
++test('application route cannot silently reacquire a central handler lifetime lock', () => {
++  withFixture(({ fixture, patch }) => {
++    patch(ADMISSION_PATH, (source) => source.replace(
++      '    MutationRoutePattern::template("/api/company/companies/*/extensions/applications"),\n', ''))
++    assertGateRejects(fixture, 'lock lifetime regressed')
++  })
++})
++
+ test('memory candidate publication cannot retain handler-owned status without its transaction guard', () => {
+   withFixture(({ fixture, patch }) => {
+     patch('src/company_os/memory_review.rs', (source) =>
+diff --git a/scripts/company-os-run-capability-keygen.mjs b/scripts/company-os-run-capability-keygen.mjs
+index e284dd6c..7061ffc0 100644
+--- a/scripts/company-os-run-capability-keygen.mjs
++++ b/scripts/company-os-run-capability-keygen.mjs
+@@ -1,16 +1,19 @@
+ #!/usr/bin/env node
+ 
+-import { generateKeyPairSync } from "node:crypto";
+-import { chmodSync, existsSync, lstatSync, renameSync, statSync, writeFileSync } from "node:fs";
++import { createPrivateKey, createPublicKey, generateKeyPairSync, timingSafeEqual } from "node:crypto";
++import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+ 
+-const [privatePath, publicPath] = process.argv.slice(2);
+-if (!privatePath || !publicPath) {
+-  throw new Error("usage: company-os-run-capability-keygen.mjs <private> <public>");
++const [privatePath, publicPath, option, ...extra] = process.argv.slice(2);
++const checkOnly = option === "--check-only";
++if (!privatePath || !publicPath || extra.length || (option !== undefined && !checkOnly)) {
++  throw new Error("usage: company-os-run-capability-keygen.mjs <private> <public> [--check-only]");
+ }
+ 
+ for (const path of [privatePath, publicPath]) {
+-  if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
+-    throw new Error(`refusing run-capability key symlink: ${path}`);
++  if (existsSync(path)) {
++    const metadata = lstatSync(path);
++    if (metadata.isSymbolicLink()) throw new Error(`refusing run-capability key symlink: ${path}`);
++    if (!metadata.isFile()) throw new Error(`refusing non-regular run-capability key file: ${path}`);
+   }
+ }
+ 
+@@ -22,6 +25,7 @@ function ensurePrivateMode(path) {
+   // Reapplying chmod to a file that is already private is unnecessary and can
+   // fail under macOS privacy/sandbox policies even for its owning user.
+   if ((statSync(path).mode & 0o777) !== 0o600) {
++    if (checkOnly) throw new Error(`run-capability key must have mode 600: ${path}`);
+     chmodSync(path, 0o600);
+   }
+   if ((statSync(path).mode & 0o777) !== 0o600) {
+@@ -29,17 +33,51 @@ function ensurePrivateMode(path) {
+   }
+ }
+ 
++function decodeMaterial(value) {
++  const encoded = value.trim().replace(/^base64:/, "");
++  const bytes = Buffer.from(encoded, "base64");
++  if (!value.trim().startsWith("base64:") || bytes.length !== 32 || bytes.toString("base64") !== encoded) {
++    throw new Error("invalid run-capability key material; expected a base64-encoded 32-byte key");
++  }
++  return bytes;
++}
++
++function validatePair(privateValue, publicValue) {
++  const seed = decodeMaterial(privateValue);
++  const verificationKey = decodeMaterial(publicValue);
++  const privateKey = createPrivateKey({
++    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
++    format: "der", type: "pkcs8",
++  });
++  const derived = createPublicKey(privateKey).export({ format: "jwk" });
++  if (!timingSafeEqual(Buffer.from(derived.x, "base64url"), verificationKey)) {
++    throw new Error("run-capability signing authority does not match the verification key; reconcile the configured pair without automatic rotation");
++  }
++}
++
++function validateAuthority(privateValue, publicValue) {
++  validatePair(privateValue, publicValue);
++  validatePair(
++    process.env.HSM_RUN_CAPABILITY_SIGNING_KEY ?? privateValue,
++    process.env.HSM_RUN_CAPABILITY_VERIFYING_KEY ?? publicValue,
++  );
++}
++
+ if (existsSync(privatePath)) {
++  validateAuthority(readFileSync(privatePath, "utf8"), readFileSync(publicPath, "utf8"));
+   ensurePrivateMode(privatePath);
+   ensurePrivateMode(publicPath);
+   process.exit(0);
+ }
+ 
++if (checkOnly) throw new Error("run-capability authority is not configured; read-only checks do not create keys");
++
+ const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+ const privateJwk = privateKey.export({ format: "jwk" });
+ const publicJwk = publicKey.export({ format: "jwk" });
+ const privateValue = `base64:${Buffer.from(privateJwk.d, "base64url").toString("base64")}\n`;
+ const publicValue = `base64:${Buffer.from(publicJwk.x, "base64url").toString("base64")}\n`;
++validateAuthority(privateValue, publicValue);
+ const suffix = `.tmp.${process.pid}`;
+ const privateTemp = `${privatePath}${suffix}`;
+ const publicTemp = `${publicPath}${suffix}`;
+diff --git a/scripts/company-os-run-capability-keygen.test.mjs b/scripts/company-os-run-capability-keygen.test.mjs
+new file mode 100644
+index 00000000..f16c43cd
+--- /dev/null
++++ b/scripts/company-os-run-capability-keygen.test.mjs
+@@ -0,0 +1,105 @@
++import assert from "node:assert/strict";
++import { generateKeyPairSync } from "node:crypto";
++import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { spawnSync } from "node:child_process";
++import test from "node:test";
++
++const command = new URL("./company-os-run-capability-keygen.mjs", import.meta.url).pathname;
++function materials() {
++  const pair = generateKeyPairSync("ed25519");
++  return {
++    private: `base64:${Buffer.from(pair.privateKey.export({ format: "jwk" }).d, "base64url").toString("base64")}\n`,
++    public: `base64:${Buffer.from(pair.publicKey.export({ format: "jwk" }).x, "base64url").toString("base64")}\n`,
++  };
++}
++function fixture(t, pair = materials()) {
++  const dir = mkdtempSync(join(tmpdir(), "capability-key-pair-"));
++  t.after(() => rmSync(dir, { recursive: true, force: true }));
++  const privatePath = join(dir, "authority.key");
++  const publicPath = join(dir, "authority.pub");
++  writeFileSync(privatePath, pair.private, { mode: 0o600 });
++  writeFileSync(publicPath, pair.public, { mode: 0o600 });
++  return { pair, privatePath, publicPath };
++}
++function run(paths, override = {}, args = []) {
++  const environment = { ...process.env };
++  delete environment.HSM_RUN_CAPABILITY_SIGNING_KEY;
++  delete environment.HSM_RUN_CAPABILITY_VERIFYING_KEY;
++  return spawnSync(process.execPath, [command, paths.privatePath, paths.publicPath, ...args], {
++    encoding: "utf8", timeout: 10_000,
++    env: { ...environment, ...override },
++  });
++}
++
++test("persisted authority accepts a coherent pair without replacing either file", (t) => {
++  const paths = fixture(t);
++  assert.equal(run(paths).status, 0);
++  assert.equal(readFileSync(paths.privatePath, "utf8"), paths.pair.private);
++  assert.equal(readFileSync(paths.publicPath, "utf8"), paths.pair.public);
++});
++
++test("mismatched persisted public key fails before grant dispatch without rotating keys", (t) => {
++  const paths = fixture(t, { private: materials().private, public: materials().public });
++  const result = run(paths);
++  assert.notEqual(result.status, 0, "startup must reject a mismatched key pair");
++  assert.match(result.stderr, /does not match/);
++  assert.equal(readFileSync(paths.privatePath, "utf8"), paths.pair.private);
++  assert.equal(readFileSync(paths.publicPath, "utf8"), paths.pair.public);
++  assert.equal(result.stderr.includes(paths.pair.private.trim()), false, "private material must not appear in diagnostics");
++});
++
++test("malformed persisted material is rejected with a secret-free diagnostic", (t) => {
++  const paths = fixture(t, { private: "base64:not-a-key\n", public: materials().public });
++  const result = run(paths);
++  assert.notEqual(result.status, 0);
++  assert.match(result.stderr, /invalid.*key material/);
++  assert.equal(result.stderr.includes("not-a-key"), false);
++});
++
++test("an injected signing override must match the effective public verification key", (t) => {
++  const paths = fixture(t);
++  const result = run(paths, { HSM_RUN_CAPABILITY_SIGNING_KEY: materials().private.trim() });
++  assert.notEqual(result.status, 0);
++  assert.match(result.stderr, /does not match/);
++});
++
++test("coherent injected authority can be selected without replacing persisted authority", (t) => {
++  const paths = fixture(t);
++  const injected = materials();
++  const result = run(paths, {
++    HSM_RUN_CAPABILITY_SIGNING_KEY: injected.private.trim(),
++    HSM_RUN_CAPABILITY_VERIFYING_KEY: injected.public.trim(),
++  });
++  assert.equal(result.status, 0, result.stderr);
++  assert.equal(readFileSync(paths.privatePath, "utf8"), paths.pair.private);
++});
++
++test("read-only authority check cannot create missing key files", (t) => {
++  const paths = fixture(t);
++  rmSync(paths.privatePath);
++  rmSync(paths.publicPath);
++  const result = run(paths, {}, ["--check-only"]);
++  assert.notEqual(result.status, 0);
++  assert.equal(existsSync(paths.privatePath), false);
++  assert.equal(existsSync(paths.publicPath), false);
++});
++
++test("read-only authority check refuses insecure modes without changing permissions", (t) => {
++  const paths = fixture(t);
++  chmodSync(paths.privatePath, 0o644);
++  const result = run(paths, {}, ["--check-only"]);
++  assert.notEqual(result.status, 0);
++  assert.equal(statSync(paths.privatePath).mode & 0o777, 0o644);
++});
++
++test("an unknown check flag cannot silently generate authority", (t) => {
++  const paths = fixture(t);
++  rmSync(paths.privatePath);
++  rmSync(paths.publicPath);
++  const result = run(paths, {}, ["--check-onyl"]);
++  assert.notEqual(result.status, 0);
++  assert.equal(existsSync(paths.privatePath), false);
++  assert.equal(existsSync(paths.publicPath), false);
++});
+diff --git a/scripts/sync-br-bv-company-os.mjs b/scripts/sync-br-bv-company-os.mjs
+index c190e980..80601d1f 100644
+--- a/scripts/sync-br-bv-company-os.mjs
++++ b/scripts/sync-br-bv-company-os.mjs
+@@ -5,14 +5,18 @@ import { createHash, randomUUID } from 'node:crypto'
+ import {
+   chmodSync,
+   closeSync,
++  constants,
+   existsSync,
++  fstatSync,
++  fsyncSync,
+   lstatSync,
+   openSync,
+   readFileSync,
++  renameSync,
+   unlinkSync,
+   writeFileSync,
+ } from 'node:fs'
+-import { dirname, resolve } from 'node:path'
++import { dirname, isAbsolute, resolve } from 'node:path'
+ import { homedir } from 'node:os'
+ import { fileURLToPath } from 'node:url'
+ 
+@@ -168,14 +172,114 @@ export async function readStableBeadsEpoch({
+   throw new Error(`canonical Beads epoch changed during ${maxAttempts} observation attempts`)
+ }
+ 
++function bindingSnapshot(path, allowMissing = false) {
++  let fd
++  try {
++    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
++  } catch (error) {
++    if (allowMissing && error.code === 'ENOENT') return null
++    throw new Error('binding is unavailable or unsafe')
++  }
++  try {
++    const metadata = fstatSync(fd)
++    if (!metadata.isFile() || metadata.size > 64 * 1024 || metadata.mode & 0o077
++      || (process.getuid && metadata.uid !== process.getuid())) throw new Error('binding must be a private owned regular file')
++    const raw = readFileSync(fd, 'utf8'), values = {}
++    for (const line of raw.split(/\r?\n/)) {
++      const match = line.match(/^([A-Z0-9_]+)=([A-Za-z0-9._-]*)(?:[ \t]+#.*)?$/)
++      if (!match && /^(HSM_COMPANY_ID|HSM_PRINCIPAL_TOKEN|HSM_BEADS_OUTBOX_EXECUTOR_TOKEN)=/.test(line)) {
++        throw new Error('binding authority fields require unquoted safe values')
++      }
++      if (!match) continue
++      if (Object.hasOwn(values, match[1]) && ['HSM_COMPANY_ID', 'HSM_PRINCIPAL_TOKEN', 'HSM_BEADS_OUTBOX_EXECUTOR_TOKEN'].includes(match[1])) {
++        throw new Error('binding contains an ambiguous authority field')
++      }
++      values[match[1]] = match[2]
++    }
++    return { raw, values, ino: metadata.ino, dev: metadata.dev, mode: metadata.mode & 0o777 }
++  } finally { closeSync(fd) }
++}
++
+ function readBinding() {
+-  if (!existsSync(bindingPath)) return {}
+-  const out = {}
+-  for (const line of readFileSync(bindingPath, 'utf8').split(/\r?\n/)) {
+-    const match = line.match(/^([A-Z0-9_]+)=([A-Za-z0-9._-]*)$/)
+-    if (match) out[match[1]] = match[2]
++  return bindingSnapshot(bindingPath, true)?.values ?? {}
++}
++
++export async function checkOrRefreshBinding({
++  mode = 'check', selectedBindingPath = bindingPath, expectedWorkspace = workspaceRoot,
++  selectedCompanyId = '', selectedPrincipalToken = '', selectedTransportBearer = transportBearer,
++  apiBase = base, fetchImpl = fetch,
++} = {}) {
++  if (!['check', 'refresh'].includes(mode)) throw new Error('binding mode must be check or refresh')
++  const result = { schema: 'hsm.company_os.beads_binding_check.v1', status: 'failed',
++    transport: 'unverified', principal: 'unverified', workspace: 'unverified', refreshed: false,
++    claim_boundary: 'Transport, principal identity and workspace only; executor heartbeat/claim/close admission is unverified.' }
++  const fail = (check, code, httpStatus) => ({ ...result, check, code, ...(httpStatus ? { http_status: httpStatus } : {}) })
++  let release, staging
++  try {
++    if (mode === 'refresh') {
++      try { release = acquireSyncProcessLock(projectionSyncLockPath(selectedBindingPath)) }
++      catch { return fail('binding', 'binding_locked') }
++    }
++    let snapshot
++    try { snapshot = bindingSnapshot(selectedBindingPath) }
++    catch { return fail('binding', 'unsafe_or_unavailable_binding') }
++    const id = selectedCompanyId || snapshot.values.HSM_COMPANY_ID
++    const token = selectedPrincipalToken || snapshot.values.HSM_PRINCIPAL_TOKEN
++    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id ?? '') || id !== snapshot.values.HSM_COMPANY_ID) {
++      return fail('binding', 'company_selection_mismatch')
++    }
++    if (!token || !/^[A-Za-z0-9._-]+$/.test(token)) return fail('principal', 'principal_credential_required')
++    if (!selectedTransportBearer || /\s/.test(selectedTransportBearer)) return fail('transport', 'transport_credential_required')
++    const transportHeaders = { accept: 'application/json', authorization: `Bearer ${selectedTransportBearer}` }
++    const headers = { ...transportHeaders,
++      'x-hsm-principal-token': token, 'x-hsm-principal-company-id': id }
++    const get = async (path, check, selectedHeaders = headers) => {
++      try {
++        const response = await fetchImpl(`${apiBase.replace(/\/$/, '')}${path}`, {
++          method: 'GET', headers: selectedHeaders, redirect: 'error', signal: AbortSignal.timeout(15_000),
++        })
++        if (!response.ok) return { failure: fail(check, 'credential_or_api_rejected', response.status) }
++        return { value: await response.json() }
++      } catch { return { failure: fail(check, 'request_unavailable') } }
++    }
++    const health = await get('/api/company/health', 'transport', transportHeaders)
++    if (health.failure) return health.failure
++    result.transport = 'verified'
++    const session = await get(`/api/company/companies/${id}/work-packages/principal-session`, 'principal')
++    if (session.failure) return session.failure
++    if (session.value?.ok !== true || session.value.company_id !== id || typeof session.value.principal !== 'string' || !session.value.principal.trim()) {
++      return fail('principal', 'principal_session_mismatch')
++    }
++    result.principal = 'verified'
++    const envelope = await get(`/api/company/companies/${id}`, 'workspace')
++    if (envelope.failure) return envelope.failure
++    const company = envelope.value?.company ?? envelope.value
++    if (company?.id !== id || typeof company.hsmii_home !== 'string' || !isAbsolute(company.hsmii_home)
++      || resolve(company.hsmii_home) !== resolve(expectedWorkspace)) return fail('workspace', 'company_workspace_mismatch')
++    result.workspace = 'verified'
++    if (mode === 'refresh') {
++      const updated = /^HSM_PRINCIPAL_TOKEN=/m.test(snapshot.raw)
++        ? snapshot.raw.replace(/^(HSM_PRINCIPAL_TOKEN=)[A-Za-z0-9._-]*/m, (_match, prefix) => `${prefix}${token}`)
++        : `${snapshot.raw}${snapshot.raw.endsWith('\n') ? '' : '\n'}HSM_PRINCIPAL_TOKEN=${token}\n`
++      staging = `${selectedBindingPath}.${randomUUID()}.tmp`
++      const fd = openSync(staging, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, snapshot.mode)
++      try { writeFileSync(fd, updated); fsyncSync(fd) } finally { closeSync(fd) }
++      chmodSync(staging, snapshot.mode)
++      let current
++      try { current = bindingSnapshot(selectedBindingPath) } catch { return fail('binding', 'binding_changed') }
++      if (current.raw !== snapshot.raw || current.ino !== snapshot.ino || current.dev !== snapshot.dev || current.mode !== snapshot.mode) {
++        return fail('binding', 'binding_changed')
++      }
++      renameSync(staging, selectedBindingPath)
++      staging = null
++      result.refreshed = true
++    }
++    return { ...result, status: 'verified' }
++  } catch { return fail('binding', 'local_refresh_failed') }
++  finally {
++    if (staging) { try { unlinkSync(staging) } catch { /* Preserve the binding on cleanup failure. */ } }
++    release?.()
+   }
+-  return out
+ }
+ 
+ let binding = readBinding()
+@@ -225,6 +329,7 @@ async function request(path, { method = 'GET', body, evidence = false } = {}) {
+   const response = await fetch(`${base}${path}`, {
+     method,
+     headers,
++    redirect: 'error',
+     body: body === undefined ? undefined : JSON.stringify(body),
+     signal: AbortSignal.timeout(15_000),
+   })
+@@ -232,7 +337,7 @@ async function request(path, { method = 'GET', body, evidence = false } = {}) {
+   let value = null
+   try { value = text ? JSON.parse(text) : null } catch { value = { error: text } }
+   if (!response.ok) {
+-    throw new Error(`${method} ${path} returned HTTP ${response.status}: ${value?.error ?? text}`)
++    throw new Error(`${method} ${path} returned HTTP ${response.status}`)
+   }
+   return value
+ }
+@@ -745,10 +850,13 @@ async function syncOnce() {
+ }
+ 
+ function parseCliOptions(argv) {
+-  const options = { watch: false, intervalMs: null, iterations: null }
++  const options = { watch: false, intervalMs: null, iterations: null, bindingMode: null }
+   for (let index = 0; index < argv.length; index += 1) {
+     const argument = argv[index]
+-    if (argument === '--watch') {
++    if (argument === '--check-binding' || argument === '--refresh-binding') {
++      if (options.bindingMode) throw new Error('choose only one binding maintenance mode')
++      options.bindingMode = argument === '--check-binding' ? 'check' : 'refresh'
++    } else if (argument === '--watch') {
+       options.watch = true
+     } else if (argument === '--interval-ms') {
+       options.intervalMs = Number(argv[index += 1])
+@@ -762,6 +870,9 @@ function parseCliOptions(argv) {
+       throw new Error(`unknown argument: ${argument}`)
+     }
+   }
++  if (options.bindingMode && (options.watch || options.intervalMs !== null || options.iterations !== null)) {
++    throw new Error('binding maintenance cannot run with synchronization or watch options')
++  }
+   if (options.watch && options.intervalMs === null) {
+     throw new Error('--watch requires --interval-ms')
+   }
+@@ -774,6 +885,12 @@ function parseCliOptions(argv) {
+ const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
+ if (invokedPath === fileURLToPath(import.meta.url)) {
+   const options = parseCliOptions(process.argv.slice(2))
++  if (options.bindingMode) {
++    const result = await checkOrRefreshBinding({ mode: options.bindingMode,
++      selectedCompanyId: companyId, selectedPrincipalToken: principalToken })
++    process.stdout.write(`${JSON.stringify(result)}\n`)
++    process.exit(result.status === 'verified' ? 0 : 1)
++  }
+   const lockPath = projectionSyncLockPath(bindingPath)
+   const releaseLock = acquireSyncProcessLock(lockPath)
+   try {
+diff --git a/scripts/sync-br-bv-binding.test.mjs b/scripts/sync-br-bv-binding.test.mjs
+new file mode 100644
+index 00000000..cc8df7aa
+--- /dev/null
++++ b/scripts/sync-br-bv-binding.test.mjs
+@@ -0,0 +1,213 @@
++import assert from 'node:assert/strict'
++import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
++import { createServer } from 'node:http'
++import { tmpdir } from 'node:os'
++import { resolve } from 'node:path'
++import { spawn } from 'node:child_process'
++import { once } from 'node:events'
++import test from 'node:test'
++import * as sync from './sync-br-bv-company-os.mjs'
++
++const companyId = '11111111-1111-4111-8111-111111111111'
++const oldToken = 'hsmp_old_fixture'
++const selectedToken = 'hsmp_selected_fixture'
++const bearer = 'fixture_bearer'
++
++function fixture(t) {
++  const workspace = mkdtempSync(resolve(tmpdir(), 'beads-binding-'))
++  t.after(() => rmSync(workspace, { recursive: true, force: true }))
++  const binding = resolve(workspace, 'binding.env')
++  const contents = `# preserve comments\r\nHSM_COMPANY_ID=${companyId}\r\nHSM_PRINCIPAL_TOKEN=${oldToken} # keep token comment\r\nHSM_BEADS_OUTBOX_EXECUTOR_TOKEN=executor_original\r\nHSM_FLYWHEEL_AGENT_REF=original-agent\r\nCUSTOM_URL=https://example.test/path?a=1#tail\r\nCUSTOM_QUOTED="some value"\r\n`
++  writeFileSync(binding, contents, { mode: 0o600 })
++  return { workspace, binding, contents }
++}
++
++function input(f, fetchImpl, mode = 'check') {
++  return { mode, selectedBindingPath: f.binding, expectedWorkspace: f.workspace,
++    selectedCompanyId: companyId, selectedPrincipalToken: selectedToken,
++    selectedTransportBearer: bearer, apiBase: 'http://fixture.invalid', fetchImpl }
++}
++
++function responses(f, options = {}) {
++  const calls = []
++  const fetchImpl = async (url, init) => {
++    calls.push({ url, init })
++    assert.equal(init.method, 'GET', 'Binding maintenance must never send mutations')
++    assert.equal(init.redirect, 'error', 'Credential-bearing requests must reject redirects')
++    assert.equal(init.headers.authorization, `Bearer ${bearer}`)
++    if (url.endsWith('/health')) {
++      assert.equal(init.headers['x-hsm-principal-token'], undefined)
++      assert.equal(init.headers['x-hsm-principal-company-id'], undefined)
++      return Response.json({ ok: true }, { status: options.healthStatus ?? 200 })
++    }
++    assert.equal(init.headers['x-hsm-principal-token'], selectedToken)
++    assert.equal(init.headers['x-hsm-principal-company-id'], companyId)
++    if (url.endsWith('/principal-session')) return Response.json(
++      { ok: true, company_id: options.sessionCompany ?? companyId, principal: 'owner', private: selectedToken },
++      { status: options.principalStatus ?? 200 },
++    )
++    options.beforeCompanyReply?.()
++    return Response.json({ company: { id: options.company ?? companyId, hsmii_home: options.workspace ?? f.workspace } })
++  }
++  return { calls, fetchImpl }
++}
++
++test('documented CLI performs only authenticated reads and keeps check mode byte-for-byte unchanged', async t => {
++  const f = fixture(t), paths = []
++  const server = createServer((request, response) => {
++    paths.push({ path: request.url, method: request.method })
++    assert.equal(request.headers.authorization, `Bearer ${bearer}`)
++    response.setHeader('content-type', 'application/json')
++    response.end(JSON.stringify(request.url.endsWith('/health') ? { ok: true }
++      : request.url.endsWith('/principal-session') ? { ok: true, company_id: companyId, principal: 'owner' }
++        : { company: { id: companyId, hsmii_home: f.workspace } }))
++  })
++  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
++  try {
++    const child = spawn(process.execPath, [resolve(import.meta.dirname, 'sync-br-bv-company-os.mjs'), '--check-binding'], {
++      env: { ...process.env, HSM_BR_BV_BINDING_FILE: f.binding, HSM_COMPANY_OS_WORKSPACE_ROOT: f.workspace,
++        HSM_COMPANY_ID: companyId, HSM_PRINCIPAL_TOKEN: selectedToken, HSM_COMPANY_API_BEARER_TOKEN: bearer,
++        HSM_CONSOLE_URL: `http://127.0.0.1:${server.address().port}` },
++      stdio: ['ignore', 'pipe', 'pipe'],
++    })
++    let stdout = '', stderr = ''
++    child.stdout.on('data', chunk => { stdout += chunk })
++    child.stderr.on('data', chunk => { stderr += chunk })
++    const [code] = await once(child, 'exit')
++    assert.equal(code, 0, stderr)
++    assert.equal(JSON.parse(stdout).status, 'verified')
++    assert.equal(paths.length, 3)
++    assert.ok(paths.every(row => row.method === 'GET'))
++    assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++    assert.equal(existsSync(`${f.binding}.sync.lock`), false)
++    assert.ok(!stdout.includes(selectedToken) && !stderr.includes(selectedToken))
++  } finally { await new Promise(resolveClose => server.close(resolveClose)) }
++})
++
++test('local refresh preserves arbitrary fields, company, executor, CRLF and private mode', async t => {
++  const f = fixture(t), remote = responses(f)
++  const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++  assert.equal(result.status, 'verified')
++  assert.equal(result.refreshed, true)
++  assert.equal(readFileSync(f.binding, 'utf8'), f.contents.replace(oldToken, selectedToken))
++  assert.equal(statSync(f.binding).mode & 0o777, 0o600)
++  assert.equal(existsSync(`${f.binding}.sync.lock`), false)
++  assert.equal(remote.calls.length, 3)
++  assert.ok(!JSON.stringify(result).includes(selectedToken))
++})
++
++test('rejected principal is distinct from accepted transport and refuses refresh without leaking body', async t => {
++  const f = fixture(t), remote = responses(f, { principalStatus: 401 })
++  const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++  assert.equal(result.transport, 'verified')
++  assert.equal(result.status, 'failed')
++  assert.equal(result.check, 'principal')
++  assert.equal(result.http_status, 401)
++  assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++  assert.equal(remote.calls.length, 2)
++  assert.ok(!JSON.stringify(result).includes(selectedToken))
++})
++
++test('transport-only health remains verified when principal middleware rejects the selected token', async t => {
++  const f = fixture(t), calls = []
++  const fetchImpl = async (url, init) => {
++    calls.push({ url, headers: init.headers })
++    if (url.endsWith('/health')) {
++      return Response.json({ ok: true }, { status: init.headers['x-hsm-principal-token'] ? 401 : 200 })
++    }
++    return Response.json({ error: 'principal rejected' }, { status: 401 })
++  }
++  const result = await sync.checkOrRefreshBinding(input(f, fetchImpl, 'refresh'))
++  assert.equal(result.transport, 'verified', 'A rejected principal must not mask accepted transport health')
++  assert.equal(result.check, 'principal')
++  assert.equal(result.http_status, 401)
++  assert.equal(calls.length, 2)
++  assert.equal(calls[0].headers.authorization, `Bearer ${bearer}`)
++  assert.equal(calls[0].headers['x-hsm-principal-token'], undefined)
++  assert.equal(calls[0].headers['x-hsm-principal-company-id'], undefined)
++  assert.equal(calls[1].headers['x-hsm-principal-token'], selectedToken)
++  assert.equal(calls[1].headers['x-hsm-principal-company-id'], companyId)
++  assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++})
++
++test('rejected transport stops before principal validation and preserves the binding', async t => {
++  const f = fixture(t), remote = responses(f, { healthStatus: 401 })
++  const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++  assert.equal(result.status, 'failed')
++  assert.equal(result.check, 'transport')
++  assert.equal(result.http_status, 401)
++  assert.equal(result.principal, 'unverified')
++  assert.equal(remote.calls.length, 1)
++  assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++})
++
++test('actual credential-bearing fetch refuses redirects without contacting their target', async t => {
++  const f = fixture(t), paths = []
++  const server = createServer((request, response) => {
++    paths.push(request.url)
++    response.writeHead(302, { location: `/forbidden/${selectedToken}` })
++    response.end(selectedToken)
++  })
++  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
++  try {
++    const result = await sync.checkOrRefreshBinding({ ...input(f, fetch, 'refresh'),
++      apiBase: `http://127.0.0.1:${server.address().port}` })
++    assert.equal(result.status, 'failed')
++    assert.equal(result.check, 'transport')
++    assert.equal(result.code, 'request_unavailable')
++    assert.deepEqual(paths, ['/api/company/health'])
++    assert.ok(!JSON.stringify(result).includes(selectedToken))
++    assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++  } finally { await new Promise(resolveClose => server.close(resolveClose)) }
++})
++
++test('wrong selected company, session company or workspace cannot refresh local authority', async t => {
++  for (const options of [{ sessionCompany: 'other' }, { company: 'other' }, { workspace: '/other' }]) {
++    const f = fixture(t), remote = responses(f, options)
++    const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++    assert.equal(result.status, 'failed')
++    assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++  }
++  const f = fixture(t), remote = responses(f)
++  const result = await sync.checkOrRefreshBinding({ ...input(f, remote.fetchImpl, 'refresh'), selectedCompanyId: '22222222-2222-4222-8222-222222222222' })
++  assert.equal(result.status, 'failed')
++  assert.equal(remote.calls.length, 0)
++  assert.equal(readFileSync(f.binding, 'utf8'), f.contents)
++})
++
++test('refresh refuses concurrent binding edits and preserves the other writer', async t => {
++  const f = fixture(t), concurrent = `${f.contents}OTHER_WRITER=saved\r\n`
++  const remote = responses(f, { beforeCompanyReply: () => writeFileSync(f.binding, concurrent) })
++  const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++  assert.equal(result.status, 'failed')
++  assert.equal(result.code, 'binding_changed')
++  assert.equal(readFileSync(f.binding, 'utf8'), concurrent)
++})
++
++test('unsafe or symlinked bindings are rejected before credential-bearing fetch', async t => {
++  for (const kind of ['symlink', 'public', 'quoted', 'duplicate']) {
++    const f = fixture(t), remote = responses(f)
++    if (kind === 'public') chmodSync(f.binding, 0o644)
++    else if (kind === 'quoted') writeFileSync(f.binding, f.contents.replace(oldToken, `"${oldToken}"`))
++    else if (kind === 'duplicate') writeFileSync(f.binding, `${f.contents}HSM_COMPANY_ID=${companyId}\r\n`)
++    else {
++      const original = `${f.binding}.original`
++      writeFileSync(original, f.contents, { mode: 0o600 })
++      rmSync(f.binding)
++      symlinkSync(original, f.binding)
++    }
++    const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++    assert.equal(result.status, 'failed')
++    assert.equal(remote.calls.length, 0)
++  }
++})
++
++test('existing synchronization owner prevents refresh before any remote request', async t => {
++  const f = fixture(t), remote = responses(f)
++  writeFileSync(`${f.binding}.sync.lock`, `${process.pid}\n`, { mode: 0o600 })
++  const result = await sync.checkOrRefreshBinding(input(f, remote.fetchImpl, 'refresh'))
++  assert.equal(result.status, 'failed')
++  assert.equal(result.code, 'binding_locked')
++  assert.equal(remote.calls.length, 0)
++  assert.equal(readFileSync(`${f.binding}.sync.lock`, 'utf8'), `${process.pid}\n`)
++})
+diff --git a/scripts/runtime-inventory-contract.mjs b/scripts/runtime-inventory-contract.mjs
+index 792ec77d..5eda1a8a 100644
+--- a/scripts/runtime-inventory-contract.mjs
++++ b/scripts/runtime-inventory-contract.mjs
+@@ -3,6 +3,8 @@
+ import { existsSync, readFileSync, readdirSync } from "node:fs";
+ import { join, relative } from "node:path";
+ import { spawnSync } from "node:child_process";
++import { countLegacyPersonalAgentEdges } from "./lib/legacy-personal-agent-edges.mjs";
++import { binaryCatalogFailures, cargoBinaryTargets, companyDomainDependencyFailures, findSourceCoupling, hasCompanyHttpClient } from "./lib/runtime-inventory-checks.mjs";
+ 
+ const root = process.cwd();
+ const inventoryPath = "docs/company-os/RUNTIME_INVENTORY.json";
+@@ -100,7 +102,7 @@ for (const [category, rows] of Object.entries(inventory.inventories ?? {})) {
+ 
+ const metadataResult = spawnSync(
+   "cargo",
+-  ["metadata", "--no-deps", "--format-version", "1"],
++  ["metadata", "--no-deps", "--format-version", "1", "--locked"],
+   { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+ );
+ if (metadataResult.status !== 0) {
+@@ -115,6 +117,7 @@ const defaultTreeResult = spawnSync(
+   "cargo",
+   [
+     "tree",
++    "--locked",
+     "-p",
+     "hyper-stigmergy",
+     "--no-default-features",
+@@ -183,17 +186,11 @@ if (metadataResult.status === 0) {
+   companyCorePackage = metadata.packages.find((entry) => entry.name === "company-os-core");
+   companyApiPackage = metadata.packages.find((entry) => entry.name === "company-os-api");
+   apiContractPackage = metadata.packages.find((entry) => entry.name === "hsm-api-contract");
+-  rustBins = metadata.packages
+-    .flatMap((entry) => entry.targets)
+-    .filter((target) => target.kind.includes("bin"))
+-    .map((target) => target.src_path.split("/").at(-1))
+-    .sort();
++  rustBins = cargoBinaryTargets(metadata.packages, root)
++    .map((target) => `${target.package}::${target.cargo_target}`).sort();
+ }
+ 
+-const duplicateRustBins = rustBins.filter((file, index) => rustBins[index - 1] === file);
+-if (duplicateRustBins.length) {
+-  failures.push(`Cargo binary source basenames collide: ${duplicateRustBins.join(", ")}`);
+-}
++failures.push(...binaryCatalogFailures(metadataPackages, catalog, root));
+ 
+ if (!adaptersPackage) {
+   failures.push("hsm-agent-adapters package is missing from Cargo metadata");
+@@ -214,18 +211,6 @@ if (!apiContractPackage) {
+   failures.push("hsm-api-contract package is missing from Cargo metadata");
+ }
+ 
+-const catalogBins = (catalog.binaries ?? []).map((entry) => entry.file).sort();
+-const duplicateCatalogBins = catalogBins.filter((file, index) => catalogBins[index - 1] === file);
+-if (duplicateCatalogBins.length) {
+-  failures.push(`duplicate binary catalog rows: ${duplicateCatalogBins.join(", ")}`);
+-}
+-if (catalog.binary_count !== catalogBins.length) {
+-  failures.push(`binary_count=${catalog.binary_count}, catalog rows=${catalogBins.length}`);
+-}
+-const missingBins = rustBins.filter((file) => !catalogBins.includes(file));
+-const staleBins = catalogBins.filter((file) => !rustBins.includes(file));
+-if (missingBins.length) failures.push(`Cargo binaries missing from catalog: ${missingBins.join(", ")}`);
+-if (staleBins.length) failures.push(`catalog binaries absent from Cargo metadata: ${staleBins.join(", ")}`);
+ for (const row of catalog.binaries ?? []) {
+   if (!catalog.targets?.includes(row.target)) {
+     failures.push(`${row.file} has unknown consolidation target ${row.target}`);
+@@ -427,7 +412,7 @@ const runtimeSourceRoot = join(root, "crates/hsm-agent-runtime/src");
+ const runtimeSourceFiles = existsSync(runtimeSourceRoot) ? rustFiles(runtimeSourceRoot) : [];
+ for (const file of runtimeSourceFiles) {
+   const source = readFileSync(file, "utf8");
+-  const match = forbiddenRuntimeSource.find((pattern) => pattern.test(source));
++  const match = findSourceCoupling(source, forbiddenRuntimeSource);
+   if (match) {
+     failures.push(`hsm-agent-runtime source coupling ${match} in ${relative(root, file)}`);
+   }
+@@ -462,7 +447,7 @@ const cliSourceRoot = join(root, "crates/hsm-agent-cli/src");
+ const cliSourceFiles = existsSync(cliSourceRoot) ? rustFiles(cliSourceRoot) : [];
+ for (const file of cliSourceFiles) {
+   const source = readFileSync(file, "utf8");
+-  const match = forbiddenCliSource.find((pattern) => pattern.test(source));
++  const match = findSourceCoupling(source, forbiddenCliSource);
+   if (match) {
+     failures.push(`hsm-agent-cli source coupling ${match} in ${relative(root, file)}`);
+   }
+@@ -470,38 +455,16 @@ for (const file of cliSourceFiles) {
+ 
+ // Gate 5: Company OS product state and orchestration must remain above the
+ // reusable kernel, with an enforced one-way core -> API -> composition shape.
++failures.push(...companyDomainDependencyFailures(metadataPackages));
+ const companyCoreDependencies = (companyCorePackage?.dependencies ?? [])
+   .filter((dependency) => dependency.kind === null)
+   .map((dependency) => dependency.name)
+   .sort();
+-// serde/serde_json joined when company-os-core took over the embeddable agent
+-// handle surface (Agent/AgentBuilder/Turn/EventSink — bead
+-// hsm-hsm-agent-core-crate-qej): event payloads serialize in the kernel itself.
+-const expectedCompanyCoreDependencies = [
+-  "anyhow",
+-  "chrono",
+-  "serde",
+-  "serde_json",
+-  "sha2",
+-  "sqlx",
+-  "uuid",
+-];
+-if (JSON.stringify(companyCoreDependencies) !== JSON.stringify(expectedCompanyCoreDependencies)) {
+-  failures.push(
+-    `company-os-core direct dependencies changed: expected ${expectedCompanyCoreDependencies.join(", ")}; got ${companyCoreDependencies.join(", ")}`,
+-  );
+-}
+ 
+ const companyApiDependencies = (companyApiPackage?.dependencies ?? [])
+   .filter((dependency) => dependency.kind === null)
+   .map((dependency) => dependency.name)
+   .sort();
+-const expectedCompanyApiDependencies = ["company-os-core", "hsm-api-contract", "serde", "serde_json"];
+-if (JSON.stringify(companyApiDependencies) !== JSON.stringify(expectedCompanyApiDependencies)) {
+-  failures.push(
+-    `company-os-api direct dependencies changed: expected ${expectedCompanyApiDependencies.join(", ")}; got ${companyApiDependencies.join(", ")}`,
+-  );
+-}
+ 
+ const apiContractDependencies = (apiContractPackage?.dependencies ?? [])
+   .filter((dependency) => dependency.kind === null)
+@@ -699,7 +662,7 @@ const legacyPersonalEdges = {};
+ for (const file of canonicalCompositionFiles) {
+   const path = relative(root, file);
+   const source = readFileSync(file, "utf8");
+-  const count = (source.match(/\b(?:crate::personal|hyper_stigmergy::personal|EnhancedPersonalAgent)\b/g) ?? []).length;
++  const count = countLegacyPersonalAgentEdges(source);
+   if (count === 0) continue;
+   legacyPersonalEdges[path] = count;
+   const budget = legacyPersonalEdgeBudgets.get(path);
+@@ -764,7 +727,7 @@ const consoleCompanyProxyPath = join(root, "web/company-console/app/api/company/
+ const consoleCompanyProxy = existsSync(consoleCompanyProxyPath)
+   ? readFileSync(consoleCompanyProxyPath, "utf8")
+   : "";
+-if (!consoleCompanyProxy.includes("await fetch(dest, init)")) {
++if (!hasCompanyHttpClient(consoleCompanyProxy)) {
+   failures.push("Company Console company route is not an HTTP API client");
+ }
+ 
+diff --git a/scripts/lib/runtime-inventory-checks.mjs b/scripts/lib/runtime-inventory-checks.mjs
+new file mode 100644
+index 00000000..66a7e0f7
+--- /dev/null
++++ b/scripts/lib/runtime-inventory-checks.mjs
+@@ -0,0 +1,92 @@
++import { createRequire } from "node:module";
++import { basename, relative, resolve } from "node:path";
++import { rustSourceCode } from "./legacy-personal-agent-edges.mjs";
++
++export function cargoBinaryTargets(packages, root) {
++  return packages.flatMap((entry) => entry.targets
++    .filter((target) => target.kind.includes("bin"))
++    .map((target) => ({
++      package: entry.name,
++      cargo_target: target.name,
++      source_path: relative(root, resolve(target.src_path)),
++      file: basename(target.src_path),
++    })));
++}
++
++const identity = (row) => `${row.package}::${row.cargo_target}`;
++
++export function binaryCatalogFailures(packages, catalog, root) {
++  const targets = cargoBinaryTargets(packages, root);
++  const actual = new Map(targets.map((row) => [identity(row), row]));
++  const rows = catalog.binaries ?? [];
++  const seen = new Set();
++  const failures = [];
++  if (actual.size !== targets.length) failures.push("Cargo binary package-target identities collide");
++  if (catalog.binary_count !== rows.length) failures.push("binary_count does not match catalog rows");
++  for (const row of rows) {
++    if (!row.package || !row.cargo_target || !row.source_path) {
++      failures.push(`catalog binary lacks package, cargo_target or source_path: ${row.file}`);
++      continue;
++    }
++    const key = identity(row);
++    if (seen.has(key)) failures.push(`duplicate binary catalog identity: ${key}`);
++    seen.add(key);
++    const target = actual.get(key);
++    if (!target) failures.push(`catalog binary absent from Cargo metadata: ${key}`);
++    else if (row.source_path !== target.source_path || row.file !== target.file) {
++      failures.push(`catalog source path differs from Cargo target: ${key}; expected ${target.source_path}`);
++    }
++  }
++  for (const key of actual.keys()) if (!seen.has(key)) failures.push(`Cargo binary missing from catalog: ${key}`);
++  return failures;
++}
++
++export function findSourceCoupling(source, patterns) {
++  const code = rustSourceCode(source);
++  return patterns.find((pattern) => pattern.test(code));
++}
++
++const requireFromConsole = createRequire(new URL("../../web/company-console/package.json", import.meta.url));
++let typescript;
++
++export function hasCompanyHttpClient(source) {
++  typescript ??= requireFromConsole("typescript");
++  const file = typescript.createSourceFile("route.ts", source, typescript.ScriptTarget.Latest, true, typescript.ScriptKind.TS);
++  let found = false;
++  const visit = (node) => {
++    if (typescript.isCallExpression(node)
++      && typescript.isIdentifier(node.expression)
++      && node.expression.text === "fetch"
++      && node.arguments.length >= 1) found = true;
++    if (!found) typescript.forEachChild(node, visit);
++  };
++  visit(file);
++  return found;
++}
++
++const companyDomainDependencies = new Map([
++  // Domain pilot mapping uses the pure solver (decision-engine.md), while
++  // pack/company-op contracts share envelopes below both core and HTTP.
++  ["company-os-core", ["anyhow", "chrono", "company-os-decision-engine", "hsm-api-contract", "serde", "serde_json", "sha2", "sqlx", "uuid"]],
++  // decision_episodes.rs owns transport clock/identity request contracts.
++  ["company-os-api", ["chrono", "company-os-core", "hsm-api-contract", "serde", "serde_json", "uuid"]],
++  // The downward solver edge must stay pure: no database, I/O or product layer.
++  ["company-os-decision-engine", ["serde", "serde_json", "sha2"]],
++]);
++
++export function companyDomainDependencyFailures(packages) {
++  const failures = [];
++  for (const [name, expected] of companyDomainDependencies) {
++    const entry = packages.find((candidate) => candidate.name === name);
++    if (!entry) {
++      failures.push(`${name} package is missing from Cargo metadata`);
++      continue;
++    }
++    const actual = entry.dependencies.filter((dependency) => dependency.kind === null)
++      .map((dependency) => dependency.name).sort();
++    if (JSON.stringify(actual) !== JSON.stringify(expected.toSorted())) {
++      failures.push(`${name} direct dependencies changed: expected ${expected.toSorted().join(", ")}; got ${actual.join(", ")}`);
++    }
++  }
++  return failures;
++}
+diff --git a/scripts/runtime-inventory-checks.test.mjs b/scripts/runtime-inventory-checks.test.mjs
+new file mode 100644
+index 00000000..bea35418
+--- /dev/null
++++ b/scripts/runtime-inventory-checks.test.mjs
+@@ -0,0 +1,77 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { binaryCatalogFailures, companyDomainDependencyFailures, findSourceCoupling, hasCompanyHttpClient } from "./lib/runtime-inventory-checks.mjs";
++
++const target = (name, src_path) => ({ name, src_path, kind: ["bin"] });
++const packages = [
++  { name: "one", targets: [target("worker", "/fixture/crates/one/src/main.rs")] },
++  { name: "two", targets: [target("worker", "/fixture/crates/two/src/main.rs")] },
++];
++const row = (name) => ({ package: name, cargo_target: "worker", source_path: `crates/${name}/src/main.rs`, file: "main.rs" });
++
++test("different Cargo packages may own same-named binary source files", () => {
++  assert.deepEqual(binaryCatalogFailures(packages, { binary_count: 2, binaries: [row("one"), row("two")] }, "/fixture"), []);
++});
++
++test("a catalog source must match its exact Cargo target", () => {
++  const wrongSource = { ...row("one"), source_path: "crates/two/src/main.rs" };
++  assert.ok(binaryCatalogFailures(packages, { binary_count: 2, binaries: [wrongSource, row("two")] }, "/fixture").some((failure) => failure.includes("source path")));
++});
++
++test("missing and duplicate package-target identities remain rejected", () => {
++  const failures = binaryCatalogFailures(packages, { binary_count: 2, binaries: [row("one"), row("one")] }, "/fixture");
++  assert.ok(failures.some((failure) => failure.includes("duplicate")));
++  assert.ok(failures.some((failure) => failure.includes("two::worker")));
++});
++
++test("domain documentation is not a kernel implementation dependency", () => {
++  const source = "//! Company OS Postgres owns tenant authority.\nconst LABEL: &str = \"PgPool\";\npub struct Session;";
++  assert.equal(findSourceCoupling(source, [/\b(?:Postgres|PgPool)\b/]), undefined);
++});
++
++test("actual kernel product type coupling remains rejected", () => {
++  const pattern = /\b(?:Postgres|PgPool)\b/;
++  assert.equal(findSourceCoupling("pub struct Store { db: PgPool }", [pattern]), pattern);
++});
++
++test("HTTP proxy detection accepts its bounded fetch wrapper", () => {
++  assert.equal(hasCompanyHttpClient("const fetchUpstream = async () => { return await fetch(dest, { ...makeAttemptInit(), signal: abort.signal }); };"), true);
++});
++
++test("a fetch example in comments or labels is not an HTTP client", () => {
++  assert.equal(hasCompanyHttpClient('// await fetch(dest, init)\nconst example = "await fetch(dest, init)";'), false);
++});
++
++test("direct HTTP clients retain their existing detection", () => {
++  assert.equal(hasCompanyHttpClient("async function proxy() { return await fetch(dest, init); }"), true);
++});
++
++const domainPackages = () => [
++  { name: "company-os-core", dependencies: ["anyhow", "chrono", "company-os-decision-engine", "hsm-api-contract", "serde", "serde_json", "sha2", "sqlx", "uuid"] },
++  { name: "company-os-api", dependencies: ["chrono", "company-os-core", "hsm-api-contract", "serde", "serde_json", "uuid"] },
++  { name: "company-os-decision-engine", dependencies: ["serde", "serde_json", "sha2"] },
++].map((entry) => ({ ...entry, dependencies: entry.dependencies.map((name) => ({ name, kind: null })) }));
++
++test("declared pure decision and shared contracts are downward core edges", () => {
++  assert.equal(companyDomainDependencyFailures(domainPackages()).some((failure) => failure.startsWith("company-os-core ")), false);
++});
++
++test("HTTP request clock and identity primitives are API dependencies", () => {
++  assert.equal(companyDomainDependencyFailures(domainPackages()).some((failure) => failure.startsWith("company-os-api ")), false);
++});
++
++test("the core cannot depend upward on HTTP, composition or a provider", () => {
++  for (const name of ["company-os-api", "hyper-stigmergy", "hsm-agent-provider-http"]) {
++    const packages = domainPackages();
++    packages[0].dependencies.push({ name, kind: null });
++    assert.ok(companyDomainDependencyFailures(packages).some((failure) => failure.startsWith("company-os-core ")), name);
++  }
++});
++
++test("decision engines cannot acquire database, networking or product dependencies", () => {
++  for (const name of ["sqlx", "reqwest", "company-os-core"]) {
++    const packages = domainPackages();
++    packages[2].dependencies.push({ name, kind: null });
++    assert.ok(companyDomainDependencyFailures(packages).some((failure) => failure.startsWith("company-os-decision-engine ")), name);
++  }
++});
+diff --git a/config/company-os-mutation-auth-classifications.json b/config/company-os-mutation-auth-classifications.json
+index adafdeb9..0b7d2bef 100644
+--- a/config/company-os-mutation-auth-classifications.json
++++ b/config/company-os-mutation-auth-classifications.json
+@@ -158,11 +158,21 @@
+       "path": "/api/company/companies/:company_id/human-access/cli-grants",
+       "handler": "issue_cli_grant",
+       "classification": "specialized_auth",
+-      "reason": "Issuing a CLI session grant is authorised by the human's enrolled device, not by a principal token: inside its transaction the handler verifies the device-signed request bound to the method, path and body digest (verify_device_request_tx), then locks the active device authorization, the active company membership and the human identity FOR UPDATE and refuses inactive memberships before issuing fixed CLI scopes. The device proof is the route's authority; there is no principal token for the generic resolver to find.",
++      "reason": "Issuing a CLI session grant requires a device-signed request bound to the method, path and body digest. The handler verifies active owner/admin membership, then calls the protected company_human_cli_session_issue routine inside that same transaction. The latest routine revalidates the active device, human identity and unexpired device authorization, locks device authorization and membership FOR UPDATE, and issues only fixed CLI scopes. The lock lives in this protected issuer rather than the handler discovery read; loss of the routine lock fails the inventory evidence.",
+       "evidence": [
+         "verify_device_request_tx(",
+-        "FOR UPDATE OF device_authorization,membership,identity",
+-        "membership_inactive"
++        "membership_inactive",
++        {
++          "call": "company_human_cli_session_issue(",
++          "routine": "company_human_cli_session_issue",
++          "includes": [
++            "device_auth.status='active'",
++            "membership.status='active' AND membership.role IN ('owner','admin')",
++            "device.status='active' AND identity.status='active'",
++            "FOR UPDATE OF device_auth, membership;",
++            "cli_scopes CONSTANT TEXT[]"
++          ]
++        }
+       ]
+     },
+     {
+@@ -1033,6 +1043,379 @@
+         "demo_session_token(&headers)?",
+         "hash_secret(&token)"
+       ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/clients",
++      "handler": "register",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Registration binds a validated callback/client to the authenticated company-agent bridge identity, caps registrations under its database advisory lock, and grants no human consent or credentials.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "bridge",
++          "includes": [
++            "authenticate(tx, company, headers).await?",
++            "principal_kind='company_agent'",
++            "bridge_principal_required"
++          ]
++        },
++        "safe_callback_url(u)",
++        "outside_agent_client_registered",
++        "client_limit_reached"
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/requests",
++      "handler": "request",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Consent requests bind the registered callback, bridge identity, configured resource, device, PKCE challenge and bounded expiry. They grant no credentials until a live owner/admin human approves.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "bridge",
++          "includes": [
++            "authenticate(tx, company, headers).await?",
++            "principal_kind='company_agent'",
++            "bridge_principal_required"
++          ]
++        },
++        "require_resource(&body.resource,company)?",
++        "invalid_redirect_uri",
++        "outside_agent_consent_requested"
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/requests/:request_id/decision",
++      "handler": "decide",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Approval requires live share-locked owner/admin human membership/device/token authority; pending unexpired request rows are locked and approved grants seal current membership/device versions and root epochs.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "human",
++          "call": "company_outside_agent_human_authority(",
++          "routine": "company_outside_agent_human_authority",
++          "includes": [
++            "t.principal_kind='human_membership' AND t.status='active'",
++            "t.authorization_version=m.authorization_version",
++            "m.status='active' AND m.role IN ('owner','admin')",
++            "h.status='active' AND d.status='active' AND a.status='active'",
++            "FOR SHARE OF m,h,a,d"
++          ]
++        },
++        "status='pending' AND expires_at>clock_timestamp() FOR UPDATE",
++        "membership_version",
++        "human_identity_epoch",
++        "outside_agent_consent_approved"
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/grants/:grant_id/revoke",
++      "handler": "revoke",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Revocation requires the same live owner/admin human authority and retires only the company-scoped grant with an authenticated refusal/applied receipt.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "human",
++          "call": "company_outside_agent_human_authority(",
++          "routine": "company_outside_agent_human_authority",
++          "includes": [
++            "t.principal_kind='human_membership' AND t.status='active'",
++            "t.authorization_version=m.authorization_version",
++            "m.status='active' AND m.role IN ('owner','admin')",
++            "h.status='active' AND d.status='active' AND a.status='active'",
++            "FOR SHARE OF m,h,a,d"
++          ]
++        },
++        "SET revoked_at=coalesce(revoked_at,clock_timestamp()) WHERE company_id=$1 AND id=$2",
++        "outside_agent_grant_revoked"
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/token",
++      "handler": "exchange",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Code exchange requires the authenticated bridge, approved single-use unexpired code, client/callback/resource binding and PKCE; refresh credentials are single-use and credentials are issued only for a currently live sealed consent grant.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "bridge",
++          "includes": [
++            "authenticate(tx, company, headers).await?",
++            "principal_kind='company_agent'",
++            "bridge_principal_required"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "live_grant",
++          "call": "company_outside_agent_grant_is_live(",
++          "routine": "company_outside_agent_grant_is_live",
++          "includes": [
++            "p_company=public.app_current_company_id()",
++            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
++            "m.authorization_version=g.membership_version",
++            "a.authorization_version=g.device_authorization_version",
++            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
++          ]
++        },
++        "status='approved' AND code_consumed_at IS NULL AND expires_at>clock_timestamp()",
++        "!verify_pkce(&code_verifier,&request.get::<String,_>(\"code_challenge\"))",
++        "kind='refresh' AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE",
++        "code_consumed_at=clock_timestamp()",
++        "outside_agent_credentials_issued",
++        {
++          "file": "src/company_os/outside_agents/credentials.rs",
++          "helper": "verify_pkce",
++          "requires_transaction": false,
++          "includes": [
++            "(43..=128).contains(&verifier.len())",
++            "URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge"
++          ]
++        }
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/introspect",
++      "handler": "introspect",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Introspection accepts only an authenticated bridge and a hashed unconsumed unexpired access credential for its company-bound live consent grant. The read-like response cannot revive revoked grant roots.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "bridge",
++          "includes": [
++            "authenticate(tx, company, headers).await?",
++            "principal_kind='company_agent'",
++            "bridge_principal_required"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "live_grant",
++          "call": "company_outside_agent_grant_is_live(",
++          "routine": "company_outside_agent_grant_is_live",
++          "includes": [
++            "p_company=public.app_current_company_id()",
++            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
++            "m.authorization_version=g.membership_version",
++            "a.authorization_version=g.device_authorization_version",
++            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents/credentials.rs",
++          "helper": "access_grant",
++          "includes": [
++            "kind='access' AND consumed_at IS NULL AND expires_at>clock_timestamp()",
++            "hash_principal_token(token)",
++            "live_grant(tx, company, id, identity)"
++          ]
++        }
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/human-access/outside-agents/actions",
++      "handler": "action",
++      "classification": "specialized_auth",
++      "reason": "This exact human-access route uses the existing specialized outside-agent consent lane: transport authentication still applies, and authenticated bridge or active human authority is checked inside the handler transaction. Its explicit evidence follows the scoped Rust helpers and current protected SQL routines; it is not a wildcard principal exemption. Action authorization binds the authenticated bridge to an unexpired access credential and live consent grant, applies the read-only/manage-chats tool allowlist, and settles only the same pending company/grant/tool action.",
++      "evidence": [
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "authenticate",
++          "includes": [
++            ".get(\"x-hsm-principal-token\")",
++            "verify_principal_token_read_only_tx(tx, company, token)",
++            "invalid_principal"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "bridge",
++          "includes": [
++            "authenticate(tx, company, headers).await?",
++            "principal_kind='company_agent'",
++            "bridge_principal_required"
++          ]
++        },
++        {
++          "file": "src/company_os/outside_agents.rs",
++          "helper": "live_grant",
++          "call": "company_outside_agent_grant_is_live(",
++          "routine": "company_outside_agent_grant_is_live",
++          "includes": [
++            "p_company=public.app_current_company_id()",
++            "g.revoked_at IS NULL AND g.expires_at>clock_timestamp()",
++            "m.authorization_version=g.membership_version",
++            "a.authorization_version=g.device_authorization_version",
++            "he.epoch=g.human_identity_epoch AND de.epoch=g.human_device_epoch"
++          ]
++        },
++        "!tool_allowed(&body.tool,&grant.get::<String,_>(\"mode\"))",
++        "grant_id=$3 AND tool=$4 AND outcome='authorized'",
++        "outside_agent_tool_denied",
++        {
++          "file": "src/company_os/outside_agents/credentials.rs",
++          "helper": "tool_allowed",
++          "requires_transaction": false,
++          "includes": [
++            "mode == \"manage_chats\"",
++            "\"create_chat\" | \"send_message\" | \"interrupt_chat\" | \"archive_chat\""
++          ]
++        }
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/cli-auth/mcp-credential",
++      "handler": "issue_mcp_credential",
++      "classification": "specialized_auth",
++      "reason": "This exact CLI lifecycle endpoint accepts only a refresh-purpose credential for an active isolated companyos-cli worker and live delegated scopes. It locks that same session in the tenant transaction, then the protected MCP issuer rebinds the presented refresh hash to the supplied actor and issues a separately purpose-marked MCP refresh credential with the existing bounded deadline; it cannot create a credential for another worker or broaden its scope.",
++      "evidence": [
++        "resolve_cli_principal(&mut tx, body.company_id, refresh_token)",
++        "lock_cli_session_tx(&mut tx, body.company_id, agent_id)",
++        {
++          "file": "src/company_os/cli_auth.rs",
++          "helper": "resolve_cli_principal",
++          "includes": [
++            "agent.name LIKE 'companyos-cli-%'",
++            "agent.status='active'",
++            "status='active' AND expires_at>now()",
++            "scopes.is_empty()"
++          ]
++        },
++        {
++          "file": "src/company_os/cli_auth.rs",
++          "helper": "lock_cli_session_tx",
++          "includes": [
++            "adapter_type='companyos-cli'",
++            "role='worker' AND status='active'",
++            "FOR UPDATE"
++          ]
++        },
++        {
++          "call": "company_cli_mcp_refresh_token_issue_authenticated(",
++          "routine": "company_cli_mcp_refresh_token_issue_authenticated",
++          "includes": [
++            "public.company_cli_bind_refresh_actor(p_company_id,p_actor,p_caller_refresh_hash)",
++            "token.token_hash=p_caller_refresh_hash AND token.status='active'",
++            "purpose.client_kind='unknown_client'",
++            "'company_os_mcp_client'",
++            "deadline<=clock_timestamp()"
++          ]
++        },
++        {
++          "call": "company_cli_mcp_refresh_token_issue_authenticated(",
++          "via_routine": "company_cli_mcp_refresh_token_issue_authenticated",
++          "routine": "company_cli_bind_refresh_actor",
++          "includes": [
++            "agent.adapter_type='companyos-cli' AND agent.role='worker'",
++            "token.token_hash = p_token_hash",
++            "token.principal_kind = 'company_agent' AND agent.name = p_actor",
++            "FOR UPDATE OF token;"
++          ]
++        }
++      ]
++    },
++    {
++      "method": "POST",
++      "path": "/api/company/companies/:company_id/extensions/applications",
++      "handler": "company_os_application",
++      "classification": "specialized_auth",
++      "reason": "This exact application codec uses the existing token-authorized lifecycle host. Its company path constructs the host tenant, outer invocation validates the run-bound token company/extension identity, and every state write reaches the guarded token-aware CAS transaction. Refusals are separately receipted. It does not inherit principal authority from arbitrary body fields.",
++      "evidence": [
++        "Some(\"application\")",
++        "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
++        "extension_application_refused",
++        {
++          "file": "src/company_os/extension_transport.rs",
++          "helper": "invoke",
++          "includes": [
++            "invocation.token.company_id != self.company_id",
++            "invocation.token.extension_id != expected_extension_id",
++            "self.dispatch_invocation(&invocation)"
++          ],
++          "requires_transaction": false
++        },
++        {
++          "file": "src/company_os/extension_state.rs",
++          "helper": "authorize_state_tx",
++          "includes": [
++            "verify_capability_token_tx(tx, extension_row_id, context, token, Utc::now()).await?",
++            "require_token_resource(token, required_capability, effect, resource)?"
++          ]
++        }
++      ],
++      "guard_release": {
++        "evidence": [
++          "CompanyOsLifecycleHost::new(pool.clone(), company_id, runtime.registry)",
++          "host\n        .invoke(payload, &extension_id, &extension_version)",
++          "extension_application_refused"
++        ],
++        "reason": "The application codec delegates the admitted invocation to the same company-bound lifecycle host as the existing lifecycle route. The host verifies capability token identity, and guarded CAS state transactions revalidate the token and exact write capability/resource before mutation and receipt. These token and state transactions own serialization; the central company advisory lock must be released before awaiting this host dispatch. No write-free claim or new lock-lifetime baseline exemption is asserted."
++      }
+     }
+   ]
+ }
+diff --git a/docs/company-os/RUNTIME_INVENTORY.json b/docs/company-os/RUNTIME_INVENTORY.json
+index e52767150..96108a7aa 100644
+--- a/docs/company-os/RUNTIME_INVENTORY.json
++++ b/docs/company-os/RUNTIME_INVENTORY.json
+@@ -248,7 +248,7 @@
+         "path": "web/company-console/app/api/skill-run/route.ts",
+         "decision": "adapter",
+         "owner": "company-console",
+-        "migration": "Verified 2026-07-22 (Gate 6): the route holds no provider/loop ownership \u2014 it authenticates a shared secret, creates the agent run, and delegates to the shared dispatchSkillToWorker, which executes via POST /api/company/tasks/:id/execute-worker through companyOsServerFetch (the canonical Company OS worker/runtime API shared with operator chat)."
++        "migration": "Verified 2026-07-22 (Gate 6): the route holds no provider/loop ownership — it authenticates a shared secret, creates the agent run, and delegates to the shared dispatchSkillToWorker, which executes via POST /api/company/tasks/:id/execute-worker through companyOsServerFetch (the canonical Company OS worker/runtime API shared with operator chat)."
+       }
+     ],
+     "context_stores": [
+@@ -330,9 +330,8 @@
+         "path": "src/database.rs",
+         "decision": "retire",
+         "owner": "legacy-runtime",
+-        "migration": "Replace remaining callers or require explicit legacy-roodb before Gate 7.",
+-        "retirement_gate": "hsm-th1.7",
+-        "retire_by": "2027-09-30"
++        "migration": "Removed by 565e6687; src/database.rs and the legacy-roodb Cargo feature are absent. Preserve this historical inventory row and reject source reintroduction.",
++        "status": "removed"
+       },
+       {
+         "id": "bincode-snapshots",
+diff --git a/docs/company-os/BINARY_CONSOLIDATION_CATALOG.json b/docs/company-os/BINARY_CONSOLIDATION_CATALOG.json
+index 91a899a1..d4aaf504 100644
+--- a/docs/company-os/BINARY_CONSOLIDATION_CATALOG.json
++++ b/docs/company-os/BINARY_CONSOLIDATION_CATALOG.json
+@@ -1,6 +1,6 @@
+ {
+   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
+-  "binary_count": 51,
++  "binary_count": 63,
+   "target_count": 9,
+   "targets": [
+     "canonical",
+@@ -28,265 +28,514 @@
+     {
+       "file": "agentd.rs",
+       "target": "daemon",
+-      "notes": "Candidate subcommand under hsm_daemon or agent runtime daemon."
++      "notes": "Candidate subcommand under hsm_daemon or agent runtime daemon.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "agentd",
++      "source_path": "src/bin/agentd.rs"
+     },
+     {
+       "file": "batch_experiment.rs",
+       "target": "research",
+-      "notes": "Batch research runner; consolidate into research CLI after A2."
++      "notes": "Batch research runner; consolidate into research CLI after A2.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "batch_experiment",
++      "source_path": "src/bin/batch_experiment.rs"
+     },
+     {
+       "file": "conductord.rs",
+       "target": "daemon",
+-      "notes": "Runtime conductor daemon; consolidate with daemon entrypoints."
++      "notes": "Runtime conductor daemon; consolidate with daemon entrypoints.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "conductord",
++      "source_path": "src/bin/conductord.rs"
+     },
+     {
+       "file": "deep_test.rs",
+       "target": "consolidate",
+       "notes": "Test/demo entrypoint; migrate to tests or ops smoke script.",
+       "retirement_gate": "hsm-th1.7",
+-      "retire_by": "2027-09-30"
++      "retire_by": "2027-09-30",
++      "package": "hyper-stigmergy",
++      "cargo_target": "deep_test",
++      "source_path": "src/bin/deep_test.rs"
+     },
+     {
+       "file": "economics_backfill.rs",
+       "target": "ops",
+-      "notes": "Audited owner backfill for workflow-economics lighthouse baselines."
++      "notes": "Audited owner backfill for workflow-economics lighthouse baselines.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "economics_backfill",
++      "source_path": "src/bin/economics_backfill.rs"
+     },
+     {
+       "file": "hsm_agent.rs",
+       "target": "api",
+       "role": "canonical-minimal",
+-      "notes": "Canonical-minimal installable native distribution and headless streaming-JSON adapter over the canonical hsm-agent-core runtime. This packaging role adds no Company OS authority and does not create a tenth consolidation family."
++      "notes": "Canonical-minimal installable native distribution and headless streaming-JSON adapter over the canonical hsm-agent-core runtime. This packaging role adds no Company OS authority and does not create a tenth consolidation family.",
++      "package": "hsm-agent-cli",
++      "cargo_target": "hsm_agent",
++      "source_path": "crates/hsm-agent-cli/src/bin/hsm_agent.rs"
+     },
+     {
+       "file": "hsm_acp.rs",
+       "target": "api",
+-      "notes": "Authenticated ACP stdio protocol adapter over RuntimeSession. It accepts only host-verified company/principal/scope context and owns no Company OS admission, ledger, or terminal authority."
++      "notes": "Authenticated ACP stdio protocol adapter over RuntimeSession. It accepts only host-verified company/principal/scope context and owns no Company OS admission, ledger, or terminal authority.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_acp",
++      "source_path": "src/bin/hsm_acp.rs"
+     },
+     {
+       "file": "hsm_api.rs",
+       "target": "api",
+-      "notes": "API server entrypoint."
++      "notes": "API server entrypoint.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-api",
++      "source_path": "src/bin/hsm_api.rs"
+     },
+     {
+       "file": "hsm_archviz.rs",
+       "target": "ops",
+-      "notes": "Operator visualization utility; consolidate under ops CLI."
++      "notes": "Operator visualization utility; consolidate under ops CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_archviz",
++      "source_path": "src/bin/hsm_archviz.rs"
+     },
+     {
+       "file": "hsm_autoreason.rs",
+       "target": "research",
+-      "notes": "Research/prototype reasoning runner."
++      "notes": "Research/prototype reasoning runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-autoreason",
++      "source_path": "src/bin/hsm_autoreason.rs"
+     },
+     {
+       "file": "hsm_bench.rs",
+       "target": "eval",
+-      "notes": "Benchmark runner; keep under eval CLI family."
++      "notes": "Benchmark runner; keep under eval CLI family.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-bench",
++      "source_path": "src/bin/hsm_bench.rs"
+     },
+     {
+       "file": "hsm_business_pack.rs",
+       "target": "demo",
+-      "notes": "Business-pack demo/product utility."
++      "notes": "Business-pack demo/product utility.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-business-pack",
++      "source_path": "src/bin/hsm_business_pack.rs"
+     },
+     {
+       "file": "hsm_cc_orchestrate.rs",
+       "target": "ops",
+-      "notes": "Codex orchestration helper; consolidate under ops CLI."
++      "notes": "Codex orchestration helper; consolidate under ops CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_cc_orchestrate",
++      "source_path": "src/bin/hsm_cc_orchestrate.rs"
+     },
+     {
+       "file": "hsm_company_os_migrate.rs",
+       "target": "ops",
+-      "notes": "Company OS schema migration adapter; retain as an operator command until migration ownership moves above the kernel."
++      "notes": "Company OS schema migration adapter; retain as an operator command until migration ownership moves above the kernel.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_company_os_migrate",
++      "source_path": "src/bin/hsm_company_os_migrate.rs"
+     },
+     {
+       "file": "hsm_console.rs",
+       "target": "canonical",
+       "role": "canonical-product",
+-      "notes": "Canonical Company OS product server."
++      "notes": "Canonical Company OS product server.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_console",
++      "source_path": "src/bin/hsm_console.rs"
+     },
+     {
+       "file": "hsm_council_demo.rs",
+       "target": "demo",
+-      "notes": "Demo binary; migrate to examples or demo subcommand."
++      "notes": "Demo binary; migrate to examples or demo subcommand.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-council-demo",
++      "source_path": "src/bin/hsm_council_demo.rs"
+     },
+     {
+       "file": "hsm_creds.rs",
+       "target": "ops",
+-      "notes": "Credential operator tool; keep under ops/security CLI."
++      "notes": "Credential operator tool; keep under ops/security CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_creds",
++      "source_path": "src/bin/hsm_creds.rs"
+     },
+     {
+       "file": "hsm_daemon.rs",
+       "target": "daemon",
+-      "notes": "Canonical native worker daemon."
++      "notes": "Canonical native worker daemon.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_daemon",
++      "source_path": "src/bin/hsm_daemon.rs"
+     },
+     {
+       "file": "hsm_daemon_credential.rs",
+       "target": "ops",
+-      "notes": "Provision daemon service identities."
++      "notes": "Provision daemon service identities.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_daemon_credential",
++      "source_path": "src/bin/hsm_daemon_credential.rs"
+     },
+     {
+       "file": "hsm_extension_stdio.rs",
+       "target": "api",
+-      "notes": "Capability-scoped extension lifecycle stdio adapter; keep host policy and ledger authority outside the extension process."
++      "notes": "Capability-scoped extension lifecycle stdio adapter; keep host policy and ledger authority outside the extension process.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_extension_stdio",
++      "source_path": "src/bin/hsm_extension_stdio.rs"
+     },
+     {
+       "file": "hsm_diagnostic.rs",
+       "target": "ops",
+-      "notes": "Diagnostic utility; consolidate under ops CLI."
++      "notes": "Diagnostic utility; consolidate under ops CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_diagnostic",
++      "source_path": "src/bin/hsm_diagnostic.rs"
+     },
+     {
+       "file": "hsm_dream_snapshot_dedupe.rs",
+       "target": "ops",
+-      "notes": "One-shot ledgered dedupe of duplicate dream routing snapshot memory rows; every delete flows through the memory-entry trigger and a governance receipt. Consolidate under the ops CLI."
++      "notes": "One-shot ledgered dedupe of duplicate dream routing snapshot memory rows; every delete flows through the memory-entry trigger and a governance receipt. Consolidate under the ops CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_dream_snapshot_dedupe",
++      "source_path": "src/bin/hsm_dream_snapshot_dedupe.rs"
+     },
+     {
+       "file": "hsm_eval.rs",
+       "target": "eval",
+-      "notes": "Canonical eval runner."
++      "notes": "Canonical eval runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-eval",
++      "source_path": "src/bin/hsm_eval.rs"
+     },
+     {
+       "file": "hsm_full_blend_gate.rs",
+       "target": "eval",
+-      "notes": "Production Postgres retrieval gate over the pooled LongMemEval corpus."
++      "notes": "Production Postgres retrieval gate over the pooled LongMemEval corpus.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_full_blend_gate",
++      "source_path": "src/bin/hsm_full_blend_gate.rs"
+     },
+     {
+       "file": "hsm_golden.rs",
+       "target": "eval",
+-      "notes": "Feature-gated golden eval; keep under eval family."
++      "notes": "Feature-gated golden eval; keep under eval family.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_golden",
++      "source_path": "src/bin/hsm_golden.rs"
+     },
+     {
+       "file": "hsm_hil_eval.rs",
+       "target": "eval",
+-      "notes": "HIL eval runner."
++      "notes": "HIL eval runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-hil-eval",
++      "source_path": "src/bin/hsm_hil_eval.rs"
+     },
+     {
+       "file": "hsm_hygiene.rs",
+       "target": "ops",
+-      "notes": "Explicit review workflow for instruction-hygiene proposals."
++      "notes": "Explicit review workflow for instruction-hygiene proposals.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_hygiene",
++      "source_path": "src/bin/hsm_hygiene.rs"
+     },
+     {
+       "file": "hsm_inbox_draft.rs",
+       "target": "ops",
+-      "notes": "Inbox drafting protocol adapter; model execution enters RuntimeSession::HeadlessCli and cannot author Company task settlement."
++      "notes": "Inbox drafting protocol adapter; model execution enters RuntimeSession::HeadlessCli and cannot author Company task settlement.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_inbox_draft",
++      "source_path": "src/bin/hsm_inbox_draft.rs"
+     },
+     {
+       "file": "hsm_inbox_ingest.rs",
+       "target": "ops",
+-      "notes": "Optional IMAP inbox ingestion adapter; keep as an explicitly feature-gated operator integration until mailbox control-plane consolidation."
++      "notes": "Optional IMAP inbox ingestion adapter; keep as an explicitly feature-gated operator integration until mailbox control-plane consolidation.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_inbox_ingest",
++      "source_path": "src/bin/hsm_inbox_ingest.rs"
+     },
+     {
+       "file": "hsm_longmemeval.rs",
+       "target": "eval",
+-      "notes": "LongMemEval runner."
++      "notes": "LongMemEval runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-longmemeval",
++      "source_path": "src/bin/hsm_longmemeval.rs"
+     },
+     {
+       "file": "hsm_longmemeval_agent_chat.rs",
+       "target": "eval",
+-      "notes": "AgentChat LongMemEval runner."
++      "notes": "AgentChat LongMemEval runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-longmemeval-agent-chat",
++      "source_path": "src/bin/hsm_longmemeval_agent_chat.rs"
+     },
+     {
+       "file": "hsm_memory_embed_backfill.rs",
+       "target": "ops",
+-      "notes": "Read-then-update backfill of missing memory embedding vectors through the configured embed backend; never touches admission, quarantine, or lineage. Consolidate under the ops CLI."
++      "notes": "Read-then-update backfill of missing memory embedding vectors through the configured embed backend; never touches admission, quarantine, or lineage. Consolidate under the ops CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_memory_embed_backfill",
++      "source_path": "src/bin/hsm_memory_embed_backfill.rs"
+     },
+     {
+       "file": "hsm_meta_harness.rs",
+       "target": "eval",
+-      "notes": "Meta-harness runner."
++      "notes": "Meta-harness runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_meta_harness",
++      "source_path": "src/bin/hsm_meta_harness.rs"
+     },
+     {
+       "file": "hsm_native_eval.rs",
+       "target": "eval",
+-      "notes": "Native eval runner."
++      "notes": "Native eval runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-native-eval",
++      "source_path": "src/bin/hsm_native_eval.rs"
+     },
+     {
+       "file": "hsm_otel_ledger_backfill.rs",
+       "target": "ops",
+-      "notes": "Feature-gated (otlp-telemetry) one-shot, read-only ledger-to-OTLP span backfill with deterministic ids, so re-runs are idempotent. Consolidate under the ops CLI."
++      "notes": "Feature-gated (otlp-telemetry) one-shot, read-only ledger-to-OTLP span backfill with deterministic ids, so re-runs are idempotent. Consolidate under the ops CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_otel_ledger_backfill",
++      "source_path": "src/bin/hsm_otel_ledger_backfill.rs"
+     },
+     {
+       "file": "hsm_outer_loop.rs",
+       "target": "eval",
+-      "notes": "Outer-loop eval/proposal runner."
++      "notes": "Outer-loop eval/proposal runner.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_outer_loop",
++      "source_path": "src/bin/hsm_outer_loop.rs"
+     },
+     {
+       "file": "hsm_skills.rs",
+       "target": "ops",
+-      "notes": "Skill management utility."
++      "notes": "Skill management utility.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_skills",
++      "source_path": "src/bin/hsm_skills.rs"
+     },
+     {
+       "file": "hsm_trace2skill.rs",
+       "target": "ops",
+-      "notes": "Trace-to-skill utility; may move to research/ops boundary."
++      "notes": "Trace-to-skill utility; may move to research/ops boundary.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_trace2skill",
++      "source_path": "src/bin/hsm_trace2skill.rs"
+     },
+     {
+       "file": "hsm_transcript_indexer.rs",
+       "target": "ops",
+-      "notes": "Transcript indexer utility."
++      "notes": "Transcript indexer utility.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm-transcript-indexer",
++      "source_path": "src/bin/hsm_transcript_indexer.rs"
+     },
+     {
+       "file": "hsm_vcs_broker.rs",
+       "target": "daemon",
+-      "notes": "Canonical governed VCS mutation broker adapter; remains outside the agent kernel."
++      "notes": "Canonical governed VCS mutation broker adapter; remains outside the agent kernel.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_vcs_broker",
++      "source_path": "src/bin/hsm_vcs_broker.rs"
+     },
+     {
+       "file": "hsm_vcs_broker_probe.rs",
+       "target": "ops",
+-      "notes": "Installed-broker diagnostic probe; consolidate under the operator CLI."
++      "notes": "Installed-broker diagnostic probe; consolidate under the operator CLI.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_vcs_broker_probe",
++      "source_path": "src/bin/hsm_vcs_broker_probe.rs"
+     },
+     {
+       "file": "hsm_vcs_broker_supervisor.rs",
+       "target": "daemon",
+-      "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation."
++      "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_vcs_broker_supervisor",
++      "source_path": "src/bin/hsm_vcs_broker_supervisor.rs"
+     },
+     {
+       "file": "hsm_workspace_clone_bench.rs",
+       "target": "eval",
+-      "notes": "Workspace clone benchmark; retain in the evaluation family and never expose as a product entrypoint."
++      "notes": "Workspace clone benchmark; retain in the evaluation family and never expose as a product entrypoint.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "hsm_workspace_clone_bench",
++      "source_path": "src/bin/hsm_workspace_clone_bench.rs"
+     },
+     {
+       "file": "integration_test.rs",
+       "target": "consolidate",
+       "notes": "Move to tests or smoke scripts.",
+       "retirement_gate": "hsm-th1.7",
+-      "retire_by": "2027-09-30"
++      "retire_by": "2027-09-30",
++      "package": "hyper-stigmergy",
++      "cargo_target": "integration_test",
++      "source_path": "src/bin/integration_test.rs"
+     },
+     {
+       "file": "investigate.rs",
+       "target": "consolidate",
+       "notes": "Investigation helper; merge into ops CLI or scripts.",
+       "retirement_gate": "hsm-th1.7",
+-      "retire_by": "2027-09-30"
++      "retire_by": "2027-09-30",
++      "package": "hyper-stigmergy",
++      "cargo_target": "investigate",
++      "source_path": "src/bin/investigate.rs"
+     },
+     {
+       "file": "kb_builder.rs",
+       "target": "ops",
+-      "notes": "Knowledge-base builder utility."
++      "notes": "Knowledge-base builder utility.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "kb_builder",
++      "source_path": "src/bin/kb_builder.rs"
+     },
+     {
+       "file": "ouroboros_gate.rs",
+       "target": "ops",
+-      "notes": "Policy gate utility."
++      "notes": "Policy gate utility.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "ouroboros_gate",
++      "source_path": "src/bin/ouroboros_gate.rs"
+     },
+     {
+       "file": "runtime_baseline.rs",
+       "target": "eval",
+-      "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint."
++      "notes": "Structured-runtime incumbent/candidate evidence harness; keep in the eval family, never a product entrypoint.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "runtime_baseline",
++      "source_path": "src/bin/runtime_baseline.rs"
+     },
+     {
+       "file": "runtime_promotion_compare.rs",
+       "target": "eval",
+-      "notes": "Fail-closed comparator over the paired artifacts runtime_baseline.rs emits; same eval family as its producer and never a product entrypoint."
++      "notes": "Fail-closed comparator over the paired artifacts runtime_baseline.rs emits; same eval family as its producer and never a product entrypoint.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "runtime_promotion_compare",
++      "source_path": "src/bin/runtime_promotion_compare.rs"
+     },
+     {
+       "file": "teamd.rs",
+       "target": "daemon",
+-      "notes": "Team daemon candidate for daemon consolidation."
++      "notes": "Team daemon candidate for daemon consolidation.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "teamd",
++      "source_path": "src/bin/teamd.rs"
+     },
+     {
+       "file": "tui_codex_demo.rs",
+       "target": "demo",
+-      "notes": "Demo binary; move to examples or demo subcommand."
++      "notes": "Demo binary; move to examples or demo subcommand.",
++      "package": "hyper-stigmergy",
++      "cargo_target": "tui_codex_demo",
++      "source_path": "src/bin/tui_codex_demo.rs"
++    },
++    {
++      "package": "company-os-core",
++      "cargo_target": "company-os-command-registry",
++      "source_path": "crates/company-os-core/src/bin/company_os_command_registry.rs",
++      "file": "company_os_command_registry.rs",
++      "target": "ops",
++      "notes": "Typed Company OS command registry operator entrypoint owned by company-os-core."
++    },
++    {
++      "package": "company-os-core",
++      "cargo_target": "company-os-workflow-benchmark",
++      "source_path": "bench/workload.rs",
++      "file": "workload.rs",
++      "target": "eval",
++      "notes": "Company OS workflow workload benchmark; remains an evaluation entrypoint."
++    },
++    {
++      "package": "company-os-command-runner",
++      "cargo_target": "company-os-command-runner",
++      "source_path": "crates/company-os-command-runner/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Typed command execution utility; transport and authority remain governed by Company OS contracts."
++    },
++    {
++      "package": "company-os-credentials",
++      "cargo_target": "company-os-credentials",
++      "source_path": "crates/company-os-credentials/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Operator credential store utility; does not introduce an independent runtime loop."
++    },
++    {
++      "package": "company-os-db-cli",
++      "cargo_target": "company-os-db",
++      "source_path": "crates/company-os-db-cli/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Typed database backup and maintenance CLI owning private artifact filesystem checks."
++    },
++    {
++      "package": "company-os-provider-broker-cli",
++      "cargo_target": "company-os-provider-broker-cli",
++      "source_path": "crates/company-os-provider-broker-cli/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Provider broker operator CLI; retains the admitted capability and provider boundary."
++    },
++    {
++      "package": "company-os-provider-evidence-cli",
++      "cargo_target": "company-os-provider-evidence",
++      "source_path": "crates/company-os-provider-evidence-cli/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Provider readiness/evidence CLI; observational evidence remains separate from dispatch authority."
++    },
++    {
++      "package": "company-os-pack-cli",
++      "cargo_target": "company-os",
++      "source_path": "crates/company-os-pack-cli/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Typed pack installation and validation operator command."
++    },
++    {
++      "package": "companyos-device",
++      "cargo_target": "companyos",
++      "source_path": "crates/companyos-device/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "Authenticated local Company OS device and identity CLI; host membership remains authoritative."
++    },
++    {
++      "package": "companyos-device",
++      "cargo_target": "companyos-daemon",
++      "source_path": "crates/companyos-device/src/daemon_main.rs",
++      "file": "daemon_main.rs",
++      "target": "daemon",
++      "notes": "Local device identity/session companion daemon; separate from the Company OS runtime kernel."
++    },
++    {
++      "package": "companyos-ida-broker",
++      "cargo_target": "companyos-ida-broker",
++      "source_path": "crates/companyos-ida-broker/src/main.rs",
++      "file": "main.rs",
++      "target": "ops",
++      "notes": "IDA integration broker entrypoint; no independent Company OS agent runtime authority."
++    },
++    {
++      "package": "hsm-compaction-window-bench",
++      "cargo_target": "hsm-compaction-window-bench",
++      "source_path": "crates/hsm-compaction-window-bench/src/main.rs",
++      "file": "main.rs",
++      "target": "eval",
++      "notes": "Compaction window benchmark over the existing agent kernel contracts."
+     }
+   ],
+   "retired_binaries": [
+diff --git a/migrations/20261013020000__human_principal_discovery_parity.sql b/migrations/20261013020000__human_principal_discovery_parity.sql
+new file mode 100644
+index 00000000..f0e84183
+--- /dev/null
++++ b/migrations/20261013020000__human_principal_discovery_parity.sql
+@@ -0,0 +1,83 @@
++-- Discover the device-authorized human identities already admitted by
++-- company_authenticate_principal_token(..., FALSE). Discovery remains a
++-- stable, tenant-bound projection; it grants no scope or mutation authority.
++-- Preserve the existing role, expiry, refresh-purpose and ambiguity checks.
++-- Tiny role-separated parity fixture: tasks/papercut-remediation-2026-10-13/
++-- auth-principal-discovery-postgresql-proof.py. Full migration replay and
++-- application HTTP integration remain separate release gates.
++
++CREATE OR REPLACE FUNCTION public.company_find_active_principal_token(p_token_hash text)
++ RETURNS TABLE(company_id uuid, token_id uuid, principal text, principal_kind text, principal_id uuid)
++ LANGUAGE plpgsql
++ STABLE SECURITY DEFINER
++ SET search_path TO 'pg_catalog', 'public'
++AS $function$
++DECLARE
++    bound_company_id UUID := public.app_current_company_id();
++BEGIN
++    IF NOT (
++        pg_has_role(session_user, 'hsm_company_runtime', 'MEMBER')
++        OR pg_has_role(session_user, 'hsm_company_readonly', 'MEMBER')
++        OR pg_has_role(session_user, 'hsm_company_migration_owner', 'MEMBER')
++        OR EXISTS (
++            SELECT 1 FROM pg_catalog.pg_roles
++             WHERE rolname = session_user AND rolsuper
++        )
++    ) THEN
++        RAISE EXCEPTION 'runtime capability required to resolve principal token'
++            USING ERRCODE = 'insufficient_privilege';
++    END IF;
++    IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
++        RETURN;
++    END IF;
++    RETURN QUERY
++    SELECT token.company_id,
++           token.id,
++           CASE token.principal_kind
++               WHEN 'company_agent' THEN agent.name
++               WHEN 'agent_binding' THEN binding.label
++               WHEN 'human_membership' THEN 'human-membership:' || membership.id::text
++           END,
++           token.principal_kind,
++           token.principal_id
++      FROM public.company_principal_tokens AS token
++      LEFT JOIN public.company_agents AS agent
++        ON agent.company_id = token.company_id
++       AND agent.id = token.principal_id
++       AND agent.status = 'active'
++       AND token.principal_kind = 'company_agent'
++      LEFT JOIN public.agent_bindings AS binding
++        ON binding.company_id = token.company_id
++       AND binding.id = token.principal_id
++       AND binding.status = 'active'
++       AND token.principal_kind = 'agent_binding'
++      LEFT JOIN public.company_human_memberships AS membership
++        ON membership.company_id = token.company_id
++       AND membership.id = token.principal_id
++       AND membership.status = 'active'
++       AND token.principal_kind = 'human_membership'
++      LEFT JOIN public.human_identities AS human_identity
++        ON human_identity.id = membership.human_identity_id
++       AND human_identity.status = 'active'
++      LEFT JOIN public.company_device_authorizations AS device_authorization
++        ON device_authorization.id = token.device_authorization_id
++       AND device_authorization.company_id = token.company_id
++       AND device_authorization.membership_id = membership.id
++       AND device_authorization.status = 'active'
++       AND (device_authorization.expires_at IS NULL
++            OR device_authorization.expires_at > clock_timestamp())
++     WHERE token.token_hash = p_token_hash
++       AND NOT EXISTS (SELECT 1 FROM public.company_cli_refresh_credentials purpose WHERE purpose.token_id=token.id)
++       AND token.status = 'active'
++       AND (token.expires_at IS NULL OR token.expires_at > clock_timestamp())
++       AND (bound_company_id IS NULL OR token.company_id = bound_company_id)
++       AND ((token.principal_kind = 'company_agent' AND agent.id IS NOT NULL)
++            OR (token.principal_kind = 'agent_binding' AND binding.id IS NOT NULL)
++            OR (token.principal_kind = 'human_membership'
++                AND human_identity.id IS NOT NULL
++                AND device_authorization.id IS NOT NULL
++                AND token.authorization_version = membership.authorization_version))
++     ORDER BY token.company_id, token.id
++     LIMIT 2;
++END
++$function$;

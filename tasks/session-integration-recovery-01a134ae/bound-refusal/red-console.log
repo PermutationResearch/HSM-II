@@ -1,0 +1,9 @@
+integration: initialize temporary cluster: passed
+integration: start temporary cluster: passed
+integration: create integration_fresh: passed
+integration: integration_fresh role bootstrap: passed
+integration: integration_fresh ownership: passed
+integration: fresh migrations: passed
+integration: integration_fresh runtime: public bound-refusal HTTP compatibility: failed
+integration: temporary cluster cleanup: passed
+{"probe":"old_binary_regression","exit_code":1,"migrations":541,"http_fixture_verified":false,"cleanup":"passed","proof":"/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red-fixture-proof.json","error":"integration_fresh runtime: public bound-refusal HTTP compatibility failed: {\"schema\":\"company_os.private_runtime_acceptance.v1\",\"passed\":false,\"database\":\"fresh\"}\nPUBLIC_BOUND_REFUSAL_RED: 7 missing ledger receipts\n\u001b[2m2026-10-13T18:53:19.215772Z\u001b[0m \u001b[33m WARN\u001b[0m \u001b[2mhsm_ttsr\u001b[0m\u001b[2m:\u001b[0m governed TTSR worker is in recovery-only mode: no valid trainer allowlist; new execution claims are disabled\n▲ Next.js 16.4.0\n- Local:         http://127.0.0.1:37328\n- Network:       http://127.0.0.1:37328\n✓ Ready in 249ms\n✓ Running next.config.mjs took 32ms\n⚠ \"next start\" does not work with \"output: standalone\" configuration. Use \"node .next/standalone/server.js\" instead.\n\n\nLog: /Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/07.log"}

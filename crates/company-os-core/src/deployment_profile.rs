@@ -66,13 +66,22 @@ impl CompanyOsDeploymentProfile {
 
     /// Whether a model-facing runtime registry may expose this tool.
     ///
-    /// Governed Analytics receives semantic and quality context through the exact approved-query
-    /// result envelope, so the model gets no general mutation, filesystem, shell, discovery,
-    /// communication, network, or raw-query tools.
+    /// Governed Analytics exposes bounded compiler draft authoring and exact approved-query
+    /// execution, pinned semantic-contract metadata and session-scoped output recall. It exposes
+    /// no human approval, general mutation, filesystem, shell, discovery, communication, network,
+    /// or raw-query tools.
     pub fn permits_model_tool(self, tool_name: &str) -> bool {
         match self {
             Self::Operational => true,
-            Self::GovernedAnalytics => tool_name == "company_sql_query",
+            Self::GovernedAnalytics => {
+                matches!(
+                    tool_name,
+                    "company_sql_query"
+                        | "company_analytics_compile"
+                        | "company_analytics_contract_get"
+                        | "recall_tool_output"
+                )
+            }
         }
     }
 }
@@ -92,6 +101,9 @@ mod tests {
         assert!(profile.permits_model_tool("bash"));
         assert!(profile.permits_model_tool("company_create_task"));
         assert!(profile.permits_model_tool("company_sql_query"));
+        assert!(profile.permits_model_tool("company_analytics_compile"));
+        assert!(profile.permits_model_tool("company_analytics_contract_get"));
+        assert!(profile.permits_model_tool("recall_tool_output"));
     }
 
     #[test]
@@ -104,8 +116,12 @@ mod tests {
         assert!(!profile.permits_automatic_provider_failover());
         assert!(profile.requires_approved_analytics_queries());
         assert!(profile.permits_model_tool("company_sql_query"));
+        assert!(profile.permits_model_tool("company_analytics_compile"));
+        assert!(profile.permits_model_tool("company_analytics_contract_get"));
+        assert!(profile.permits_model_tool("recall_tool_output"));
         for forbidden in [
             "company_create_task",
+            "company_analytics_review",
             "write_file",
             "bash",
             "company_schema_search",

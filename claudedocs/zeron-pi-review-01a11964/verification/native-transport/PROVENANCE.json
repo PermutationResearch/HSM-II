@@ -1,0 +1,9 @@
+{
+  "scope": "Production world module unchanged including both public transport tests; exact source slices for RPC world arms, config, client new/url/auth, UUID validation and redaction. Harness-only RPC container and fail-closed unavailable protected binding seam; no host credential access. Not full desktop crate test.",
+  "sources": {
+    "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/engine/src/company_surfaces.rs": "07894a49d5d9ee5e8140f63fc4dda3f7842618b0c475086414d64f5e1cdca075",
+    "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/engine/src/company_surfaces/world.rs": "9d8422f505ee0e7ef73cbd22311098c8a0d370975088e4a6e44b769812fe5863",
+    "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/engine/src/company_surfaces/records.rs": "91fd0a16527fb499981f4b9a1c5aa931bb0421595751acfc985e48483905ea9f",
+    "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/company-os-viewport/src/lib.rs": "f23b8c52faa9d99fcb8f80b3ee0cecff7967cdb387c08e3939e8500445c698af"
+  }
+}
