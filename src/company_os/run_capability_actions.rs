@@ -279,8 +279,13 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let authorization = segments.len() == 8
         && matches!(
             segments[7],
-            "authorize" | "events" | "finish" | "identity" | "session-credential" | "conversation"
-            | "provider-evidence"
+            "authorize"
+                | "events"
+                | "finish"
+                | "identity"
+                | "session-credential"
+                | "conversation"
+                | "provider-evidence"
         );
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }

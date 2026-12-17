@@ -11,33 +11,37 @@
 // successful runs it can judge is dropped: it sees a symptom runs recover from,
 // not a cause.
 // Failure modes: docs/company-os/hsm-ii-failures-v1.jsonld.
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
-import { databaseUrl, NO_DATABASE_URL, runPsqlReadOnly } from './lib/company-os-db.mjs';
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { databaseUrl, NO_DATABASE_URL, runPsqlReadOnly } from "./lib/company-os-db.mjs";
 
-const READ_ONLY_URL_NAMES = ['HSM_COMPANY_OS_READ_ONLY_DATABASE_URL', 'HSM_COMPANY_OS_DATABASE_URL', 'DATABASE_URL'];
+const READ_ONLY_URL_NAMES = [
+  "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+  "HSM_COMPANY_OS_DATABASE_URL",
+  "DATABASE_URL",
+];
 const MAX_FIRE_RATE_ON_SUCCESS = 0.1;
-const MATCHES = ['exactMatch', 'closeMatch', 'broadMatch'];
+const MATCHES = ["exactMatch", "closeMatch", "broadMatch"];
 
 // Returns { modes: Set<id>, sources: { <source>: { <label>: <mode id> } } }.
 export function loadFailureModes() {
-  const url = new URL('../docs/company-os/hsm-ii-failures-v1.jsonld', import.meta.url);
+  const url = new URL("../docs/company-os/hsm-ii-failures-v1.jsonld", import.meta.url);
   const modes = new Set();
   const sources = {};
-  for (const node of JSON.parse(readFileSync(url, 'utf8'))['@graph']) {
-    if (node['@type'].includes('hsm:FailureMode')) modes.add(node['@id'].replace('failure:', ''));
-    if (!node['@type'].includes('hsm:ClassifierLabel')) continue;
-    const source = node.inScheme.split('/').at(-1);
+  for (const node of JSON.parse(readFileSync(url, "utf8"))["@graph"]) {
+    if (node["@type"].includes("hsm:FailureMode")) modes.add(node["@id"].replace("failure:", ""));
+    if (!node["@type"].includes("hsm:ClassifierLabel")) continue;
+    const source = node.inScheme.split("/").at(-1);
     const target = MATCHES.map((match) => node[match]).find(Boolean);
-    (sources[source] ??= {})[node.notation] = target.replace('failure:', '');
+    (sources[source] ??= {})[node.notation] = target.replace("failure:", "");
   }
   return { modes, sources };
 }
 
 const summaryDetector = (id, mode, pattern) => ({
   id,
-  evidence: 'agent_runs.summary',
+  evidence: "agent_runs.summary",
   detect: (run) => (run.summary ? (pattern.test(run.summary) ? mode : null) : undefined),
 });
 
@@ -45,29 +49,35 @@ const summaryDetector = (id, mode, pattern) => ({
 // The first detector that names a mode wins, so the most specific come first.
 export function detectors(traceLabels) {
   return [
-    summaryDetector('credentials-key-missing', 'harness-interrupted', /HSM_COMPANY_CREDENTIALS_KEY is missing\/invalid/),
     summaryDetector(
-      'provider-request-blocked',
-      'harness-interrupted',
+      "credentials-key-missing",
+      "harness-interrupted",
+      /HSM_COMPANY_CREDENTIALS_KEY is missing\/invalid/,
+    ),
+    summaryDetector(
+      "provider-request-blocked",
+      "harness-interrupted",
       /^Company OS provider request was not started because /,
     ),
     summaryDetector(
-      'provider-outcome-ambiguous',
-      'harness-interrupted',
+      "provider-outcome-ambiguous",
+      "harness-interrupted",
       /^Company OS provider recovery requires reconciliation/,
     ),
     summaryDetector(
-      'provider-gave-no-answer',
-      'provider-unavailable',
+      "provider-gave-no-answer",
+      "provider-unavailable",
       /^LLM unavailable for agentic execution|worker LLM unavailable/,
     ),
     {
-      id: 'tool-step-failed',
-      evidence: 'agent_run_traces.error_taxonomy',
+      id: "tool-step-failed",
+      evidence: "agent_run_traces.error_taxonomy",
       detect(run) {
         if (!Array.isArray(run.categories)) return undefined;
         // worker_error only says the run failed, which is already known.
-        const known = run.categories.filter((label) => traceLabels[label] && traceLabels[label] !== 'undiagnosed');
+        const known = run.categories.filter(
+          (label) => traceLabels[label] && traceLabels[label] !== "undiagnosed",
+        );
         if (known.length) return traceLabels[known[0]];
         return run.categories.length ? undefined : null;
       },
@@ -84,11 +94,11 @@ export function buildReport(runs, { sources }) {
     succeeded: { yes: 0, no: 0, abstain: 0 },
   }));
   const judged = runs.map((run) => {
-    const failed = run.outcome !== 'success';
+    const failed = run.outcome !== "success";
     const answers = active.map((detector) => detector.detect(run));
     answers.forEach((answer, index) => {
-      const verdict = answer === undefined ? 'abstain' : answer === null ? 'no' : 'yes';
-      scores[index][failed ? 'failed' : 'succeeded'][verdict] += 1;
+      const verdict = answer === undefined ? "abstain" : answer === null ? "no" : "yes";
+      scores[index][failed ? "failed" : "succeeded"][verdict] += 1;
     });
     return { run, failed, answers };
   });
@@ -102,7 +112,9 @@ export function buildReport(runs, { sources }) {
     const hit = answers.findIndex((answer, index) => answer && !scores[index].dropped);
     if (hit < 0) return [];
     const { id, evidence } = active[hit];
-    return [{ trace_id: run.trace_id, run_id: run.run_id, mode: answers[hit], detector: id, evidence }];
+    return [
+      { trace_id: run.trace_id, run_id: run.run_id, mode: answers[hit], detector: id, evidence },
+    ];
   });
   return {
     runs: runs.length,
@@ -135,28 +147,30 @@ function render(report) {
   }
   const lines = [
     `${report.runs} finished runs, ${report.failed} failed, ${report.unclassified} of those without a failure class`,
-    '',
-    'Failure modes the stored record supports:',
+    "",
+    "Failure modes the stored record supports:",
     ...Object.entries(found).map(([key, count]) => `  ${String(count).padStart(4)}  ${key}`),
     `  ${String(report.undecided).padStart(4)}  not enough evidence`,
-    '',
-    'Detectors (yes / no / abstain)        failed runs        successful runs',
+    "",
+    "Detectors (yes / no / abstain)        failed runs        successful runs",
   ];
   for (const { id, failed, succeeded, dropped } of report.detectors) {
     const cell = (c) => `${c.yes} / ${c.no} / ${c.abstain}`;
-    lines.push(`  ${id.padEnd(34)}${cell(failed).padEnd(19)}${cell(succeeded)}${dropped ? '  dropped' : ''}`);
+    lines.push(
+      `  ${id.padEnd(34)}${cell(failed).padEnd(19)}${cell(succeeded)}${dropped ? "  dropped" : ""}`,
+    );
   }
-  return lines.join('\n');
+  return lines.join("\n");
 }
 
 function main() {
   const { values } = parseArgs({
-    options: { 'database-url': { type: 'string' }, json: { type: 'boolean', default: false } },
+    options: { "database-url": { type: "string" }, json: { type: "boolean", default: false } },
   });
-  const url = databaseUrl(values['database-url'], READ_ONLY_URL_NAMES);
+  const url = databaseUrl(values["database-url"], READ_ONLY_URL_NAMES);
   if (!url) throw new Error(NO_DATABASE_URL);
   const output = runPsqlReadOnly(url, SQL);
-  const runs = output ? output.split('\n').map((line) => JSON.parse(line)) : [];
+  const runs = output ? output.split("\n").map((line) => JSON.parse(line)) : [];
   const report = buildReport(runs, loadFailureModes());
   console.log(values.json ? JSON.stringify(report, null, 2) : render(report));
 }

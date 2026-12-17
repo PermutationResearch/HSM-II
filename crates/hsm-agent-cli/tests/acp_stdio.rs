@@ -827,8 +827,7 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
     .unwrap();
     store.save(checkpoint.clone(), None).await.unwrap();
     let authority =
-        AcpResumeAuthority::new(store.clone(), workspace_root(), workspace, digest('b'))
-            .unwrap();
+        AcpResumeAuthority::new(store.clone(), workspace_root(), workspace, digest('b')).unwrap();
     let recorder = Arc::new(CapturingRefusalRecorder::default());
     let mut config = authorized_config(base_url, journal_path.clone(), Some(authority));
     // Keep the provider timeout outside receive()'s two-second deadline so
