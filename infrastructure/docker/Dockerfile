@@ -16,23 +16,37 @@
 # ---------------------------------------------------------------------------
 # Console
 # ---------------------------------------------------------------------------
-FROM node:22.23.4-bookworm-slim AS console-builder
+FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
+FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS console-builder
 
 ARG SOURCE_DATE_EPOCH=0
+ARG DEBIAN_SNAPSHOT=20260902T000000Z
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 
-WORKDIR /console
+# setup-effectcraft.mjs extracts its checksum-verified release with unzip.
+RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\n' \
+      "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
+    && rm -f /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Check-Valid-Until=false update \
+    && apt-get install -y --no-install-recommends unzip ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build/web/company-console
 
 # Lockfile-only layer so dependency installs cache across source edits.
-COPY web/company-console/package.json web/company-console/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+COPY web/company-console/package.json web/company-console/bun.lock ./
+RUN bun install --frozen-lockfile
 
+# run-next-with-path.sh builds OpenUI relative to the repository root.
+COPY integrations/company-os-openui /build/integrations/company-os-openui
+COPY config/company-os-quality-pack.v1.json /build/config/
 COPY web/company-console/ ./
 
 # `next build` (output: "standalone") plus the asset copy that Next omits —
 # without it the bundle serves HTML with 404s on /_next/static/*.
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN npm run build
+RUN bun run build
 
 # ---------------------------------------------------------------------------
 # API binary
@@ -73,7 +87,6 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY native ./native
 COPY research ./research
-COPY external_integrations/hermes/hermes-bridge ./external_integrations/hermes/hermes-bridge
 COPY src ./src
 
 # `sqlx::migrate!("../../migrations")` embeds every migration into the binary at
@@ -89,6 +102,9 @@ RUN sh /tmp/verify-migration-release.sh "$VCS_REF" /build/migrations /tmp/compan
 COPY config ./config
 COPY web/company-console/app ./web/company-console/app
 COPY architecture ./architecture
+COPY integrations/company-os-openui/dist/server-compiler.js ./integrations/company-os-openui/dist/
+COPY scripts/agent-research.mjs scripts/agent-research-openjev-judge.mjs ./scripts/
+COPY scripts/lib/agent-research-discovery.mjs scripts/lib/agent-research-symbols.mjs ./scripts/lib/
 
 # Keep the release build within the memory envelope of the local/CI builder.
 # `full` is the default feature set, named here so the image is explicit about
@@ -101,7 +117,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
-FROM node:22.23.4-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS runtime
 
 ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT=20260902T000000Z
@@ -134,8 +150,8 @@ WORKDIR /app
 
 COPY --from=rust-builder /usr/local/bin/hsm_console /usr/local/bin/hsm_console
 COPY --from=rust-builder /tmp/company-os-migration-provenance /etc/company-os-migration-provenance
-COPY --from=console-builder /console/.next/standalone /app/console
-COPY --from=console-builder /console/public /app/console/public
+COPY --from=console-builder /build/web/company-console/.next/standalone /app/console
+COPY --from=console-builder /build/web/company-console/public /app/console/public
 COPY infrastructure/docker/company-os-entrypoint.sh /usr/local/bin/company-os-entrypoint
 
 # Read-only runtime data. `repo_root_guess()` resolves to the working directory,

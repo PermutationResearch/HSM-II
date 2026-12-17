@@ -212,6 +212,22 @@ Treat **Postgres Company OS** as the **single source of operational truth** for 
 
 Anything labeled **“intelligence”** in product terms should **read and write through this graph** (or explicitly **sync into** it), not maintain a second ledger the UI pretends is equally real.
 
+### Company context stays outside agent memory
+
+Company context lives in the graph above, never in an agent's own memory. A worker gets company facts from the DB-built prompt and the `company_memory_*` tools, and records what it learned with `company_memory_append`. An agent's own memory is shared by every company it serves, invisible to governance, and lost when the agent, model, or session changes.
+
+Enforced today:
+
+- Native Company OS turns (leased worker, auto-dispatch, Ralph reviewer) build their agent with `EnhancedPersonalAgent::initialize_for_company`. It reads none of the agent home's `MEMORY.md`, `USER.md`, business pack, AutoContext hints, or world beliefs into the prompt, and writes no journal, extracts, Honcho profile, AutoContext learning, or world state back. Tools, skills, `AGENTS.md`, and `prompt.template.md` still apply because they are instructions, not company context. Test: `company_scope_tests` in `src/personal/enhanced_agent.rs`.
+- Broker-launched Claude Code runs get `autoMemoryEnabled: false` in their seeded settings and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so the durable per-company `projects/` tree holds transcripts only (`scripts/company-os-provider-broker.test.sh`). Vendor coding workers already run with a disposable per-run `HOME`.
+- A chat turn's outcome is written to its agent run and task note. A failed write is retried once and reported (`finalized: false`), never assumed (`web/company-console/app/lib/agent-run-finalization.ts`).
+- Company turns write nothing to the agent home's `memory/task_trail.jsonl`, which every company shares. Company work runs with `TaskTrail::disabled()`; its turns and tool receipts are journaled per run in Postgres (`task_events` receipts, `RunScopeToolExecutionJournal`). The company overview's `audit` block counts runs, tool calls, and failed tool calls from those records (`load_company_audit_summary`), not from the file.
+- Context-repo notes under `<hsmii_home>/context-repos/` are drafts. The only reader is `POST …/context-repo/publish`, which turns them into `company_memory_entries`; no agent prompt reads an unpublished note.
+
+- Chats the desktop runs through the provider broker (Claude Code, Codex, OMP, PI over ACP) are recorded in Company OS. `scripts/company-os-acp-recorder.py` sits between the desktop and the adapter and writes each user prompt and final reply under the run grant to `POST …/agent-runs/<run>/capability-actions/conversation` (`src/company_os/provider_conversation.rs`). Each session is a `chat_threads` row owned by the grant's principal, keyed `acp-session:<desktop session id>`, with the same summary tree as companion chats. When a provider refuses `session/load` because its transcript is gone, the recorder rebuilds the session from Postgres. The provider transcript under `~/.hsmii/company-os/sessions/` is now a working copy. Tests: `tests/test_company_os_acp_recorder.py`, `provider_chat_is_recorded_in_company_os_and_reloads`, `scripts/company-os-provider-broker.test.sh`.
+
+Still digest-only: tool calls and tool results inside broker-launched sessions reach Company OS as governance receipts with input and result digests, not full content.
+
 ### Task-state event-sourcing boundary
 
 `company_task_state_events` is the canonical history for **task state**. Version 1 is an explicit

@@ -14,7 +14,6 @@
 
 use super::*;
 mod apple_clonefile;
-mod atomic_rename;
 mod capacity;
 mod linux_reflink;
 
@@ -899,18 +898,10 @@ fn try_native_workspace_clone(
     apple_clonefile::try_apple_clonefile_workspace_clone(source, destination)
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn linux_reflink_errno_is_fallback(errno: libc::c_int) -> bool {
-    linux_reflink::linux_reflink_errno_is_fallback(errno)
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn try_linux_reflink_workspace_clone(
-    source: &Path,
-    destination: &Path,
-) -> Result<Option<WorkspaceCloneBackend>, String> {
-    linux_reflink::try_linux_reflink_workspace_clone(source, destination)
-}
+#[cfg(test)]
+use linux_reflink::linux_reflink_errno_is_fallback;
+#[cfg(all(test, not(target_os = "linux")))]
+use linux_reflink::try_linux_reflink_workspace_clone;
 
 #[cfg(target_os = "linux")]
 fn try_native_workspace_clone(

@@ -2,7 +2,7 @@
 name = "company-os-remote-exec"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.84"
+rust-version = "1.90"
 description = "Prototype remote execution backend: disposable sandbox exec server, provider seam, and a CommandExecutor for the typed command lane"
 license = "MIT"
 publish = false
@@ -21,6 +21,9 @@ company-os-command-runner = { path = "../company-os-command-runner" }
 company-os-core = { path = "../company-os-core" }
 company-os-run-capability = { path = "../company-os-run-capability" }
 libc = "0.2"
+# Blocking HTTPS to provider control planes and sandbox edges. rustls keeps
+# the TLS stack identical on macOS hosts and Linux musl builds.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

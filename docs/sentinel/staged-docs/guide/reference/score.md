@@ -6,13 +6,13 @@ This describes what the Company OS typed adapter consumes. The standalone reputa
 
 The success body contains:
 
-| Field | Contract |
-| --- | --- |
-| `combinedScore` | Finite number from -100 to 100; native score, not a probability |
-| `confidence` | Finite number from 0 to 1 |
-| `evidenceStatus` | `cold_start`, `thin_file`, `developing`, or `established` |
-| `reasonCodes` | Array of explanation codes; the adapter currently allows omission and defaults to an empty array |
-| `modelVersion` | String identifying the scoring model |
+| Field            | Contract                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| `combinedScore`  | Finite number from -100 to 100; native score, not a probability                                  |
+| `confidence`     | Finite number from 0 to 1                                                                        |
+| `evidenceStatus` | `cold_start`, `thin_file`, `developing`, or `established`                                        |
+| `reasonCodes`    | Array of explanation codes; the adapter currently allows omission and defaults to an empty array |
+| `modelVersion`   | String identifying the scoring model                                                             |
 
 Do not substitute `/v1/score`, bearer authentication, `0..100` scores, pricing multipliers, or normalized `0..1` scores.
 

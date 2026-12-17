@@ -16,10 +16,7 @@ anyhow = "1.0"
 chrono = { version = "0.4", features = ["clock"] }
 clap = { version = "4.5", features = ["derive"] }
 company-os-core = { path = "../company-os-core" }
-sqlx = { version = "0.8.6", default-features = false, features = [
-    "runtime-tokio-native-tls",
-    "postgres",
-] }
+sqlx.workspace = true
 tokio = { version = "1.36", features = ["rt", "macros"] }
 
 [lints]

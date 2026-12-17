@@ -95,7 +95,7 @@ pub(super) struct ShadowPlan {
 
 pub(super) enum PreparedCandidateEffect {
     Plan(ShadowPlan),
-    Unavailable(CandidateEffectReport),
+    Unavailable(Box<CandidateEffectReport>),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -290,8 +290,8 @@ pub(super) fn unavailable_report(
     model: String,
     reason: &str,
     minimum_delta: f64,
-) -> CandidateEffectReport {
-    CandidateEffectReport {
+) -> Box<CandidateEffectReport> {
+    Box::new(CandidateEffectReport {
         schema: "hsm.si.candidate-effect-report/v1",
         evaluator_version: EVALUATOR_VERSION,
         execution_scope: "inert_raw_completion_answer_keywords",
@@ -313,7 +313,7 @@ pub(super) fn unavailable_report(
         replay_evidence: None,
         baseline_observations: Vec::new(),
         candidate_observations: Vec::new(),
-    }
+    })
 }
 
 pub(super) fn invalidate_report(report: &mut CandidateEffectReport, reason: &str) {
@@ -361,7 +361,9 @@ fn shadow_model() -> String {
         .or_else(|| named_model("HSM_SI_LLM_MODEL"))
         .or_else(|| named_model("HSM_AGENT_CHAT_MODEL"))
         .or_else(|| named_model("DEFAULT_LLM_MODEL"))
-        .unwrap_or_else(|| crate::model_config::resolve_model_from_env("gpt-4o-mini"))
+        .unwrap_or_else(|| {
+            crate::model_config::resolve_model_from_env(crate::model_config::defaults::REMOTE_CHAT)
+        })
 }
 
 pub(super) fn configured_runs() -> usize {

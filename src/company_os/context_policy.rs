@@ -10,10 +10,8 @@
 //!   4. Full wildcard ('*', '*') — catch-all
 //!
 //! Tag semantics for scoring:
-//!   - foreground_tags  → +2x base_score per matching tag (net 3x for a
-//!                        single match, stacking further for multiple
-//!                        matches; a base_score of 0 gets no boost, and
-//!                        there is no forced inclusion in the kept top-k)
+//!   - Each matching foreground tag adds twice the base score.
+//!     A zero base score stays zero. A match does not guarantee inclusion in the top k.
 //!   - background_tags  → score multiplied by 0.5 (reduced rank)
 //!   - discard_tags     → score = 0 and hard-excluded from the kept top-k
 
@@ -900,7 +898,10 @@ fn chunk_text_policy(input: &str, chunk_chars: usize) -> Vec<String> {
 /// negative `chunk_chars` sign-extends to ~usize::MAX on the `as usize` cast
 /// in `apply_policy_to_text`/`chunk_text_policy` and panics `String::with_capacity`
 /// with a capacity overflow, so this must run before either field reaches storage.
-fn validate_policy_sizing(chunk_chars: i32, keep_top_k: i32) -> Result<(), (StatusCode, Json<Value>)> {
+fn validate_policy_sizing(
+    chunk_chars: i32,
+    keep_top_k: i32,
+) -> Result<(), (StatusCode, Json<Value>)> {
     if chunk_chars <= 0 {
         return Err((
             StatusCode::BAD_REQUEST,

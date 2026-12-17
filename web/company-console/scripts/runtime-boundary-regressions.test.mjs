@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 
 import * as proxySafety from "../app/lib/proxy-safety.ts";
 import * as integrationImport from "../app/lib/integration-import.ts";
+import { claimWork } from "../app/lib/company-control-v2.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(root, path), "utf8");
@@ -18,12 +19,13 @@ test("every catch-all proxy contains decoded path segments inside its upstream p
     assert.match(read(route), /buildScopedUpstreamUrl/, route);
   }
   assert.throws(
-    () => proxySafety.buildScopedUpstreamUrl(
-      "http://127.0.0.1:3847",
-      "/api/console",
-      ["foo/../../company", "secrets"],
-      "",
-    ),
+    () =>
+      proxySafety.buildScopedUpstreamUrl(
+        "http://127.0.0.1:3847",
+        "/api/console",
+        ["foo/../../company", "secrets"],
+        "",
+      ),
     /unsafe proxy path/,
   );
   assert.equal(
@@ -39,11 +41,13 @@ test("every catch-all proxy contains decoded path segments inside its upstream p
 
 test("proxy response headers cannot set console-origin cookies", () => {
   assertFunction(proxySafety.sanitizeProxyResponseHeaders, "sanitizeProxyResponseHeaders export");
-  const headers = proxySafety.sanitizeProxyResponseHeaders(new Headers({
-    "set-cookie": "op_token=attacker; HttpOnly",
-    "content-type": "application/json",
-    "transfer-encoding": "chunked",
-  }));
+  const headers = proxySafety.sanitizeProxyResponseHeaders(
+    new Headers({
+      "set-cookie": "op_token=attacker; HttpOnly",
+      "content-type": "application/json",
+      "transfer-encoding": "chunked",
+    }),
+  );
   assert.equal(headers.get("set-cookie"), null);
   assert.equal(headers.get("transfer-encoding"), null);
   assert.equal(headers.get("content-type"), "application/json");
@@ -128,7 +132,10 @@ test("bootstrap activation includes company identity", () => {
   // The root route now redirects to /workspace; the retained classic
   // company-creation surface owns the direct bootstrap-session activation.
   const page = read("app/classic/page.tsx");
-  const call = page.match(/fetch\(["']\/api\/governance-session[\s\S]{0,500}?JSON\.stringify\(\{[\s\S]{0,180}?\}\)/)?.[0] ?? "";
+  const call =
+    page.match(
+      /fetch\(["']\/api\/governance-session[\s\S]{0,500}?JSON\.stringify\(\{[\s\S]{0,180}?\}\)/,
+    )?.[0] ?? "";
   assert.match(call, /companyId\s*:/);
 });
 
@@ -151,7 +158,10 @@ test("request size enforcement measures UTF-8 bytes and checks declared length",
   assertFunction(integrationImport.utf8ByteLength, "utf8ByteLength export");
   assert.equal(integrationImport.utf8ByteLength("😀"), 4);
   assertFunction(integrationImport.declaredBodyTooLarge, "declaredBodyTooLarge export");
-  assert.equal(integrationImport.declaredBodyTooLarge(new Headers({ "content-length": "65537" }), 65536), true);
+  assert.equal(
+    integrationImport.declaredBodyTooLarge(new Headers({ "content-length": "65537" }), 65536),
+    true,
+  );
   for (const route of [
     "app/api/integrations-discovery/route.ts",
     "app/api/integrations-discovery/import/route.ts",
@@ -232,43 +242,70 @@ test("principal-session validation canonicalizes the upstream company id", () =>
 test("server principal reaches task-scoped Company OS mutations without widening to arbitrary paths", () => {
   const auth = read("app/lib/company-os-server-auth.ts");
   const chat = read("app/lib/agent-chat-server.ts");
+  const workerStart = read("app/lib/worker-execute-start.ts");
   assert.match(auth, /function isTaskScopedCompanyRequest/);
   assert.match(auth, /company\\\/tasks/);
   assert.match(auth, /boundCompanyRequest \|\| taskScopedRequest/);
   assert.match(auth, /session && \(boundCompanyRequest \|\| taskScopedRequest\)/);
   assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(taskId\)\}\/checkout/);
-  assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(params\.activeTaskId\)\}\/execute-worker/);
+  // The execute-worker POST lives in worker-execute-start.ts; the chat server
+  // hands it the active task and its server-principal fetch.
+  assert.match(
+    workerStart,
+    /\/api\/company\/tasks\/\$\{encodeURIComponent\(params\.taskId\)\}\/execute-worker/,
+  );
+  assert.match(chat, /const fetch = companyOsServerFetch;/);
+  assert.match(
+    chat,
+    /startWorkerExecute\(\{[^}]*taskId: params\.activeTaskId,[^}]*fetchImpl: fetch,/,
+  );
 });
 
 test("integration import prefers the browser cookie principal binding", () => {
-  assertFunction(integrationImport.selectImportPrincipalBinding, "selectImportPrincipalBinding export");
-  assert.deepEqual(integrationImport.selectImportPrincipalBinding({
-    cookieToken: "cookie-token",
-    cookieCompanyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    headerToken: "header-token",
-    requestedCompanyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-  }), {
-    token: "cookie-token",
-    companyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-  });
+  assertFunction(
+    integrationImport.selectImportPrincipalBinding,
+    "selectImportPrincipalBinding export",
+  );
+  assert.deepEqual(
+    integrationImport.selectImportPrincipalBinding({
+      cookieToken: "cookie-token",
+      cookieCompanyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      headerToken: "header-token",
+      requestedCompanyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    }),
+    {
+      token: "cookie-token",
+      companyId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    },
+  );
 });
 
 test("authenticated server import can bind its principal header to the requested company", () => {
-  assertFunction(integrationImport.selectImportPrincipalBinding, "selectImportPrincipalBinding export");
-  assert.deepEqual(integrationImport.selectImportPrincipalBinding({
-    headerToken: "header-token",
-    requestedCompanyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-  }), {
-    token: "header-token",
-    companyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-  });
-  assert.equal(integrationImport.selectImportPrincipalBinding({ headerToken: "header-token" }), null);
+  assertFunction(
+    integrationImport.selectImportPrincipalBinding,
+    "selectImportPrincipalBinding export",
+  );
+  assert.deepEqual(
+    integrationImport.selectImportPrincipalBinding({
+      headerToken: "header-token",
+      requestedCompanyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    }),
+    {
+      token: "header-token",
+      companyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    },
+  );
+  assert.equal(
+    integrationImport.selectImportPrincipalBinding({ headerToken: "header-token" }),
+    null,
+  );
 
   const route = read("app/api/integrations-discovery/import/route.ts");
   assert.match(route, /selectImportPrincipalBinding/);
   assert.match(route, /req\.headers\.get\(["']x-hsm-principal-token["']\)/);
   assert.ok(
-    route.indexOf("verifyOperatorToken(req)") < route.indexOf('req.headers.get("x-hsm-principal-token")'),
+    route.indexOf("verifyOperatorToken(req)") <
+      route.indexOf('req.headers.get("x-hsm-principal-token")'),
     "operator authentication must run before the server principal header is consumed",
   );
 });
@@ -315,10 +352,13 @@ test("control.v2 Console traffic binds the HttpOnly principal to the body compan
   const proxy = read("app/api/company/[[...path]]/route.ts");
   assert.match(proxy, /CONTROL_V2_PATHS/);
   assert.match(proxy, /controlV2RequestCompany\(pathSegments, forwardedBody\)/);
-  assert.match(proxy, /principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId/);
+  assert.match(
+    proxy,
+    /principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId/,
+  );
   assert.ok(
-    proxy.indexOf("readBoundedBody(req.body, MAX_PROXY_BODY_BYTES)")
-      < proxy.indexOf("controlV2RequestCompany(pathSegments, forwardedBody)"),
+    proxy.indexOf("readBoundedBody(req.body, MAX_PROXY_BODY_BYTES)") <
+      proxy.indexOf("controlV2RequestCompany(pathSegments, forwardedBody)"),
     "the bounded body must be available before deriving its company binding",
   );
 });
@@ -328,13 +368,45 @@ test("Flywheel claim handoff consumes typed control.v2 query and command routes"
   const client = read("app/lib/company-control-v2.ts");
   assert.match(component, /queryOperatingContext/);
   assert.match(component, /claimWork/);
-  assert.doesNotMatch(component, /selection-decisions\/\$\{encodeURIComponent\(selection\.decision_id\)\}\/prepare-claim/);
+  assert.doesNotMatch(
+    component,
+    /selection-decisions\/\$\{encodeURIComponent\(selection\.decision_id\)\}\/prepare-claim/,
+  );
   assert.match(client, /company_os\.control\.v2/);
   assert.match(client, /\/api\/company\/control\/v2\/query/);
   assert.match(client, /\/api\/company\/control\/v2\/command/);
   assert.match(client, /operation: "get_operating_context"/);
-  assert.match(client, /command: \{ operation: "claim_work" \}/);
   assert.doesNotMatch(client, /x-hsm-principal-token/i);
+});
+
+test("Control v2 sends selection provenance only for a guided claim", async (t) => {
+  const companyId = "11111111-1111-4111-8111-111111111111";
+  const taskId = "22222222-2222-4222-8222-222222222222";
+  const decisionId = "33333333-3333-4333-8333-333333333333";
+  const offer = {
+    offer_token: "fixture-offer",
+    binding: { company_id: companyId, work_id: taskId, operation: "claim_work" },
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    input: { input_type: "no_input" },
+  };
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/company/control/v2/command");
+    requests.push(JSON.parse(options.body));
+    return Response.json({
+      schema: "company_os.control.v2",
+      company_id: companyId,
+      work_id: taskId,
+    });
+  });
+
+  await claimWork("", companyId, taskId, "fixture-direct", offer);
+  await claimWork("", companyId, taskId, "fixture-guided", offer, decisionId);
+
+  assert.deepEqual(
+    requests.map(({ command }) => command),
+    [{ operation: "claim_work" }, { operation: "claim_work", selection_decision_id: decisionId }],
+  );
 });
 
 test("secret-field recognition covers common camelCase credential names", () => {

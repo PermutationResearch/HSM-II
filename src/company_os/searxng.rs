@@ -42,12 +42,14 @@ pub struct SearxngSearchReport {
     pub results: Vec<SearxngSearchResult>,
 }
 
-pub fn searxng_client() -> Client {
+pub fn searxng_client() -> Result<Client> {
     Client::builder()
         .timeout(std::time::Duration::from_secs(DEFAULT_SEARXNG_TIMEOUT_SECS))
         .user_agent("HSM-II Company OS/0.1 SearXNG JSON Adapter")
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .build()
-        .unwrap_or_else(|_| Client::new())
+        .map_err(Into::into)
 }
 
 pub fn build_searxng_url(
@@ -228,6 +230,43 @@ mod tests {
         assert_eq!(
             url.as_str(),
             "http://127.0.0.1:8888/search?q=agent+memory&format=json&categories=science%2Cnews&pageno=3&language=en&time_range=month&safesearch=2"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_never_forwards_the_query_to_a_redirect_target() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let redirect = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", origin.local_addr().unwrap());
+        let location = format!("http://{}/unexpected", redirect.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut request = [0; 4096];
+            socket.read_exact(&mut request[..3]).await.unwrap();
+            socket.read(&mut request).await.unwrap();
+            let response = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let result = search_searxng(
+            &searxng_client().unwrap(),
+            &base,
+            "company-only",
+            "general",
+            1,
+            5,
+            None,
+            None,
+            None,
+        )
+        .await;
+        server.await.unwrap();
+        assert!(result.unwrap_err().to_string().contains("307"));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), redirect.accept())
+                .await
+                .is_err()
         );
     }
 }

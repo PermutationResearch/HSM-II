@@ -66,10 +66,11 @@ try{
     const health=byTitle('Source health');
     assert.match(await health.locator('.book-top').innerText(),/19 ok · 0 slow · 1 failed/);
     assert.match(await health.innerText(),/desk collector\s+failed[\s\S]*ECONNREFUSED/);
-    const code=byTitle('Analysis code ran');
-    assert.equal(await code.locator('.flow-row.sell').count(),1,'the refused call is marked');
-    assert.match(await code.innerText(),/price_series · rows: 60 · ev_0123456789abcdef/,'each tapped call shows what it returned and its handle');
-    assert.match(await code.locator('.code-result').first().innerText(),/"corr": 0\.9417/);
+    const code=page.locator('.code-run').filter({hasText:'Ran code'}).first();await code.locator('summary').first().click();
+    assert.equal(await code.locator('.code-run-calls li.failed').count(),1,'the refused call is marked');
+    assert.match(await code.locator('.code-run-calls').innerText(),/get_series[\s\S]*price_series · rows: 60/,'each tapped call shows what it returned');
+    assert.equal(await code.locator('.code-run-calls li').first().getAttribute('title'),'Evidence ev_0123456789abcdef','its handle stays on the row');
+    assert.match(await code.locator('.code-run-output').innerText(),/corr\s+0\.9417/,'the output reads as rows, not JSON');
     assert.match(await byTitle('Pinned · BTC funding baseline').innerText(),/get_funding from 2026-11-07 10:00 · 11\.1K bytes · SHA-256 abababababab…/);
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
     assert.ok(overflow<=0,`no horizontal scroll at ${width}px (overflow ${overflow})`);

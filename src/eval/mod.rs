@@ -60,11 +60,11 @@ pub fn init_eval_env() {
 /// Model id for eval binaries when no env is set.
 ///
 /// Resolution order: **`DEFAULT_LLM_MODEL`** (e.g. `openrouter/...` / `openai/...`) → **`OLLAMA_MODEL`**
-/// → fallback **`llama3.2`** (run `ollama pull llama3.2` if you only use local Ollama).
+/// → fallback [`crate::model_config::defaults::LOCAL_CHAT`] (pull it with `ollama pull` if you only use local Ollama).
 pub fn eval_llm_model_from_env() -> String {
     let raw = std::env::var("DEFAULT_LLM_MODEL")
         .or_else(|_| std::env::var("OLLAMA_MODEL"))
-        .unwrap_or_else(|_| "llama3.2".to_string());
+        .unwrap_or_else(|_| crate::model_config::defaults::LOCAL_CHAT.to_string());
     // OpenRouter (and OpenAI-compatible) expect `openai/gpt-5.4`, not `openrouter/openai/gpt-5.4`.
     raw.strip_prefix("openrouter/")
         .map(str::trim)

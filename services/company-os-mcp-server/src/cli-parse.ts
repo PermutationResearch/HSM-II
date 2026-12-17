@@ -240,7 +240,7 @@ export function parseCommandLine(argv: readonly string[], env: Record<string, st
     if (beforeBoundary.some((token) => HELP_TOKENS.has(token))) return { kind: "help", topic: words };
     throw new CliUsageError(`${words.join(" ")} expects ${orList(childWords(node))}`, words.join(" "));
   }
-  if (command.id !== "mcp" && command.id !== "help" && command.id !== "schema" && beforeBoundary.some((token) => HELP_TOKENS.has(token))) {
+  if (command.id !== "mcp" && command.id !== "help" && beforeBoundary.some((token) => HELP_TOKENS.has(token))) {
     return { kind: "help", topic: [...command.path] };
   }
   if (command.passthrough) {
@@ -348,7 +348,27 @@ function groupHelp(words: readonly string[], node: Node): string {
   return lines.join("\n");
 }
 
-export function rootHelp(): string {
+/**
+ * Coding agents announce themselves through their environment. The list
+ * matches what Stripe's CLI checks; a bare `AGENT` is too generic to trust.
+ */
+const AGENT_ENV_MARKERS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CURSOR_AGENT", "GEMINI_CLI", "CLINE_ACTIVE", "OPENCODE", "AI_AGENT"];
+
+export function detectCodingAgent(env: Record<string, string | undefined> = process.env): string | undefined {
+  return AGENT_ENV_MARKERS.find((name) => (env[name] ?? "").trim() !== "");
+}
+
+const AGENT_GUIDANCE = [
+  "[Agent guidance]",
+  `  Start with \`${BIN} doctor --json\`, then \`${BIN} today --json\` for the work that needs a person or an agent now.`,
+  `  Discover commands with \`${BIN} --map\` (or \`--map=json\`), then \`${BIN} <command> --help\` or \`${BIN} schema <command>\`.`,
+  "  Off a terminal every command prints its canonical JSON payload; errors are one JSON line on stderr.",
+  "  Preview every mutation with --dry-run, then rerun with --confirm. --confirm is not an approval.",
+  "  Exit 5 (approval_pending) means a person must decide; do not retry. Exit 9 is safe to retry; exit 1 is not.",
+  `  Never sign in for the user. Run \`${BIN} login --device\` and give them the printed link; it already holds the code.`,
+];
+
+export function rootHelp(env: Record<string, string | undefined> = process.env): string {
   const lines = [
     "Company OS command line — one CLI for operators and coding agents.",
     "",
@@ -377,9 +397,50 @@ export function rootHelp(): string {
     `Exit codes: ${EXIT_CODES.map((entry) => `${entry.code} ${entry.kind}`).join(", ")}.`,
     "Errors are one JSON object on stderr with kind, message, exit_code, retryable, and a hint.",
     "",
-    `Run \`${BIN} <command> --help\` for a command, \`${BIN} schema\` for all of it as JSON.`,
+    `Run \`${BIN} <command> --help\` for a command, \`${BIN} --map\` for the whole tree, \`${BIN} schema\` for all of it as JSON.`,
   );
+  if (detectCodingAgent(env)) lines.push("", ...AGENT_GUIDANCE);
   return lines.join("\n");
+}
+
+export type CommandMapFormat = "tree" | "paths" | "json";
+
+/**
+ * Every visible command in one call, so a person or an agent can see the
+ * whole surface before drilling into `--help`. Hidden commands are omitted.
+ */
+export function commandMap(format: CommandMapFormat = "tree"): string {
+  const visible = COMMANDS.filter((command) => !command.hidden);
+  if (format === "json") {
+    return JSON.stringify(visible.map((command) => ({
+      path: command.path.join(" "),
+      summary: command.summary,
+      effect: command.effect,
+      ...(command.aliases?.length ? { aliases: command.aliases.map((alias) => alias.join(" ")) } : {}),
+    })), null, 2);
+  }
+  if (format === "paths") return columns(visible.map((command) => [command.path.join(" "), command.summary])).join("\n");
+  const lines: string[] = [BIN];
+  const roots = [...new Set(visible.map((command) => command.path[0]))];
+  for (const root of roots) {
+    const children = visible.filter((command) => command.path[0] === root);
+    const single = children.length === 1 && children[0].path.length === 1;
+    lines.push(`  ${root}${single ? `  — ${children[0].summary}` : ""}`);
+    if (single) continue;
+    for (const command of children) {
+      lines.push(`    ${command.path.slice(1).join(" ") || "(itself)"}  — ${command.summary}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function parseMapFlag(token: string | undefined): CommandMapFormat | undefined {
+  if (token === "--map") return "tree";
+  const match = /^--map=(.+)$/.exec(token ?? "");
+  if (!match) return undefined;
+  const format = match[1];
+  if (format === "tree" || format === "paths" || format === "json") return format;
+  throw new CliUsageError(`--map expects tree, paths, or json`);
 }
 
 /** Help for a topic path: a command, a group of commands, or the root. */

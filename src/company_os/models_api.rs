@@ -121,8 +121,11 @@ async fn post_test_model(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
-            std::env::var("DEFAULT_LLM_MODEL")
-                .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("llama3.2"))
+            std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| {
+                crate::model_config::resolve_model_from_env(
+                    crate::model_config::defaults::LOCAL_CHAT,
+                )
+            })
         });
 
     let client = LlmClient::new().map_err(|e| {

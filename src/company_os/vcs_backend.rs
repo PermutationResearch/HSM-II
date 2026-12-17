@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 const VCS_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const VCS_COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
+#[cfg(target_os = "macos")]
 const VCS_SHADOW_MAX_ENTRIES: usize = 100_000;
+#[cfg(target_os = "macos")]
 const VCS_SHADOW_MAX_COPY_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -2441,6 +2443,24 @@ where
     .await
 }
 
+#[cfg(not(target_os = "macos"))]
+async fn run_isolated_git_command_with_policy<'a, I>(
+    _: I,
+    _: &Path,
+    _: &[&Path],
+    _: bool,
+    _: Option<(&Path, &Path)>,
+) -> Result<String, String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    Err(
+        "race-safe Git execution requires a configured native VCS sandbox on this platform"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "macos")]
 async fn run_isolated_git_command_with_policy<'a, I>(
     args: I,
     root: &Path,
@@ -2452,7 +2472,6 @@ where
     I: IntoIterator<Item = &'a str>,
 {
     let args = args.into_iter().collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
     let (mut command, command_temp) = {
         let root = root
             .canonicalize()
@@ -2529,17 +2548,7 @@ where
         command.arg("-p").arg(profile).arg(git_binary);
         (command, command_temp)
     };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        return Err(
-            "race-safe Git execution requires a configured native VCS sandbox on this platform"
-                .to_string(),
-        );
-        #[allow(unreachable_code)]
-        tokio::process::Command::new("git")
-    };
     crate::tools::subprocess_env::apply_sealed_env_tokio(&mut command);
-    #[cfg(target_os = "macos")]
     command
         .env("HOME", command_temp.path())
         .env("TMPDIR", command_temp.path())
@@ -3518,7 +3527,7 @@ where
 /// directory so config lookups resolve to nothing (review finding F1, jj
 /// half). If a future jj release grows a new lookup root, add it here — the
 /// invariant test names the known set.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 const JJ_PINNED_CONFIG_ENV: [&str; 8] = [
     "HOME",
     "XDG_CONFIG_HOME",
@@ -3530,6 +3539,28 @@ const JJ_PINNED_CONFIG_ENV: [&str; 8] = [
     "TEMP",
 ];
 
+#[cfg(not(target_os = "macos"))]
+async fn run_isolated_jj_command_with_workspace_paths<'a, I>(
+    _: I,
+    _: &Path,
+    repo_store: &Path,
+    _: Option<&Path>,
+    _: &JjAuthorityIdentity,
+    _: bool,
+    _: bool,
+    _: &[&Path],
+) -> Result<String, String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    audit_jj_repo_config_file(&repo_store.join("config.toml"))?;
+    Err(
+        "race-safe Jujutsu execution requires a configured native VCS sandbox on this platform"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "macos")]
 async fn run_isolated_jj_command_with_workspace_paths<'a, I>(
     args: I,
     root: &Path,
@@ -3548,7 +3579,6 @@ where
     // /dev/null` is additive and cannot isolate it.
     audit_jj_repo_config_file(&repo_store.join("config.toml"))?;
     let mut args = args.into_iter().map(str::to_string).collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
     let (
         mut command,
         command_temp,
@@ -3687,17 +3717,7 @@ where
             sparse_set,
         )
     };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        return Err(
-            "race-safe Jujutsu execution requires a configured native VCS sandbox on this platform"
-                .to_string(),
-        );
-        #[allow(unreachable_code)]
-        tokio::process::Command::new("jj")
-    };
     crate::tools::subprocess_env::apply_sealed_env_tokio(&mut command);
-    #[cfg(target_os = "macos")]
     for key in JJ_PINNED_CONFIG_ENV {
         command.env(key, command_temp.path());
     }
@@ -3736,7 +3756,6 @@ where
     // on the Git path is NOT applied here because it perturbs jj's colocated
     // interop.
     command.env_remove("JJ_CONFIG");
-    #[cfg(target_os = "macos")]
     command.current_dir(&shadow_root);
     let (stdout, stderr, code) =
         crate::harness::run_owned_command(command, VCS_COMMAND_TIMEOUT, VCS_COMMAND_OUTPUT_LIMIT)
@@ -3745,7 +3764,6 @@ where
     if code != 0 {
         return Err(format!("jj inspection failed with exit {code}: {stderr}"));
     }
-    #[cfg(target_os = "macos")]
     {
         verify_pinned_command_directory(
             &canonical_store,

@@ -125,9 +125,21 @@ export type HsmDecisionOption = {
   label: string;
 };
 
+export type HsmDecisionRecommendationProvenance = {
+  provider: string;
+  requested_model: string;
+  reported_model: string | null;
+  checkpoint: string | null;
+  provider_thread_id: string;
+  inference_receipt_id: string;
+  input_digest: string;
+  output_digest: string;
+};
+
 export type HsmDecisionRecommendation = {
   option_key: string;
   rationale: string;
+  model_provenance?: HsmDecisionRecommendationProvenance;
 };
 
 export type HsmDecisionMissingContext = {
@@ -160,6 +172,7 @@ export type HsmDecisionStory = {
   decision_key: string;
   open: {
     episode_id: string;
+    task_id?: string | null;
     question: string;
     alternatives: HsmDecisionOption[];
     opened_at: string;
@@ -822,13 +835,7 @@ export type HsmSelfImprovementProposal = {
   target_surface: string;
   patch_kind: string;
   rationale: string;
-  status:
-    | "proposed"
-    | "replay_passed"
-    | "replay_failed"
-    | "applied"
-    | "rejected"
-    | "rolled_back";
+  status: "proposed" | "replay_passed" | "replay_failed" | "applied" | "rejected" | "rolled_back";
   auto_apply_eligible: boolean;
   replay_passed?: boolean | null;
   replay_report?: JsonObject | null;
@@ -928,7 +935,11 @@ export const CONTEXT_COMPACTION_THRESHOLD_PERCENT = 0.85;
  * One accounting row for a prompt section. `tokens` is an ESTIMATE
  * (chars/4, the divisor the Rust context estimator uses), never an exact count.
  */
-export function contextSectionUsage(section: string, label: string, text: string): ContextSectionUsage {
+export function contextSectionUsage(
+  section: string,
+  label: string,
+  text: string,
+): ContextSectionUsage {
   return { section, label, chars: text.length, tokens: Math.ceil(text.length / 4) };
 }
 
@@ -1018,13 +1029,13 @@ export type HsmCompanyOpsOverview = {
     by_kind: Array<{ kind: string; amount_usd: number }>;
     by_agent_ref: Array<{ agent_ref: string; amount_usd: number }>;
   };
+  /** Counted from Company OS run records over the last `window_days`. */
   audit: {
-    path?: string;
-    turns?: number;
-    avg_tool_prompt_tokens?: number;
-    avg_skill_prompt_tokens?: number;
-    avg_exposed_tools?: number;
-    avg_hidden_tools?: number;
+    source?: "company_os";
+    window_days?: number;
+    runs?: number;
+    tool_calls?: number;
+    failed_tool_calls?: number;
     error?: string;
   };
   roi?: {

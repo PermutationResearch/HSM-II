@@ -90,9 +90,8 @@ export type AgentChatRuntimeSnapshot = {
     graphify: boolean;
     osiris: boolean;
     opencode_escalation: boolean;
-    ax_sidecar: boolean;
   };
-  /** OpenNeko-style stack: GraphJin/graphify intel + Ax + selected worker model */
+  /** OpenNeko-style stack: GraphJin/graphify intel + selected worker model */
   unifiedStack?: string;
   worker: {
     ollama_model: string;
@@ -289,7 +288,6 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
     graphify: process.env.HSM_GRAPHIFY_ENABLED !== "0",
     osiris: process.env.HSM_OSIRIS_ENABLED === "1",
     opencode_escalation: process.env.HSM_OPENCODE_ESCALATION === "1",
-    ax_sidecar: process.env.HSM_CLAUDE_HARNESS === "1",
   };
   const intelLayers = [
     integrations.codegraph ? "codegraph" : null,
@@ -300,7 +298,6 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   const unifiedStack = [
     `${chatModel} · ${integrationRuntimeLabel(consoleBackend)}`,
     intelLayers.length ? `intel: ${intelLayers.join("+")}` : "intel: ledger+tools",
-    integrations.ax_sidecar ? "Ax /run-ax" : null,
   ]
     .filter(Boolean)
     .join(" · ");

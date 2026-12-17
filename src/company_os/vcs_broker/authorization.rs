@@ -77,6 +77,11 @@ pub fn verify_broker_peer(
     Ok(peer)
 }
 
+// msg_controllen is size_t on Linux and socklen_t on BSD platforms.
+fn control_buffer_len<T: TryFrom<usize>>(bytes: usize) -> Result<T, String> {
+    T::try_from(bytes).map_err(|_| "VCS broker control handoff buffer is too large".to_string())
+}
+
 pub fn receive_one_shot_broker_stream(control: &UnixStream) -> Result<UnixStream, String> {
     let mut payload = [0_u8; 1];
     let mut io = libc::iovec {
@@ -92,9 +97,7 @@ pub fn receive_one_shot_broker_stream(control: &UnixStream) -> Result<UnixStream
     message.msg_iov = &mut io;
     message.msg_iovlen = 1;
     message.msg_control = ancillary.as_mut_ptr().cast();
-    message.msg_controllen = control_len
-        .try_into()
-        .map_err(|_| "VCS broker control handoff buffer is too large".to_string())?;
+    message.msg_controllen = control_buffer_len(control_len)?;
     // Bound the blocking recvmsg: a verified peer that connects but never donates
     // the descriptor must not hold a worker thread and admission slot open. A
     // legitimate supervisor donates immediately, so the timeout only fires on a
@@ -126,7 +129,7 @@ pub fn receive_one_shot_broker_stream(control: &UnixStream) -> Result<UnixStream
                 ancillary_error = Some("VCS broker control handoff descriptor frame is malformed");
             } else {
                 let bytes = current_len - header_len;
-                if bytes % std::mem::size_of::<libc::c_int>() != 0 {
+                if !bytes.is_multiple_of(std::mem::size_of::<libc::c_int>()) {
                     ancillary_error =
                         Some("VCS broker control handoff descriptor frame is malformed");
                 }
@@ -216,9 +219,7 @@ pub(super) fn send_one_shot_broker_stream(
     message.msg_iov = &mut io;
     message.msg_iovlen = 1;
     message.msg_control = ancillary.as_mut_ptr().cast();
-    message.msg_controllen = control_len
-        .try_into()
-        .map_err(|_| "VCS broker control handoff buffer is too large".to_string())?;
+    message.msg_controllen = control_buffer_len(control_len)?;
     let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
     if header.is_null() {
         return Err("VCS broker control handoff header is unavailable".to_string());

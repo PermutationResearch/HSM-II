@@ -15,14 +15,15 @@ That approval rule covers only what each producer marks `external`. The
 verifier cannot see an outside action a producer left unmarked, or one that
 wrote no receipt.
 
-| Producer | One receipt per | Marked `external` |
-|---|---|---|
-| Company OS | sealed row of the governed ledger (`governance_events`) since 2026-10-01, by export | review deliveries, and committed extension effects whose class can leave the system |
-| Hearth | finished tool call | calls of `class = 'outside'` |
-| MailOps | outcome of an approval-gated action | all of them |
-| Vercel Board | completed or failed task, or refused request, on a board running the watcher | tasks labelled `external=true` when created |
+| Producer     | One receipt per                                                                     | Marked `external`                                                                   |
+| ------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Company OS   | sealed row of the governed ledger (`governance_events`) since 2026-10-01, by export | review deliveries, and committed extension effects whose class can leave the system |
+| Hearth       | finished tool call                                                                  | calls of `class = 'outside'`                                                        |
+| MailOps      | outcome of an approval-gated action                                                 | all of them                                                                         |
+| Sentinel     | signed allow or block verdict                                                       | none: its verdicts judge other people's traffic                                     |
+| Vercel Board | completed or failed task, or refused request, on a board running the watcher        | tasks labelled `external=true` when created                                         |
 
-Sentinel and the research desk write no receipt.v1 yet (see
+The research desk writes no receipt.v1 yet (see
 [The five systems today](#the-five-systems-today)). Actions outside these
 ledgers leave no receipt.
 
@@ -54,19 +55,19 @@ ledgers leave no receipt.
 
 ## Fields
 
-| Field | Meaning |
-|---|---|
-| `system`, `tenant` | Who wrote the receipt, for which customer. Together they name one chain. |
-| `seq`, `prev` | Position in the chain, and the previous receipt's `hash`. `prev` is `null` only when `seq` is 1. |
-| `at` | When the outcome happened, UTC. |
-| `actor` | Who acted: `agent:…`, `human:…` or `service:…`. |
-| `action` | What was done, as a dotted name such as `email.send`. |
-| `external` | True when the action reaches outside the system: an email, a payment, a third-party API, anything a customer or provider sees. |
-| `request` | Hash of the exact request arguments. |
-| `approval` | `null`, or the human who approved, when, and the request hash they saw. |
-| `outcome` | `executed`, `refused` or `failed`. |
-| `evidence` | Hashes of the evidence: inputs read, results returned, logs. At least one. |
-| `hash` | Hash of this receipt without the `hash` field. |
+| Field              | Meaning                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `system`, `tenant` | Who wrote the receipt, for which customer. Together they name one chain.                                                       |
+| `seq`, `prev`      | Position in the chain, and the previous receipt's `hash`. `prev` is `null` only when `seq` is 1.                               |
+| `at`               | When the outcome happened, UTC.                                                                                                |
+| `actor`            | Who acted: `agent:…`, `human:…` or `service:…`.                                                                                |
+| `action`           | What was done, as a dotted name such as `email.send`.                                                                          |
+| `external`         | True when the action reaches outside the system: an email, a payment, a third-party API, anything a customer or provider sees. |
+| `request`          | Hash of the exact request arguments.                                                                                           |
+| `approval`         | `null`, or the human who approved, when, and the request hash they saw.                                                        |
+| `outcome`          | `executed`, `refused` or `failed`.                                                                                             |
+| `evidence`         | Hashes of the evidence: inputs read, results returned, logs. At least one.                                                     |
+| `hash`             | Hash of this receipt without the `hash` field.                                                                                 |
 
 ## One hash recipe
 
@@ -163,13 +164,13 @@ node scripts/receipt-verify.mjs receipts.jsonl
 
 Surveyed on 2026-12-01 from the code, not from live data.
 
-| System | Records today | Already has | Missing for v1 |
-|---|---|---|---|
-| Company OS | `governance_events` and the company journal; `company_terminal_receipts`; approvals with decision envelopes | Per-company hash chain; approvals bound to a digest; human decider | Exported by `scripts/company-os-receipts.mjs` (see [Company OS export](#company-os-export)). Native hashes use Postgres `jsonb::text`, not RFC 8785. |
-| Hearth | `thread_tool_calls` and `thread_events`; `audit_events` | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Emits receipts itself (see [Hearth](#hearth)). Operator actions are not receipts yet. |
-| MailOps | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions` | Approval bound to `arguments_hash`; an agent role cannot decide | Emits receipts itself (see [MailOps](#mailops)). The decider's name is typed by hand. |
-| Sentinel | `rep_trust_receipts`: signed allow and block verdicts | Ed25519 signature; append-only in Postgres | No chain. Key sorting depends on the machine's locale. Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
-| Research desk | `research-run-receipt/v1` in `research-runs.sqlite` | Content-addressed ids, immutable tables, recompute-and-compare | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one. |
+| System        | Records today                                                                                               | Already has                                                                         | Missing for v1                                                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Company OS    | `governance_events` and the company journal; `company_terminal_receipts`; approvals with decision envelopes | Per-company hash chain; approvals bound to a digest; human decider                  | Exported by `scripts/company-os-receipts.mjs` (see [Company OS export](#company-os-export)). Native hashes use Postgres `jsonb::text`, not RFC 8785.                             |
+| Hearth        | `thread_tool_calls` and `thread_events`; `audit_events`                                                     | Hash chains per thread and globally; append-only triggers; approver in `decided_by` | Emits receipts itself (see [Hearth](#hearth)). Operator actions are not receipts yet.                                                                                            |
+| MailOps       | `approval_requests`; `mcp_operation_executions` and `crm_tool_executions`                                   | Approval bound to `arguments_hash`; an agent role cannot decide                     | Emits receipts itself (see [MailOps](#mailops)). The decider's name is typed by hand.                                                                                            |
+| Sentinel      | `rep_trust_receipts`: signed allow and block verdicts                                                       | Ed25519 signature; append-only in Postgres                                          | Emits receipts itself (see [Sentinel](#sentinel)). Its verdicts judge other people's traffic, so they map to `action: gateway.verdict` with `external: false`, not to approvals. |
+| Research desk | `research-run-receipt/v1` in `research-runs.sqlite`                                                         | Content-addressed ids, immutable tables, recompute-and-compare                      | No actor, tenant, approval or chain. Only `compare_venue_prices` writes one.                                                                                                     |
 
 ## Hearth
 
@@ -203,6 +204,21 @@ transaction that records it, and seals the events into one chain per company
 - Print a company's chain with
   `python3 -m velora_mailops --company <id> receipts`.
 
+## Sentinel
+
+Sentinel writes a receipt for each signed verdict into `rep_receipt_chain`, in
+the transaction that stores the verdict, under a per-tenant advisory lock
+(`src/receipt-v1.ts`).
+
+- A verdict is `gateway.verdict` by `service:sentinel`, `external: false`,
+  outcome `executed`, no approval.
+- `request` is SHA-256 of the RFC 8785 form of
+  `{tenant_id, request_id, trace_id, agent_ref}`. `evidence` is the verdict's
+  `payload_sha256`.
+- The existing Ed25519 envelope is unchanged; its own canonical form still
+  sorts keys with `localeCompare`, so it is not the shared hash.
+- Print a tenant's chain with `npm run receipts:export -- <tenant-id>`.
+
 ## Vercel Board
 
 [Vercel Board](https://vercel.com/docs/board) coordinates people and agents
@@ -214,13 +230,13 @@ adds them. It is a watcher, mounted on a Board kept on our own Postgres with
 
 A task asks for approval with Board's own commands:
 
-| Step | Command | Receipt |
-|---|---|---|
-| The agent asks | `tasks block <id> "<request>" --kind awaiting_approval` | none yet. The reason is the exact request the person is shown |
-| A person approves | `tasks unblock <id>` | none yet. This is the approval |
-| The agent runs it | `tasks complete <id> "<request it ran>"` | `executed` |
-| The run fails | `tasks fail <id> "<reason>"` | `failed`, for the request that was held. A reopened task must ask again |
-| A person refuses | `tasks cancel <id>` while it is held | `refused`, with the agent who asked as `actor` |
+| Step              | Command                                                 | Receipt                                                                 |
+| ----------------- | ------------------------------------------------------- | ----------------------------------------------------------------------- |
+| The agent asks    | `tasks block <id> "<request>" --kind awaiting_approval` | none yet. The reason is the exact request the person is shown           |
+| A person approves | `tasks unblock <id>`                                    | none yet. This is the approval                                          |
+| The agent runs it | `tasks complete <id> "<request it ran>"`                | `executed`                                                              |
+| The run fails     | `tasks fail <id> "<reason>"`                            | `failed`, for the request that was held. A reopened task must ask again |
+| A person refuses  | `tasks cancel <id>` while it is held                    | `refused`, with the agent who asked as `actor`                          |
 
 - `request` is SHA-256 of the hold's reason, and of the completion's result.
   When an agent runs something other than what was approved, the two differ

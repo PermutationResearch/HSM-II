@@ -402,6 +402,103 @@ pub(crate) async fn append_message_tx(
     content: &str,
     idempotency_key: &str,
 ) -> Result<AppendedMessage, ChatHistoryError> {
+    append_companion_message_tx(
+        tx,
+        company_id,
+        companion_user_id,
+        ThreadCompanion::Agent(companion_agent_id),
+        thread_id,
+        turn_id,
+        role,
+        content,
+        idempotency_key,
+    )
+    .await
+}
+
+/// Who a companion thread is with.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ThreadCompanion<'a> {
+    /// A roster agent in `company_agents`.
+    Agent(Uuid),
+    /// A provider chat session (Claude Code, Codex, OMP, PI over ACP) that the
+    /// desktop runs through the provider broker, keyed by the session id the
+    /// desktop sees. `label` names the speaker in rendered history.
+    ProviderSession { session_id: &'a str, label: &'a str },
+}
+
+impl ThreadCompanion<'_> {
+    fn key(&self) -> String {
+        match self {
+            Self::Agent(agent_id) => companion_key(*agent_id),
+            Self::ProviderSession { session_id, .. } => provider_session_key(session_id),
+        }
+    }
+}
+
+/// `acp-session:<id>`; never collides with the `agent:<uuid>` roster form.
+pub(crate) fn provider_session_key(session_id: &str) -> String {
+    format!("acp-session:{session_id}")
+}
+
+/// Create or resolve the thread for one user's provider chat session.
+pub(crate) async fn open_provider_session_thread_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    canonical_identity_id: Uuid,
+    companion_user_id: Uuid,
+    actor: &str,
+    session_id: &str,
+) -> Result<Uuid, ChatHistoryError> {
+    let thread_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO chat_threads(
+               company_id, actor, canonical_user_id, companion_user_id, companion_key
+           ) VALUES($1,$2,$3,$4,$5)
+           ON CONFLICT(company_id, companion_user_id, companion_key)
+             WHERE companion_user_id IS NOT NULL AND companion_key IS NOT NULL
+           DO UPDATE SET updated_at=chat_threads.updated_at
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(canonical_identity_id)
+    .bind(companion_user_id)
+    .bind(provider_session_key(session_id))
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(thread_id)
+}
+
+/// Resolve an existing provider-session thread without creating one.
+pub(crate) async fn find_provider_session_thread_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    companion_user_id: Uuid,
+    session_id: &str,
+) -> Result<Option<Uuid>, ChatHistoryError> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT id FROM chat_threads
+            WHERE company_id=$1 AND companion_user_id=$2 AND companion_key=$3"#,
+    )
+    .bind(company_id)
+    .bind(companion_user_id)
+    .bind(provider_session_key(session_id))
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+pub(crate) async fn append_companion_message_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    companion_user_id: Uuid,
+    companion: ThreadCompanion<'_>,
+    thread_id: Uuid,
+    turn_id: Uuid,
+    role: &str,
+    content: &str,
+    idempotency_key: &str,
+) -> Result<AppendedMessage, ChatHistoryError> {
+    let companion_key = companion.key();
     let role = role.trim();
     let content = content.trim();
     let idempotency_key = idempotency_key.trim();
@@ -429,14 +526,7 @@ pub(crate) async fn append_message_tx(
 
     // The row lock serializes every append on this thread, so the idempotency
     // lookup below always observes a concurrent twin's committed insert.
-    lock_owned_thread(
-        tx,
-        company_id,
-        companion_user_id,
-        companion_agent_id,
-        thread_id,
-    )
-    .await?;
+    lock_owned_thread(tx, company_id, companion_user_id, &companion_key, thread_id).await?;
 
     if let Some(existing) = sqlx::query_as::<_, ExistingMessage>(
         r#"SELECT id, turn_id, turn_seq, role, content
@@ -476,7 +566,7 @@ pub(crate) async fn append_message_tx(
         .bind(thread_id)
         .bind(company_id)
         .bind(companion_user_id)
-        .bind(companion_key(companion_agent_id))
+        .bind(&companion_key)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(ChatHistoryError::NotFound)?
@@ -557,22 +647,58 @@ pub(crate) async fn load_context_tx(
     query: &str,
     recall_limit: usize,
 ) -> Result<TranscriptContext, ChatHistoryError> {
-    let companion_key = companion_key(companion_agent_id);
-    let thread_state: Option<(i64, String)> = sqlx::query_as(
-        r#"SELECT thread.next_turn_seq, agent.name
-             FROM chat_threads AS thread
-             JOIN company_agents AS agent
-               ON agent.company_id=thread.company_id
-              AND ('agent:' || agent.id::text)=thread.companion_key
-            WHERE thread.id=$1 AND thread.company_id=$2
-              AND thread.companion_user_id=$3 AND thread.companion_key=$4"#,
+    load_companion_context_tx(
+        tx,
+        company_id,
+        companion_user_id,
+        ThreadCompanion::Agent(companion_agent_id),
+        thread_id,
+        query,
+        recall_limit,
     )
-    .bind(thread_id)
-    .bind(company_id)
-    .bind(companion_user_id)
-    .bind(&companion_key)
-    .fetch_optional(&mut **tx)
-    .await?;
+    .await
+}
+
+pub(crate) async fn load_companion_context_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    companion_user_id: Uuid,
+    companion: ThreadCompanion<'_>,
+    thread_id: Uuid,
+    query: &str,
+    recall_limit: usize,
+) -> Result<TranscriptContext, ChatHistoryError> {
+    let companion_key = companion.key();
+    let thread_state: Option<(i64, String)> = match companion {
+        ThreadCompanion::Agent(_) => {
+            sqlx::query_as(
+                r#"SELECT thread.next_turn_seq, agent.name
+                     FROM chat_threads AS thread
+                     JOIN company_agents AS agent
+                       ON agent.company_id=thread.company_id
+                      AND ('agent:' || agent.id::text)=thread.companion_key
+                    WHERE thread.id=$1 AND thread.company_id=$2
+                      AND thread.companion_user_id=$3 AND thread.companion_key=$4"#,
+            )
+            .bind(thread_id)
+            .bind(company_id)
+            .bind(companion_user_id)
+            .bind(&companion_key)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+        ThreadCompanion::ProviderSession { label, .. } => sqlx::query_scalar::<_, i64>(
+            r#"SELECT next_turn_seq FROM chat_threads
+                WHERE id=$1 AND company_id=$2 AND companion_user_id=$3 AND companion_key=$4"#,
+        )
+        .bind(thread_id)
+        .bind(company_id)
+        .bind(companion_user_id)
+        .bind(&companion_key)
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(|next_turn_seq| (next_turn_seq, label.to_string())),
+    };
     let Some((max_turn_seq, companion_name)) = thread_state else {
         return Err(ChatHistoryError::NotFound);
     };
@@ -786,7 +912,8 @@ pub(crate) async fn list_readable_threads_tx(
     let (user, key) = reader.bind_args();
     let sql = format!(
         r#"SELECT thread.id AS thread_id,
-                  substring(thread.companion_key FROM 7) AS companion_agent_id,
+                  CASE WHEN thread.companion_key LIKE 'agent:%'
+                       THEN substring(thread.companion_key FROM 7) END AS companion_agent_id,
                   thread.next_turn_seq AS max_turn_seq,
                   thread.updated_at::text AS updated_at
              FROM chat_threads AS thread
@@ -986,7 +1113,7 @@ async fn lock_owned_thread(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     companion_user_id: Uuid,
-    companion_agent_id: Uuid,
+    companion_key: &str,
     thread_id: Uuid,
 ) -> Result<(), ChatHistoryError> {
     let owned = sqlx::query_scalar::<_, Uuid>(
@@ -997,7 +1124,7 @@ async fn lock_owned_thread(
     .bind(thread_id)
     .bind(company_id)
     .bind(companion_user_id)
-    .bind(companion_key(companion_agent_id))
+    .bind(companion_key)
     .fetch_optional(&mut **tx)
     .await?;
     owned.map(|_| ()).ok_or(ChatHistoryError::NotFound)

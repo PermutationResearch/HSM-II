@@ -399,6 +399,15 @@ pub(crate) async fn require_company_surface_read_principal_tx(
         .await
 }
 
+/// Decision review is available to company agents and device-authorized owners and admins.
+pub(crate) async fn require_company_decision_read_principal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
+}
+
 /// Read the sanitized approval list on the same tenant snapshot as the
 /// role check. Individual decisions still need their own authority and envelope.
 pub(crate) async fn require_workflow_inbox_reader_tx(
@@ -438,6 +447,46 @@ pub(crate) async fn require_company_human_owner_admin_read(
     if let Some(platform) = verified_platform_principal(headers) {
         return Ok(platform);
     }
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("owner read admission", error))?;
+    let result =
+        require_company_human_owner_admin_read_tx(&mut tx, company_id, headers, action).await;
+    tx.rollback()
+        .await
+        .map_err(|error| db_err("owner read admission close", error))?;
+    result
+}
+
+/// Authenticate a tenant owner/admin in the caller's read snapshot.
+pub(super) async fn require_company_human_owner_admin_read_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let (actor, role) = company_human_read_role_tx(tx, company_id, headers, action).await?;
+    if matches!(role.as_deref(), Some("owner" | "admin")) {
+        Ok(actor)
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("{action} is reserved to the company's human owners and admins and the host operator"),
+                "code": "human_owner_or_admin_required",
+            })),
+        ))
+    }
+}
+
+/// Read the membership role from the same tenant snapshot as the requested data.
+/// An authenticated company agent has no human role.
+pub(super) async fn company_human_read_role_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<(String, Option<String>), (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -451,24 +500,18 @@ pub(crate) async fn require_company_human_owner_admin_read(
                 ),
             )
         })?;
-    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
-        .await
-        .map_err(|error| db_err("owner read admission", error))?;
     let Some((token_id, actor)) =
-        super::work_package_governance::verify_principal_token_read_only_tx(
-            &mut tx, company_id, token,
-        )
-        .await
-        .map_err(|error| db_err("owner read principal verification", error))?
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
+            .await
+            .map_err(|error| db_err("human read principal verification", error))?
     else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
         ));
     };
-    let allowed: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
+    let role: Option<String> = sqlx::query_scalar(
+        r#"SELECT membership.role
                  FROM company_principal_tokens candidate
                  JOIN company_human_memberships membership
                    ON membership.company_id=candidate.company_id
@@ -477,29 +520,14 @@ pub(crate) async fn require_company_human_owner_admin_read(
                   AND candidate.id=$2
                   AND candidate.status='active'
                   AND candidate.principal_kind='human_membership'
-                  AND membership.status='active'
-                  AND membership.role IN ('owner','admin')
-           )"#,
+                  AND membership.status='active'"#,
     )
     .bind(company_id)
     .bind(token_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| db_err("owner read authority", error))?;
-    tx.rollback()
-        .await
-        .map_err(|error| db_err("owner read admission close", error))?;
-    if allowed {
-        Ok(actor)
-    } else {
-        Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": format!("{action} is reserved to the company's human owners and admins and the host operator"),
-                "code": "human_owner_or_admin_required",
-            })),
-        ))
-    }
+    .map_err(|error| db_err("human read authority", error))?;
+    Ok((actor, role))
 }
 
 /// Which device-authorized human memberships a read admits besides company agents.
@@ -1255,6 +1283,9 @@ pub(crate) const HUMAN_APPROVAL_SCOPE: &str = "company_os:human_approval";
 const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/decision-curations/*/review",
     "api/company/companies/*/decision-curations/*/promote",
+    "api/company/companies/*/model-training/datasets/*/review",
+    "api/company/companies/*/model-training/releases/*/activate",
+    "api/company/companies/*/model-training/releases/*/rollback",
     "api/company/companies/*/governed-analytics/queries/*/versions/*/review",
     "api/company/companies/*/governed-analytics/certifications",
     "api/company/companies/*/governed-analytics/certifications/*/deprecate",
@@ -1340,6 +1371,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // Living-world definition names are caller-chosen path text (`/world/heads/<name>/…`),
     // so the world family claims its scope before any name-like rule below can match.
     MutationScopeRule::contains("/world/", SCOPE_TOOLS),
+    // Agent instances: sends and alarms are coordination; the approved-email
+    // outbox is drained by a connector worker. `/instance/workspace/` falls to
+    // the `/workspace/` rule below.
+    MutationScopeRule::contains("/instance/outbox/", SCOPE_CONNECTORS),
+    MutationScopeRule::contains("/instance/send", SCOPE_TASKS),
+    MutationScopeRule::contains("/instance/alarm", SCOPE_TASKS),
     MutationScopeRule::contains("/process-definitions", SCOPE_TASKS),
     MutationScopeRule::contains("/process-instances", SCOPE_TASKS),
     MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
@@ -1392,10 +1429,16 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // command ledger, not the scope, decides approval-gated operations.
     MutationScopeRule::contains("/commands/dispatch", SCOPE_TOOLS),
     MutationScopeRule::template(
-        "/api/company/companies/*/decision-episodes/*/curations",
+        "api/company/companies/*/decision-episodes/*/curations",
         SCOPE_VALIDATION,
     ),
     MutationScopeRule::contains("/decision-curations", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/model-training/datasets", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/model-training/releases", SCOPE_VALIDATION),
+    MutationScopeRule::template(
+        "api/company/companies/*/model-training/inference",
+        SCOPE_TASKS,
+    ),
     MutationScopeRule::contains("/decision-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/improvement-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/packs", SCOPE_POLICY),
@@ -1713,6 +1756,16 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/finish",
     ),
+    // A run's own session credential: the signed grant is revalidated under the
+    // canonical task lock before an in-memory gateway token is minted.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/session-credential",
+    ),
+    // The broker's ACP recorder appends and reloads one principal's provider
+    // chat; the handler revalidates the live grant in its own transaction.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/conversation",
+    ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.
@@ -1967,6 +2020,29 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/group-turns"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/presence"),
     MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/moderation"),
+    // Agent instances (`agent_instance/mod.rs`): each handler owns one tenant
+    // transaction that takes the canonical lock for its scope, revalidates the
+    // admission, and commits its DML (channel message + wake, approval request
+    // or outbox row, alarm, outbox settlement, workspace-git receipt) together
+    // with its receipt. Refusals roll back and are receipted afterwards.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/instance/send"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/instance/alarm"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/claim",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/sent",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/outbox/*/failed",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/instance/workspace/git",
+    ),
     // zwzy D1, agent-principal class: these handlers own one transaction and
     // authenticate with `require_company_agent_principal_tx`, which is stronger
     // than the generic triple on identity (it demands an actual principal token
@@ -1984,6 +2060,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/admission-control/llm-gateway-policy"),
     MutationRoutePattern::template("/api/company/companies/*/agent-hooks/admission"),
     MutationRoutePattern::template("/api/company/companies/*/agent-hooks/receipts"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-hooks/context-reset"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-hooks/state-readback"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-canary"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas"),
     MutationRoutePattern::template("/api/company/companies/*/runtime-policy/deltas/*/review"),
@@ -2121,6 +2199,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/curations"),
     MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/review"),
     MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/promote"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/datasets"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/datasets/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/releases"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/releases/*/activate"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/releases/*/rollback"),
+    MutationRoutePattern::template("/api/company/companies/*/model-training/inference"),
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/verify"),
     // Each separated trace release transition locks and revalidates authenticated human authority in its own transaction.
     MutationRoutePattern::template("/api/company/companies/*/trace-skill-promotions/*/review"),
@@ -2442,6 +2526,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // with task-scope revalidation under one handler-owned authority lock.
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/commands"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/recommend-with-codex"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/outcome-requests"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/outcomes"),
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/executions"),
@@ -2482,6 +2567,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/memory/source-watches/*/disable"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
     MutationRoutePattern::template("/api/company/companies/*/memory-candidates/*/review"),
+    MutationRoutePattern::template("/api/company/companies/*/memory-contradictions/resolve"),
     // Watched-source refresh/disable: each handler opens ONE transaction in which
     // `memory_source_watch::authorize_mutation_tx` takes the SCOPE_MEMORY authority
     // lock and revalidates the admission before the UPDATE, governed receipt, and
@@ -2519,6 +2605,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/tools/seed-builtin"),
     MutationRoutePattern::template("/api/company/companies/*/customer-requests"),
     MutationRoutePattern::template("/api/company/companies/*/customer-requests/*/promote-task"),
+    MutationRoutePattern::template("/api/company/companies/*/customer-requests/*/field-outcome"),
     MutationRoutePattern::template("/api/company/companies/*/customers"),
     MutationRoutePattern::template("/api/company/companies/*/credentials"),
     MutationRoutePattern::template("/api/company/companies/*/email/operator-queue"),
@@ -3349,6 +3436,18 @@ async fn admit_company_mutation(
     Ok(Some(admission))
 }
 
+#[cfg(feature = "self-improvement")]
+async fn record_learning_admission_refusal(
+    state: &ConsoleState,
+    path: &str,
+    status: StatusCode,
+    body: &Value,
+) {
+    super::decision_curation::record_admission_refusal(state, path, status, body).await;
+    super::training_datasets::record_admission_refusal(state, path, status, body).await;
+    super::model_releases::record_admission_refusal(state, path, status, body).await;
+}
+
 pub(crate) async fn require_company_mutation_admission(
     State(state): State<ConsoleState>,
     mut request: Request,
@@ -3383,13 +3482,8 @@ pub(crate) async fn require_company_mutation_admission(
         if let Err(status) = require_company_api_transport(request.headers(), request.uri().path())
         {
             let body = json!({ "error": "valid Company OS transport bearer required" });
-            super::decision_curation::record_admission_refusal(
-                &state,
-                request.uri().path(),
-                status,
-                &body,
-            )
-            .await;
+            #[cfg(feature = "self-improvement")]
+            record_learning_admission_refusal(&state, request.uri().path(), status, &body).await;
             super::governed_analytics::record_admission_refusal(
                 &state,
                 request.uri().path(),
@@ -3416,7 +3510,8 @@ pub(crate) async fn require_company_mutation_admission(
     {
         Ok(admission) => admission,
         Err(refusal) => {
-            super::decision_curation::record_admission_refusal(
+            #[cfg(feature = "self-improvement")]
+            record_learning_admission_refusal(
                 &state,
                 request.uri().path(),
                 refusal.0,
@@ -3963,6 +4058,9 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
     }
     if let Err(e) = trigger_delivery::trigger_subscription_tick(pool).await {
         tracing::warn!(target: "hsm_trigger_delivery", "trigger_subscription_tick failed: {e}");
+    }
+    if let Err(e) = super::agent_instance::instance_tick(pool).await {
+        tracing::warn!(target: "hsm.agent_instance", "instance_tick failed: {e}");
     }
     if let Err(e) = crate::company_os::cxo_insights::insight_check_tick(pool).await {
         tracing::warn!(target: "hsm_cxo_insights", "insight_check_tick failed: {e}");
@@ -4922,55 +5020,72 @@ async fn note_native_worker_reclaim_refusal(
 /// default (`None`) skipped the reviewer entirely.
 const UNATTENDED_REVIEW_ITERATIONS: u8 = 1;
 
-/// Dispatch newly eligible unattended work through the canonical native
-/// execute-worker lane. This creates a renewable lease, stable run/session,
-/// generation-fenced receipts, and the private recovery journal. Historical
-/// `hsm_auto` rows remain reconciled above, but no new row is created here.
-async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
-    let dispatch_cap = std::env::var("HSM_FRONTIER_MAX_DISPATCH")
+/// How many tasks one scheduler tick may dispatch (`HSM_FRONTIER_MAX_DISPATCH`,
+/// 0..=32, default 3). Zero turns automatic dispatch off.
+pub(crate) fn auto_dispatch_cap() -> i64 {
+    std::env::var("HSM_FRONTIER_MAX_DISPATCH")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(0, 32))
-        .unwrap_or(3);
-    if dispatch_cap == 0 {
-        return;
-    }
-    let max_attempts = std::env::var("HSM_TASK_MAX_ATTEMPTS")
+        .unwrap_or(3)
+}
+
+/// Failed runs after which a task stops being re-dispatched
+/// (`HSM_TASK_MAX_ATTEMPTS`, 1..=20, default 3).
+pub(crate) fn auto_dispatch_max_attempts() -> i64 {
+    std::env::var("HSM_TASK_MAX_ATTEMPTS")
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(1, 20))
-        .unwrap_or(3);
-    let sql = format!(
-        // Fair share: rank eligible tasks within each company, then fill the
-        // global batch round-robin by that rank. A single company's
-        // high-priority backlog can no longer take every slot on every tick.
-        r#"WITH eligible AS (
-           SELECT t.id AS task_id,
-                  t.company_id,
-                  assignment.actor,
-                  t.priority,
-                  t.updated_at,
-                  row_number() OVER (
-                    PARTITION BY t.company_id
-                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
-                  ) AS company_rank
-           FROM tasks t
-           CROSS JOIN LATERAL (
+        .unwrap_or(3)
+}
+
+/// Whether this server is configured to dispatch unattended work at all: the
+/// automation worker runs and a tick may dispatch at least one task.
+pub(crate) fn auto_dispatch_configured() -> bool {
+    optional_worker_enabled("HSM_AUTOMATION_WORKER") && auto_dispatch_cap() > 0
+}
+
+// The automatic dispatcher's eligibility predicates, shared with readiness
+// reports (a Zeron group turn says whether its tasks will be picked up) so the
+// two cannot drift. Each expects the scheduler's aliases: `t` is the `tasks`
+// row and `assignment.actor` comes from `AUTO_DISPATCH_ASSIGNMENT_SQL`.
+
+/// The task's assignee: its checkout, else its owner persona.
+pub(crate) const AUTO_DISPATCH_ASSIGNMENT_SQL: &str = r#"CROSS JOIN LATERAL (
              SELECT COALESCE(
                NULLIF(btrim(t.checked_out_by),''),
                NULLIF(btrim(t.owner_persona),'')
              ) AS actor
-           ) assignment
-           WHERE t.state='open'
-             AND assignment.actor IS NOT NULL
-             -- Unattended execution cannot inherit an ambient model. Keep
-             -- unconfigured companies out of the bounded dispatch batch;
-             -- the canonical worker still validates authority at admission.
-             AND EXISTS (
+           ) assignment"#;
+
+/// Unattended execution cannot inherit an ambient model. Keep unconfigured
+/// companies out of the bounded dispatch batch; the canonical worker still
+/// validates authority at admission.
+pub(crate) const AUTO_DISPATCH_ADOPTED_MODEL_GATE_SQL: &str = r#"EXISTS (
                SELECT 1 FROM company_active_model adopted
                 WHERE adopted.company_id=t.company_id
                   AND NULLIF(btrim(adopted.model_id),'') IS NOT NULL
-             )
+             )"#;
+
+/// The assignee names an active company agent, by name or roster ID.
+pub(crate) const AUTO_DISPATCH_ACTIVE_ASSIGNEE_GATE_SQL: &str = r#"EXISTS (
+               SELECT 1 FROM company_agents agent
+               WHERE agent.company_id=t.company_id
+                 AND agent.status='active'
+                 AND (
+                   lower(agent.name)=lower(assignment.actor)
+                   OR agent.id::text=assignment.actor
+                 )
+             )"#;
+
+/// Every other task-level gate except the 10-second settle delay.
+/// `max_attempts_param` is the SQL placeholder bound to
+/// [`auto_dispatch_max_attempts`].
+pub(crate) fn auto_dispatch_task_gates_sql(max_attempts_param: &str) -> String {
+    format!(
+        r#"t.state='open'
+             AND assignment.actor IS NOT NULL
              -- A selected governed session may create a parent task solely
              -- to anchor its subagents. Reopening that anchor does not opt
              -- it into autonomous execution.
@@ -4987,16 +5102,6 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                OR t.capability_refs @>
                   '[{{"kind":"mode","ref":"unattended"}}]'::jsonb
              )
-             AND EXISTS (
-               SELECT 1 FROM company_agents agent
-               WHERE agent.company_id=t.company_id
-                 AND agent.status='active'
-                 AND (
-                   lower(agent.name)=lower(assignment.actor)
-                   OR agent.id::text=assignment.actor
-                 )
-             )
-             AND t.updated_at < NOW() - INTERVAL '10 seconds'
              AND t.requires_human=false
              AND NOT t.capability_refs @>
                  '[{{"kind":"replanner","ref":"replan_proposal"}}]'::jsonb
@@ -5021,16 +5126,53 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
                WHERE failed.company_id=t.company_id
                  AND failed.task_id=t.id
                  AND failed.status='error'
-             ) < $2
+             ) < {max_attempts_param}
              AND {dependency_gate}
-             AND {external_claim_gate}
+             AND {external_claim_gate}"#,
+        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
+    )
+}
+
+/// Dispatch newly eligible unattended work through the canonical native
+/// execute-worker lane. This creates a renewable lease, stable run/session,
+/// generation-fenced receipts, and the private recovery journal. Historical
+/// `hsm_auto` rows remain reconciled above, but no new row is created here.
+async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleState) {
+    let dispatch_cap = auto_dispatch_cap();
+    if dispatch_cap == 0 {
+        return;
+    }
+    let max_attempts = auto_dispatch_max_attempts();
+    let sql = format!(
+        // Fair share: rank eligible tasks within each company, then fill the
+        // global batch round-robin by that rank. A single company's
+        // high-priority backlog can no longer take every slot on every tick.
+        r#"WITH eligible AS (
+           SELECT t.id AS task_id,
+                  t.company_id,
+                  assignment.actor,
+                  t.priority,
+                  t.updated_at,
+                  row_number() OVER (
+                    PARTITION BY t.company_id
+                    ORDER BY t.priority DESC, t.updated_at ASC, t.id ASC
+                  ) AS company_rank
+           FROM tasks t
+           {assignment}
+           WHERE {task_gates}
+             AND {adopted_model_gate}
+             AND {active_assignee_gate}
+             AND t.updated_at < NOW() - INTERVAL '10 seconds'
            )
            SELECT task_id, company_id, actor
            FROM eligible
            ORDER BY company_rank ASC, priority DESC, updated_at ASC, task_id ASC
            LIMIT $1"#,
-        dependency_gate = super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
-        external_claim_gate = super::task_admission::EXTERNAL_CLAIM_SETTLED_GATE_SQL,
+        assignment = AUTO_DISPATCH_ASSIGNMENT_SQL,
+        task_gates = auto_dispatch_task_gates_sql("$2"),
+        adopted_model_gate = AUTO_DISPATCH_ADOPTED_MODEL_GATE_SQL,
+        active_assignee_gate = AUTO_DISPATCH_ACTIVE_ASSIGNEE_GATE_SQL,
     );
     let candidates = match sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(&sql)
         .bind(dispatch_cap)
@@ -5167,6 +5309,19 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
 
     for task_meta in eligible {
         let task_id = task_meta.id;
+        let coaching = match super::coaching_context::promoted_feedback(
+            pool,
+            task_meta.company_id,
+            task_id,
+        )
+        .await
+        {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::error!(target: "hsm_company_automation", %task_id, %error, "cannot load promoted feedback before claiming task");
+                continue;
+            }
+        };
         let claim = match claim_auto_dispatch(pool, task_id, task_meta.company_id).await {
             Ok(Some(claim)) => claim,
             Ok(None) => continue,
@@ -5235,7 +5390,7 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
             }
         }
 
-        let context_prefix = build_worker_context_prefix(pool, &task_row, &actor).await;
+        let context_prefix = coaching + &build_worker_context_prefix(pool, &task_row, &actor).await;
         let context_digest = format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes()));
         let base_task = format!(
             "Execute this task with real tools and return what was done.\n\nTitle: {}\n\nSpecification:\n{}",
@@ -5291,9 +5446,8 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 None
             };
 
-            let (mut run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
-                .await
-            {
+            let init_result = EnhancedPersonalAgent::initialize_for_company(&home_bg).await;
+            let (mut run_status, agent_reply) = match init_result {
                 Ok(mut agent) => {
                     // Attach capture handle before execution
                     agent.sft_capture = sft_capture.clone();
@@ -5408,8 +5562,9 @@ async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Pa
                 if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
                     agent_reply.as_deref().unwrap_or(""),
                     run_id,
-                    0,
+                    &[],
                     &context_digest_bg,
+                    &context_prefix,
                 ) {
                     run_status = "error".to_string();
                     if let Err(error) = sqlx::query(
@@ -7625,95 +7780,43 @@ pub(super) struct AuditSummary {
     pub(super) payload: Value,
 }
 
-pub(super) async fn load_company_audit_summary(hsmii_home: Option<&str>) -> AuditSummary {
-    let Some(home_str) = hsmii_home.map(str::trim).filter(|s| !s.is_empty()) else {
-        return AuditSummary {
-            available: false,
-            payload: json!({ "error": "company has no hsmii_home configured" }),
-        };
-    };
-    let path = StdPath::new(home_str)
-        .join("memory")
-        .join("task_trail.jsonl");
-    if !path.is_file() {
-        return AuditSummary {
-            available: false,
+/// Company audit summary read from Company OS records only.
+///
+/// It used to aggregate `<hsmii_home>/memory/task_trail.jsonl`, a file the
+/// agent home shares across every company. Company turns are recorded per run
+/// in Postgres (`agent_runs`, `task_events` tool receipts), so the summary is
+/// computed there and never mixes in another company's or a personal turn.
+pub(super) async fn load_company_audit_summary(pool: &PgPool, company_id: Uuid) -> AuditSummary {
+    let row: Result<(i64, i64, i64), sqlx::Error> = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*)::bigint FROM agent_runs
+               WHERE company_id = $1 AND started_at >= now() - interval '30 days'),
+             (SELECT count(*)::bigint FROM task_events
+               WHERE company_id = $1 AND event_type = 'tool_complete'
+                 AND created_at >= now() - interval '30 days'),
+             (SELECT count(*)::bigint FROM task_events
+               WHERE company_id = $1 AND event_type = 'tool_complete'
+                 AND payload->>'success' = 'false'
+                 AND created_at >= now() - interval '30 days')"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await;
+    match row {
+        Ok((runs, tool_calls, failed_tool_calls)) => AuditSummary {
+            available: true,
             payload: json!({
-                "path": path.display().to_string(),
-                "error": "task_trail.jsonl not found",
+                "source": "company_os",
+                "window_days": 30,
+                "runs": runs,
+                "tool_calls": tool_calls,
+                "failed_tool_calls": failed_tool_calls,
             }),
-        };
-    }
-    let raw = match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => raw,
-        Err(e) => {
-            return AuditSummary {
-                available: false,
-                payload: json!({
-                    "path": path.display().to_string(),
-                    "error": e.to_string(),
-                }),
-            };
-        }
-    };
-    let mut turns = 0usize;
-    let mut tool_prompt_tokens = 0f64;
-    let mut skill_prompt_tokens = 0f64;
-    let mut exposed_tools = 0f64;
-    let mut hidden_tools = 0f64;
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        turns += 1;
-        tool_prompt_tokens += v
-            .get("tool_prompt_tokens")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_tokens")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        skill_prompt_tokens += v
-            .get("skill_prompt_tokens")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("skill_prompt_tokens")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        exposed_tools += v
-            .get("tool_prompt_exposed_count")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_exposed_count")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-        hidden_tools += v
-            .get("tool_prompt_hidden_count")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                v.get("tool_prompt_hidden_count")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n as f64)
-            })
-            .unwrap_or(0.0);
-    }
-    let denom = if turns == 0 { 1.0 } else { turns as f64 };
-    AuditSummary {
-        available: turns > 0,
-        payload: json!({
-            "path": path.display().to_string(),
-            "turns": turns,
-            "avg_tool_prompt_tokens": tool_prompt_tokens / denom,
-            "avg_skill_prompt_tokens": skill_prompt_tokens / denom,
-            "avg_exposed_tools": exposed_tools / denom,
-            "avg_hidden_tools": hidden_tools / denom,
-        }),
+        },
+        Err(error) => AuditSummary {
+            available: false,
+            payload: json!({ "source": "company_os", "error": error.to_string() }),
+        },
     }
 }
 
@@ -7745,6 +7848,60 @@ mod company_health_supervision_tests {
         assert!(health["worker_supervision"]["failing_workers"].is_array());
         assert!(health["worker_supervision"]["reasons"].is_array());
         assert!(health["worker_supervision"]["workers"].is_object());
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn company_audit_counts_only_that_companys_run_records(pool: PgPool) {
+        let mut seeded = Vec::new();
+        for slug in ["audit-scope-a", "audit-scope-b"] {
+            let company_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+            )
+            .bind(slug)
+            .fetch_one(&pool)
+            .await
+            .expect("seed company");
+            let task_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Audit','in_progress',1) RETURNING id",
+            )
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("seed task");
+            seeded.push((company_id, task_id));
+        }
+        let (company_a, task_a) = seeded[0];
+        let (company_b, task_b) = seeded[1];
+        let mut tx = pool.begin().await.expect("begin");
+        for (company_id, task_id, success) in [
+            (company_a, task_a, true),
+            (company_a, task_a, false),
+            (company_b, task_b, true),
+            (company_b, task_b, true),
+            (company_b, task_b, false),
+        ] {
+            crate::company_os::execution_log::append_tx(
+                &mut tx,
+                task_id,
+                company_id,
+                "tool_complete",
+                "worker-test",
+                json!({ "tool_name": "read", "success": success }),
+            )
+            .await
+            .expect("seed tool receipt");
+        }
+        tx.commit().await.expect("commit receipts");
+
+        let audit = load_company_audit_summary(&pool, company_a).await;
+        assert!(audit.available, "{}", audit.payload);
+        assert_eq!(audit.payload["source"], "company_os");
+        assert_eq!(
+            audit.payload["tool_calls"], 2,
+            "company B's receipts never count toward company A: {}",
+            audit.payload
+        );
+        assert_eq!(audit.payload["failed_tool_calls"], 1, "{}", audit.payload);
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
@@ -7977,7 +8134,12 @@ mod goal_coverage_tests {
 }
 
 #[cfg(test)]
-mod centralized_mutation_admission_tests {
+pub(super) mod centralized_mutation_admission_tests {
+    #[cfg(all(feature = "self-improvement", feature = "decision-calibration"))]
+    pub(in crate::company_os) mod training_dataset_http_tests {
+        include!("training_datasets/http_test.rs");
+    }
+
     use super::super::work_package_governance::{
         hash_principal_token, PRINCIPAL_TOKEN_HEADER, SCOPE_MEMORY,
     };
@@ -7986,7 +8148,10 @@ mod centralized_mutation_admission_tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    async fn seed_company(pool: &PgPool, slug: &str) -> (Uuid, String, Uuid) {
+    pub(in crate::company_os) async fn seed_company(
+        pool: &PgPool,
+        slug: &str,
+    ) -> (Uuid, String, Uuid) {
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
         )
@@ -8350,7 +8515,8 @@ mod centralized_mutation_admission_tests {
     /// concurrent test turns these mutations into 401 depending purely on ordering.
     const TEST_TRANSPORT_BEARER: &str = "bounded-pool-transport-bearer";
 
-    async fn pinned_transport_env() -> tokio::sync::MutexGuard<'static, ()> {
+    pub(in crate::company_os) async fn pinned_transport_env() -> tokio::sync::MutexGuard<'static, ()>
+    {
         let guard = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TEST_TRANSPORT_BEARER);
         std::env::remove_var("HSM_COMPANY_API_ALLOW_NO_AUTH");
@@ -9438,6 +9604,26 @@ mod centralized_mutation_admission_tests {
     }
 
     #[test]
+    fn training_and_curation_proposals_require_validation_and_reviews_require_humans() {
+        for (suffix, scope) in [
+            ("decision-episodes/e/curations", SCOPE_VALIDATION),
+            ("model-training/datasets", SCOPE_VALIDATION),
+            ("decision-curations/c/review", HUMAN_APPROVAL_SCOPE),
+            ("decision-curations/c/promote", HUMAN_APPROVAL_SCOPE),
+            ("model-training/datasets/d/review", HUMAN_APPROVAL_SCOPE),
+            ("model-training/releases", SCOPE_VALIDATION),
+            ("model-training/releases/r/activate", HUMAN_APPROVAL_SCOPE),
+            ("model-training/releases/r/rollback", HUMAN_APPROVAL_SCOPE),
+            ("model-training/inference", SCOPE_TASKS),
+        ] {
+            let path = format!("/api/company/companies/company/{suffix}");
+            assert_eq!(mutation_scope(&path), scope, "{path}");
+            assert!(handler_owns_admission("POST", &path), "{path}");
+            assert!(!member_may_decide(&path), "{path}");
+        }
+    }
+
+    #[test]
     fn living_world_routes_use_tools_scope_and_the_human_lane_for_decisions() {
         let base = "/api/company/companies/11111111-1111-1111-1111-111111111111/world";
         for route in ["definitions", "calls", "requests"] {
@@ -10171,7 +10357,7 @@ mod centralized_mutation_admission_tests {
 
     /// A device-authorized human membership token for `company_id` with `role`,
     /// approved by the company's bootstrap owner agent `owner_id`.
-    async fn human_membership_token(
+    pub(in crate::company_os) async fn human_membership_token(
         pool: &PgPool,
         company_id: Uuid,
         owner_id: Uuid,

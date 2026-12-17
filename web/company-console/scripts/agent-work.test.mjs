@@ -67,7 +67,9 @@ const payload = (overrides = {}) => ({
       total: 7,
     }),
     recentlyClosed: ok({
-      issues: [{ id: "c-1", title: "Closed", closed_at: "2026-11-30T01:00:00Z", close_reason: "done" }],
+      issues: [
+        { id: "c-1", title: "Closed", closed_at: "2026-11-30T01:00:00Z", close_reason: "done" },
+      ],
       total: 1,
     }),
     ...overrides,
@@ -79,7 +81,11 @@ test("a held task carries its holder, its dependency counts and the ledger's own
   assert.equal(task.holder, "codex", "holder comes from the assessment's assignee");
   assert.equal(task.dependsOn, 2, "dependency_count is what this task waits on");
   assert.equal(task.blocks, 3, "dependent_count is what waits on this task");
-  assert.equal(task.classification, "no_mail_snapshot", "the ledger's classification is passed through unchanged");
+  assert.equal(
+    task.classification,
+    "no_mail_snapshot",
+    "the ledger's classification is passed through unchanged",
+  );
   assert.equal(task.recommendedAction, "inspect_mail");
 });
 
@@ -87,9 +93,17 @@ test("pace follows the ledger's thresholds, with each boundary on the later side
   assert.equal(paceOf(119, 120, 480), "moving");
   assert.equal(paceOf(120, 120, 480), "quiet", "reaching the quiet threshold counts as quiet");
   assert.equal(paceOf(479, 120, 480), "quiet");
-  assert.equal(paceOf(480, 120, 480), "stalled", "reaching the stalled threshold counts as stalled");
+  assert.equal(
+    paceOf(480, 120, 480),
+    "stalled",
+    "reaching the stalled threshold counts as stalled",
+  );
   assert.equal(paceOf(undefined, 120, 480), "unknown", "no recorded age must not read as moving");
-  assert.equal(paceOf(10, undefined, undefined), "unknown", "no thresholds must not read as moving");
+  assert.equal(
+    paceOf(10, undefined, undefined),
+    "unknown",
+    "no thresholds must not read as moving",
+  );
 });
 
 test("groups put the busiest holder first, unassigned work last, and stalled tasks at the top of a group", () => {
@@ -112,7 +126,11 @@ test("ready, blocked and closed lists accept both a bare array and an { issues, 
   assert.equal(snapshot.ready.length, 2);
   assert.equal(snapshot.readyTotal, 2, "a bare array's total is its length");
   assert.equal(snapshot.ready[1].assignee, null, "an unclaimed ready task has no assignee");
-  assert.equal(snapshot.blockedTotal, 7, "an envelope's total is kept so the page can say the list is shortened");
+  assert.equal(
+    snapshot.blockedTotal,
+    7,
+    "an envelope's total is kept so the page can say the list is shortened",
+  );
   assert.deepEqual(snapshot.blocked[0].blockedBy, ["a-1", "a-2"]);
   assert.equal(snapshot.closed[0].closeReason, "done");
 });
@@ -153,12 +171,19 @@ test("search needs every word and reads id, title, holder and labels; the pace f
 
 test("the ruler is a log scale clamped to its ends and never puts a newer task right of an older one", () => {
   assert.equal(rulerPosition(1), 0, "anything under ten minutes sits at the left end");
-  assert.equal(rulerPosition(RULER_MAX_MINUTES * 4), 1, "anything past the scale sits at the right end");
+  assert.equal(
+    rulerPosition(RULER_MAX_MINUTES * 4),
+    1,
+    "anything past the scale sits at the right end",
+  );
   const hour = rulerPosition(60);
   const day = rulerPosition(60 * 24);
   const month = rulerPosition(60 * 24 * 30);
   assert.ok(hour < day && day < month, "positions grow with age");
-  assert.ok(day - hour > 0.2 && month - day > 0.2, "an hour, a day and a month are all clearly apart");
+  assert.ok(
+    day - hour > 0.2 && month - day > 0.2,
+    "an hour, a day and a month are all clearly apart",
+  );
 });
 
 test("ruler marks that land in the same column stack instead of overlapping", () => {
@@ -182,7 +207,10 @@ test("ruler marks that land in the same column stack instead of overlapping", ()
     "three tasks of the same age stack three high",
   );
   assert.equal(new Set(column.map((mark) => mark.position)).size, 1, "and share one column");
-  assert.ok(marks[0].task.id === "s-4" && marks[0].level === 0, "the fresh task stands alone at the left");
+  assert.ok(
+    marks[0].task.id === "s-4" && marks[0].level === 0,
+    "the fresh task stands alone at the left",
+  );
 });
 
 test("a recorded time reads as how long ago it was", () => {

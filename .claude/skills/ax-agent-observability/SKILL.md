@@ -56,8 +56,8 @@ Important:
 Good pattern:
 
 ```typescript
-const supportAgent = agent('query:string -> answer:string', {
-  contextFields: ['query'],
+const supportAgent = agent("query:string -> answer:string", {
+  contextFields: ["query"],
   runtime,
   actorTurnCallback: ({
     stage,
@@ -87,7 +87,7 @@ const supportAgent = agent('query:string -> answer:string', {
     });
   },
   executorOptions: {
-    model: 'gpt-5.4-mini',
+    model: "gpt-5.4-mini",
     showThoughts: true,
   },
 });
@@ -147,12 +147,12 @@ Rules:
 - Do not scrape actor prompts for pressure metrics.
 
 ```typescript
-const supportAgent = agent('query:string -> answer:string', {
-  contextFields: ['query'],
+const supportAgent = agent("query:string -> answer:string", {
+  contextFields: ["query"],
   runtime,
-  contextPolicy: { preset: 'checkpointed', budget: 'balanced' },
+  contextPolicy: { preset: "checkpointed", budget: "balanced" },
   onContextEvent: (event) => {
-    if (event.kind === 'budget_check') {
+    if (event.kind === "budget_check") {
       console.log(event.pressure, event.mutablePromptChars);
     }
   },
@@ -170,8 +170,8 @@ onContextEvent?: (event: AxAgentContextEvent) => void | Promise<void>;
 Use `agentStatusCallback` when the caller wants real-time progress updates from the actor. When set, the actor can call `await reportSuccess(message)` and `await reportFailure(message)` in its JavaScript turns.
 
 ```typescript
-const supportAgent = agent('query:string -> answer:string', {
-  contextFields: ['query'],
+const supportAgent = agent("query:string -> answer:string", {
+  contextFields: ["query"],
   runtime,
   agentStatusCallback: (message, status) => {
     console.log(`[${status}] ${message}`);
@@ -201,8 +201,8 @@ agentStatusCallback?: (
 Use `onFunctionCall` when the caller wants to observe every function call the actor makes from the JS runtime. It fires before the underlying function runs.
 
 ```typescript
-const supportAgent = agent('query:string -> answer:string', {
-  contextFields: ['query'],
+const supportAgent = agent("query:string -> answer:string", {
+  contextFields: ["query"],
   runtime,
   functions: [helperAgent, lookupOrderTool],
   onFunctionCall: ({ name, qualifiedName, args, kind }) => {
@@ -257,17 +257,17 @@ Each `AxChatLogEntry` captures the full prompt sent to the model and its respons
 
 ```typescript
 type AxChatLogMessage =
-  | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
-  | { role: 'assistant'; content: string }
-  | { role: 'tool'; name: string; content: string };
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string }
+  | { role: "tool"; name: string; content: string };
 
 type AxChatLogEntry = {
   name?: string; // e.g. "distiller", "executor", "responder"
   model: string;
   messages: AxChatLogMessage[];
   modelUsage?: AxProgramUsage;
-  stage?: 'ctx' | 'task';
+  stage?: "ctx" | "task";
 };
 ```
 
@@ -279,8 +279,8 @@ Returns token usage split by actor/responder. Each sub-array contains one `AxPro
 const usage = myAgent.getUsage();
 // { actor: AxProgramUsage[], responder: AxProgramUsage[] }
 
-console.log('Actor tokens:', usage.actor[0]?.tokens);
-console.log('Responder tokens:', usage.responder[0]?.tokens);
+console.log("Actor tokens:", usage.actor[0]?.tokens);
+console.log("Responder tokens:", usage.responder[0]?.tokens);
 ```
 
 ### getStagedUsage()

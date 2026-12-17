@@ -1,0 +1,1 @@
+node --test scripts/ledger-column-guard.test.mjs

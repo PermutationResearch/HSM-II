@@ -925,6 +925,8 @@ async fn break_glass_is_ambiguous_until_exact_close_reconciliation(pool: PgPool)
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn observational_run_cannot_consume_guided_claim_lineage(pool: PgPool) {
+    use tracing::instrument::WithSubscriber;
+
     let (company_id, task_id, state) = company_task(&pool, "dynamics-observational-run").await;
     assert_eq!(
         post_selection(state, company_id, task_id, "observational")
@@ -952,9 +954,16 @@ async fn observational_run_cannot_consume_guided_claim_lineage(pool: PgPool) {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
+    let messages = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(messages.reopen().unwrap())
+        .finish();
     crate::company_os::flywheel_outcome_lineage::bind_authoritative_run_tx(
         &mut tx, company_id, task_id, run_id,
     )
+    .with_subscriber(subscriber)
     .await
     .unwrap();
     tx.commit().await.unwrap();
@@ -966,6 +975,12 @@ async fn observational_run_cannot_consume_guided_claim_lineage(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(count, 0);
+    let warnings = std::fs::read_to_string(messages.path()).unwrap();
+    assert!(
+        warnings.contains("guided_run_binding_refused"),
+        "{warnings}"
+    );
+    assert!(warnings.contains(&run_id.to_string()), "{warnings}");
 }
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]

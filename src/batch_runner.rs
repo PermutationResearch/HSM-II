@@ -1324,7 +1324,7 @@ impl BatchRunner {
         }
 
         // Occasionally create emergent edges (higher order)
-        if tick % 10 == 0 && agent_count >= 3 {
+        if tick.is_multiple_of(10) && agent_count >= 3 {
             let num_emergent = rng.gen_range(0..=2);
             for _ in 0..num_emergent {
                 let vertices: Vec<usize> = (0..3).map(|_| rng.gen_range(0..agent_count)).collect();
@@ -1989,7 +1989,7 @@ impl BatchRunner {
             }
 
             // Stage 4: council decisions
-            if tick % 50 == 0 && tick > 0 {
+            if tick.is_multiple_of(50) && tick > 0 {
                 if matches!(event.decision_type, DecisionType::Council) && offset == 0 {
                     if !counterfactual {
                         if let DecisionMetadata::Council {
@@ -2044,7 +2044,7 @@ impl BatchRunner {
             }
 
             // Stage 5: skill distillation
-            if tick % 100 == 0 && tick > 0 {
+            if tick.is_multiple_of(100) && tick > 0 {
                 if matches!(event.decision_type, DecisionType::SkillDistillation) && offset == 0 {
                     if let DecisionMetadata::SkillDistillation {
                         harvested,
@@ -2082,7 +2082,7 @@ impl BatchRunner {
             }
 
             // Stage 6: federation updates
-            if tick % 10 == 0 && config.enable_federation {
+            if tick.is_multiple_of(10) && config.enable_federation {
                 if matches!(event.decision_type, DecisionType::FederationUpdate)
                     && offset == 0
                     && counterfactual

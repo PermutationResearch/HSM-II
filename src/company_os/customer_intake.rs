@@ -23,6 +23,8 @@ use super::tool_catalog::{record_governed_receipt_tx, require_governed_principal
 use super::work_package_governance::{redact_value, SCOPE_CUSTOMERS, SCOPE_TASKS};
 use super::{bad_request, db_err, next_task_display_number_tx, no_db, not_found, verify_company};
 
+mod field_outcome;
+
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(
@@ -36,6 +38,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/customer-requests/:request_id/promote-task",
             post(promote_customer_request_to_task),
+        )
+        .route(
+            "/api/company/companies/:company_id/customer-requests/:request_id/field-outcome",
+            post(field_outcome::attest_field_outcome),
         )
 }
 

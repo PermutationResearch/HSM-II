@@ -8,10 +8,7 @@
     "from": "now-6h",
     "to": "now"
   },
-  "tags": [
-    "research",
-    "telemetry"
-  ],
+  "tags": ["research", "telemetry"],
   "templating": {
     "list": [
       {
@@ -353,9 +350,7 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
+          "calcs": ["lastNotNull"]
         },
         "unit": "percent",
         "colorMode": "value"

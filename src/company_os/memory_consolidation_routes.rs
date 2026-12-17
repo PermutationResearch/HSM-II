@@ -58,7 +58,9 @@ struct CandidateListRow {
 /// The quarantine candidate id from the arbitrator's denial error
 /// (`memory admission quarantine candidate <uuid>: <reason>`).
 fn quarantine_candidate_from_error(message: &str) -> Option<Uuid> {
-    let rest = message.split("memory admission quarantine candidate ").nth(1)?;
+    let rest = message
+        .split("memory admission quarantine candidate ")
+        .nth(1)?;
     let id = rest.split(':').next()?.trim();
     Uuid::parse_str(id).ok()
 }
@@ -85,7 +87,9 @@ async fn post_draft(
     if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS || draft.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("title (1-{MAX_TITLE_CHARS} chars) and body are required") })),
+            Json(
+                json!({ "error": format!("title (1-{MAX_TITLE_CHARS} chars) and body are required") }),
+            ),
         ));
     }
     let claimed_actor = body.actor.as_deref().unwrap_or("operator");
@@ -181,14 +185,14 @@ async fn post_draft(
             },
             is_latest: None,
             ingest: None,
+            supersession: None,
         },
         parent_memory_ids: candidate.parent_ids.clone(),
         method: CONSOLIDATION_METHOD.to_string(),
     };
     // consolidate_memory owns its own transaction; the candidate row lock held
     // here keeps a second draft for this candidate from racing it.
-    let (status, quarantine_id, memory_id, error) = match consolidate_memory(pool, request).await
-    {
+    let (status, quarantine_id, memory_id, error) = match consolidate_memory(pool, request).await {
         Ok(memory_id) => ("merged", None, Some(memory_id), None),
         Err(error) => {
             let message = error.to_string();
@@ -323,7 +327,10 @@ mod tests {
 
     #[test]
     fn only_context_groups_carry_a_context_key() {
-        assert_eq!(context_key_of("context:billing").as_deref(), Some("billing"));
+        assert_eq!(
+            context_key_of("context:billing").as_deref(),
+            Some("billing")
+        );
         assert_eq!(context_key_of("entity:customer:acme"), None);
         assert_eq!(context_key_of("context:"), None);
     }

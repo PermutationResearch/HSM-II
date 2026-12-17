@@ -535,7 +535,7 @@ export function startServer(): http.Server {
         try {
           json(res, 200, await codeModeSessions.next(id, waitMs));
         } catch (error) {
-          // A protocol failure poisons the session; report it so the
+          // A protocol failure already dropped the session; report it so the
           // driver fails the cell closed rather than hanging.
           json(res, 409, sessionFailureBody(error));
         }

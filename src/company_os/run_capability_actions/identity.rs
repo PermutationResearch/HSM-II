@@ -70,7 +70,7 @@ pub(super) async fn identity(
         })?;
     let token_hash = super::super::work_package_governance::hash_principal_token(token);
     let agent_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT principal_id FROM company_principal_tokens WHERE company_id=$1 AND token_hash=$2 AND principal_kind='company_agent'",
+        "SELECT principal_id FROM company_find_active_principal_token($2) WHERE company_id=$1 AND principal_kind='company_agent'",
     ).bind(company_id).bind(token_hash).fetch_optional(&mut *tx).await
         .map_err(|e| super::super::db_err("Pi Durable principal identity", e))?;
     let row = sqlx::query(

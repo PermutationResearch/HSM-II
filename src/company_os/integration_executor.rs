@@ -110,9 +110,107 @@ impl IntegrationAdapter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenApiDisposition {
+    Confirmed,
+    Accepted,
+    Rejected,
+    Unconfirmed,
+}
+
+pub(super) fn lookup_can_confirm(body: &Value, state: &str) -> bool {
+    // A catalog can map provider-specific terminal states. Explicit rejection
+    // or pending signals still take precedence over that mapping.
+    [body, &json!({"state":state})].iter().all(|value| {
+        OpenApiDisposition::classify(value, 200, "GET", false) == OpenApiDisposition::Confirmed
+    })
+}
+
+impl OpenApiDisposition {
+    fn classify(body: &Value, code: u16, method: &str, slack: bool) -> Self {
+        if !(200..300).contains(&code) {
+            // A timeout or upstream failure can follow a successful side effect.
+            return Self::Unconfirmed;
+        }
+        let states = ["status", "state"].map(|key| {
+            body[key]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        });
+        let has_state =
+            |values: &[&str]| states.iter().any(|state| values.contains(&state.as_str()));
+        if body["ok"] == false
+            || body["success"] == false
+            || body["error"].as_str().is_some_and(|s| !s.is_empty())
+            || body["error"].is_object()
+            || body["errors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty())
+            || body["error"] == true
+            || has_state(&[
+                "rejected",
+                "failed",
+                "error",
+                "denied",
+                "cancelled",
+                "canceled",
+            ])
+        {
+            return Self::Rejected;
+        }
+        if code == 202
+            || body["pending"] == true
+            || body["completed"] == false
+            || body["confirmed"] == false
+            || has_state(&[
+                "pending",
+                "submitted",
+                "queued",
+                "accepted",
+                "processing",
+                "running",
+                "in_progress",
+            ])
+        {
+            return Self::Accepted;
+        }
+        if slack && body["ok"] != true {
+            return Self::Unconfirmed;
+        }
+        // An arbitrary 2xx response or job ID is only a transport acknowledgement.
+        if method == "GET"
+            || body["completed"] == true
+            || body["confirmed"] == true
+            || has_state(&[
+                "completed",
+                "confirmed",
+                "committed",
+                "succeeded",
+                "delivered",
+            ])
+            || (slack && body["ts"].is_string() && body["channel"].is_string())
+        {
+            Self::Confirmed
+        } else {
+            Self::Unconfirmed
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Unconfirmed => "unconfirmed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReceiptProfile {
     AdapterTerminal,
-    OpenApiResponse,
+    OpenApiResponse(OpenApiDisposition),
     OpenApiFailure,
 }
 
@@ -246,9 +344,20 @@ impl TerminalOutcome {
         )
     }
 
-    pub(crate) fn openapi_response(result: Value, http_status: u16, succeeded: bool) -> Self {
-        let error = (!succeeded).then(|| format!("HTTP {http_status}"));
-        let settlement_state = if succeeded { "committed" } else { "failed" };
+    pub(crate) fn openapi_response(
+        result: Value,
+        http_status: u16,
+        method: &str,
+        slack: bool,
+    ) -> Self {
+        let disposition = OpenApiDisposition::classify(&result, http_status, method, slack);
+        let succeeded = disposition == OpenApiDisposition::Confirmed;
+        let error = (!succeeded).then(|| {
+            format!(
+                "HTTP {http_status}: provider outcome {}",
+                disposition.label()
+            )
+        });
         Self {
             adapter: IntegrationAdapter::OpenApiHttp,
             status: if succeeded { "success" } else { "error" },
@@ -258,19 +367,30 @@ impl TerminalOutcome {
                 "adapter":"openapi_http",
                 "sandbox":"outbound_http",
                 "http_status":http_status,
-                "settlement_state":settlement_state,
+                "provider_disposition":disposition.label(),
             }),
             flow_path: "{http_status}",
             flow_value: json!(http_status),
-            receipt_profile: ReceiptProfile::OpenApiResponse,
-            response_status: if succeeded {
-                StatusCode::CREATED
-            } else {
-                StatusCode::BAD_GATEWAY
+            receipt_profile: ReceiptProfile::OpenApiResponse(disposition),
+            response_status: match disposition {
+                OpenApiDisposition::Confirmed => StatusCode::CREATED,
+                OpenApiDisposition::Accepted => StatusCode::ACCEPTED,
+                _ => StatusCode::BAD_GATEWAY,
             },
             return_as_error: false,
             public_shape: PublicResponseShape::OpenApiResponse { http_status },
         }
+    }
+
+    pub(crate) fn confirmed(&self) -> bool {
+        self.status == "success"
+    }
+
+    fn settlement(&self, effect_class: &str) -> &'static str {
+        if self.receipt_profile == ReceiptProfile::OpenApiResponse(OpenApiDisposition::Rejected) {
+            return "failed";
+        }
+        super::governed_effect::settlement_state(effect_class, self.confirmed())
     }
 
     pub(crate) fn openapi_failure(error: impl Into<String>) -> Self {
@@ -526,9 +646,7 @@ pub(crate) async fn settle_terminal(
         .error
         .take()
         .map(|message| super::work_package_governance::redact_secret_text(&message));
-    let succeeded = outcome.status == "success";
-    let settlement_state =
-        super::governed_effect::settlement_state(&prepared.effect_class, succeeded);
+    let settlement_state = outcome.settlement(&prepared.effect_class);
     set_json_field(
         &mut outcome.flow_value,
         "settlement_state",
@@ -581,13 +699,20 @@ pub(crate) async fn settle_terminal(
         )
     })?;
 
-    let (receipt_action, receipt_evidence) = receipt_contract(
+    let (receipt_action, mut receipt_evidence) = receipt_contract(
         prepared,
         request,
         &outcome,
         error.as_deref(),
         settlement_state,
     );
+    let lineage = super::governed_effect::receipt_lineage(
+        prepared.execution_id,
+        &execution.flow.0,
+        &canonical_digest(result.as_ref().unwrap_or(&Value::Null)),
+    );
+    receipt_evidence["lineage"] = lineage.clone();
+    set_json_field(&mut outcome.response_evidence, "lineage", lineage);
     super::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         prepared.company_id,
@@ -678,9 +803,16 @@ fn receipt_contract(
                 "error":error,
             }),
         ),
-        ReceiptProfile::OpenApiResponse => (
-            "authored_openapi_tool_executed",
+        ReceiptProfile::OpenApiResponse(disposition) => (
+            match disposition {
+                OpenApiDisposition::Confirmed => "authored_openapi_tool_executed",
+                OpenApiDisposition::Accepted => "authored_openapi_tool_accepted",
+                OpenApiDisposition::Rejected => "authored_openapi_tool_rejected",
+                OpenApiDisposition::Unconfirmed => "authored_openapi_tool_unconfirmed",
+            },
             json!({
+                "provider_disposition":disposition.label(),
+                "http_status":outcome.response_evidence["http_status"],
                 "tool_key":prepared.tool_key,
                 "status":outcome.status,
                 "settlement_state":settlement_state,
@@ -745,9 +877,12 @@ fn public_terminal_response(
             "executor_response":executor_response,
         }),
         PublicResponseShape::ErrorOnly { error } => {
-            json!({"error":super::work_package_governance::redact_secret_text(error)})
+            json!({"error":super::work_package_governance::redact_secret_text(error),
+                "execution": execution, "executor_response":executor_response})
         }
         PublicResponseShape::ResultTooLarge { error, code } => json!({
+            "execution":execution,
+            "executor_response":executor_response,
             "error":super::work_package_governance::redact_secret_text(error),
             "code":code,
         }),
@@ -1359,6 +1494,206 @@ mod tests {
     }
 
     #[test]
+    fn http_acceptance_and_logical_rejection_never_produce_success() {
+        for (code, body) in [
+            (202, json!({"ok":true})),
+            (200, json!({"success":false})),
+            (200, json!({"ok":false,"error":"rejected"})),
+            (201, json!({"status":"pending"})),
+            (200, json!({"status":"rejected","ok":true})),
+            (200, json!({"status":"completed","state":"queued"})),
+            (202, json!({"confirmed":true})),
+            (200, json!({"id":"submission-123"})),
+        ] {
+            let outcome = TerminalOutcome::openapi_response(body, code, "POST", false);
+            assert_eq!(outcome.status, "error", "{outcome:?}");
+            assert_ne!(outcome.settlement("external_mutation"), "committed");
+        }
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn field_receipt_matches_the_execution_and_cannot_be_replaced(pool: PgPool) {
+        let mut effect = prepared(json!({"source_kind":"openapi","provider_key":"test"}));
+        sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,'field-settlement','Field settlement')")
+            .bind(effect.company_id).execute(&pool).await.unwrap();
+        for (code, body, action, state, status) in [
+            (
+                202,
+                json!({"ok":true}),
+                "authored_openapi_tool_accepted",
+                "reconcile_required",
+                "error",
+            ),
+            (
+                200,
+                json!({"ok":false}),
+                "authored_openapi_tool_rejected",
+                "failed",
+                "error",
+            ),
+            (
+                200,
+                json!({"ok":true}),
+                "authored_openapi_tool_unconfirmed",
+                "reconcile_required",
+                "error",
+            ),
+            (
+                201,
+                json!({"status":"completed"}),
+                "authored_openapi_tool_executed",
+                "committed",
+                "success",
+            ),
+        ] {
+            effect.execution_id = Uuid::new_v4();
+            let approval = Uuid::new_v4();
+            let consumed = Uuid::new_v4();
+            let flow = json!({"approval_request_id":"spoofed","governed_effect":{
+                "state":"prepared","effect_class":"external_mutation","input_digest":effect.input_digest,
+                "human_approval":{"approval_request_id":approval,"consumed_receipt_id":consumed,"decided_by":"owner"}
+            }});
+            let request =
+                build_request(&effect, &json!({"invoice":"inv-1"}), &flow, "openapi_http");
+            sqlx::query("INSERT INTO company_tool_executions(id,company_id,tool_key,status,flow) VALUES($1,$2,$3,'running',$4)")
+                .bind(effect.execution_id).bind(effect.company_id).bind(&effect.tool_key)
+                .bind(SqlxJson(flow)).execute(&pool).await.unwrap();
+            let outcome = TerminalOutcome::openapi_response(body, code, "POST", false);
+            let (_, Json(wire)) = settle_terminal(&pool, &effect, &request, outcome)
+                .await
+                .unwrap();
+            assert_eq!(wire["execution"]["status"], status);
+            let lineage = &wire["executor_response"]["evidence"]["lineage"];
+            assert_eq!(lineage["approval"]["approval_request_id"], json!(approval));
+            assert_eq!(lineage["approval"]["consumed_receipt_id"], json!(consumed));
+            assert_eq!(lineage["input_digest"], effect.input_digest);
+            assert_eq!(
+                lineage["evidence_digest"],
+                canonical_digest(&wire["execution"]["result"])
+            );
+            let stored: String = sqlx::query_scalar("SELECT (payload->'lineage')::text FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action=$3")
+                .bind(effect.company_id).bind(effect.execution_id.to_string()).bind(action)
+                .fetch_one(&pool).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), *lineage);
+            assert_eq!(
+                wire["executor_response"]["evidence"]["settlement_state"],
+                state
+            );
+            let replay =
+                TerminalOutcome::openapi_response(json!({"completed":true}), 200, "POST", false);
+            assert_eq!(
+                settle_terminal(&pool, &effect, &request, replay)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::CONFLICT
+            );
+            let receipts: Vec<(String,String,String,String)> = sqlx::query_as(
+                "SELECT e.status, e.flow#>>'{governed_effect,state}', g.action, g.payload->>'settlement_state'
+                 FROM company_tool_executions e JOIN governance_events g
+                 ON g.company_id=e.company_id AND g.subject_id=e.id::text
+                 WHERE e.id=$1 AND g.subject_type='tool_execution'")
+                .bind(effect.execution_id).fetch_all(&pool).await.unwrap();
+            assert_eq!(
+                receipts,
+                vec![(status.into(), state.into(), action.into(), state.into())]
+            );
+        }
+    }
+
+    #[test]
+    fn openapi_receipts_distinguish_confirmation_rejection_and_uncertainty() {
+        for (code, body, method, slack, disposition, settlement, http) in [
+            (
+                202,
+                json!({"job":"123"}),
+                "POST",
+                false,
+                "accepted",
+                "reconcile_required",
+                202,
+            ),
+            (
+                200,
+                json!({"ok":true}),
+                "POST",
+                false,
+                "unconfirmed",
+                "reconcile_required",
+                502,
+            ),
+            (
+                200,
+                json!({"status":"FAILED"}),
+                "POST",
+                false,
+                "rejected",
+                "failed",
+                502,
+            ),
+            (
+                200,
+                json!({"ok":false}),
+                "GET",
+                true,
+                "rejected",
+                "failed",
+                502,
+            ),
+            (
+                200,
+                json!({"ok":true,"ts":"12.3","channel":"support"}),
+                "POST",
+                true,
+                "confirmed",
+                "committed",
+                201,
+            ),
+            (
+                200,
+                json!({"items":[]}),
+                "GET",
+                false,
+                "confirmed",
+                "committed",
+                201,
+            ),
+            (
+                201,
+                json!({"status":"completed"}),
+                "POST",
+                false,
+                "confirmed",
+                "committed",
+                201,
+            ),
+            (
+                503,
+                json!({"completed":true}),
+                "POST",
+                false,
+                "unconfirmed",
+                "reconcile_required",
+                502,
+            ),
+        ] {
+            let outcome = TerminalOutcome::openapi_response(body, code, method, slack);
+            assert_eq!(
+                outcome.response_evidence["provider_disposition"],
+                disposition
+            );
+            let effect_class = if method == "GET" {
+                "network_request"
+            } else {
+                "external_mutation"
+            };
+            assert_eq!(outcome.settlement(effect_class), settlement);
+            assert_eq!(outcome.response_status.as_u16(), http);
+            assert_eq!(outcome.confirmed(), settlement == "committed");
+        }
+    }
+
+    #[test]
     fn terminal_contract_matrix_preserves_adapter_codes_and_receipt_actions() {
         let prepared = prepared(json!({
             "source_kind":"executor_mcp",
@@ -1393,8 +1728,8 @@ mod tests {
                 "reconcile_required",
             ),
             (
-                TerminalOutcome::openapi_response(json!({"ok":false}), 429, false),
-                "authored_openapi_tool_executed",
+                TerminalOutcome::openapi_response(json!({"ok":false}), 429, "POST", false),
+                "authored_openapi_tool_unconfirmed",
                 "reconcile_required",
             ),
             (
@@ -1405,10 +1740,7 @@ mod tests {
         ];
 
         for (outcome, expected_action, expected_state) in cases {
-            let state = super::super::governed_effect::settlement_state(
-                &prepared.effect_class,
-                outcome.status == "success",
-            );
+            let state = outcome.settlement(&prepared.effect_class);
             let (action, evidence) = receipt_contract(
                 &prepared,
                 &request,

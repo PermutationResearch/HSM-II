@@ -1,0 +1,20 @@
+{
+  "schema": "research-source/v1",
+  "id": "yahoo-headlines",
+  "title": "Yahoo Finance headlines",
+  "module": "./yahoo-headlines.mjs",
+  "factory": "createTools",
+  "enabled": true,
+  "provider": "https://feeds.finance.yahoo.com",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_ticker_headlines",
+      "group": "news",
+      "label": "Reading the ticker headlines"
+    }
+  ],
+  "feeds": [],
+  "limits": "Public RSS feed; no published rate limit; Yahoo's terms for its feeds were not reviewed. About 20 latest items per symbol. Adapter: one request per call, 12-second timeout, 1 MiB cap, at most 30 headlines returned.",
+  "terms": ""
+}

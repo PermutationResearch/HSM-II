@@ -35,7 +35,9 @@ mod tests {
             run_id: None,
             idempotency_key: "control-v2-contract-test".into(),
             offer_token: "opaque-server-offer".into(),
-            command: ControlCommand::ClaimWork,
+            command: ControlCommand::ClaimWork {
+                selection_decision_id: None,
+            },
         };
 
         assert_eq!(envelope.validate(), Ok(()));

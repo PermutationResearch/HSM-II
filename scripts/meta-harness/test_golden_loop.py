@@ -221,3 +221,43 @@ def test_rejects_when_a_rollout_failed_to_run(pack, tmp_path):
 
     verdict = json.loads((candidate_dir(out) / "verdict.json").read_text())
     assert code == 1 and not verdict["checks"]["all_rollouts_valid"]["ok"], verdict["checks"]
+
+
+def rule_blind(passes):
+    """An agent that ignores notes; the target passes only on the (arm, seed) pairs in `passes`."""
+    def run(task, notes, out):
+        if task["label"] == "discover_then_call":
+            lucky = (out.parent.parent.name, out.stem) in passes
+            write_rollout(out, [DISCOVER, CALL] if lucky else [CALL, DISCOVER])
+        else:
+            write_rollout(out, [MEMORY, TASK])
+    return run
+
+
+def test_rejects_a_gain_inside_baseline_noise(pack, tmp_path):
+    # The rule changes nothing. The candidate passes 2 of 3 by luck, and so does an
+    # untouched baseline replica, so the candidate's gain is noise.
+    lucky = {(arm, f"seed{s}") for arm in ("candidate", "baseline_replica") for s in (0, 1)}
+    out = tmp_path / "run"
+    code = golden_loop.run_loop(pack, out, rule_blind(lucky), seeds=3)
+
+    verdict = json.loads((candidate_dir(out) / "verdict.json").read_text())
+    assert code == 1 and not verdict["accepted"], verdict["checks"]
+    assert verdict["checks"]["target_improves"]["ok"], "the gain over a single baseline is real but small"
+    assert not verdict["checks"]["target_beats_noise"]["ok"], verdict["checks"]
+    assert verdict["noise"]["target"] == {"baseline": 0, "replica": 2, "spread": 2}, verdict["noise"]
+
+
+def test_rejects_candidate_that_regresses_under_a_second_model(pack, tmp_path):
+    out = tmp_path / "run"
+    code = golden_loop.run_loop(
+        pack, out, agent(), seeds=3, cross_runner=agent(rule_breaks_other=True),
+    )
+
+    verdict = json.loads((candidate_dir(out) / "verdict.json").read_text())
+    checks = verdict["checks"]
+    assert code == 1 and not verdict["accepted"], checks
+    assert all(checks[k]["ok"] for k in ("target_improves", "target_beats_noise", "no_regression")), checks
+    assert not checks["cross_model_no_regression"]["ok"], checks
+    assert checks["cross_model_no_regression"]["detail"] == ["ground_then_task: 3 -> 0"], checks
+    assert not (candidate_dir(out) / "candidate_policy.json").exists()

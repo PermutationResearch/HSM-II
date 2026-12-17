@@ -12,6 +12,21 @@ import { readAgentChatStream } from "../app/lib/use-agent-chat-stream-controller
 
 const ROOT = resolve(import.meta.dirname, "..");
 
+const adopted = {
+  active_model: "openai/gpt-test",
+  host_model_binding: {
+    schema: "hsm.company_os.host_model_binding.v1",
+    provider: "vllm",
+    model: "openai/gpt-test",
+    effective_model: "openai/gpt-test",
+    source: "company_adopted_fallback",
+    attestation: { authority: "company_os", reference: "company_active_model:openai/gpt-test" },
+    fallback_policy: "company_adopted",
+    fallback_reason: "model served on the company cluster",
+    requested_model: null,
+  },
+};
+
 function controllerPorts(events, persisted) {
   return {
     requestRefinement: async () => events.push("refine"),
@@ -35,7 +50,9 @@ function controllerPorts(events, persisted) {
     setInvite: () => events.push("invite"),
     setRun: () => events.push("run"),
     mergeFetchedRun: () => events.push("merge-run"),
-    refreshWorkspace: async () => { events.push("refresh"); },
+    refreshWorkspace: async () => {
+      events.push("refresh");
+    },
     invalidateThread: () => events.push("invalidate"),
   };
 }
@@ -43,7 +60,9 @@ function controllerPorts(events, persisted) {
 /** One-shot latch: `wait` resolves the first time `open` is called. */
 function latch() {
   let open;
-  const wait = new Promise((resolve) => { open = resolve; });
+  const wait = new Promise((resolve) => {
+    open = resolve;
+  });
   return { wait, open };
 }
 
@@ -54,7 +73,7 @@ function installTurnFetch(requests, bodyFactory) {
     const url = String(input);
     requests.push(url);
     if (url.endsWith("/models/active")) {
-      return Response.json({ active_model: "openai/gpt-test" });
+      return Response.json(adopted);
     }
     if (url.endsWith("/companies/company-1/tasks/task-1")) {
       return Response.json({ task: { id: "task-1", company_id: "company-1" } });
@@ -65,7 +84,9 @@ function installTurnFetch(requests, bodyFactory) {
     }
     throw new Error(`unexpected request: ${url}`);
   };
-  return () => { globalThis.fetch = originalFetch; };
+  return () => {
+    globalThis.fetch = originalFetch;
+  };
 }
 
 function textDeltaLine(text) {
@@ -112,16 +133,18 @@ test("session controller owns note persistence, stream settlement, and refresh",
   const requests = [];
   const events = [];
   const persisted = [];
-  globalThis.fetch = async (input) => {
+  let sentBinding;
+  globalThis.fetch = async (input, init) => {
     const url = String(input);
     requests.push(url);
     if (url.endsWith("/models/active")) {
-      return Response.json({ active_model: "openai/gpt-test" });
+      return Response.json(adopted);
     }
     if (url.endsWith("/companies/company-1/tasks/task-1")) {
       return Response.json({ task: { id: "task-1", company_id: "company-1" } });
     }
     if (url.includes("/api/agent-chat-reply/stream")) {
+      sentBinding = JSON.parse(init.body).host_model_binding;
       return new Response("stream\n", { status: 200 });
     }
     throw new Error(`unexpected request: ${url}`);
@@ -147,8 +170,13 @@ test("session controller owns note persistence, stream settlement, and refresh",
   }
 
   assert.equal(requests.length, 3);
+  assert.deepEqual(sentBinding, adopted.host_model_binding);
   assert.match(requests[0], /models\/active$/);
-  assert.match(requests[1], /companies\/company-1\/tasks\/task-1$/, "an existing task is verified, not re-noted");
+  assert.match(
+    requests[1],
+    /companies\/company-1\/tasks\/task-1$/,
+    "an existing task is verified, not re-noted",
+  );
   assert.match(requests[2], /agent-chat-reply\/stream$/);
   assert.equal(persisted.length, 2);
   assert.equal(persisted[1].at(-1).text, "Inspection complete.");
@@ -171,7 +199,10 @@ test("session controller owns note persistence, stream settlement, and refresh",
 
 test("right rail delegates the turn lifecycle and keeps NDJSON reduction pure", () => {
   const rail = readFileSync(resolve(ROOT, "app/components/console/WorkspaceRightRail.tsx"), "utf8");
-  const controller = readFileSync(resolve(ROOT, "app/lib/use-agent-chat-session-controller.ts"), "utf8");
+  const controller = readFileSync(
+    resolve(ROOT, "app/lib/use-agent-chat-session-controller.ts"),
+    "utf8",
+  );
   const reducer = readFileSync(resolve(ROOT, "app/lib/agent-chat-client-stream.ts"), "utf8");
 
   assert.match(rail, /useAgentChatSessionController/);
@@ -210,25 +241,40 @@ test("session controller refuses a second send while a turn is in flight", async
       async () => {
         readerEntered.open();
         await streamRelease.wait;
-        return { reply: { ok: true, reply: "First reply.", at: "2026-09-16T00:00:01Z" }, hadStreamedText: false, aborted: false };
+        return {
+          reply: { ok: true, reply: "First reply.", at: "2026-09-16T00:00:01Z" },
+          hadStreamedText: false,
+          aborted: false,
+        };
       },
       inFlight,
     );
     firstOutcome = first.sendHandoff();
-    await Promise.race([readerEntered.wait, firstOutcome.then(() => assert.fail("turn finished before opening its stream"))]);
+    await Promise.race([
+      readerEntered.wait,
+      firstOutcome.then(() => assert.fail("turn finished before opening its stream")),
+    ]);
     assert.equal(requests.length, 3, "first turn opened its stream");
 
     // Same session slot, a fresh draft: this is what a second Enter/Send mid-stream does.
     const second = createAgentChatSessionController(
       selection({ draft: "Second message" }),
       ports,
-      async () => ({ reply: { ok: true, reply: "Second reply." }, hadStreamedText: false, aborted: false }),
+      async () => ({
+        reply: { ok: true, reply: "Second reply." },
+        hadStreamedText: false,
+        aborted: false,
+      }),
       inFlight,
     );
     assert.equal(await second.sendHandoff(), "refused");
     assert.equal(requests.length, 3, "refused send made no transport calls");
     assert.equal(persisted.length, 1, "refused send persisted nothing");
-    assert.equal(events.filter((event) => event === "begin-turn").length, 1, "refused send did not begin a turn");
+    assert.equal(
+      events.filter((event) => event === "begin-turn").length,
+      1,
+      "refused send did not begin a turn",
+    );
     assert.equal(events.at(-1), `error:${AGENT_CHAT_TURN_IN_FLIGHT_MESSAGE}`);
 
     streamRelease.open();
@@ -253,7 +299,9 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
   let streamed = "";
   let bodyController;
   const body = new ReadableStream({
-    start(controller) { bodyController = controller; },
+    start(controller) {
+      bodyController = controller;
+    },
   });
   let bodySent = false;
   const restoreFetch = installTurnFetch(requests, () => {
@@ -272,7 +320,12 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
     },
     getStreamedText: () => streamed,
   };
-  const controller = createAgentChatSessionController(selection(), ports, readAgentChatStream, inFlight);
+  const controller = createAgentChatSessionController(
+    selection(),
+    ports,
+    readAgentChatStream,
+    inFlight,
+  );
   let outcome;
   try {
     assert.equal(controller.stopHandoff(), false, "nothing to stop before a send");
@@ -280,7 +333,10 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
     outcome = controller.sendHandoff();
     bodyController.enqueue(new TextEncoder().encode(textDeltaLine("Partial ")));
     bodyController.enqueue(new TextEncoder().encode(textDeltaLine("answer")));
-    await Promise.race([firstDelta.wait, outcome.then(() => assert.fail("turn finished before delivering its first delta"))]);
+    await Promise.race([
+      firstDelta.wait,
+      outcome.then(() => assert.fail("turn finished before delivering its first delta")),
+    ]);
     // Let the second delta drain before stopping so the kept note holds both fragments.
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -299,17 +355,28 @@ test("stop aborts the in-flight stream and settles the partial transcript once",
       `error:${AGENT_CHAT_TURN_STOPPED_MESSAGE}`,
       "sending:false",
     ]);
-    assert.equal(events.filter((event) => event === "poll").length, 0, "no reply poll after a stop");
+    assert.equal(
+      events.filter((event) => event === "poll").length,
+      0,
+      "no reply poll after a stop",
+    );
     assert.equal(persisted.length, 2, "operator note, then the kept partial reply");
     const keptNotes = persisted[1].filter((note) => note.actor === "Maya");
-    assert.deepEqual(keptNotes.map((note) => note.text), ["Partial answer"]);
+    assert.deepEqual(
+      keptNotes.map((note) => note.text),
+      ["Partial answer"],
+    );
     assert.equal(inFlight.current, null, "slot is released after the stop settles");
 
     // The session accepts the next send: the stop released the slot.
     const next = createAgentChatSessionController(
       selection({ draft: "Again" }),
       ports,
-      async () => ({ reply: { ok: true, reply: "Done.", at: "2026-09-16T00:00:02Z" }, hadStreamedText: false, aborted: false }),
+      async () => ({
+        reply: { ok: true, reply: "Done.", at: "2026-09-16T00:00:02Z" },
+        hadStreamedText: false,
+        aborted: false,
+      }),
       inFlight,
     );
     assert.equal(await next.sendHandoff(), "completed");
@@ -331,27 +398,45 @@ test("a stopped turn ignores late stream effects, including after the next turn 
   let emitLate;
   let outcome;
   try {
-    const controller = createAgentChatSessionController(selection(), ports, async (_body, consume) => {
-      emitLate = () => consume({ kind: "thin_harness", model: "late" });
-      consume({ kind: "thin_harness", model: "current" });
-      entered.open();
-      await release.wait;
-      emitLate();
-      return { reply: { ok: true, reply: "Late reply" }, hadStreamedText: false, aborted: false };
-    }, inFlight);
+    const controller = createAgentChatSessionController(
+      selection(),
+      ports,
+      async (_body, consume) => {
+        emitLate = () => consume({ kind: "thin_harness", model: "late" });
+        consume({ kind: "thin_harness", model: "current" });
+        entered.open();
+        await release.wait;
+        emitLate();
+        return { reply: { ok: true, reply: "Late reply" }, hadStreamedText: false, aborted: false };
+      },
+      inFlight,
+    );
     outcome = controller.sendHandoff();
     await Promise.race([entered.wait, outcome.then(() => assert.fail("stream never opened"))]);
     assert.equal(controller.stopHandoff(), true);
     assert.equal(controller.stopHandoff(), false);
     release.open();
     assert.equal(await outcome, "stopped");
-    assert.equal(events.filter((event) => event === "effect").length, 1, "only pre-stop effects reach the UI");
-    const next = createAgentChatSessionController(selection(), ports, async () => {
-      emitLate();
-      return { reply: { ok: true, reply: "New reply" }, hadStreamedText: false, aborted: false };
-    }, inFlight);
+    assert.equal(
+      events.filter((event) => event === "effect").length,
+      1,
+      "only pre-stop effects reach the UI",
+    );
+    const next = createAgentChatSessionController(
+      selection(),
+      ports,
+      async () => {
+        emitLate();
+        return { reply: { ok: true, reply: "New reply" }, hadStreamedText: false, aborted: false };
+      },
+      inFlight,
+    );
     assert.equal(await next.sendHandoff(), "completed");
-    assert.equal(events.filter((event) => event === "effect").length, 1, "old callbacks cannot affect a new turn");
+    assert.equal(
+      events.filter((event) => event === "effect").length,
+      1,
+      "old callbacks cannot affect a new turn",
+    );
     assert.equal(persisted.at(-1).at(-1).text, "New reply");
   } finally {
     release.open();
@@ -386,14 +471,26 @@ test("a delayed run lookup cannot overwrite a subsequent turn", async () => {
   try {
     const slot = { current: null };
     const ports = controllerPorts(events, persisted);
-    const first = createAgentChatSessionController(selection(), ports, async () => ({
-      reply: { ok: true, run_id: "old-run", reply: "First" }, hadStreamedText: false,
-    }), slot);
+    const first = createAgentChatSessionController(
+      selection(),
+      ports,
+      async () => ({
+        reply: { ok: true, run_id: "old-run", reply: "First" },
+        hadStreamedText: false,
+      }),
+      slot,
+    );
     assert.equal(await first.sendHandoff(), "completed");
     await lookedUp.wait;
-    const next = createAgentChatSessionController(selection(), ports, async () => ({
-      reply: { ok: true, reply: "Second" }, hadStreamedText: false,
-    }), slot);
+    const next = createAgentChatSessionController(
+      selection(),
+      ports,
+      async () => ({
+        reply: { ok: true, reply: "Second" },
+        hadStreamedText: false,
+      }),
+      slot,
+    );
     assert.equal(await next.sendHandoff(), "completed");
     release.open();
     await delivered.wait;
@@ -410,7 +507,9 @@ test("a delayed run lookup cannot overwrite a subsequent turn", async () => {
 test("stream reader returns the partial state instead of throwing when its signal aborts", async () => {
   let bodyController;
   const body = new ReadableStream({
-    start(controller) { bodyController = controller; },
+    start(controller) {
+      bodyController = controller;
+    },
   });
   const abort = new AbortController();
   const effects = [];

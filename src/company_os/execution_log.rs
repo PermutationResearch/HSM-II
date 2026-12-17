@@ -187,9 +187,7 @@ pub async fn append_executable_plan_checkpoint_tx(
     checkpoint: &ExecutablePlanCheckpointV1,
     actor: &str,
 ) -> Result<ExecutionEventRow, sqlx::Error> {
-    checkpoint
-        .validate()
-        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+    checkpoint.validate().map_err(sqlx::Error::Protocol)?;
     append_tx(
         tx,
         checkpoint.task_id,
@@ -197,7 +195,7 @@ pub async fn append_executable_plan_checkpoint_tx(
         EXECUTABLE_PLAN_CHECKPOINT_EVENT,
         actor,
         serde_json::to_value(checkpoint)
-            .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?,
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?,
     )
     .await
 }
@@ -278,10 +276,8 @@ pub async fn latest_executable_plan_checkpoint(
     .await?;
     let Some(row) = row else { return Ok(None) };
     let checkpoint = serde_json::from_value::<ExecutablePlanCheckpointV1>(row.payload.0.clone())
-        .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
-    checkpoint
-        .validate()
-        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    checkpoint.validate().map_err(sqlx::Error::Protocol)?;
     Ok(Some((row, checkpoint)))
 }
 
@@ -314,10 +310,8 @@ pub async fn executable_plan_checkpoint_history(
         .map(|row| {
             let checkpoint =
                 serde_json::from_value::<ExecutablePlanCheckpointV1>(row.payload.0.clone())
-                    .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
-            checkpoint
-                .validate()
-                .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            checkpoint.validate().map_err(sqlx::Error::Protocol)?;
             Ok((row, checkpoint))
         })
         .collect()
@@ -353,10 +347,10 @@ pub async fn executable_plan_step_evidence_history(
     rows.into_iter()
         .map(|row| {
             let evidence = serde_json::from_value::<PlanStepEvidenceV1>(row.payload.0.clone())
-                .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
             evidence
                 .validate()
-                .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
             if evidence.company_id != company_id
                 || evidence.task_id != Some(task_id)
                 || evidence.run_id != run_id

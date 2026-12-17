@@ -350,6 +350,19 @@ mod shared_package_merge_tests {
 #[cfg(test)]
 type PrivateRecoveryTestAgent = EnhancedPersonalAgent;
 
+/// Cap the native tool loop at the run's worker-lane turn limit. The ambient
+/// `HSM_HERMES_MAX_TURNS` can tune a run only within its lane's ceiling.
+fn apply_worker_lane_turn_cap(
+    agent: &mut EnhancedPersonalAgent,
+    lane: super::worker_lane::WorkerLane,
+) {
+    let env_turns = std::env::var("HSM_HERMES_MAX_TURNS").ok();
+    agent.cap_tool_turns(super::worker_lane::native_loop_max_turns(
+        lane,
+        env_turns.as_deref(),
+    ));
+}
+
 const NATIVE_WORKER_ACTIVE_RUN_SQL: &str = r#"SELECT id,
               meta->>'dispatch_generation',
               meta->>'execution_backend',
@@ -412,6 +425,17 @@ const NATIVE_WORKER_LEASE_HEARTBEAT_SQL: &str = r#"UPDATE agent_runs
 /// durable cancel request before the host settles the run as cancelled and
 /// drops the execution future.
 const NATIVE_WORKER_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Cancel grace for a delegated child. It exceeds one nudge poll
+/// (`run_steer::NUDGE_POLL_SECS`) plus a model turn, so the wrap-up nudge
+/// sent at cancel can land and the child can finish its current tool call
+/// and reply with its close block before the host drops it.
+const SUBAGENT_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// What a cancelled child is told before its grace period starts.
+const SUBAGENT_CANCEL_WRAP_UP: &str = "Cancellation requested for this delegated run. \
+     Finish the tool call you are in, start no new ones, and reply now with what you have, \
+     ending with your subagent_close block (list unfinished work under `omitted`).";
 
 const NATIVE_WORKER_TASK_START_SQL: &str = r#"UPDATE tasks
        SET state='in_progress', updated_at=now()
@@ -3071,6 +3095,15 @@ async fn settle_native_worker_run(
             }
         }
     }
+    // Attribution, ledger side: every child this run delegated travels on its
+    // terminal receipt. The prose side is the settlement nudge asking the
+    // parent to name its contributors in the final response.
+    let contributors =
+        super::subagent_delegation::subagent_contributors_tx(&mut tx, company_id, identity.run_id)
+            .await?;
+    if !contributors.is_empty() {
+        terminal_receipt["subagent_contributors"] = Value::Array(contributors);
+    }
     execution_log::append_tx(
         &mut tx,
         task_id,
@@ -4897,6 +4930,16 @@ async fn execute_worker_inner_for_surface_timed(
         effective_body.prepared_knowledge.is_some(),
         effective_body.trace_skill_candidate.is_some(),
     );
+    // The sealed envelope already includes feedback. Append new evidence
+    // after backend selection so a correction cannot change the provider.
+    let coaching = if resumed_envelope.is_none() {
+        super::coaching_context::promoted_feedback(pool, task.company_id, task_id)
+            .await
+            .map_err(|e| super::db_err("load promoted feedback", e))?
+    } else {
+        String::new()
+    };
+    let base_task = base_task + &coaching;
     let task_spec_for_ralph = resumed_envelope
         .as_ref()
         .map(|envelope| envelope.task_spec_for_ralph.clone())
@@ -4904,6 +4947,7 @@ async fn execute_worker_inner_for_surface_timed(
             task.specification
                 .clone()
                 .unwrap_or_else(|| task.title.clone())
+                + &coaching
         });
     // High-risk when explicitly flagged (high or critical, canonical normalization)
     // OR when Ralph is enabled (multi-iteration = consequential)
@@ -5838,6 +5882,7 @@ async fn execute_worker_inner_for_surface_timed(
     let subagent_runtime_bg = subagent
         .as_ref()
         .map(|dispatch| (dispatch.parent_run_id, dispatch.spawn_id));
+    let subagent_close_capture_bg = subagent.is_some();
     let child_native_tools_bg = child_run_capability_grant
         .as_ref()
         .map(|grant| grant.claims.native_tools.clone());
@@ -6496,7 +6541,7 @@ async fn execute_worker_inner_for_surface_timed(
                         if let Some(ref injection) = learned_evidence_arm_bg {
                             obj.insert("learned_evidence".into(), injection.to_snapshot_json());
                         }
-                        if let Some(ref skill) = skill_snapshot.as_ref().filter(|skill| !skill.skill_id.is_nil()) {
+                        if let Some(skill) = skill_snapshot.as_ref().filter(|skill| !skill.skill_id.is_nil()) {
                             obj.insert(
                                 "canonical_skill".into(),
                                 json!({
@@ -6564,6 +6609,7 @@ async fn execute_worker_inner_for_surface_timed(
                 // from the agent's `agent_loop_stop` event.
                 let mut agent_loop_stop_reason: Option<String> = None;
                 let mut tool_calls: i32 = 0;
+                let mut durable_tool_messages = Vec::new();
                 let mut log_append = String::new();
                 let mut agent_reply: Option<String> = None;
                 let mut trace_turn: i16 = 0;
@@ -6833,12 +6879,13 @@ async fn execute_worker_inner_for_surface_timed(
                     // Serialize concurrent cold inits: acquire the permit, initialize, then drop it
                     // so the next worker can start initializing while this one executes its task.
                     let _init_permit = st_bg.worker_init_sem.acquire().await.ok();
-                    let init_result = EnhancedPersonalAgent::initialize(&st_bg.home).await;
+                    let init_result = EnhancedPersonalAgent::initialize_for_company(&st_bg.home).await;
                     drop(_init_permit);
 
                     let (iter_status, iter_tool_calls, iter_log, iter_reply) = match init_result {
                         Ok(mut agent) => {
                             agent.sft_capture = sft_cap_manual.clone();
+                            apply_worker_lane_turn_cap(&mut agent, worker_lane_bg);
                             if let Some(allowed_tools) = child_native_tools_bg.as_ref() {
                                 agent.tool_registry.set_permissions(
                                 crate::tools::tool_permissions::ToolPermissionContext::allow_only(
@@ -7269,11 +7316,14 @@ async fn execute_worker_inner_for_surface_timed(
                                                 .await
                                             {
                                                 tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record tool end trace step");
+                                            } else if high_risk_bg && evt.success && evt.message.chars().count() <= 2000 {
+                                                // Never treat the last fragment of a clipped record as evidence.
+                                                durable_tool_messages.push(evt.message.clone());
                                             }
                                         }
                                         trace_turn = trace_turn.saturating_add(1);
                                     } else if evt.event_type
-                                        == crate::personal::enhanced_agent::AGENT_LOOP_STOP_EVENT
+                                        == crate::runtime_control::AGENT_LOOP_STOP_EVENT
                                     {
                                         if let Some(reason) = evt
                                             .input
@@ -7442,14 +7492,14 @@ async fn execute_worker_inner_for_surface_timed(
                                 target: "hsm_ralph",
                                 task_id = %task_id,
                                 iteration = ralph_iter + 1,
-                                feedback = %crate::text_boundary::prefix(&feedback, 120),
+                                feedback = %crate::text_boundary::prefix(feedback, 120),
                                 "Ralph reviewer: REVISE"
                             );
                             log_append.push_str(&format!(
                                 "[ralph {}/{}] reviewer: REVISE — {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                crate::text_boundary::prefix(&feedback, 200)
+                                crate::text_boundary::prefix(feedback, 200)
                             ));
 
                             // Persist feedback to context_notes so the next worker iteration
@@ -7495,7 +7545,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 "[ralph {}/{}] reviewer: REVISE — revision budget exhausted: {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                crate::text_boundary::prefix(&feedback, 200)
+                                crate::text_boundary::prefix(feedback, 200)
                             ));
                             break 'ralph;
                         }
@@ -7650,8 +7700,9 @@ async fn execute_worker_inner_for_surface_timed(
                     if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
                         answer,
                         run_id,
-                        tool_calls.max(0) as usize,
+                        &durable_tool_messages,
                         &context_digest_bg,
+                        &context_prefix,
                     ) {
                         run_status = "error".to_string();
                         failure_reason.get_or_insert_with(|| {
@@ -7694,6 +7745,28 @@ async fn execute_worker_inner_for_surface_timed(
                     }
                 }
 
+                // A delegated child's close block sits at the end of its reply,
+                // past where the stored summary is truncated. Record it from the
+                // full reply while the run can still take events, then keep it
+                // out of the summary: consumers parse the summary as the child's
+                // result, and the close already travels as its own event.
+                let agent_reply = if subagent_close_capture_bg {
+                    if let Some(reply) = agent_reply.as_deref() {
+                        super::subagent_delegation::record_subagent_close(
+                            &pool_bg,
+                            task_company_id,
+                            task_id,
+                            run_id,
+                            reply,
+                        )
+                        .await;
+                    }
+                    agent_reply.map(|reply| {
+                        company_os_core::subagent_close::strip_close_blocks(&reply)
+                    })
+                } else {
+                    agent_reply
+                };
                 let terminal_summary = agent_reply
                     .as_deref()
                     .map(|reply| truncate_worker_log(reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS));
@@ -7823,7 +7896,7 @@ async fn execute_worker_inner_for_surface_timed(
                 // A failed run that the failure ledger could not classify still
                 // says why its worker loop ended (turn cap, loop guard, provider).
                 let terminal_failure_class = terminal_failure_class.or_else(|| {
-                    crate::personal::enhanced_agent::agent_loop_failure_class(
+                    crate::runtime_control::agent_loop_failure_class(
                         &projected_run_status,
                         agent_loop_stop_reason.as_deref(),
                     )
@@ -8079,10 +8152,36 @@ async fn execute_worker_inner_for_surface_timed(
                 // grace period the host settles the run as cancelled under
                 // the still-valid lease, then drops the future.
                 let cooperative = super::run_steer::cancel(run_id).is_ok();
+                // A delegated child is asked to wrap up rather than being cut
+                // off mid-tool-call: the nudge reaches its live loop at the
+                // next poll, and the longer grace leaves room to answer.
+                let cancel_grace = if subagent_settlement_on_cancel.is_some() {
+                    if let Err(error) = super::run_steer::send_nudge(
+                        &pool_settlement,
+                        task_company_id,
+                        task_id,
+                        "subagent-cancel",
+                        super::run_steer::NudgeAuthority::System,
+                        SUBAGENT_CANCEL_WRAP_UP,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            target: "hsm_worker_receipts",
+                            %task_id,
+                            %run_id,
+                            %error,
+                            "subagent cancel wrap-up nudge failed; the grace period still applies"
+                        );
+                    }
+                    SUBAGENT_CANCEL_GRACE
+                } else {
+                    NATIVE_WORKER_CANCEL_GRACE
+                };
                 let finished_in_grace = tokio::select! {
                     biased;
                     _ = &mut work => true,
-                    _ = tokio::time::sleep(NATIVE_WORKER_CANCEL_GRACE) => false,
+                    _ = tokio::time::sleep(cancel_grace) => false,
                     _ = lease_heartbeat.cancelled() => false,
                 };
                 if finished_in_grace {
@@ -9106,6 +9205,14 @@ async fn post_spawn_subagent_inner(
             Json(json!({"error":"subagent directive must contain 1..8192 bytes"})),
         ));
     }
+    // A child cannot see the parent's conversation, so the brief must stand
+    // alone; trivial lookups are refused so the parent runs them inline.
+    super::subagent_delegation::validate_delegation_directive(directive).map_err(|refusal| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": refusal.code(), "message": refusal.to_string() })),
+        )
+    })?;
     let spawn_key = match body.spawn_key.as_deref() {
         Some(value) if super::subagent_delegation::valid_subagent_spawn_key(value) => {
             value.to_owned()
@@ -9268,6 +9375,7 @@ async fn post_spawn_subagent_inner(
         max_depth,
         max_tree_spawns,
         max_tree_spend_micros: environment_limits.max_tree_spend_micros,
+        max_concurrent_children: environment_limits.max_concurrent_children,
     };
     let preparation = super::subagent_delegation::prepare_subagent_spawn_with_approval(
         pool,

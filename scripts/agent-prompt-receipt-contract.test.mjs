@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-
-const agentChatSource = () => {
-  const extracted = new URL("../src/company_os/http_companies.rs", import.meta.url);
-  return existsSync(extracted) ? read("src/company_os/http_companies.rs") : read("src/company_os/http_api.rs");
-};
 
 test("native worker retains its versioned exact-prompt envelope and redacted projection", () => {
   const worker = read("src/company_os/http_worker.rs");
@@ -22,15 +17,43 @@ test("native worker retains its versioned exact-prompt envelope and redacted pro
 });
 
 test("Agent Chat persists its start receipt before execution and settles both outcomes", () => {
-  const source = agentChatSource();
-  const start = source.indexOf("prompt_receipts::start_agent_chat_run");
-  const execute = source.indexOf("agent.handle_message(msg)", start);
-  const success = source.indexOf('prompt_receipts::settle_agent_chat_run', execute);
-  const secondSettlement = source.indexOf('prompt_receipts::settle_agent_chat_run', success + 1);
-  assert.ok(start >= 0, "Agent Chat must persist a prompt receipt");
-  assert.ok(execute > start, "the start receipt must commit before agent execution");
-  assert.ok(success > execute, "a terminal path must settle after execution");
-  assert.ok(secondSettlement > success, "success and error must both settle the run");
+  const source = read("src/company_os/http_companies.rs").match(
+    /async fn run_admitted_agent_chat_inner\([\s\S]*?\n\}/,
+  )?.[0];
+  assert.ok(source, "missing admitted Agent Chat turn");
+  const start = source.indexOf("prompt_receipts::start_agent_chat_run(");
+  const execute = source.indexOf(".run_turn_with_cancel(prompt,");
+  assert.ok(start >= 0 && execute > start, "persist the prompt before executing the turn");
+  assert.match(
+    source.slice(start, execute),
+    /\.await\s*\{[\s\S]*?return \(\s*StatusCode::INTERNAL_SERVER_ERROR/,
+  );
+  const receipts = read("src/company_os/prompt_receipts.rs");
+  const startBody = receipts.match(/async fn start_agent_chat_run\([\s\S]*?\n\}/)?.[0];
+  assert.ok(startBody?.includes("tx.commit().await?;"), "start transaction must commit");
+  const terminal = source.slice(execute);
+  const success = terminal.indexOf("Ok(reply) => {");
+  const failure = terminal.indexOf("Err(e) => {", success);
+  assert.ok(success >= 0 && failure > success, "missing terminal branches");
+  assert.match(
+    terminal.slice(success, failure),
+    /agent_chat_queue::settle\(pool, company_id, thread_id, run_id, &reply\)\s*\.await/,
+  );
+  const queue = read("src/company_os/agent_chat_queue.rs").match(
+    /pub async fn settle\([\s\S]*?\n\}/,
+  )?.[0];
+  assert.match(
+    queue,
+    /prompt_receipts::settle_agent_chat_run_tx\(&mut tx, company_id, run_id, "success"\)\s*\.await\?;[\s\S]*tx\.commit\(\)\.await\?;/,
+  );
+  const failedTurn = terminal.slice(failure).replace(/\s+/g, " ");
+  assert.match(failedTurn, /let terminal_status = if [^{]+\{ "cancelled" \} else \{ "error" \};/);
+  assert.ok(
+    failedTurn.includes(
+      "prompt_receipts::settle_agent_chat_run( pool, company_id, run_id, terminal_status, ) .await",
+    ),
+    "error and cancellation must settle the same run",
+  );
 });
 
 test("inventory metadata is never mislabeled as effective instruction content", () => {

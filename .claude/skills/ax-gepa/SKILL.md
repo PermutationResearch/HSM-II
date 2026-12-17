@@ -51,32 +51,30 @@ Rule of thumb:
 ## Canonical Scalar Pattern
 
 ```typescript
-import { ai, ax, AxAIOpenAIModel, AxGEPA } from '@ax-llm/ax';
+import { ai, ax, AxAIOpenAIModel, AxGEPA } from "@ax-llm/ax";
 
 const student = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
   config: { model: AxAIOpenAIModel.GPT4OMini },
 });
 
 const teacher = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
   config: { model: AxAIOpenAIModel.GPT4O },
 });
 
-const classifier = ax(
-  'emailText:string -> priority:class "high, normal, low", rationale:string'
-);
+const classifier = ax('emailText:string -> priority:class "high, normal, low", rationale:string');
 
 const train = [
-  { emailText: 'URGENT: Server down!', priority: 'high' },
-  { emailText: 'Weekly newsletter', priority: 'low' },
+  { emailText: "URGENT: Server down!", priority: "high" },
+  { emailText: "Weekly newsletter", priority: "low" },
 ];
 
 const validation = [
-  { emailText: 'Invoice overdue', priority: 'high' },
-  { emailText: 'Lunch plans?', priority: 'low' },
+  { emailText: "Invoice overdue", priority: "high" },
+  { emailText: "Lunch plans?", priority: "low" },
 ];
 
 const metric = ({ prediction, example }: { prediction: any; example: any }) =>
@@ -104,28 +102,25 @@ console.log(result.bestScore);
 ## Canonical Pareto Pattern
 
 ```typescript
-import { ai, flow, AxAIOpenAIModel, AxGEPA } from '@ax-llm/ax';
+import { ai, flow, AxAIOpenAIModel, AxGEPA } from "@ax-llm/ax";
 
 const student = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
   config: { model: AxAIOpenAIModel.GPT4OMini },
 });
 
 const teacher = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
   config: { model: AxAIOpenAIModel.GPT4O },
 });
 
 const wf = flow<{ emailText: string }>()
-  .n('classifier', 'emailText:string -> priority:class "high, normal, low"')
-  .n(
-    'rationale',
-    'emailText:string, priority:string -> rationale:string "One concise sentence"'
-  )
-  .e('classifier', (state) => ({ emailText: state.emailText }))
-  .e('rationale', (state) => ({
+  .n("classifier", 'emailText:string -> priority:class "high, normal, low"')
+  .n("rationale", 'emailText:string, priority:string -> rationale:string "One concise sentence"')
+  .e("classifier", (state) => ({ emailText: state.emailText }))
+  .e("rationale", (state) => ({
     emailText: state.emailText,
     priority: state.classifierResult.priority,
   }))
@@ -135,20 +130,18 @@ const wf = flow<{ emailText: string }>()
   }));
 
 const train = [
-  { emailText: 'URGENT: Server down!', priority: 'high' },
-  { emailText: 'Weekly newsletter', priority: 'low' },
+  { emailText: "URGENT: Server down!", priority: "high" },
+  { emailText: "Weekly newsletter", priority: "low" },
 ];
 
 const validation = [
-  { emailText: 'Invoice overdue', priority: 'high' },
-  { emailText: 'Lunch plans?', priority: 'low' },
+  { emailText: "Invoice overdue", priority: "high" },
+  { emailText: "Lunch plans?", priority: "low" },
 ];
 
 const metric = ({ prediction, example }: { prediction: any; example: any }) => {
   const accuracy = prediction?.priority === example?.priority ? 1 : 0;
-  const rationale = typeof prediction?.rationale === 'string'
-    ? prediction.rationale
-    : '';
+  const rationale = typeof prediction?.rationale === "string" ? prediction.rationale : "";
   const brevity = rationale.length <= 40 ? 1 : rationale.length <= 80 ? 0.5 : 0.1;
   return { accuracy, brevity };
 };
@@ -178,17 +171,12 @@ console.log(result.optimizedProgram?.componentMap);
 
 ```typescript
 // Scalar objective
-const scalarMetric = ({ prediction, example }) =>
-  prediction.answer === example.answer ? 1 : 0;
+const scalarMetric = ({ prediction, example }) => (prediction.answer === example.answer ? 1 : 0);
 
 // Multi-objective
 const multiMetric = ({ prediction, example }) => ({
   accuracy: prediction.answer === example.answer ? 1 : 0,
-  brevity:
-    typeof prediction?.reasoning === 'string' &&
-    prediction.reasoning.length < 120
-      ? 1
-      : 0.2,
+  brevity: typeof prediction?.reasoning === "string" && prediction.reasoning.length < 120 ? 1 : 0.2,
 });
 ```
 

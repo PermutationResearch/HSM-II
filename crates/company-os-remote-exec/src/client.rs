@@ -7,6 +7,8 @@ use crate::protocol::{
 use anyhow::{anyhow, bail, Context, Result};
 use company_os_run_capability::SignedGrant;
 use serde::de::DeserializeOwned;
+use std::fmt;
+use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -15,15 +17,49 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Slack on top of the command timeout for transfer and kill latency.
 const EXEC_TIMEOUT_SLACK: Duration = Duration::from_secs(10);
 
+/// Where a sandbox's exec server answers.
+#[derive(Clone)]
+pub enum SandboxEndpoint {
+    /// Plaintext HTTP straight to a socket. Only loopback stand-ins such as
+    /// [`crate::LocalProcessProvider`] use this.
+    Socket(SocketAddr),
+    /// A provider edge in front of the sandbox port, for example E2B's
+    /// per-port host. `headers` carry provider routing or traffic tokens and
+    /// are sent with every request; they never enter the sandbox.
+    Url {
+        base_url: String,
+        headers: Vec<(String, String)>,
+        client: reqwest::blocking::Client,
+    },
+}
+
+impl fmt::Debug for SandboxEndpoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Socket(address) => formatter.debug_tuple("Socket").field(address).finish(),
+            Self::Url {
+                base_url, headers, ..
+            } => {
+                let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+                formatter
+                    .debug_struct("Url")
+                    .field("base_url", base_url)
+                    .field("header_names", &names)
+                    .finish_non_exhaustive()
+            }
+        }
+    }
+}
+
 pub struct SandboxClient {
-    address: SocketAddr,
+    endpoint: SandboxEndpoint,
     bearer: String,
 }
 
 impl SandboxClient {
-    pub fn new(address: SocketAddr, grant: &SignedGrant) -> Self {
+    pub fn new(endpoint: SandboxEndpoint, grant: &SignedGrant) -> Self {
         Self {
-            address,
+            endpoint,
             bearer: format!("Bearer {}.{}", grant.payload, grant.signature),
         }
     }
@@ -94,23 +130,85 @@ impl SandboxClient {
         body: &[u8],
         timeout: Duration,
     ) -> Result<http::Response> {
-        let stream = TcpStream::connect_timeout(&self.address, CONTROL_TIMEOUT)
-            .with_context(|| format!("connect to sandbox at {}", self.address))?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
-        let host = self.address.to_string();
-        http::write_request(
-            &stream,
-            method,
-            &host,
-            path,
-            &[
-                ("authorization", self.bearer.as_str()),
-                ("content-type", "application/json"),
-            ],
-            body,
-        )?;
-        http::read_response(&stream, MAX_RESPONSE_BYTES)
-            .map_err(|error| anyhow!("sandbox {method} {path}: {error:#}"))
+        let mut headers = vec![
+            ("authorization", self.bearer.as_str()),
+            ("content-type", "application/json"),
+        ];
+        match &self.endpoint {
+            SandboxEndpoint::Socket(address) => {
+                let stream = TcpStream::connect_timeout(address, CONTROL_TIMEOUT)
+                    .with_context(|| format!("connect to sandbox at {address}"))?;
+                stream.set_read_timeout(Some(timeout))?;
+                stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
+                let host = address.to_string();
+                http::write_request(&stream, method, &host, path, &headers, body)?;
+                http::read_response(&stream, MAX_RESPONSE_BYTES)
+                    .map_err(|error| anyhow!("sandbox {method} {path}: {error:#}"))
+            }
+            SandboxEndpoint::Url {
+                base_url,
+                headers: edge_headers,
+                client,
+            } => {
+                headers.extend(
+                    edge_headers
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_str())),
+                );
+                let url = format!("{}{path}", base_url.trim_end_matches('/'));
+                send(
+                    client,
+                    method,
+                    &url,
+                    &headers,
+                    body,
+                    timeout,
+                    MAX_RESPONSE_BYTES,
+                )
+                .map_err(|error| anyhow!("sandbox {method} {path}: {error:#}"))
+            }
+        }
     }
+}
+
+/// One request through a reqwest client, with the body capped at `max_body`
+/// bytes so a misbehaving edge cannot exhaust host memory.
+pub(crate) fn send(
+    client: &reqwest::blocking::Client,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+    max_body: usize,
+) -> Result<http::Response> {
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .with_context(|| format!("invalid HTTP method {method}"))?;
+    let mut request = client.request(method, url).timeout(timeout);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request
+        .body(body.to_vec())
+        .send()
+        .with_context(|| format!("request {url}"))?;
+    let status = response.status().as_u16();
+    let response_headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
+        .collect();
+    let mut bytes = Vec::new();
+    response
+        .take(max_body as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read response from {url}"))?;
+    if bytes.len() > max_body {
+        bail!("response from {url} exceeds the {max_body}-byte limit");
+    }
+    Ok(http::Response {
+        status,
+        headers: response_headers,
+        body: bytes,
+    })
 }

@@ -1,0 +1,1 @@
+python3 -m unittest tests.test_ai_history_vault.VaultImageTests.test_an_attach_command_that_lingers_after_mounting_is_ended_and_the_capture_goes_on

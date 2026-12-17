@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {thalexFollowerTools} from '../research/thalex-follower.mjs';
+const start=1761523200, instrument='BTC-27JUN27-100000-C', option=[[start,0,0,0,8000,0,0,0,.5],[start+3600,0,0,0,8100,0,0,0,.5]],perp=[[start,0,0,0,100000,-3],[start+3600,0,0,0,100200,-2]];
+const run=thalexFollowerTools({markHistory:async n=>n===instrument?{instrument_type:'option',mark:option}:{instrument_type:'perpetual',mark:perp}},{now:()=> (start+20000)*1000})[0].handler;
+test('follower tracks option delta without including option P&L',async()=>{const r=await run({instrument,quantity:1,from:start,to:start+7200,period_hours:1,threshold:0,tolerance:1,cost_bps:0}),[a,b]=r.rows;assert.ok(a.follower_units>0);assert.ok(Math.abs(a.reference_option_delta-a.follower_units)<1e-9);assert.ok(Math.abs(b.total_pnl_usd-(a.follower_units*200+a.follower_units*-2))<1e-7);assert.match(r.note,/option is not held/)});

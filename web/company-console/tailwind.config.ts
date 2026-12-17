@@ -1,22 +1,25 @@
 import type { Config } from "tailwindcss";
 
 /**
- * Nothing dark (OLED) + shadcn/Radix + Paperclip-class admin chrome.
- * Semantic colors: CSS vars in `app/globals.css`. Structural utilities: `pc-*` below + @layer components.
+ * Company OS design language: Marina-led density and two-accent color (mint =
+ * interaction/state, amber = money/rank), Geist type, Kumo surface vocabulary.
+ * Semantic colors: CSS vars in `app/globals.css` (light + OS-preference dark).
+ * Structural utilities: `pc-*` in globals.css @layer components.
  */
 export default {
   content: ["./app/**/*.{js,ts,jsx,tsx}", "./ui/src/**/*.{js,ts,jsx,tsx}"],
   theme: {
     extend: {
       boxShadow: {
-        /** Paperclip-style inset highlight on dark panels */
-        "pc-card": "inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.45)",
-        "pc-glow": "0 0 0 1px rgb(88 166 255 / 0.18)",
-        /** Nothing OLED lift */
-        "nd-elevate": "0 8px 32px rgb(0 0 0 / 0.55)",
+        /** Flat by design: depth is a 1px border plus a tint step (Marina has no shadows). */
+        "pc-card": "none",
+        /** A 1px mint hairline ring, not a glow. */
+        "pc-glow": "0 0 0 1px color-mix(in srgb, var(--accent-mint) 28%, transparent)",
+        /** Floating layers only (popover/menu): the faintest lift, invisible on dark. */
+        "nd-elevate": "0 1px 2px rgb(0 0 0 / 0.06)",
       },
       fontFamily: {
-        sans: ["var(--font-sans)", "Inter", "system-ui", "sans-serif"],
+        sans: ["var(--font-sans)", "system-ui", "sans-serif"],
         mono: ["var(--font-mono)", "Geist Mono", "ui-monospace", "monospace"],
         serif: ["var(--font-serif)", "Instrument Serif", "Georgia", "ui-serif", "serif"],
       },
@@ -63,9 +66,27 @@ export default {
         panel: "var(--panel)",
         ink: "var(--ink)",
         line: "var(--line)",
-        ok: "#4A9E5C",
-        warn: "#D4A843",
-        accentSignal: "#D71921",
+        ok: "var(--positive)",
+        warn: "var(--warning)",
+        accentSignal: "var(--negative)",
+        /** Company OS semantic accents (soft = tinted fill of the same hue). */
+        mint: {
+          DEFAULT: "var(--accent-mint)",
+          foreground: "var(--accent-mint-fg)",
+          soft: "var(--accent-mint-soft)",
+        },
+        money: {
+          DEFAULT: "var(--accent-amber)",
+          soft: "var(--accent-amber-soft)",
+          line: "var(--accent-amber-line)",
+        },
+        positive: { DEFAULT: "var(--positive)", soft: "var(--positive-soft)" },
+        negative: { DEFAULT: "var(--negative)", soft: "var(--negative-soft)" },
+        warning: { DEFAULT: "var(--warning)", soft: "var(--warning-soft)" },
+        info: { DEFAULT: "var(--info)", soft: "var(--info-soft)" },
+        canvas: "var(--canvas)",
+        surface: { DEFAULT: "var(--surface)", sunk: "var(--surface-sunk)" },
+        fill: "var(--fill)",
         /** GitHub-dark admin chrome */
         admin: {
           bg: "var(--admin-bg)",

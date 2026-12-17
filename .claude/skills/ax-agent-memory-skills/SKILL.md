@@ -25,7 +25,7 @@ Use `onMemoriesSearch` when the agent needs to pull task-relevant context such a
 
 When `onMemoriesSearch` is set, the distiller and executor stages gain:
 
-1. An `inputs.memories` field. In JS this is an array of `{ id, content }` entries the actor reads directly. In the prompt, the same entries render as markdown blocks with `ID: \`...\`` lines, matching the Loaded Skills ID style. Each `content` is opaque markdown; frontmatter is not parsed.
+1. An `inputs.memories` field. In JS this is an array of `{ id, content }` entries the actor reads directly. In the prompt, the same entries render as markdown blocks with `ID: \`...\``lines, matching the Loaded Skills ID style. Each`content` is opaque markdown; frontmatter is not parsed.
 2. A `recall(searches: string[]): void` global the actor `await`s to load more entries. Recalled entries are appended to `inputs.memories` and visible from the next turn onward. `recall()` returns nothing.
 
 The responder stage does not receive memories.
@@ -33,13 +33,10 @@ The responder stage does not receive memories.
 ### Enabling
 
 ```typescript
-import { agent } from '@ax-llm/ax';
-import type { AxAgentMemoriesSearchFn } from '@ax-llm/ax';
+import { agent } from "@ax-llm/ax";
+import type { AxAgentMemoriesSearchFn } from "@ax-llm/ax";
 
-const onMemoriesSearch: AxAgentMemoriesSearchFn = async (
-  searches,
-  alreadyLoaded
-) => {
+const onMemoriesSearch: AxAgentMemoriesSearchFn = async (searches, alreadyLoaded) => {
   // `searches` is the full array passed to recall(...). Batch your
   // store lookup in one round-trip.
   // `alreadyLoaded` is the current inputs.memories snapshot. Filter
@@ -49,7 +46,7 @@ const onMemoriesSearch: AxAgentMemoriesSearchFn = async (
   return fresh.filter((m) => !skip.has(m.id));
 };
 
-const myAgent = agent('task:string -> answer:string', {
+const myAgent = agent("task:string -> answer:string", {
   contextFields: [],
   onMemoriesSearch,
 });
@@ -68,10 +65,10 @@ type AxAgentMemoryResult = {
 
 ```javascript
 // Turn 1: kick off one batched lookup.
-await recall(['user preferences', 'project constraints']);
+await recall(["user preferences", "project constraints"]);
 
 // Turn 2+: matched entries are now visible on inputs.memories.
-const prefs = inputs.memories.find((m) => m.id === 'user-prefs-v2');
+const prefs = inputs.memories.find((m) => m.id === "user-prefs-v2");
 ```
 
 Rules:
@@ -102,7 +99,7 @@ To preserve continuity across calls, persist memories in your store and recall t
 ```typescript
 const carried = new Map<string, string>();
 
-const myAgent = agent('task:string -> answer:string', {
+const myAgent = agent("task:string -> answer:string", {
   contextFields: [],
   onMemoriesSearch: async (searches) => {
     const fresh = await myVectorDB.searchBatch(searches, { topK: 3 });
@@ -132,8 +129,8 @@ The distiller and responder do not see skills. Only the executor.
 ### Enabling
 
 ```typescript
-import { agent } from '@ax-llm/ax';
-import type { AxAgentSkillsSearchFn } from '@ax-llm/ax';
+import { agent } from "@ax-llm/ax";
+import type { AxAgentSkillsSearchFn } from "@ax-llm/ax";
 
 // Each result is { id?: string; name: string; content: string }.
 // If id is omitted, Ax falls back to name.
@@ -141,12 +138,12 @@ const onSkillsSearch: AxAgentSkillsSearchFn = async (searches) => {
   return mySkillStore.resolveBatch(searches, {
     // Recommended backend order: exact id, exact name, then broader search.
     // This lets the actor pass one simple string and keeps lookup policy host-side.
-    strategy: ['id', 'name', 'search'],
+    strategy: ["id", "name", "search"],
     topK: 2,
   });
 };
 
-const myAgent = agent('task:string -> answer:string', {
+const myAgent = agent("task:string -> answer:string", {
   contextFields: [],
   onSkillsSearch,
 });
@@ -166,7 +163,7 @@ type AxAgentSkillResult = {
 
 ```javascript
 // Pass all skill queries in one call.
-await discover({ skills: ['release-checklist', 'incident-response'] });
+await discover({ skills: ["release-checklist", "incident-response"] });
 
 // Next turn: loaded skill bodies render under the "Loaded Skills"
 // system-prompt section.
@@ -194,29 +191,29 @@ If the caller already knows which skills are relevant, pass them up front instea
 Both accept the same shape `onSkillsSearch` returns: `readonly AxAgentSkillResult[]`. Forward-time skills override init-time skills by `id`. `onLoadedSkills` is not fired for preset skills; that callback is for runtime `discover({ skills })` analytics.
 
 ```typescript
-const releaseAgent = agent('task:string -> answer:string', {
+const releaseAgent = agent("task:string -> answer:string", {
   contextFields: [],
   skills: [
     {
-      id: 'release-checklist',
-      name: 'release-checklist',
-      content: '...',
+      id: "release-checklist",
+      name: "release-checklist",
+      content: "...",
     },
   ],
 });
 
 await releaseAgent.forward(
   ai,
-  { task: 'Prepare release notes' },
+  { task: "Prepare release notes" },
   {
     skills: [
       {
-        id: 'incident-response',
-        name: 'incident-response',
-        content: '...',
+        id: "incident-response",
+        name: "incident-response",
+        content: "...",
       },
     ],
-  }
+  },
 );
 ```
 
@@ -231,10 +228,10 @@ const used: AxAgentUsedMemory[] = [];
 
 await myAgent.forward(
   ai,
-  { task: 'Make a personal plan' },
+  { task: "Make a personal plan" },
   {
     onUsedMemories: (items) => used.push(...items),
-  }
+  },
 );
 
 used; // [{ id, reason, stage }]

@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.capability_graph.v1",
-  "source_revision": "sha256:482eb045ff8b8504bcc428cb621cbfe1e391e8d5be8571be51a1145d28464727",
+  "source_revision": "sha256:ebe81385c2b4565c4574f9ba488d81c5b13751d5a4010b7458433a496bde3902",
   "generated_by": "scripts/company-os-capability-graph.mjs",
   "authority_note": "diagnostic projection only; Company OS policy, receipts, and PostgreSQL remain authoritative",
   "seams": [
@@ -348,8 +348,10 @@
       "source_files": [
         "crates/hsm-agent-runtime/src/lib.rs",
         "crates/hsm-agent-runtime/tests/conformance.rs",
+        "scripts/company-os-beads-outbox-worker.mjs",
         "scripts/company-os-capability-graph.mjs",
         "scripts/company-os-native-doctor.mjs",
+        "services/companyos-pi-durable/src/do-sqlite.ts",
         "services/executor/package.json",
         "services/executor/src/mcp-http.test.ts",
         "services/executor/src/mcp-http.ts",
@@ -359,7 +361,10 @@
         "src/company_os/account_connectors/catalog.rs",
         "src/company_os/code_mode_session.rs",
         "src/company_os/coding_worker_runtime.rs",
+        "src/company_os/execution_controller.rs",
+        "src/company_os/execution_controller/elicitation_tests.rs",
         "src/company_os/executor_bridge.rs",
+        "src/company_os/human_access/agent_app_grant/tests.rs",
         "src/company_os/integration_executor.rs",
         "src/company_os/mcp_registry.rs",
         "src/company_os/memory_arbitrator.rs",
@@ -372,7 +377,8 @@
         "src/harness/tool_program.rs",
         "src/rlm_v2/executor.rs",
         "src/tools/integrated_executor.rs",
-        "src/tools/security.rs"
+        "src/tools/security.rs",
+        "src/tools/web_run_transport.rs"
       ],
       "providers": [
         {
@@ -399,12 +405,22 @@
         },
         {
           "symbol": "Executor consumer",
+          "path": "scripts/company-os-beads-outbox-worker.mjs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
           "path": "scripts/company-os-capability-graph.mjs",
           "evidence": "Executor"
         },
         {
           "symbol": "Executor consumer",
           "path": "scripts/company-os-native-doctor.mjs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "services/companyos-pi-durable/src/do-sqlite.ts",
           "evidence": "Executor"
         },
         {
@@ -454,7 +470,22 @@
         },
         {
           "symbol": "Executor consumer",
+          "path": "src/company_os/execution_controller.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/execution_controller/elicitation_tests.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
           "path": "src/company_os/executor_bridge.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/company_os/human_access/agent_app_grant/tests.rs",
           "evidence": "Executor"
         },
         {
@@ -520,6 +551,11 @@
         {
           "symbol": "Executor consumer",
           "path": "src/tools/security.rs",
+          "evidence": "Executor"
+        },
+        {
+          "symbol": "Executor consumer",
+          "path": "src/tools/web_run_transport.rs",
           "evidence": "Executor"
         }
       ]
@@ -739,6 +775,7 @@
         "scripts/company-os-capability-graph.test.mjs",
         "scripts/company-os-capability-proof.mjs",
         "scripts/sync-br-bv-company-os.mjs",
+        "src/company_os/chat_memory_store.rs",
         "src/company_os/company_resilience/attractor.rs",
         "src/company_os/company_resilience/thresholds.rs",
         "src/company_os/context_projection.rs",
@@ -800,6 +837,11 @@
         {
           "symbol": "Projection consumer",
           "path": "scripts/sync-br-bv-company-os.mjs",
+          "evidence": "Projection"
+        },
+        {
+          "symbol": "Projection consumer",
+          "path": "src/company_os/chat_memory_store.rs",
           "evidence": "Projection"
         },
         {
@@ -903,12 +945,15 @@
         "scripts/company-os-capability-graph.mjs",
         "scripts/execution-contracts/streaming-baseline.mjs",
         "scripts/runtime-inventory-contract.mjs",
+        "services/company-os-host-recovery/server.test.mjs",
+        "services/companyos-durable/fleet-view.test.mjs",
         "services/vendor-cli-shim/src/index.ts",
         "services/vendor-cli-shim/src/shim.test.ts",
         "src/agent_core/events.rs",
         "src/agent_core/loop_core.rs",
         "src/api/openai_v1.rs",
         "src/company_os/agent_transport_adapter.rs",
+        "src/company_os/chat_memory_store.rs",
         "src/company_os/coding_worker_adapter.rs",
         "src/company_os/coding_worker_runtime.rs",
         "src/company_os/native_runtime_adapter.rs",
@@ -1088,6 +1133,16 @@
         },
         {
           "symbol": "EventSink consumer",
+          "path": "services/company-os-host-recovery/server.test.mjs",
+          "evidence": ".emit("
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "services/companyos-durable/fleet-view.test.mjs",
+          "evidence": ".emit("
+        },
+        {
+          "symbol": "EventSink consumer",
           "path": "services/vendor-cli-shim/src/index.ts",
           "evidence": ".emit("
         },
@@ -1114,6 +1169,11 @@
         {
           "symbol": "EventSink consumer",
           "path": "src/company_os/agent_transport_adapter.rs",
+          "evidence": "EventSink"
+        },
+        {
+          "symbol": "EventSink consumer",
+          "path": "src/company_os/chat_memory_store.rs",
           "evidence": "EventSink"
         },
         {
@@ -1246,6 +1306,24 @@
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
+        "interface": "Sandbox",
+        "path": "crates/company-os-remote-exec/src/provider.rs",
+        "evidence": "pub trait Sandbox: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "SandboxProvider",
+        "path": "crates/company-os-remote-exec/src/provider.rs",
+        "evidence": "pub trait SandboxProvider {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "DefinitionSource",
+        "path": "crates/company-os-world/src/eval.rs",
+        "evidence": "pub trait DefinitionSource {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
         "interface": "HostControl",
         "path": "crates/companyos-ida-broker/src/unix.rs",
         "evidence": "pub trait HostControl: Send {",
@@ -1297,6 +1375,12 @@
         "interface": "CompactionGate",
         "path": "crates/hsm-agent-context/src/manager.rs",
         "evidence": "pub trait CompactionGate {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "TokenCounter",
+        "path": "crates/hsm-agent-context/src/token_count.rs",
+        "evidence": "pub trait TokenCounter: Send + Sync + fmt::Debug {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -1441,6 +1525,12 @@
         "interface": "DispatchIntentJournal",
         "path": "src/company_os/agent_transport_adapter.rs",
         "evidence": "pub trait DispatchIntentJournal: Send + Sync {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
+      {
+        "interface": "Compressor",
+        "path": "src/company_os/chat_memory_store.rs",
+        "evidence": "pub trait Compressor: Send + Sync {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {
@@ -1663,24 +1753,6 @@
         "interface": "JobHandler",
         "path": "src/scheduler/mod.rs",
         "evidence": "pub trait JobHandler: Send + Sync {",
-        "reason": "public trait is not present in the canonical seam catalog"
-      },
-      {
-        "interface": "AgentTaskHandler",
-        "path": "src/scheduler/worker.rs",
-        "evidence": "pub trait AgentTaskHandler: Send + Sync {",
-        "reason": "public trait is not present in the canonical seam catalog"
-      },
-      {
-        "interface": "CustomJobHandler",
-        "path": "src/scheduler/worker.rs",
-        "evidence": "pub trait CustomJobHandler: Send + Sync {",
-        "reason": "public trait is not present in the canonical seam catalog"
-      },
-      {
-        "interface": "HeartbeatHandler",
-        "path": "src/scheduler/worker.rs",
-        "evidence": "pub trait HeartbeatHandler: Send + Sync {",
         "reason": "public trait is not present in the canonical seam catalog"
       },
       {

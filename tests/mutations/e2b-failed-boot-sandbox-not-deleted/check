@@ -1,0 +1,1 @@
+bash scripts/cargo-reliable.sh test -p company-os-remote-exec --test e2b_provider -- a_sandbox_that_fails_to_boot_is_deleted --exact

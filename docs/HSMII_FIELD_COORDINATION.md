@@ -117,5 +117,4 @@ HSM-II implements **field-mediated coordination** by making **Postgres + hypergr
 - [Eval, meta-harness, and outer loop](./EVAL_AND_META_HARNESS.md)
 - [Stigmergic DKS entities](../src/dks/stigmergic_entity.rs) (second-order ecology on hyperedges)
 - [Continual Harness (paper PDF)](https://arxiv.org/pdf/2605.09998) — online harness refinement; JSONL F-step loop documented in EVAL doc
-- [Ax + harness evolution stack](./company-os/ax-harness-evolution-stack.md) — [@ax-llm/ax](https://github.com/ax-llm/ax), claude-harness, both papers mapped to code
 - [FlashEvolve (paper PDF)](https://arxiv.org/pdf/2605.08520) — async stage orchestration for GEPA/meta-harness throughput (roadmap)

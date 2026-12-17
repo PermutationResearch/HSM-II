@@ -16,7 +16,7 @@ Signatures should keep text fields text-shaped:
 
 ```typescript
 const result = await llm.chat({
-  chatPrompt: [{ role: 'user', content: 'Say hello out loud.' }],
+  chatPrompt: [{ role: "user", content: "Say hello out loud." }],
   modelConfig: {
     audio: { output: { enabled: true } },
   },
@@ -34,7 +34,7 @@ Do not write signatures like `question:string -> audio:audio`. Use `.chat()` for
 ```typescript
 type AxChatAudioConfig = {
   input?: {
-    format?: 'wav' | 'mp3' | 'flac' | 'opus' | 'aac' | 'pcm16' | 'pcm' | 'ogg';
+    format?: "wav" | "mp3" | "flac" | "opus" | "aac" | "pcm16" | "pcm" | "ogg";
     mimeType?: string;
     sampleRate?: number;
     channels?: number;
@@ -42,7 +42,7 @@ type AxChatAudioConfig = {
   output?: {
     enabled?: boolean;
     voice?: string | { id: string };
-    format?: 'wav' | 'mp3' | 'flac' | 'opus' | 'aac' | 'pcm16' | 'pcm' | 'ogg';
+    format?: "wav" | "mp3" | "flac" | "opus" | "aac" | "pcm16" | "pcm" | "ogg";
     sampleRate?: number;
     channels?: number;
     includeTranscript?: boolean;
@@ -69,10 +69,10 @@ Use `axAIOpenAIAudioDefaultConfig()` for OpenAI request-based audio chat:
 - audio output formats: `wav`, `mp3`, `flac`, `opus`, `aac`, `pcm16`
 
 ```typescript
-import { ai, axAIOpenAIAudioDefaultConfig } from '@ax-llm/ax';
+import { ai, axAIOpenAIAudioDefaultConfig } from "@ax-llm/ax";
 
 const openai = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
   config: axAIOpenAIAudioDefaultConfig(),
 });
@@ -80,10 +80,10 @@ const openai = ai({
 const res = await openai.chat({
   chatPrompt: [
     {
-      role: 'user',
+      role: "user",
       content: [
-        { type: 'text', text: 'What is in this recording?' },
-        { type: 'audio', data: base64Wav, format: 'wav' },
+        { type: "text", text: "What is in this recording?" },
+        { type: "audio", data: base64Wav, format: "wav" },
       ],
     },
   ],
@@ -112,20 +112,20 @@ Use `axAIOpenAIRealtimeTranscriptionDefaultConfig()` for realtime transcript del
 Realtime models use a one-turn WebSocket call under `.chat()`. In Node, pass a WebSocket constructor through request options:
 
 ```typescript
-import WebSocket from 'ws';
-import { ai, axAIOpenAIRealtimeDefaultConfig } from '@ax-llm/ax';
+import WebSocket from "ws";
+import { ai, axAIOpenAIRealtimeDefaultConfig } from "@ax-llm/ax";
 
 const openai = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
   config: axAIOpenAIRealtimeDefaultConfig(),
 });
 
 const stream = await openai.chat(
   {
-    chatPrompt: [{ role: 'user', content: 'Say hello out loud.' }],
+    chatPrompt: [{ role: "user", content: "Say hello out loud." }],
   },
-  { stream: true, webSocket: WebSocket }
+  { stream: true, webSocket: WebSocket },
 );
 ```
 
@@ -134,8 +134,8 @@ For follow-up turns, keep the assistant audio reference in history:
 ```typescript
 await openai.chat({
   chatPrompt: [
-    { role: 'assistant', audio: { id: previousAudioId } },
-    { role: 'user', content: 'Repeat that more slowly.' },
+    { role: "assistant", audio: { id: previousAudioId } },
+    { role: "user", content: "Repeat that more slowly." },
   ],
 });
 ```
@@ -155,10 +155,10 @@ Use `axAIGoogleGeminiLiveAudioDefaultConfig()` for Gemini native audio:
 - streaming disabled by default
 
 ```typescript
-import { ai, axAIGoogleGeminiLiveAudioDefaultConfig } from '@ax-llm/ax';
+import { ai, axAIGoogleGeminiLiveAudioDefaultConfig } from "@ax-llm/ax";
 
 const gemini = ai({
-  name: 'google-gemini',
+  name: "google-gemini",
   apiKey: process.env.GOOGLE_APIKEY!,
   config: axAIGoogleGeminiLiveAudioDefaultConfig(),
 });
@@ -166,13 +166,13 @@ const gemini = ai({
 const res = await gemini.chat({
   chatPrompt: [
     {
-      role: 'user',
+      role: "user",
       content: [
-        { type: 'text', text: 'Answer this spoken question.' },
+        { type: "text", text: "Answer this spoken question." },
         {
-          type: 'audio',
+          type: "audio",
           data: base64Pcm16,
-          format: 'pcm16',
+          format: "pcm16",
           sampleRate: 16000,
           channels: 1,
         },
@@ -202,20 +202,20 @@ Use `axAIGrokVoiceDefaultConfig()` for xAI Grok Voice Agent:
 - streaming disabled by default
 
 ```typescript
-import WebSocket from 'ws';
-import { ai, axAIGrokVoiceDefaultConfig } from '@ax-llm/ax';
+import WebSocket from "ws";
+import { ai, axAIGrokVoiceDefaultConfig } from "@ax-llm/ax";
 
 const grok = ai({
-  name: 'grok',
+  name: "grok",
   apiKey: process.env.GROK_API_KEY!,
   config: axAIGrokVoiceDefaultConfig(),
 });
 
 const res = await grok.chat(
   {
-    chatPrompt: [{ role: 'user', content: 'Say hello out loud.' }],
+    chatPrompt: [{ role: "user", content: "Say hello out loud." }],
   },
-  { webSocket: WebSocket }
+  { webSocket: WebSocket },
 );
 
 console.log(res.results[0]?.content);
@@ -231,9 +231,9 @@ OpenAI audio chat, OpenAI Realtime, Gemini Live, and Grok Voice all default to n
 ```typescript
 const stream = await llm.chat(
   {
-    chatPrompt: [{ role: 'user', content: 'Say hello.' }],
+    chatPrompt: [{ role: "user", content: "Say hello." }],
   },
-  { stream: true }
+  { stream: true },
 );
 
 for await (const chunk of stream) {

@@ -72,7 +72,10 @@ if (( ${#missing_authority[@]} > 0 && ${#missing_authority[@]} < 3 )); then
 fi
 
 HSM_ACP_STATE_HOME="${HSM_ACP_STATE_HOME:-${XDG_STATE_HOME:-${HOME:?HOME is required}/.local/state}/hsm-ii}"
-HSM_ACP_JOURNAL_PATH="${HSM_ACP_JOURNAL_PATH:-$HSM_ACP_STATE_HOME/company-os-desktop/provider-evidence.jsonl}"
+# hsm_acp holds its journal lock for its whole lifetime and refuses a journal
+# another process holds, so the default is one journal per launch. ACP session
+# ids are unique per process, so no turn high-water spans two journals.
+HSM_ACP_JOURNAL_PATH="${HSM_ACP_JOURNAL_PATH:-$HSM_ACP_STATE_HOME/company-os-desktop/provider-evidence/acp-$(date -u +%Y%m%dT%H%M%SZ)-$$.jsonl}"
 mkdir -p "$(dirname "$HSM_ACP_JOURNAL_PATH")"
 
 ARGS=(

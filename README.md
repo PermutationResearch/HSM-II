@@ -1,11 +1,20 @@
 # HSM-II — Company OS
 
 [![Rust](https://img.shields.io/badge/rust-2021-orange.svg)](https://rust-lang.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT with OpenAI/Anthropic rider](https://img.shields.io/badge/License-MIT%20%2B%20rider-blue.svg)](LICENSE)
 
 > **Agent work that leaves a governed record: evidence, approvals, spend, and memory the next run can reuse.**
 >
 > *Current capability:* runs, approvals, outcomes, and reviewed skills persist across runs. *Ambition, not yet measured:* that reuse makes later work cheaper or better. See [what we claim and why](docs/company-os/DECISION_LEARNING_CLAIM_CONTRACT.md).
+
+> **Status: invite-only private preview, operator-assisted.** The release gate in
+> [`supported-capabilities.json`](docs/company-os/supported-capabilities.json) is
+> `blocked` (as of 2026-09-16): none of its 17 capabilities is release-supported
+> (13 must-prove, 2 preview, 2 developer-only). The preview demonstrates one
+> governed company, task, AgentChat, evidence, and recovery spine on the
+> authenticated loopback API plus the Company Console. It is not a public or
+> packaged-desktop release. To ask for access, contact the maintainers through
+> this repository; access is by invitation.
 
 Most AI agent setups are stateless pipelines. You run a task, it finishes, and what happened is gone. The next time you run the same kind of task, you start from zero.
 
@@ -17,13 +26,22 @@ HSM-II is different. It's a **multi-agent operating system** built in Rust where
 
 ## Install
 
-**Current published installer** — one Docker-backed command:
+> **Availability (private preview).** Probed 2026-10-15 10:35 UTC: an anonymous pull
+> of `ghcr.io/permutationresearch/company-os` is refused (`denied`), the npm package
+> `@hsm/company-os-mcp-server` returns 404, and `get.companyos.app` does not resolve.
+> Earlier probes on 2026-09-23 and 2026-09-30 (see
+> [`claudedocs/BUYER_GAPS_EXTERNAL_CHECKLIST_2026-09-30.md`](claudedocs/BUYER_GAPS_EXTERNAL_CHECKLIST_2026-09-30.md))
+> gave the same result. Until those are public, the two commands below work only for
+> invited users who have been given registry access; everyone else should use
+> [Building from source](#install).
+
+**Installer (invite-only: needs registry access)** — one Docker-backed command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
 ```
 
-**For your agent** — one command, run inside the project you work in:
+**For your agent** (needs the npm package published; it was 404 on 2026-10-15) — one command, run inside the project you work in:
 
 ```bash
 npx --yes @hsm/company-os-mcp-server connect claude   # or: codex, cursor, windsurf, gemini, generic
@@ -45,7 +63,7 @@ Any other MCP host uses the same stdio server:
 ```
 
 Today this installer uses Docker rather than a bundled single binary. Nothing
-compiles on your machine: it pulls the published image, generates one set of
+compiles on your machine: it pulls the image (private; see Availability above), generates one set of
 credentials for this install, provisions the five database authority lanes,
 applies the schema, and verifies the stack answers before it claims to be done.
 On macOS arm64, the same command also installs Company OS Desktop once a
@@ -93,15 +111,15 @@ see the [operator guide](docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md).
 
 ## What You Actually Get
 
-**A company staffed by AI agents** — with a real org chart, budget controls, governance, and a quality gate that blocks shipping until sign-off is complete.
+**A company staffed by AI agents** — with an org chart, budget controls, governance, and a quality gate that blocks shipping until sign-off is complete. The rows below are implemented in code and exercised in the private preview; none is release-supported yet, and Debate mode and the repair loop have no published measurements.
 
 | What you have today | What you get with HSM-II |
 |---------------------|--------------------------|
 | Agents that forget everything after each run | Durable run records; successful traces can be promoted to reviewed, versioned skills |
-| No way to know if agent output is safe to ship | Sovereign Gate — a separate verifier blocks anything with open approvals |
-| Costs you can't track or control | Per-agent spend tracking with hard-stop budgets |
-| One agent doing everything | Specialists coordinated by a Council, with a Debate mode for contested, high-stakes choices |
-| Manual re-runs when something breaks | Automatic Repair — failures re-enter the loop as new signals |
+| No way to know if agent output is safe to ship | Sovereign Gate (our name for the Gate phase) — a separate verifier blocks anything with open approvals |
+| Costs you can't track or control | Per-agent spend tracking; budgets hard-stop at task checkout where a budget is configured (no credit metering or billing exists yet) |
+| One agent doing everything | Specialists coordinated by a Council, with a Debate mode for contested, high-stakes choices (preview) |
+| Manual re-runs when something breaks | Automatic Repair — failures re-enter the loop as new signals (preview) |
 
 ---
 
@@ -132,7 +150,7 @@ Context is rebuilt from durable storage on every entry. The system does not rely
 
 ## Company OS
 
-The Company OS is a **Postgres-backed multi-tenant control plane** (~200 REST endpoints) that gives each company running on HSM-II its own isolated operating environment:
+The Company OS is a **Postgres-backed multi-tenant control plane** (several hundred REST routes; 907 `.route(` registrations under `src/company_os` and `src/api` at this commit, not a documented stable API) that gives each company running on HSM-II its own isolated operating environment:
 
 - **Org chart** — agents with roles, DRI assignments, reporting structure
 - **Goals and tasks** — Postgres-backed, lifecycle-tracked, linked to capability refs
@@ -144,7 +162,7 @@ The Company OS is a **Postgres-backed multi-tenant control plane** (~200 REST en
 
 ### Company Packs
 
-HSM-II ships with **18 pre-built company configurations** from the Paperclip/companies.sh ecosystem — engineering teams, research labs, creative studios, capital groups. Each pack includes agents, skills, SOPs, and a governance structure.
+HSM-II lists **19 company configurations** in `companies-lock.json` (18 from the Paperclip/companies.sh ecosystem plus the Gestion Velora pack) and ships one redacted reference pack in `packs/`; the rest are imported on demand — engineering teams, research labs, creative studios, capital groups. Each pack includes agents, skills, SOPs, and a governance structure.
 
 Pack **import/sync** into Postgres is supported via `paperclip_sync` (in-process goal/DRI alignment). **Automatic fetch from upstream GitHub on every company load is not implemented today** — refresh packs with your chosen import path (e.g. `paperclip install` or repo sync) before loading the company.
 

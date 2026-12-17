@@ -1,0 +1,1 @@
+python3 -m unittest tests.test_ai_conversation_corpus.ConversationCorpusTests.test_keeps_settings_whose_names_only_mention_tokens_or_secrets

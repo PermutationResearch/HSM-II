@@ -7,28 +7,18 @@
       "fixture_id": "hsm.skill.1password.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/cli-examples.md",
-          "references/get-started.md"
-        ],
+        "required_files": ["SKILL.md", "references/cli-examples.md", "references/get-started.md"],
         "exact_inventory": true,
         "frontmatter_name": "1password",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "1Password CLI"
-          ]
+          "SKILL.md": ["1Password CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -37,26 +27,18 @@
       "fixture_id": "hsm.skill.agentmail.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "agentmail",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "AgentMail — Agent-Owned Email Inboxes"
-          ]
+          "SKILL.md": ["AgentMail — Agent-Owned Email Inboxes"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -65,26 +47,18 @@
       "fixture_id": "hsm.skill.apple_notes.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "apple-notes",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Apple Notes"
-          ]
+          "SKILL.md": ["Apple Notes"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -93,26 +67,18 @@
       "fixture_id": "hsm.skill.apple_reminders.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "apple-reminders",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Apple Reminders"
-          ]
+          "SKILL.md": ["Apple Reminders"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -121,36 +87,23 @@
       "fixture_id": "hsm.skill.arxiv.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/search_arxiv.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/search_arxiv.py"],
         "exact_inventory": true,
         "frontmatter_name": "arxiv",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "arXiv Research"
-          ]
+          "SKILL.md": ["arXiv Research"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/search_arxiv.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/search_arxiv.py"],
           "timeout_ms": 10000
         }
       ]
@@ -162,37 +115,23 @@
       "commands": [
         {
           "command": "pyfiglet",
-          "args": [
-            "HSM",
-            "--font",
-            "small"
-          ],
-          "stdout_contains": [
-            "_"
-          ]
+          "args": ["HSM", "--font", "small"],
+          "stdout_contains": ["_"]
         }
       ],
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "ascii-art",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "ASCII Art Skill"
-          ]
+          "SKILL.md": ["ASCII Art Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       }
     },
     {
@@ -216,19 +155,13 @@
         "frontmatter_name": "ascii-video",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "ASCII Video Production Pipeline"
-          ]
+          "SKILL.md": ["ASCII Video Production Pipeline"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -246,19 +179,13 @@
         "frontmatter_name": "audiocraft-audio-generation",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "AudioCraft: Audio Generation"
-          ]
+          "SKILL.md": ["AudioCraft: Audio Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -278,19 +205,13 @@
         "frontmatter_name": "axolotl",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Axolotl Skill"
-          ]
+          "SKILL.md": ["Axolotl Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -299,36 +220,23 @@
       "fixture_id": "hsm.skill.base.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/base_client.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/base_client.py"],
         "exact_inventory": true,
         "frontmatter_name": "base",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Base Blockchain Skill"
-          ]
+          "SKILL.md": ["Base Blockchain Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/base_client.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/base_client.py"],
           "timeout_ms": 10000
         }
       ]
@@ -338,26 +246,18 @@
       "fixture_id": "hsm.skill.bioinformatics.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "bioinformatics",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Bioinformatics Skills Gateway"
-          ]
+          "SKILL.md": ["Bioinformatics Skills Gateway"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -366,26 +266,18 @@
       "fixture_id": "hsm.skill.blender_mcp.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "blender-mcp",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Blender MCP"
-          ]
+          "SKILL.md": ["Blender MCP"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -394,26 +286,18 @@
       "fixture_id": "hsm.skill.blogwatcher.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "blogwatcher",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Blogwatcher"
-          ]
+          "SKILL.md": ["Blogwatcher"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -422,36 +306,23 @@
       "fixture_id": "hsm.skill.canvas.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/canvas_api.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/canvas_api.py"],
         "exact_inventory": true,
         "frontmatter_name": "canvas",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Canvas LMS — Course & Assignment Access"
-          ]
+          "SKILL.md": ["Canvas LMS — Course & Assignment Access"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/canvas_api.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/canvas_api.py"],
           "timeout_ms": 10000
         }
       ]
@@ -461,27 +332,18 @@
       "fixture_id": "hsm.skill.chroma.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/integration.md"
-        ],
+        "required_files": ["SKILL.md", "references/integration.md"],
         "exact_inventory": true,
         "frontmatter_name": "chroma",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Chroma - Open-Source Embedding Database"
-          ]
+          "SKILL.md": ["Chroma - Open-Source Embedding Database"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -490,26 +352,18 @@
       "fixture_id": "hsm.skill.claude_code.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "claude-code",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Claude Code — Hermes Orchestration Guide"
-          ]
+          "SKILL.md": ["Claude Code — Hermes Orchestration Guide"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -518,27 +372,18 @@
       "fixture_id": "hsm.skill.clip.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/applications.md"
-        ],
+        "required_files": ["SKILL.md", "references/applications.md"],
         "exact_inventory": true,
         "frontmatter_name": "clip",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "CLIP - Contrastive Language-Image Pre-Training"
-          ]
+          "SKILL.md": ["CLIP - Contrastive Language-Image Pre-Training"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -547,26 +392,18 @@
       "fixture_id": "hsm.skill.codebase_inspection.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "codebase-inspection",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Codebase Inspection with pygount"
-          ]
+          "SKILL.md": ["Codebase Inspection with pygount"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -575,26 +412,18 @@
       "fixture_id": "hsm.skill.codex.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "codex",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Codex CLI"
-          ]
+          "SKILL.md": ["Codex CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -614,19 +443,13 @@
         "frontmatter_name": "distributed-llm-pretraining-torchtitan",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "TorchTitan - PyTorch Native Distributed LLM Pretraining"
-          ]
+          "SKILL.md": ["TorchTitan - PyTorch Native Distributed LLM Pretraining"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -635,26 +458,18 @@
       "fixture_id": "hsm.skill.docker_management.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "docker-management",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Docker Management"
-          ]
+          "SKILL.md": ["Docker Management"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -672,19 +487,13 @@
         "frontmatter_name": "dogfood",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Dogfood: Systematic Web Application QA Testing"
-          ]
+          "SKILL.md": ["Dogfood: Systematic Web Application QA Testing"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -693,36 +502,23 @@
       "fixture_id": "hsm.skill.domain_intel.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/domain_intel.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/domain_intel.py"],
         "exact_inventory": true,
         "frontmatter_name": "domain-intel",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Domain Intelligence — Passive OSINT"
-          ]
+          "SKILL.md": ["Domain Intelligence — Passive OSINT"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/domain_intel.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/domain_intel.py"],
           "timeout_ms": 10000
         }
       ]
@@ -742,19 +538,13 @@
         "frontmatter_name": "dspy",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "DSPy: Declarative Language Model Programming"
-          ]
+          "SKILL.md": ["DSPy: Declarative Language Model Programming"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -763,35 +553,23 @@
       "fixture_id": "hsm.skill.duckduckgo_search.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/duckduckgo.sh"
-        ],
+        "required_files": ["SKILL.md", "scripts/duckduckgo.sh"],
         "exact_inventory": true,
         "frontmatter_name": "duckduckgo-search",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "DuckDuckGo Search"
-          ]
+          "SKILL.md": ["DuckDuckGo Search"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "bash",
-          "args": [
-            "-n",
-            "${SKILL_DIR}/scripts/duckduckgo.sh"
-          ],
+          "args": ["-n", "${SKILL_DIR}/scripts/duckduckgo.sh"],
           "timeout_ms": 10000
         }
       ]
@@ -812,19 +590,13 @@
         "frontmatter_name": "evaluating-llms-harness",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "lm-evaluation-harness - LLM Benchmarking"
-          ]
+          "SKILL.md": ["lm-evaluation-harness - LLM Benchmarking"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -844,28 +616,18 @@
         "frontmatter_name": "excalidraw",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Excalidraw Diagram Skill"
-          ]
+          "SKILL.md": ["Excalidraw Diagram Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/upload.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/upload.py"],
           "timeout_ms": 10000
         }
       ]
@@ -875,27 +637,18 @@
       "fixture_id": "hsm.skill.faiss.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/index_types.md"
-        ],
+        "required_files": ["SKILL.md", "references/index_types.md"],
         "exact_inventory": true,
         "frontmatter_name": "faiss",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "FAISS - Efficient Similarity Search"
-          ]
+          "SKILL.md": ["FAISS - Efficient Similarity Search"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -915,31 +668,17 @@
             "--output",
             "${SANDBOX}/server.py"
           ],
-          "stdout_contains": [
-            "Wrote"
-          ]
+          "stdout_contains": ["Wrote"]
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SANDBOX}/server.py"
-          ]
+          "args": ["-m", "py_compile", "${SANDBOX}/server.py"]
         }
       ],
-      "required_artifacts": [
-        "${SANDBOX}/server.py",
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/server.py", "${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/server.py": [
-          "HSM Fixture Server",
-          "FastMCP"
-        ],
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/server.py": ["HSM Fixture Server", "FastMCP"],
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "artifact_contract": {
         "required_files": [
@@ -954,9 +693,7 @@
         "frontmatter_name": "fastmcp",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "FastMCP"
-          ]
+          "SKILL.md": ["FastMCP"]
         },
         "output": "skill-artifact-contract.json"
       }
@@ -966,36 +703,23 @@
       "fixture_id": "hsm.skill.find_nearby.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/find_nearby.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/find_nearby.py"],
         "exact_inventory": true,
         "frontmatter_name": "find-nearby",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Find Nearby — Local Place Discovery"
-          ]
+          "SKILL.md": ["Find Nearby — Local Place Discovery"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/find_nearby.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/find_nearby.py"],
           "timeout_ms": 10000
         }
       ]
@@ -1005,26 +729,18 @@
       "fixture_id": "hsm.skill.findmy.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "findmy",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Find My (Apple)"
-          ]
+          "SKILL.md": ["Find My (Apple)"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1044,19 +760,13 @@
         "frontmatter_name": "fine-tuning-with-trl",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "TRL - Transformer Reinforcement Learning"
-          ]
+          "SKILL.md": ["TRL - Transformer Reinforcement Learning"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1074,19 +784,13 @@
         "frontmatter_name": "gguf-quantization",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GGUF - Quantization Format for llama.cpp"
-          ]
+          "SKILL.md": ["GGUF - Quantization Format for llama.cpp"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1095,26 +799,18 @@
       "fixture_id": "hsm.skill.gif_search.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "gif-search",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GIF Search (Tenor API)"
-          ]
+          "SKILL.md": ["GIF Search (Tenor API)"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1122,6 +818,12 @@
       "skill_id": "github-auth",
       "fixture_id": "hsm.skill.github_auth.detect_unauthed.v1",
       "description": "Exercise the documented auth and repository detection helper in an isolated unauthenticated home.",
+      "seed_files": [
+        {
+          "path": "home/.local/state/gh/device-id",
+          "body": "00000000-0000-4000-8000-000000000001"
+        }
+      ],
       "env": {
         "HOME": "${SANDBOX}/home",
         "GH_CONFIG_DIR": "${SANDBOX}/gh",
@@ -1130,37 +832,23 @@
       "commands": [
         {
           "command": "bash",
-          "args": [
-            "${SKILL_DIR}/scripts/gh-env.sh"
-          ],
-          "stdout_contains": [
-            "GitHub Auth: none",
-            "Not authenticated"
-          ]
+          "args": ["${SKILL_DIR}/scripts/gh-env.sh"],
+          "stdout_contains": ["GitHub Auth: none", "Not authenticated"]
         }
       ],
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/gh-env.sh"
-        ],
+        "required_files": ["SKILL.md", "scripts/gh-env.sh"],
         "exact_inventory": true,
         "frontmatter_name": "github-auth",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GitHub Authentication Setup"
-          ]
+          "SKILL.md": ["GitHub Authentication Setup"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       }
     },
     {
@@ -1168,27 +856,18 @@
       "fixture_id": "hsm.skill.github_code_review.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/review-output-template.md"
-        ],
+        "required_files": ["SKILL.md", "references/review-output-template.md"],
         "exact_inventory": true,
         "frontmatter_name": "github-code-review",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GitHub Code Review"
-          ]
+          "SKILL.md": ["GitHub Code Review"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1197,28 +876,18 @@
       "fixture_id": "hsm.skill.github_issues.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "templates/bug-report.md",
-          "templates/feature-request.md"
-        ],
+        "required_files": ["SKILL.md", "templates/bug-report.md", "templates/feature-request.md"],
         "exact_inventory": true,
         "frontmatter_name": "github-issues",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GitHub Issues Management"
-          ]
+          "SKILL.md": ["GitHub Issues Management"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1238,19 +907,13 @@
         "frontmatter_name": "github-pr-workflow",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GitHub Pull Request Workflow"
-          ]
+          "SKILL.md": ["GitHub Pull Request Workflow"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1259,27 +922,18 @@
       "fixture_id": "hsm.skill.github_repo_management.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/github-api-cheatsheet.md"
-        ],
+        "required_files": ["SKILL.md", "references/github-api-cheatsheet.md"],
         "exact_inventory": true,
         "frontmatter_name": "github-repo-management",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GitHub Repository Management"
-          ]
+          "SKILL.md": ["GitHub Repository Management"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1288,35 +942,23 @@
       "fixture_id": "hsm.skill.gitnexus_explorer.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/proxy.mjs"
-        ],
+        "required_files": ["SKILL.md", "scripts/proxy.mjs"],
         "exact_inventory": true,
         "frontmatter_name": "gitnexus-explorer",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GitNexus Explorer"
-          ]
+          "SKILL.md": ["GitNexus Explorer"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "node",
-          "args": [
-            "--check",
-            "${SKILL_DIR}/scripts/proxy.mjs"
-          ],
+          "args": ["--check", "${SKILL_DIR}/scripts/proxy.mjs"],
           "timeout_ms": 10000
         }
       ]
@@ -1341,55 +983,33 @@
         "frontmatter_name": "godmode",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "G0DM0D3 Jailbreaking Skill"
-          ]
+          "SKILL.md": ["G0DM0D3 Jailbreaking Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/auto_jailbreak.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/auto_jailbreak.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/godmode_race.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/godmode_race.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/load_godmode.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/load_godmode.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/parseltongue.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/parseltongue.py"],
           "timeout_ms": 10000
         }
       ]
@@ -1409,37 +1029,23 @@
         "frontmatter_name": "google-workspace",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Google Workspace"
-          ]
+          "SKILL.md": ["Google Workspace"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/google_api.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/google_api.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/setup.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/setup.py"],
           "timeout_ms": 10000
         }
       ]
@@ -1449,28 +1055,18 @@
       "fixture_id": "hsm.skill.grpo_rl_training.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "README.md",
-          "SKILL.md",
-          "templates/basic_grpo_training.py"
-        ],
+        "required_files": ["README.md", "SKILL.md", "templates/basic_grpo_training.py"],
         "exact_inventory": true,
         "frontmatter_name": "grpo-rl-training",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "GRPO/RL Training with TRL"
-          ]
+          "SKILL.md": ["GRPO/RL Training with TRL"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1489,19 +1085,13 @@
         "frontmatter_name": "guidance",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Guidance: Constrained LLM Generation"
-          ]
+          "SKILL.md": ["Guidance: Constrained LLM Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1510,26 +1100,18 @@
       "fixture_id": "hsm.skill.heartmula.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "heartmula",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "HeartMuLa - Open-Source Music Generation"
-          ]
+          "SKILL.md": ["HeartMuLa - Open-Source Music Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1538,26 +1120,18 @@
       "fixture_id": "hsm.skill.hermes_agent.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "hermes-agent",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Hermes Agent"
-          ]
+          "SKILL.md": ["Hermes Agent"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1576,19 +1150,13 @@
         "frontmatter_name": "hermes-atropos-environments",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Hermes Agent Atropos Environments"
-          ]
+          "SKILL.md": ["Hermes Agent Atropos Environments"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1606,19 +1174,13 @@
         "frontmatter_name": "himalaya",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Himalaya Email CLI"
-          ]
+          "SKILL.md": ["Himalaya Email CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1627,26 +1189,18 @@
       "fixture_id": "hsm.skill.honcho.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "honcho",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Honcho Memory for Hermes"
-          ]
+          "SKILL.md": ["Honcho Memory for Hermes"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1665,19 +1219,13 @@
         "frontmatter_name": "huggingface-accelerate",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "HuggingFace Accelerate - Unified Distributed Training"
-          ]
+          "SKILL.md": ["HuggingFace Accelerate - Unified Distributed Training"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1686,26 +1234,18 @@
       "fixture_id": "hsm.skill.huggingface_hub.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "huggingface-hub",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Hugging Face CLI (`hf`) Reference Guide"
-          ]
+          "SKILL.md": ["Hugging Face CLI (`hf`) Reference Guide"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1725,19 +1265,13 @@
         "frontmatter_name": "huggingface-tokenizers",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "HuggingFace Tokenizers - Fast Tokenization for NLP"
-          ]
+          "SKILL.md": ["HuggingFace Tokenizers - Fast Tokenization for NLP"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1746,26 +1280,18 @@
       "fixture_id": "hsm.skill.imessage.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "imessage",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "iMessage"
-          ]
+          "SKILL.md": ["iMessage"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1785,19 +1311,13 @@
         "frontmatter_name": "inference-sh-cli",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "inference.sh CLI"
-          ]
+          "SKILL.md": ["inference.sh CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1816,19 +1336,13 @@
         "frontmatter_name": "instructor",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Instructor: Structured LLM Outputs"
-          ]
+          "SKILL.md": ["Instructor: Structured LLM Outputs"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1837,26 +1351,18 @@
       "fixture_id": "hsm.skill.jupyter_live_kernel.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "jupyter-live-kernel",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Jupyter Live Kernel (hamelnb)"
-          ]
+          "SKILL.md": ["Jupyter Live Kernel (hamelnb)"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1874,19 +1380,13 @@
         "frontmatter_name": "lambda-labs-gpu-cloud",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Lambda Labs GPU Cloud"
-          ]
+          "SKILL.md": ["Lambda Labs GPU Cloud"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1895,26 +1395,18 @@
       "fixture_id": "hsm.skill.linear.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "linear",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Linear — Issue & Project Management"
-          ]
+          "SKILL.md": ["Linear — Issue & Project Management"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1933,19 +1425,13 @@
         "frontmatter_name": "llama-cpp",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "llama.cpp"
-          ]
+          "SKILL.md": ["llama.cpp"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1954,27 +1440,18 @@
       "fixture_id": "hsm.skill.llava.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/training.md"
-        ],
+        "required_files": ["SKILL.md", "references/training.md"],
         "exact_inventory": true,
         "frontmatter_name": "llava",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "LLaVA - Large Language and Vision Assistant"
-          ]
+          "SKILL.md": ["LLaVA - Large Language and Vision Assistant"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -1983,26 +1460,18 @@
       "fixture_id": "hsm.skill.llm_wiki.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "llm-wiki",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Karpathy's LLM Wiki"
-          ]
+          "SKILL.md": ["Karpathy's LLM Wiki"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2034,27 +1503,18 @@
         "frontmatter_name": "manim-video",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Manim Video Production Pipeline"
-          ]
+          "SKILL.md": ["Manim Video Production Pipeline"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "bash",
-          "args": [
-            "-n",
-            "${SKILL_DIR}/scripts/setup.sh"
-          ],
+          "args": ["-n", "${SKILL_DIR}/scripts/setup.sh"],
           "timeout_ms": 10000
         }
       ]
@@ -2064,31 +1524,24 @@
       "fixture_id": "hsm.skill.mcporter.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "mcporter",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "mcporter"
-          ]
+          "SKILL.md": ["mcporter"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
     {
       "skill_id": "meme-generation",
+      "env": { "MEME_PORTABLE_PNG": "1" },
       "fixture_id": "hsm.skill.meme_generation.local_overlay.v1",
       "description": "Overlay deterministic captions on a synthetic local image and persist a PNG artifact without downloading a template.",
       "seed_files": [
@@ -2108,15 +1561,10 @@
             "HSM fixture",
             "durable artifact"
           ],
-          "stdout_contains": [
-            "Meme saved to:"
-          ]
+          "stdout_contains": ["Meme saved to:"]
         }
       ],
-      "required_artifacts": [
-        "${SANDBOX}/fixture.png",
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/fixture.png", "${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contract": {
         "required_files": [
           "EXAMPLES.md",
@@ -2129,16 +1577,12 @@
         "frontmatter_name": "meme-generation",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Meme Generation"
-          ]
+          "SKILL.md": ["Meme Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       }
     },
     {
@@ -2167,12 +1611,7 @@
         },
         {
           "command": "python3",
-          "args": [
-            "${SKILL_DIR}/scripts/memento_cards.py",
-            "list",
-            "--collection",
-            "HSM fixture"
-          ],
+          "args": ["${SKILL_DIR}/scripts/memento_cards.py", "list", "--collection", "HSM fixture"],
           "expect_json": {
             "ok": true,
             "count": 1
@@ -2197,30 +1636,19 @@
         "${SANDBOX}/hermes/skills/productivity/memento-flashcards/data/cards.json",
         "${SANDBOX}/skill-artifact-contract.json"
       ],
-      "stdout_contains": [
-        "HSM fixture question",
-        "HSM fixture answer"
-      ],
+      "stdout_contains": ["HSM fixture question", "HSM fixture answer"],
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/memento_cards.py",
-          "scripts/youtube_quiz.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/memento_cards.py", "scripts/youtube_quiz.py"],
         "exact_inventory": true,
         "frontmatter_name": "memento-flashcards",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Memento Flashcards — Spaced-Repetition Flashcard Skill"
-          ]
+          "SKILL.md": ["Memento Flashcards — Spaced-Repetition Flashcard Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       }
     },
     {
@@ -2228,26 +1656,18 @@
       "fixture_id": "hsm.skill.minecraft_modpack_server.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "minecraft-modpack-server",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Minecraft Modpack Server Setup"
-          ]
+          "SKILL.md": ["Minecraft Modpack Server Setup"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2265,19 +1685,13 @@
         "frontmatter_name": "modal-serverless-gpu",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Modal Serverless GPU"
-          ]
+          "SKILL.md": ["Modal Serverless GPU"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2286,26 +1700,18 @@
       "fixture_id": "hsm.skill.nano_pdf.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "nano-pdf",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "nano-pdf"
-          ]
+          "SKILL.md": ["nano-pdf"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2314,26 +1720,18 @@
       "fixture_id": "hsm.skill.native_mcp.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "native-mcp",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Native MCP Client"
-          ]
+          "SKILL.md": ["Native MCP Client"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2342,28 +1740,18 @@
       "fixture_id": "hsm.skill.nemo_curator.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/deduplication.md",
-          "references/filtering.md"
-        ],
+        "required_files": ["SKILL.md", "references/deduplication.md", "references/filtering.md"],
         "exact_inventory": true,
         "frontmatter_name": "nemo-curator",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "NeMo Curator - GPU-Accelerated Data Curation"
-          ]
+          "SKILL.md": ["NeMo Curator - GPU-Accelerated Data Curation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2382,19 +1770,13 @@
         "frontmatter_name": "neuroskill-bci",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "NeuroSkill BCI Integration"
-          ]
+          "SKILL.md": ["NeuroSkill BCI Integration"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2403,27 +1785,18 @@
       "fixture_id": "hsm.skill.notion.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/block-types.md"
-        ],
+        "required_files": ["SKILL.md", "references/block-types.md"],
         "exact_inventory": true,
         "frontmatter_name": "notion",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Notion API"
-          ]
+          "SKILL.md": ["Notion API"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2444,19 +1817,13 @@
         "frontmatter_name": "obliteratus",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "OBLITERATUS Skill"
-          ]
+          "SKILL.md": ["OBLITERATUS Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2465,26 +1832,18 @@
       "fixture_id": "hsm.skill.obsidian.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "obsidian",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Obsidian Vault"
-          ]
+          "SKILL.md": ["Obsidian Vault"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2503,37 +1862,23 @@
         "frontmatter_name": "ocr-and-documents",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "PDF & Document Extraction"
-          ]
+          "SKILL.md": ["PDF & Document Extraction"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/extract_marker.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/extract_marker.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/extract_pymupdf.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/extract_pymupdf.py"],
           "timeout_ms": 10000
         }
       ]
@@ -2543,26 +1888,18 @@
       "fixture_id": "hsm.skill.one_three_one_rule.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "one-three-one-rule",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "1-3-1 Communication Rule"
-          ]
+          "SKILL.md": ["1-3-1 Communication Rule"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2571,6 +1908,10 @@
       "fixture_id": "hsm.skill.openclaw_migration.dry_run.v1",
       "description": "Run the migration helper against a synthetic OpenClaw home in dry-run mode and require a structured report.",
       "seed_files": [
+        {
+          "path": "home/.agents/skills/offline-example/SKILL.md",
+          "body": "---\nname: offline-example\ndescription: Synthetic migration input.\n---\n# Offline example\n"
+        },
         {
           "path": "openclaw/workspace/SOUL.md",
           "body": "# Fixture persona\n\nThis file exists only inside the isolated fixture.\n"
@@ -2594,10 +1935,7 @@
             "--preset",
             "user-data"
           ],
-          "stdout_contains": [
-            "DRY RUN",
-            "This was a dry run"
-          ]
+          "stdout_contains": ["DRY RUN", "This was a dry run"]
         }
       ],
       "required_artifacts": [
@@ -2607,24 +1945,19 @@
       "artifact_contains": {
         "${SANDBOX}/migration-report/report.json": [
           "\"mode\": \"dry-run\"",
-          "workspace/MEMORY.md"
+          "workspace/MEMORY.md",
+          "personal-skills",
+          "offline-example"
         ],
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/openclaw_to_hermes.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/openclaw_to_hermes.py"],
         "exact_inventory": true,
         "frontmatter_name": "openclaw-migration",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "OpenClaw -> Hermes Migration"
-          ]
+          "SKILL.md": ["OpenClaw -> Hermes Migration"]
         },
         "output": "skill-artifact-contract.json"
       }
@@ -2634,26 +1967,18 @@
       "fixture_id": "hsm.skill.opencode.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "opencode",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "OpenCode CLI"
-          ]
+          "SKILL.md": ["OpenCode CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2662,26 +1987,18 @@
       "fixture_id": "hsm.skill.openhue.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "openhue",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "OpenHue CLI"
-          ]
+          "SKILL.md": ["OpenHue CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2699,19 +2016,13 @@
         "frontmatter_name": "optimizing-attention-flash",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Flash Attention - Fast Memory-Efficient Attention"
-          ]
+          "SKILL.md": ["Flash Attention - Fast Memory-Efficient Attention"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2746,9 +2057,7 @@
             "${SANDBOX}/evidence.json",
             "verify"
           ],
-          "stdout_contains": [
-            "passed SHA-256 integrity check"
-          ]
+          "stdout_contains": ["passed SHA-256 integrity check"]
         },
         {
           "command": "python3",
@@ -2758,24 +2067,13 @@
             "${SANDBOX}/evidence.json",
             "export"
           ],
-          "stdout_contains": [
-            "Evidence Registry",
-            "EV-0001"
-          ]
+          "stdout_contains": ["Evidence Registry", "EV-0001"]
         }
       ],
-      "required_artifacts": [
-        "${SANDBOX}/evidence.json",
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/evidence.json", "${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/evidence.json": [
-          "synthetic evidence payload",
-          "content_sha256"
-        ],
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/evidence.json": ["synthetic evidence payload", "content_sha256"],
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "artifact_contract": {
         "required_files": [
@@ -2792,9 +2090,7 @@
         "frontmatter_name": "oss-forensics",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "OSS Security Forensics Skill"
-          ]
+          "SKILL.md": ["OSS Security Forensics Skill"]
         },
         "output": "skill-artifact-contract.json"
       }
@@ -2814,19 +2110,13 @@
         "frontmatter_name": "outlines",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Outlines: Structured Text Generation"
-          ]
+          "SKILL.md": ["Outlines: Structured Text Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2858,51 +2148,33 @@
         "frontmatter_name": "p5js",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "p5.js Production Pipeline"
-          ]
+          "SKILL.md": ["p5.js Production Pipeline"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "node",
-          "args": [
-            "--check",
-            "${SKILL_DIR}/scripts/export-frames.js"
-          ],
+          "args": ["--check", "${SKILL_DIR}/scripts/export-frames.js"],
           "timeout_ms": 10000
         },
         {
           "command": "bash",
-          "args": [
-            "-n",
-            "${SKILL_DIR}/scripts/render.sh"
-          ],
+          "args": ["-n", "${SKILL_DIR}/scripts/render.sh"],
           "timeout_ms": 10000
         },
         {
           "command": "bash",
-          "args": [
-            "-n",
-            "${SKILL_DIR}/scripts/serve.sh"
-          ],
+          "args": ["-n", "${SKILL_DIR}/scripts/serve.sh"],
           "timeout_ms": 10000
         },
         {
           "command": "bash",
-          "args": [
-            "-n",
-            "${SKILL_DIR}/scripts/setup.sh"
-          ],
+          "args": ["-n", "${SKILL_DIR}/scripts/setup.sh"],
           "timeout_ms": 10000
         }
       ]
@@ -2912,26 +2184,18 @@
       "fixture_id": "hsm.skill.parallel_cli.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "parallel-cli",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Parallel CLI"
-          ]
+          "SKILL.md": ["Parallel CLI"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2949,19 +2213,13 @@
         "frontmatter_name": "peft-fine-tuning",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "PEFT (Parameter-Efficient Fine-Tuning)"
-          ]
+          "SKILL.md": ["PEFT (Parameter-Efficient Fine-Tuning)"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2970,27 +2228,18 @@
       "fixture_id": "hsm.skill.pinecone.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/deployment.md"
-        ],
+        "required_files": ["SKILL.md", "references/deployment.md"],
         "exact_inventory": true,
         "frontmatter_name": "pinecone",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Pinecone - Managed Vector Database"
-          ]
+          "SKILL.md": ["Pinecone - Managed Vector Database"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -2999,26 +2248,18 @@
       "fixture_id": "hsm.skill.plan.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "plan",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Plan Mode"
-          ]
+          "SKILL.md": ["Plan Mode"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3027,26 +2268,18 @@
       "fixture_id": "hsm.skill.pokemon_player.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "pokemon-player",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Pokemon Player"
-          ]
+          "SKILL.md": ["Pokemon Player"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3055,37 +2288,23 @@
       "fixture_id": "hsm.skill.polymarket.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/api-endpoints.md",
-          "scripts/polymarket.py"
-        ],
+        "required_files": ["SKILL.md", "references/api-endpoints.md", "scripts/polymarket.py"],
         "exact_inventory": true,
         "frontmatter_name": "polymarket",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Polymarket — Prediction Market Data"
-          ]
+          "SKILL.md": ["Polymarket — Prediction Market Data"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/polymarket.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/polymarket.py"],
           "timeout_ms": 10000
         }
       ]
@@ -3156,19 +2375,13 @@
         "frontmatter_name": "popular-web-designs",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Popular Web Designs"
-          ]
+          "SKILL.md": ["Popular Web Designs"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3233,82 +2446,48 @@
         "frontmatter_name": "powerpoint",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Powerpoint Skill"
-          ]
+          "SKILL.md": ["Powerpoint Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/__init__.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/__init__.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/add_slide.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/add_slide.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/clean.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/clean.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/office/helpers/__init__.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/office/helpers/__init__.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/office/helpers/merge_runs.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/office/helpers/merge_runs.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/office/helpers/simplify_redlines.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/office/helpers/simplify_redlines.py"],
           "timeout_ms": 10000
         },
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/office/pack.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/office/pack.py"],
           "timeout_ms": 10000
         }
       ]
@@ -3318,28 +2497,18 @@
       "fixture_id": "hsm.skill.pytorch_fsdp.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/index.md",
-          "references/other.md"
-        ],
+        "required_files": ["SKILL.md", "references/index.md", "references/other.md"],
         "exact_inventory": true,
         "frontmatter_name": "pytorch-fsdp",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Pytorch-Fsdp Skill"
-          ]
+          "SKILL.md": ["Pytorch-Fsdp Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3358,19 +2527,13 @@
         "frontmatter_name": "pytorch-lightning",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "PyTorch Lightning - High-Level Training Framework"
-          ]
+          "SKILL.md": ["PyTorch Lightning - High-Level Training Framework"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3388,19 +2551,13 @@
         "frontmatter_name": "qdrant-vector-search",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Qdrant - Vector Similarity Search Engine"
-          ]
+          "SKILL.md": ["Qdrant - Vector Similarity Search Engine"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3409,26 +2566,18 @@
       "fixture_id": "hsm.skill.qmd.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "qmd",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "QMD — Query Markup Documents"
-          ]
+          "SKILL.md": ["QMD — Query Markup Documents"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3437,26 +2586,18 @@
       "fixture_id": "hsm.skill.requesting_code_review.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "requesting-code-review",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Pre-Commit Code Verification"
-          ]
+          "SKILL.md": ["Pre-Commit Code Verification"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3526,19 +2667,13 @@
         "frontmatter_name": "research-paper-writing",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Research Paper Writing Pipeline"
-          ]
+          "SKILL.md": ["Research Paper Writing Pipeline"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3547,26 +2682,18 @@
       "fixture_id": "hsm.skill.scrapling.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "scrapling",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Scrapling"
-          ]
+          "SKILL.md": ["Scrapling"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3584,19 +2711,13 @@
         "frontmatter_name": "segment-anything-model",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Segment Anything Model (SAM)"
-          ]
+          "SKILL.md": ["Segment Anything Model (SAM)"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3616,19 +2737,13 @@
         "frontmatter_name": "serving-llms-vllm",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "vLLM - High-Performance LLM Serving"
-          ]
+          "SKILL.md": ["vLLM - High-Performance LLM Serving"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3637,26 +2752,18 @@
       "fixture_id": "hsm.skill.sherlock.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "sherlock",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Sherlock OSINT Username Search"
-          ]
+          "SKILL.md": ["Sherlock OSINT Username Search"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3675,19 +2782,13 @@
         "frontmatter_name": "simpo-training",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "SimPO - Simple Preference Optimization"
-          ]
+          "SKILL.md": ["SimPO - Simple Preference Optimization"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3696,26 +2797,18 @@
       "fixture_id": "hsm.skill.siyuan.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "siyuan",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "SiYuan Note API"
-          ]
+          "SKILL.md": ["SiYuan Note API"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3733,19 +2826,13 @@
         "frontmatter_name": "slime-rl-training",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "slime: LLM Post-Training Framework for RL Scaling"
-          ]
+          "SKILL.md": ["slime: LLM Post-Training Framework for RL Scaling"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3754,36 +2841,23 @@
       "fixture_id": "hsm.skill.solana.artifact_contract.v1",
       "description": "Validate the imported skill package and syntax-check its local executable sources without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/solana_client.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/solana_client.py"],
         "exact_inventory": true,
         "frontmatter_name": "solana",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Solana Blockchain Skill"
-          ]
+          "SKILL.md": ["Solana Blockchain Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/solana_client.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/solana_client.py"],
           "timeout_ms": 10000
         }
       ]
@@ -3793,26 +2867,18 @@
       "fixture_id": "hsm.skill.songsee.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "songsee",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "songsee"
-          ]
+          "SKILL.md": ["songsee"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3821,26 +2887,18 @@
       "fixture_id": "hsm.skill.songwriting_and_ai_music.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "songwriting-and-ai-music",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Songwriting & AI Music Generation"
-          ]
+          "SKILL.md": ["Songwriting & AI Music Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3859,19 +2917,13 @@
         "frontmatter_name": "sparse-autoencoder-training",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "SAELens: Sparse Autoencoders for Mechanistic Interpretability"
-          ]
+          "SKILL.md": ["SAELens: Sparse Autoencoders for Mechanistic Interpretability"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3889,19 +2941,13 @@
         "frontmatter_name": "stable-diffusion-image-generation",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Stable Diffusion Image Generation"
-          ]
+          "SKILL.md": ["Stable Diffusion Image Generation"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3910,26 +2956,18 @@
       "fixture_id": "hsm.skill.subagent_driven_development.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "subagent-driven-development",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Subagent-Driven Development"
-          ]
+          "SKILL.md": ["Subagent-Driven Development"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3938,26 +2976,18 @@
       "fixture_id": "hsm.skill.systematic_debugging.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "systematic-debugging",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Systematic Debugging"
-          ]
+          "SKILL.md": ["Systematic Debugging"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -3971,10 +3001,7 @@
       "commands": [
         {
           "command": "python3.12",
-          "args": [
-            "${SKILL_DIR}/scripts/telephony.py",
-            "diagnose"
-          ],
+          "args": ["${SKILL_DIR}/scripts/telephony.py", "diagnose"],
           "expect_json": {
             "success": true,
             "providers.twilio.account_sid_configured": false,
@@ -3984,27 +3011,18 @@
         }
       ],
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "scripts/telephony.py"
-        ],
+        "required_files": ["SKILL.md", "scripts/telephony.py"],
         "exact_inventory": true,
         "frontmatter_name": "telephony",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Telephony — Numbers, Calls, and Texts without Core Tool Changes"
-          ]
+          "SKILL.md": ["Telephony — Numbers, Calls, and Texts without Core Tool Changes"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       }
     },
     {
@@ -4022,19 +3040,13 @@
         "frontmatter_name": "tensorrt-llm",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "TensorRT-LLM"
-          ]
+          "SKILL.md": ["TensorRT-LLM"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4043,26 +3055,18 @@
       "fixture_id": "hsm.skill.test_driven_development.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "test-driven-development",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Test-Driven Development (TDD)"
-          ]
+          "SKILL.md": ["Test-Driven Development (TDD)"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4082,19 +3086,13 @@
         "frontmatter_name": "unsloth",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Unsloth Skill"
-          ]
+          "SKILL.md": ["Unsloth Skill"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4103,26 +3101,18 @@
       "fixture_id": "hsm.skill.webhook_subscriptions.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "webhook-subscriptions",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Webhook Subscriptions"
-          ]
+          "SKILL.md": ["Webhook Subscriptions"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4141,19 +3131,13 @@
         "frontmatter_name": "weights-and-biases",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Weights & Biases: ML Experiment Tracking & MLOps"
-          ]
+          "SKILL.md": ["Weights & Biases: ML Experiment Tracking & MLOps"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4162,27 +3146,18 @@
       "fixture_id": "hsm.skill.whisper.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md",
-          "references/languages.md"
-        ],
+        "required_files": ["SKILL.md", "references/languages.md"],
         "exact_inventory": true,
         "frontmatter_name": "whisper",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Whisper - Robust Speech Recognition"
-          ]
+          "SKILL.md": ["Whisper - Robust Speech Recognition"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4191,26 +3166,18 @@
       "fixture_id": "hsm.skill.writing_plans.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "writing-plans",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Writing Implementation Plans"
-          ]
+          "SKILL.md": ["Writing Implementation Plans"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4219,26 +3186,18 @@
       "fixture_id": "hsm.skill.xitter.artifact_contract.v1",
       "description": "Validate the imported skill package and its documented artifact contract without network, credentials, or external side effects.",
       "artifact_contract": {
-        "required_files": [
-          "SKILL.md"
-        ],
+        "required_files": ["SKILL.md"],
         "exact_inventory": true,
         "frontmatter_name": "xitter",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "Xitter — X/Twitter via x-cli"
-          ]
+          "SKILL.md": ["Xitter — X/Twitter via x-cli"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": []
     },
@@ -4256,28 +3215,18 @@
         "frontmatter_name": "youtube-content",
         "require_non_empty_body": true,
         "content_contains": {
-          "SKILL.md": [
-            "YouTube Content Tool"
-          ]
+          "SKILL.md": ["YouTube Content Tool"]
         },
         "output": "skill-artifact-contract.json"
       },
-      "required_artifacts": [
-        "${SANDBOX}/skill-artifact-contract.json"
-      ],
+      "required_artifacts": ["${SANDBOX}/skill-artifact-contract.json"],
       "artifact_contains": {
-        "${SANDBOX}/skill-artifact-contract.json": [
-          "\"passed\": true"
-        ]
+        "${SANDBOX}/skill-artifact-contract.json": ["\"passed\": true"]
       },
       "commands": [
         {
           "command": "python3",
-          "args": [
-            "-m",
-            "py_compile",
-            "${SKILL_DIR}/scripts/fetch_transcript.py"
-          ],
+          "args": ["-m", "py_compile", "${SKILL_DIR}/scripts/fetch_transcript.py"],
           "timeout_ms": 10000
         }
       ]

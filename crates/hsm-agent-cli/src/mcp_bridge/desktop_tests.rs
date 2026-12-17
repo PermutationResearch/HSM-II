@@ -395,7 +395,7 @@ async fn native_acp_pilot_compresses_for_goal_then_recalls_original_through_jour
         .unwrap()
         .iter()
         .any(|quote| quote == goal_line));
-    assert!(compressed.len() < source.len() / 4);
+    assert!(compressed.len() * 4 < source.len());
     assert_eq!(
         requests.len(),
         4,

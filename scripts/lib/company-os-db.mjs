@@ -75,6 +75,7 @@ export function runPsqlReadOnly(url, sql, variables = {}) {
     },
   });
   if (result.error) throw new Error(`could not run psql: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`query failed: ${(result.stderr || "").trim() || `exit ${result.status}`}`);
+  if (result.status !== 0)
+    throw new Error(`query failed: ${(result.stderr || "").trim() || `exit ${result.status}`}`);
   return result.stdout.trim();
 }

@@ -63,9 +63,7 @@ pub(crate) async fn prepare_operation(
     if call_id.trim().is_empty() {
         return Err("Agent Substrate call identity is missing".into());
     }
-    let mut tx = scope
-        .pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(&scope.pool, scope.company_id)
         .await
         .map_err(|error| format!("begin Agent Substrate intent: {error}"))?;
     sqlx::query(
@@ -180,14 +178,14 @@ pub(crate) async fn append_operation_state(
     detail: Value,
     remote_status: Option<&str>,
 ) -> Result<(), String> {
-    let mut tx = scope
-        .pool
-        .begin()
+    let mut tx = company_os_core::database::begin_tenant_transaction(&scope.pool, scope.company_id)
         .await
         .map_err(|error| format!("begin Agent Substrate settlement: {error}"))?;
     let exists: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM company_agent_substrate_operations
-          WHERE company_id=$1 AND id=$2 AND task_id=$3 AND run_id=$4 FOR UPDATE",
+        "SELECT operation.id FROM company_agent_substrate_operations operation
+           JOIN company_agent_substrate_environments env USING(company_id,task_id,run_id)
+          WHERE company_id=$1 AND operation.id=$2 AND task_id=$3 AND run_id=$4
+          FOR UPDATE OF env",
     )
     .bind(scope.company_id)
     .bind(operation_id)
@@ -247,7 +245,10 @@ pub(crate) async fn append_operation_state(
 pub(crate) async fn unresolved_operation(
     scope: &AgentSubstrateScope,
 ) -> Result<Option<UnresolvedOperation>, String> {
-    sqlx::query_as::<_, UnresolvedOperation>(
+    let mut tx = company_os_core::database::begin_tenant_transaction(&scope.pool, scope.company_id)
+        .await
+        .map_err(|error| format!("begin Agent Substrate transaction: {error}"))?;
+    let result = sqlx::query_as::<_, UnresolvedOperation>(
         "SELECT operation.id, operation.action, operation.target, latest.detail
            FROM company_agent_substrate_operations operation
            JOIN LATERAL (
@@ -263,9 +264,13 @@ pub(crate) async fn unresolved_operation(
     .bind(scope.company_id)
     .bind(scope.task_id)
     .bind(scope.run_id)
-    .fetch_optional(&scope.pool)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| format!("load Agent Substrate reconciliation state: {error}"))
+    .map_err(|error| format!("load Agent Substrate reconciliation state: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit Agent Substrate transaction: {error}"))?;
+    Ok(result)
 }
 
 pub(crate) async fn track_process(
@@ -275,6 +280,9 @@ pub(crate) async fn track_process(
     status: &str,
     exit_code: Option<i32>,
 ) -> Result<(), String> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(&scope.pool, scope.company_id)
+        .await
+        .map_err(|error| format!("begin Agent Substrate transaction: {error}"))?;
     sqlx::query(
         "INSERT INTO company_agent_substrate_processes
            (company_id,task_id,run_id,process_id,launch_operation_id,remote_status,exit_code)
@@ -291,10 +299,14 @@ pub(crate) async fn track_process(
     .bind(operation_id)
     .bind(status)
     .bind(exit_code)
-    .execute(&scope.pool)
+    .execute(&mut *tx)
     .await
     .map(|_| ())
-    .map_err(|error| format!("persist Agent Substrate process: {error}"))
+    .map_err(|error| format!("persist Agent Substrate process: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit Agent Substrate transaction: {error}"))?;
+    Ok(())
 }
 
 pub(crate) async fn update_process(
@@ -303,7 +315,10 @@ pub(crate) async fn update_process(
     status: &str,
     exit_code: Option<i32>,
 ) -> Result<bool, String> {
-    sqlx::query(
+    let mut tx = company_os_core::database::begin_tenant_transaction(&scope.pool, scope.company_id)
+        .await
+        .map_err(|error| format!("begin Agent Substrate transaction: {error}"))?;
+    let result = sqlx::query(
         "UPDATE company_agent_substrate_processes
             SET remote_status=$5, exit_code=$6, observed_at=now()
           WHERE company_id=$1 AND task_id=$2 AND run_id=$3 AND process_id=$4",
@@ -314,16 +329,23 @@ pub(crate) async fn update_process(
     .bind(process_id)
     .bind(status)
     .bind(exit_code)
-    .execute(&scope.pool)
+    .execute(&mut *tx)
     .await
     .map(|result| result.rows_affected() == 1)
-    .map_err(|error| format!("update Agent Substrate process: {error}"))
+    .map_err(|error| format!("update Agent Substrate process: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit Agent Substrate transaction: {error}"))?;
+    Ok(result)
 }
 
 pub(crate) async fn tracked_processes(
     scope: &AgentSubstrateScope,
 ) -> Result<Vec<TrackedProcess>, String> {
-    sqlx::query_as::<_, TrackedProcess>(
+    let mut tx = company_os_core::database::begin_tenant_transaction(&scope.pool, scope.company_id)
+        .await
+        .map_err(|error| format!("begin Agent Substrate transaction: {error}"))?;
+    let result = sqlx::query_as::<_, TrackedProcess>(
         "SELECT process_id
            FROM company_agent_substrate_processes
           WHERE company_id=$1 AND task_id=$2 AND run_id=$3
@@ -332,9 +354,13 @@ pub(crate) async fn tracked_processes(
     .bind(scope.company_id)
     .bind(scope.task_id)
     .bind(scope.run_id)
-    .fetch_all(&scope.pool)
+    .fetch_all(&mut *tx)
     .await
-    .map_err(|error| format!("load Agent Substrate tracked processes: {error}"))
+    .map_err(|error| format!("load Agent Substrate tracked processes: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit Agent Substrate transaction: {error}"))?;
+    Ok(result)
 }
 
 pub(crate) async fn record_refusal(

@@ -1,8 +1,9 @@
 # Remote execution backend — design note
 
-**Status:** design note plus a local prototype (`crates/company-os-remote-exec`),
-2026-09-30. No E2B or Firecracker provider exists yet. Nothing here runs in
-production or provisions remote machines.
+**Status:** design note plus a prototype (`crates/company-os-remote-exec`),
+2026-09-30. An E2B-protocol provider (`E2bProvider`) was added 2026-10-15. It
+has run only against a fake E2B in tests: no real E2B or SPACE sandbox has
+been provisioned, and nothing here runs in production.
 
 ## Problem
 
@@ -43,7 +44,7 @@ CommandRunner: admit -> receipt                 company-os-remote-execd
   SandboxProvider: provision / destroy            exits on shutdown or lifetime
 ```
 
-The provider owns only lifecycle: provision, address, destroy. Everything
+The provider owns only lifecycle: provision, endpoint, destroy. Everything
 else goes through one exec-server protocol, so the server binary, client,
 and lane executor stay the same whichever provider is used.
 
@@ -76,9 +77,18 @@ Revisit self-hosting when either of these holds:
 - sustained fleet utilization would exceed roughly two thirds (see cost);
 - a customer requires residency that E2B's regions or Enterprise BYOC cannot meet.
 
-When that happens, run e2b-dev/infra yourself rather than raw Firecracker.
-It already contains the orchestrator, the in-guest daemon (envd), and the
-template pipeline you would otherwise write.
+When that happens, self-host an E2B-compatible control plane rather than raw
+Firecracker. Two exist:
+
+- **e2b-dev/infra** contains E2B's own orchestrator, the in-guest daemon
+  (envd), and the template pipeline.
+- **[perplexityai/SPACE](https://github.com/perplexityai/SPACE)** (Apache-2.0,
+  Rust, v0.8 and pre-1.0 as of 2026-10-15) is a Firecracker control plane with
+  warm pools, memory snapshots to object storage, and an egress gateway that
+  injects credentials on the wire. Its E2B Compatibility Wrapper (`docs/ecw.md`)
+  serves the same control-plane, envd, and port-host protocol, so `E2bProvider`
+  targets it by changing `api_url`. It needs Linux with KVM and btrfs. ECW
+  refuses `allowPublicTraffic: true`, and the provider never asks for it.
 
 ## How a sandbox gets its copy of memory
 
@@ -183,8 +193,10 @@ existing `CommandExecutor` trait.
 | Exec server (in-sandbox): grant check, artifact upload, exec, proposals, shutdown | `src/server.rs`, `src/bin/company-os-remote-execd.rs` |
 | Blocking client | `src/client.rs` |
 | `SandboxProvider` / `Sandbox`, `RateCard::E2B_2026_09`, `LocalProcessProvider` | `src/provider.rs` |
+| `E2bProvider` / `E2bConfig` (hosted E2B or SPACE ECW) | `src/e2b.rs` |
+| `SandboxEndpoint`: loopback socket, or provider edge URL over HTTPS | `src/client.rs` |
 | `RemoteExecutor` (`impl CommandExecutor`) and `RemoteRunReport` | `src/executor.rs` |
-| Tests | `tests/typed_lane.rs` (end to end through `CommandRunner`), `tests/exec_server.rs` (boundary) |
+| Tests | `tests/typed_lane.rs` (end to end through `CommandRunner`), `tests/exec_server.rs` (boundary), `tests/e2b_provider.rs` (`E2bProvider` against a fake E2B that boots the real exec server) |
 
 ```bash
 CARGO_BUILD_RUSTC_WRAPPER='' RUSTC_WRAPPER='' cargo test -p company-os-remote-exec
@@ -204,15 +216,61 @@ connection, `Content-Length` only, and bounded headers and bodies. It
 authenticates on headers before reading any body. A remote provider must put
 TLS in front of it, for example E2B's per-port HTTPS host.
 
+## E2B provider
+
+`E2bProvider` provisions one sandbox per run:
+
+1. `POST /v2/sandboxes` with `templateID`, `timeout` (the spec's
+   `max_lifetime`), `autoPause: false`, the run and company ids as metadata,
+   and `network.allowPublicTraffic: false`.
+   - Egress comes from `SandboxSpec::egress_allow`. The host passes the
+     ceiling it will sign into the grant, because it provisions before it
+     issues the grant.
+   - No entries sends `allow_internet_access: false`. Entries become
+     `allowOut` over `denyOut: ["0.0.0.0/0"]`, which both E2B and ECW need
+     before they honour domain entries.
+   - Loopback entries are dropped. `*`, `0.0.0.0/0`, and `::/0` are refused.
+2. Through envd at `49983-<id>.<domain>`, using `X-Access-Token` and
+   `Authorization: Basic <user>:`, it:
+   - creates the layout;
+   - uploads `memory/projection.json` (multipart `/files`);
+   - changes the projection to 0444 and its directory to 0555.
+3. It starts the exec server with `process.Process/Start` and keeps that
+   Connect stream open on a thread, as the SDK's background mode does. It then
+   waits for the listening banner, and for the port host to forward a request
+   (the server's 401 to a grantless probe).
+4. Exec traffic goes to `https://<port>-<id>.<domain>` with
+   `e2b-traffic-access-token`. `DELETE /sandboxes/{id}` runs on destroy and on
+   drop; 202 (ECW's queued delete) and 404 count as gone.
+
+Secrets stay on the host:
+
+- the API key goes only to the control plane;
+- the envd and traffic tokens go only to envd and the port host;
+- nothing secret is written into the sandbox or passed to the exec server.
+
+`E2bProvider::new` builds an HTTPS-only client. `with_client` accepts a
+caller-built one, for custom roots, a private SPACE resolver, or the
+plaintext fake in tests.
+
+A spec whose shape differs from `E2bConfig::template_shape` is refused,
+because E2B fixes vCPU and memory per template.
+
+**Not yet verified against a live service:**
+
+- the whole path against real E2B or SPACE;
+- whether hosted E2B forwards to a loopback-bound server (ECW does), which is
+  why `execd_listen_ip` defaults to `0.0.0.0`;
+- whether E2B keeps a `Process/Start` process alive if the stream drops (ECW
+  does).
+
 ## Next steps, in order
 
-1. **E2B provider.** REST `POST /v2/sandboxes` (template with the execd binary,
-   `timeout`, `allow_internet_access` from the grant), then write the
-   projection through envd `/files`, then start execd through envd
-   `process.Process/Start`. Reach it over HTTPS through the sandbox port host,
-   and `DELETE /sandboxes/{id}` on teardown. This needs a TLS client, and the
-   typed target must be built for Linux (`--target x86_64-unknown-linux-musl`).
-   Test it against a real key in a gated smoke, as with Agent Substrate.
+1. **Live E2B smoke.** Build a template that holds a Linux musl build of
+   `company-os-remote-execd`. Build the typed target for Linux
+   (`--target x86_64-unknown-linux-musl`), because `RemoteExecutor::prepare`
+   builds on the host. Then run a smoke gated on a real key, as with Agent
+   Substrate, against E2B and, where a Linux KVM host exists, SPACE.
 2. **Run commands as another user.** Inside a VM, execd runs as root and
    commands run as an unprivileged uid. Then the read-only memory and the
    artifacts are enforced by ownership, not just file modes.

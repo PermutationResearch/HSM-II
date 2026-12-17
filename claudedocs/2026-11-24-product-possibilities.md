@@ -187,6 +187,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) The MCP approval gateway: mostly built, and sells to developers without a vertical. (2) Security questionnaire and RFP answering: uses retrieval, claim checking and approval at once, and buyers already pay for it. (3) The property-management pack, with Velora as the reference customer.
 
 **Settle first.**
+
 - Principal sign-in: a live run stopped on HTTP 401s and a stale tenant principal.
 - Release evidence: the lighthouse cases and the eval matrix.
 - Per-role document permissions in retrieval.
@@ -260,6 +261,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) A safe home for coding agents (approvals, audit and egress control), which is Hearth's strongest fit. (2) Pull-request review sandboxes with Heartbox. (3) The execution backend for Company OS.
 
 **Settle first.**
+
 - Run the jailer on a real host and qualify x86_64.
 - Turn on guest networking and the firewall.
 - Merge `hearth-approval` into `main`.
@@ -329,6 +331,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) The redaction and review tool, free, which builds supply. (2) A team prompt and skill optimizer. (3) The marketplace, once legal terms exist.
 
 **Settle first.**
+
 - A licence and agreement for selling traces.
 - Payouts and accounts.
 - Rate limits.
@@ -410,6 +413,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) A hosted read-only research MCP: agents as customers, and quick to start. (2) "Every number checked" as the main positioning. (3) A crypto derivatives desk built with data partners who license their data.
 
 **Settle first.**
+
 - Data licences (the main blocker).
 - Replace the UI that reconstructs a third-party site.
 - Isolate `run_code` before any hosted use.
@@ -469,6 +473,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) Free consumer chat with the attestation visible. (2) `ask_privately` for developers. (3) A team plan for professionals.
 
 **Settle first.**
+
 - A provider account and written permission to resell (Tinfoil, Phala or NEAR).
 - One real answer through an enclave.
 - Never market NEAR as private.
@@ -542,6 +547,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) A prompt firewall plus continuous monitoring: a developer pain point, and quick to adopt. (2) An agent reputation API with ERC-8004. (3) The shared front door for the whole portfolio.
 
 **Settle first.**
+
 - Merge the deepsec fixes.
 - Give the payload set an edge over free tools (garak, PyRIT, promptfoo), and make the README categories match the code.
 - Get legal advice before custody or payments.
@@ -624,6 +630,7 @@ These act toward the outside world, so approval is the selling point.
 **Where to start.** (1) The free audit plus paid weekly AI share-of-voice tracking: the benchmark exists, and the revenue recurs. (2) Agency white label. (3) AI-shopping readiness for online stores.
 
 **Settle first.**
+
 - Billing and the terms and privacy pages.
 - The Auth0 dev trial ends around Dec 6.
 - Durable storage (Supabase, not `/tmp`).

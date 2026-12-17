@@ -1,6 +1,9 @@
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -11,8 +14,8 @@ use hsm_agent_cli::{
     run_acp_stdio, AcpRefusalRecorder, AcpResumeAuthority, AcpServerConfig, HeadlessConfig,
 };
 use hsm_agent_runtime::resume::{
-    CompactionCheckpoint, InMemoryResumeStore, PrincipalScope, ResumeClaim, ResumeClaimError,
-    ResumeLeasePolicy, ResumeStore, ResumeStoreError, SessionCheckpoint, WorkspaceFingerprint,
+    CompactionCheckpoint, InMemoryResumeStore, PrincipalScope, ResumeClaimError, ResumeClock,
+    ResumeLeasePolicy, ResumeStore, SessionCheckpoint, WorkspaceFingerprint,
 };
 use serde_json::{json, Value};
 use tokio::io::{
@@ -58,80 +61,51 @@ async fn serve_rejecting_provider() -> (String, tokio::task::JoinHandle<()>) {
     (base_url, task)
 }
 
-async fn serve_delayed_provider(delay: Duration) -> (String, tokio::task::JoinHandle<()>) {
-    let router = Router::new().route(
-        "/v1/chat/completions",
-        post(move || async move {
-            tokio::time::sleep(delay).await;
-            Json(json!({
-                "choices": [{
-                    "message": {"role": "assistant", "content": "late response"}
-                }]
-            }))
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (base_url, task)
+#[derive(Debug, Default)]
+struct LeaseClock {
+    millis: AtomicU64,
+    observed: tokio::sync::Notify,
 }
 
-struct FailingRenewStore {
-    inner: InMemoryResumeStore,
-    lease_duration: Duration,
+impl ResumeClock for LeaseClock {
+    fn now_ms(&self) -> u64 {
+        let now = self.millis.load(Ordering::SeqCst);
+        self.observed.notify_waiters();
+        now
+    }
 }
 
-#[async_trait]
-impl ResumeStore for FailingRenewStore {
-    async fn save(
-        &self,
-        checkpoint: SessionCheckpoint,
-        expected_generation: Option<u64>,
-    ) -> Result<(), ResumeStoreError> {
-        self.inner.save(checkpoint, expected_generation).await
-    }
+fn resume_store(lease_ms: u64) -> (Arc<InMemoryResumeStore>, Arc<LeaseClock>) {
+    let clock = Arc::new(LeaseClock::default());
+    let policy =
+        ResumeLeasePolicy::with_clock(Duration::from_millis(lease_ms), clock.clone()).unwrap();
+    (
+        Arc::new(InMemoryResumeStore::with_lease_policy(policy)),
+        clock,
+    )
+}
 
-    async fn load(&self, session_id: &str) -> Result<Option<SessionCheckpoint>, ResumeStoreError> {
-        self.inner.load(session_id).await
-    }
-
-    async fn claim(
-        &self,
-        session_id: &str,
-        generation: u64,
-        consumer_id: &str,
-    ) -> Result<ResumeClaim, ResumeClaimError> {
-        self.inner.claim(session_id, generation, consumer_id).await
-    }
-
-    async fn renew(&self, _claim: &ResumeClaim) -> Result<ResumeClaim, ResumeClaimError> {
-        Err(ResumeClaimError::LeaseExpired)
-    }
-
-    async fn release(&self, claim: &ResumeClaim) -> Result<(), ResumeStoreError> {
-        self.inner.release(claim).await
-    }
-
-    async fn complete(
-        &self,
-        claim: &ResumeClaim,
-        checkpoint: SessionCheckpoint,
-    ) -> Result<(), ResumeStoreError> {
-        self.inner.complete(claim, checkpoint).await
-    }
-
-    fn lease_duration(&self) -> Duration {
-        self.lease_duration
-    }
+/// The platform temporary directory with symlinks resolved (on macOS `/tmp` is
+/// `/private/tmp`). The ACP workspace root must exist and be canonical.
+fn workspace_root() -> String {
+    std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary directory exists")
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn journal_path() -> PathBuf {
+    use std::sync::atomic::AtomicUsize;
+
+    static NEXT_JOURNAL: AtomicUsize = AtomicUsize::new(0);
+    let sequence = NEXT_JOURNAL.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "hsm-agent-acp-stdio-{}-{nanos}.jsonl",
+        "hsm-agent-acp-stdio-{}-{nanos}-{sequence}.jsonl",
         std::process::id()
     ))
 }
@@ -277,7 +251,7 @@ async fn unauthorized_stdio_methods_preserve_protocol_and_record_refusals() {
     assert_eq!(receive(&mut client_read).await["id"], 1);
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":workspace_root()}}),
     )
     .await;
     let refused = receive(&mut client_read).await;
@@ -320,6 +294,51 @@ async fn unauthorized_stdio_methods_preserve_protocol_and_record_refusals() {
 }
 
 #[tokio::test]
+async fn second_acp_server_on_a_locked_journal_fails_fast_instead_of_hanging() {
+    // An ACP server keeps its provider journal locked for its whole lifetime,
+    // so a second server on the same path must refuse at startup. Waiting for
+    // the lock would stall the host's session forever with no diagnostic.
+    let journal_path = journal_path();
+    let holder = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&journal_path)
+        .unwrap();
+    holder.lock().unwrap();
+
+    let (_client, server) = tokio::io::duplex(16 * 1024);
+    let (server_read, server_write) = split(server);
+    let second = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_acp_stdio(
+            authorized_config(
+                "http://127.0.0.1:1/v1".to_owned(),
+                journal_path.clone(),
+                None,
+            ),
+            BufReader::new(server_read),
+            server_write,
+        ),
+    )
+    .await;
+    // Release before asserting so a blocked open can finish and the runtime
+    // shuts down even when this test is red.
+    drop(holder);
+
+    let error = match second {
+        Err(_) => panic!("ACP server waited on a journal another process holds"),
+        Ok(Ok(())) => panic!("ACP server started on a journal another process holds"),
+        Ok(Err(error)) => format!("{error:#}"),
+    };
+    assert!(
+        error.contains(&journal_path.display().to_string()) && error.contains("locked"),
+        "refusal must name the locked journal path: {error}"
+    );
+    let _ = std::fs::remove_file(journal_path);
+}
+
+#[tokio::test]
 async fn refusal_recorder_failure_cannot_change_the_stdio_refusal() {
     let journal_path = journal_path();
     let recorder = Arc::new(CapturingRefusalRecorder {
@@ -351,7 +370,7 @@ async fn refusal_recorder_failure_cannot_change_the_stdio_refusal() {
     let _ = receive(&mut client_read).await;
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":workspace_root()}}),
     )
     .await;
     let refused = receive(&mut client_read).await;
@@ -374,7 +393,7 @@ async fn missing_resume_checkpoint_refuses_load_and_records_the_typed_reason() {
     };
     let authority = AcpResumeAuthority::new(
         Arc::new(InMemoryResumeStore::default()),
-        "/private/tmp",
+        workspace_root(),
         workspace,
         digest('b'),
     )
@@ -405,7 +424,7 @@ async fn missing_resume_checkpoint_refuses_load_and_records_the_typed_reason() {
         &mut client_write,
         json!({
             "jsonrpc":"2.0","id":2,"method":"session/load",
-            "params":{"sessionId":"missing-session","cwd":"/private/tmp"}
+            "params":{"sessionId":"missing-session","cwd":workspace_root()}
         }),
     )
     .await;
@@ -485,7 +504,7 @@ async fn authorized_prompt_emits_final_provider_message_before_terminal() {
 
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":workspace_root()}}),
     )
     .await;
     let new_session = receive(&mut client_read).await;
@@ -589,7 +608,7 @@ async fn provider_rejection_is_preserved_as_a_sanitized_acp_error() {
     assert_eq!(receive(&mut client_read).await["id"], 1);
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":workspace_root()}}),
     )
     .await;
     let new_session = receive(&mut client_read).await;
@@ -638,12 +657,10 @@ async fn provider_rejection_is_preserved_as_a_sanitized_acp_error() {
 async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoint() {
     let (base_url, provider) = serve_provider().await;
     let journal_path = journal_path();
-    let store = Arc::new(InMemoryResumeStore::with_lease_policy(
-        ResumeLeasePolicy::new(Duration::from_millis(90)).unwrap(),
-    ));
+    let (store, clock) = resume_store(90);
     let authority = AcpResumeAuthority::new(
         store.clone(),
-        "/private/tmp",
+        workspace_root(),
         WorkspaceFingerprint {
             git_head: "test-head".into(),
             dirty_paths: Vec::new(),
@@ -675,7 +692,7 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
     );
     send(
         &mut client_write,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/private/tmp"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":workspace_root()}}),
     )
     .await;
     let created = receive(&mut client_read).await;
@@ -722,7 +739,7 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
         &mut client_write,
         json!({
             "jsonrpc":"2.0","id":2,"method":"session/load",
-            "params":{"sessionId":session_id,"cwd":"/private/tmp"}
+            "params":{"sessionId":session_id,"cwd":workspace_root()}
         }),
     )
     .await;
@@ -731,7 +748,15 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
         loaded["result"]["_hsm"]["generation"], 1,
         "unexpected session/load response: {loaded}"
     );
-    tokio::time::sleep(Duration::from_millis(220)).await;
+    // While idle only the real ACP heartbeat reads the lease clock. Cross two
+    // original lease periods without making a slow runner expire the owner.
+    for millis in [60, 120, 180] {
+        clock.millis.store(millis, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(2), clock.observed.notified())
+            .await
+            .expect("idle ACP worker did not renew its lease");
+    }
+    clock.millis.store(220, Ordering::SeqCst);
     assert!(matches!(
         store
             .claim(&session_id, 1, "foreign-worker")
@@ -762,12 +787,14 @@ async fn stdio_session_load_restores_and_atomically_advances_a_durable_checkpoin
     assert!(second.transcript.starts_with(&first.transcript));
     assert!(second.transcript.len() > first.transcript.len());
     provider.abort();
+    assert!(provider.await.unwrap_err().is_cancelled());
     let _ = std::fs::remove_file(journal_path);
 }
 
 #[tokio::test]
 async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_lost() {
-    let (base_url, provider) = serve_delayed_provider(Duration::from_millis(250)).await;
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", provider.local_addr().unwrap());
     let journal_path = journal_path();
     let workspace = WorkspaceFingerprint {
         git_head: "test-head".into(),
@@ -775,10 +802,7 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
         worktree_id: "test-worktree".into(),
         digest: digest('a'),
     };
-    let store = Arc::new(FailingRenewStore {
-        inner: InMemoryResumeStore::default(),
-        lease_duration: Duration::from_millis(60),
-    });
+    let (store, clock) = resume_store(60);
     let checkpoint = SessionCheckpoint::new(
         "session-lease-loss",
         Vec::new(),
@@ -801,10 +825,15 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
         Vec::new(),
     )
     .unwrap();
-    store.save(checkpoint, None).await.unwrap();
-    let authority = AcpResumeAuthority::new(store, "/private/tmp", workspace, digest('b')).unwrap();
+    store.save(checkpoint.clone(), None).await.unwrap();
+    let authority =
+        AcpResumeAuthority::new(store.clone(), workspace_root(), workspace, digest('b'))
+            .unwrap();
     let recorder = Arc::new(CapturingRefusalRecorder::default());
     let mut config = authorized_config(base_url, journal_path.clone(), Some(authority));
+    // Keep the provider timeout outside receive()'s two-second deadline so
+    // a timeout cannot substitute for cancellation by the lease heartbeat.
+    config.runtime.request_timeout = Duration::from_secs(30);
     config.refusal_recorder = Some(recorder.clone());
     let (client, server) = tokio::io::duplex(64 * 1024);
     let (client_read, mut client_write) = split(client);
@@ -826,7 +855,7 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
         &mut client_write,
         json!({
             "jsonrpc":"2.0","id":2,"method":"session/load",
-            "params":{"sessionId":"session-lease-loss","cwd":"/private/tmp"}
+            "params":{"sessionId":"session-lease-loss","cwd":workspace_root()}
         }),
     )
     .await;
@@ -843,6 +872,17 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
         }),
     )
     .await;
+    // Hold the HTTP response open and expire the real lease only after the
+    // provider has received a request. Idle session loss must not pass here.
+    let pending_request = tokio::time::timeout(Duration::from_secs(2), async {
+        let (socket, _) = provider.accept().await.unwrap();
+        assert_eq!(socket.peek(&mut [0]).await.unwrap(), 1);
+        socket
+    })
+    .await
+    .expect("the resumed turn never reached its provider");
+    clock.millis.store(60, Ordering::SeqCst);
+
     let terminal = loop {
         let message = receive(&mut client_read).await;
         if message["id"] == 3 {
@@ -875,6 +915,20 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
 
     client_write.shutdown().await.unwrap();
     acp.await.unwrap().unwrap();
+    drop(pending_request);
+    assert_eq!(
+        store.load(&checkpoint.session_id).await.unwrap().as_ref(),
+        Some(&checkpoint),
+        "a cancelled turn must not advance the checkpoint"
+    );
+    store
+        .claim(
+            &checkpoint.session_id,
+            checkpoint.generation,
+            "replacement-worker",
+        )
+        .await
+        .expect("the expired lease should be reclaimable");
     wait_for_refusal_facts(&recorder, 1).await;
     let facts = recorder.facts.lock().unwrap();
     assert_eq!(
@@ -887,6 +941,5 @@ async fn stdio_long_turn_stops_and_retires_the_session_when_lease_renewal_is_los
     assert_eq!(facts[0].reason, "resume_lease_expired");
     assert_eq!(facts[0].session_id.as_deref(), Some("session-lease-loss"));
     drop(facts);
-    provider.abort();
     let _ = std::fs::remove_file(journal_path);
 }

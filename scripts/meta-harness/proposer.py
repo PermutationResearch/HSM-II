@@ -742,13 +742,14 @@ async def propose(
     logs_dir: Optional[Path] = None,
     memory_path: Optional[Path] = None,
     model: Optional[str] = None,
+    company_id: Optional[str] = None,
 ) -> Optional[Proposal]:
     """
     Main proposer entry point (trajectory-aware).
 
     1. Load failure taxonomy
     2. Load harness code
-    3. Read the whole improvement memory, flagging what was measured on another model
+    3. Read this company's improvement memory, flagging what was measured on another model
     4. Build trajectory context from NDJSON traces (Continual Harness)
     5. Generate mutation (LLM or template)
     6. Optionally apply to harness
@@ -766,8 +767,14 @@ async def propose(
     harness_file = harness_dir / "agent-chat-stream-server.ts"
     harness_code = harness_file.read_text() if harness_file.exists() else ""
 
-    # 3. Read the improvement memory, all of it
-    entries = load_memory(memory_path) if memory_path else []
+    # The proposer may send this text to a model provider.
+    entries = []
+    if memory_path and company_id:
+        entries = [
+            entry
+            for entry in load_memory(memory_path)
+            if entry.attempt.get("provenance", {}).get("company_id") == company_id
+        ]
     memory_text = render_memory(entries, model=model)
     if entries:
         print(f"[proposer] Improvement memory: {len(entries)} changes tried so far")
@@ -862,6 +869,7 @@ async def auto_propose_and_apply(
         logs_dir=logs_dir,
         memory_path=memory_path,
         model=provenance.get("model"),
+        company_id=provenance.get("company_id"),
     )
 
     if proposal:

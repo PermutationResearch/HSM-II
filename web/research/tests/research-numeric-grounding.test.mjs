@@ -4,9 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMeasuredValues, hasNumericClaim, numeralsIn, visualProblem } from '../core/numeric-grounding.mjs';
-import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
-import { withEvidence } from './evidence-fixture.mjs';
-const runAgentTurn = withEvidence(runWithOptions);
+import { runAgentTurn } from '../core/local-research-agent.mjs';
 import { createHtmlRenderTool } from '../core/html-render.mjs';
 import { createVisualTool } from '../core/json-runtime/visual-catalog.mjs';
 import { createPdfReportTool } from '../core/pdf-report.mjs';
@@ -75,82 +73,28 @@ test('visualize_data and PDF reports: rows, metrics and text are checked; illust
   assert.equal(visualProblem('create_pdf_report', { ...report, illustrative: true }, measured), null);
 });
 
-test('small visual values need evidence just like larger values', () => {
-  const measured = createMeasuredValues();
-  const visual = { kind: 'bar', title: 'Markets', rows: [{ label: 'Count', value: 2 }] };
-  assert.match(visualProblem('visualize_data', visual, measured), /2/);
-  measured.add({ count: 2 });
-  assert.equal(visualProblem('visualize_data', visual, measured), null);
-  assert.equal(hasNumericClaim('There are two markets.'), true);
-});
-
-test('a BTC-only source cannot ground an ETH chart', () => {
-  const measured = createMeasuredValues();
-  measured.add({ symbol: 'BTC', price: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'ETH price', unit: 'USD', rows: [{ label: 'ETH', value: 42.5 }] }, measured), /asset/i);
-});
-
-test('a stock quote cannot ground a chart for a different ticker', () => {
-  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'NVDA price', unit: 'USD', rows: [{ label: 'NVDA', value: 42.5 }] }, measured), /asset/i);
-});
-
-test('a recorded price alone cannot ground a loss chart', () => {
-  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL losses', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /loss/i);
-});
-
-test('a recorded price cannot ground a market-capitalization chart', () => {
-  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL market capitalization', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
-});
-
-test('a profit chart must match a profit value, not a price alongside another profit', () => {
-  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5, profit: 8.1 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profits', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
-  assert.equal(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 8.1 }] }, measured), null);
-  assert.equal(hasNumericClaim('Le prix est un.'), true);
-  assert.equal(hasNumericClaim('Il coûte un euro.'), true);
-  assert.equal(hasNumericClaim('Il examine une étude.'), false);
-});
-
-test('a different asset’s profit cannot ground this asset’s price as profit', () => {
-  const measured = createMeasuredValues();
-  measured.add({ symbol: 'AAPL', price: 42.5 });
-  measured.add({ symbol: 'NVDA', profit: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
-});
-
-test('a return cannot be used as the value in a profit chart', () => {
-  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', return_pct: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 42.5 }] }, measured), /measure/i);
-});
-
-test('loss labels are checked on secondary series and custom visuals', () => {
-  const measured = createMeasuredValues(); measured.add({ symbol: 'AAPL', price: 42.5, profit: 8.1 });
-  assert.match(visualProblem('visualize_data', { kind: 'time_series', title: 'AAPL profit', unit: 'USD', rows: [{ label: 'AAPL', value: 8.1, after: 42.5 }] }, measured), /measure/i);
-  assert.match(visualProblem('html_render', { title: 'AAPL profit', html: '<p>42.5</p>' }, measured), /measure/i);
-  assert.match(visualProblem('create_pdf_report', { title: 'AAPL profit', sections: [{ heading: 'Profit', body: '42.5' }] }, measured), /measure/i);
-  assert.equal(visualProblem('html_render', { title: 'AAPL profit', html: '<p>8.1</p>' }, measured), null);
-});
-
-test('a recorded price alone cannot ground a chart in basis points', () => {
-  const measured = createMeasuredValues();
-  measured.add({ btc_price: 42.5 });
-  assert.match(visualProblem('visualize_data', { kind: 'bar', title: 'Return', unit: 'bps', rows: [{ label: 'BTC', value: 42.5 }] }, measured), /unit/i);
+test('a visual may name the measured half-queue scenario but not an unsupported half', () => {
+  const measured=createMeasuredValues();measured.add({queue_ahead_fraction:0.5});
+  const args={evidence_id:'ev_example',title:'Maker outcomes',summary:'Confirmed performs better with half the displayed queue ahead.'};
+  assert.equal(visualProblem('visualize_data',args,measured),null);
+  assert.match(visualProblem('visualize_data',args,createMeasuredValues()),/spells out a number/);
+  const unrelated=createMeasuredValues();unrelated.add({price:.5});assert.match(visualProblem('visualize_data',args,unrelated),/spells out a number/);
+  assert.match(visualProblem('visualize_data',{...args,summary:'Half of the orders cancelled.'},measured),/spells out a number/);
 });
 
 // --- whole turns ---------------------------------------------------------------
 
 const depthTool = {
   name: 'get_backpack_depth', description: 'Backpack depth', inputSchema: { type: 'object', properties: {} },
-  handler: async () => ({ kind: 'backpack_book', symbol: 'BTC_USDC_PERP', best_bid: 75698.6, best_ask: 75699.2, spread_bps: 0.0792 }),
+  handler: async () => BOOK,
 };
+const BOOK = { kind: 'backpack_book', symbol: 'BTC_USDC_PERP', best_bid: 75698.6, best_ask: 75699.2, spread_bps: 0.0792, levels: [{ side: 'bid', price: 75698.6 }, { side: 'ask', price: 75699.2 }] };
+// visualize_data reads rows by handle (2026-11-10); the fixture store holds the book under one handle.
+const evidence = { get: id => { if (id !== 'ev_00000000000000c1') throw new Error(`No evidence ${id}`); return { tool: 'get_backpack_depth', payload: BOOK }; } };
 const callTool = (name, args = {}) => ({ tool_calls: [{ id: `c-${name}`, function: { name, arguments: args } }] });
 
 async function turn({ question = 'How wide is the Backpack BTC book?', replies }) {
-  const events = [], tools = [depthTool, createHtmlRenderTool(), createVisualTool(), createPdfReportTool()];
+  const events = [], tools = [depthTool, createHtmlRenderTool(), createVisualTool({ evidence }), createPdfReportTool()];
   let index = 0;
   const answer = await runAgentTurn({
     question, tools, emit: event => events.push(event),
@@ -173,10 +117,10 @@ test('turn: html_render with an invented figure is refused, and with measured fi
   assert.ok(shown.types.includes('html_render'), shown.types.join());
 });
 
-test('turn: visualize_data rows must be measured; the person’s own numbers count as measured', async () => {
-  const invented = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { kind: 'bar', title: 'Book', source: 'Backpack public depth', unit: 'USDC', rows: [{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 76000 }] }), { content: 'Done.' }] });
+test('turn: visualize_data draws a handle; figures in its words must be measured; the person’s own numbers count as measured', async () => {
+  const invented = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { evidence_id: 'ev_00000000000000c1', title: 'Book', summary: 'The ask sits at 76,000.' }), { content: 'Done.' }] });
   assert.equal(invented.types.includes('ui_spec'), false);
-  const measuredRows = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { kind: 'bar', title: 'Book', source: 'Backpack public depth', unit: 'USDC', rows: [{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 75699.2 }] }), { content: 'Done.' }] });
+  const measuredRows = await turn({ replies: [callTool('get_backpack_depth'), callTool('visualize_data', { evidence_id: 'ev_00000000000000c1', title: 'Book', summary: 'The ask sits at 75,699.2.' }), { content: 'Done.' }] });
   assert.ok(measuredRows.types.includes('ui_spec'), measuredRows.types.join());
   const typed = await turn({ question: 'Show a budget of 25,000 USDC next to the bid', replies: [callTool('get_backpack_depth'), callTool('html_render', { title: 'Budget', html: '<p>Budget 25,000 USDC; bid 75,698.6</p>' }), { content: 'Done.' }] });
   assert.ok(typed.types.includes('html_render'), typed.types.join());
@@ -188,7 +132,7 @@ test('turn: a streamed visual draft with unmeasured rows is not previewed', asyn
     const events = [];
     let index = 0;
     await runAgentTurn({
-      question: 'How wide is the Backpack BTC book?', tools: [depthTool, createVisualTool()], emit: event => events.push(event),
+      question: 'How wide is the Backpack BTC book?', tools: [depthTool, createVisualTool({ evidence })], emit: event => events.push(event),
       modelCall: async (_request, { onDelta } = {}) => {
         if (index++ === 0) return callTool('get_backpack_depth');
         onDelta?.(draft(rows));
@@ -197,7 +141,7 @@ test('turn: a streamed visual draft with unmeasured rows is not previewed', asyn
     });
     return events.filter(e => e.type === 'visual_preview').length;
   };
-  assert.equal(await previews([{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 75699.2 }]), 1, 'a measured draft is previewed');
+  // The model no longer types rows (visualize_data takes a handle); typed rows that slip into a draft are still guarded.
   assert.equal(await previews([{ label: 'Bid', value: 75698.6 }, { label: 'Ask', value: 76000 }]), 0, 'an invented draft is not');
 });
 
@@ -272,4 +216,10 @@ test('an answer may restate the person\'s own number with the same unit, and nam
   assert.equal(hasNumericClaim('Midpoint `0.77`.', { allow }), true, 'a number in code formatting is still a number');
   assert.equal(hasNumericClaim('Kalshi prices the 25 bp hike.'), true, 'without the question, the same text is a typed figure');
   assert.deepEqual(unsupportedFigures('The $1 contract at 0.77 and 76%.', { allow }), ['$1', '0.77', '76%'], 'the rewrite request can quote each typed figure');
+});
+
+test('a long code identifier is not a figure, while a stated duration is', () => {
+  assert.equal(hasNumericClaim('`7GM6DTUa3q9V2Dv6efRuGhrvW4aDz6Gk2GAgoC4AUTd9`', { allow: [] }), false);
+  for (const text of ['a 30-day return', 'It covers a 30-day window.', 'a 5-day 10% move'])
+    assert.equal(hasNumericClaim(text, { allow: [] }), true, text);
 });

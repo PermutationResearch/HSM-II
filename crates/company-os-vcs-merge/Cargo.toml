@@ -1,0 +1,19 @@
+[package]
+name = "company-os-vcs-merge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+license = "MIT"
+publish = false
+description = "Deterministic, pure three-way tree merge engine (Scion line-diff3-v1 rules) for Company OS server-side landing. No I/O, no DB, no git."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Myers line diff. Pinned to the 2.x major already resolved in Cargo.lock (2.7.0).
+# Default features off: only the slice API is used, so no bstr/unicode deps.
+similar = { version = "2.7", default-features = false }
+
+[lints]
+workspace = true

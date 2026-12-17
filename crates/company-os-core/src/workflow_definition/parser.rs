@@ -17,7 +17,10 @@ pub(super) fn parse_definition(source: &str) -> CompileResult<WorkflowDefinition
     let (frontmatter_source, frontmatter_offset, body_offset) = split_frontmatter(source)?;
     let frontmatter = parse_frontmatter(source, frontmatter_source, frontmatter_offset)?;
     let (workflow_source, workflow_offset) = extract_workflow_fence(source, body_offset)?;
-    if let Some(relative) = workflow_source.find(['{', '}']) {
+    if let Some(relative) = workflow_source
+        .bytes()
+        .position(|byte| matches!(byte, b'{' | b'}'))
+    {
         return Err(vec![diagnostic(
             source,
             "workflow.executable_syntax",
@@ -109,16 +112,16 @@ fn extract_workflow_fence(source: &str, body_offset: usize) -> CompileResult<(&s
 }
 
 #[derive(Debug)]
-struct ParsedTag {
-    name: String,
-    attributes: BTreeMap<String, ParsedAttribute>,
+struct ParsedTag<'a> {
+    name: &'a str,
+    attributes: BTreeMap<&'a str, ParsedAttribute<'a>>,
     self_closing: bool,
     offset: usize,
 }
 
 #[derive(Debug)]
-struct ParsedAttribute {
-    value: String,
+struct ParsedAttribute<'a> {
+    value: &'a str,
     name_offset: usize,
     value_offset: usize,
 }
@@ -128,7 +131,7 @@ struct Parser<'a> {
     input: &'a str,
     base_offset: usize,
     cursor: usize,
-    ids: BTreeSet<String>,
+    ids: BTreeSet<&'a str>,
     node_count: usize,
 }
 
@@ -194,7 +197,7 @@ impl<'a> Parser<'a> {
         let known = [
             "Sequence", "Task", "Parallel", "Loop", "Approval", "Review", "Wait",
         ];
-        if !known.contains(&tag.name.as_str()) {
+        if !known.contains(&tag.name) {
             return self.fail(
                 "workflow.unknown_tag",
                 format!("unknown workflow tag `{}`", tag.name),
@@ -202,7 +205,7 @@ impl<'a> Parser<'a> {
                 tag.name.len(),
             );
         }
-        let allowed: &[&str] = match tag.name.as_str() {
+        let allowed: &[&str] = match tag.name {
             "Sequence" => &["id", "label"],
             "Task" => &[
                 "id",
@@ -244,7 +247,7 @@ impl<'a> Parser<'a> {
             _ => unreachable!(),
         };
         for (name, attribute) in &tag.attributes {
-            if !allowed.contains(&name.as_str()) {
+            if !allowed.contains(name) {
                 return self.fail(
                     "workflow.unknown_attribute",
                     format!("unknown attribute `{name}` on `{}`", tag.name),
@@ -254,7 +257,7 @@ impl<'a> Parser<'a> {
             }
         }
         let id = self.required_string(&tag, "id")?;
-        if id.chars().count() > MAX_ID_LENGTH {
+        if id.len() > MAX_ID_LENGTH && id.chars().count() > MAX_ID_LENGTH {
             return self.fail(
                 "workflow.limit_exceeded",
                 format!("node id exceeds {MAX_ID_LENGTH} characters"),
@@ -262,7 +265,7 @@ impl<'a> Parser<'a> {
                 1,
             );
         }
-        if !self.ids.insert(id.clone()) {
+        if !self.ids.insert(id) {
             return self.fail(
                 "workflow.duplicate_id",
                 format!("duplicate workflow node id `{id}`"),
@@ -270,15 +273,16 @@ impl<'a> Parser<'a> {
                 1,
             );
         }
-        let label = self.optional_string(&tag, "label")?;
-        let is_container = matches!(tag.name.as_str(), "Sequence" | "Parallel" | "Loop");
+        let id = id.to_owned();
+        let label = self.optional_string(&tag, "label");
+        let is_container = matches!(tag.name, "Sequence" | "Parallel" | "Loop");
         let children = if tag.self_closing {
             Vec::new()
         } else {
-            self.parse_children(&tag.name, depth, is_container)?
+            self.parse_children(tag.name, depth, is_container)?
         };
 
-        match tag.name.as_str() {
+        match tag.name {
             "Sequence" => {
                 if children.is_empty() {
                     return self.fail(
@@ -338,7 +342,7 @@ impl<'a> Parser<'a> {
                         attribute.value.len(),
                     );
                 }
-                let until = PredicateLiteral(self.required_string(&tag, "until")?);
+                let until = PredicateLiteral(self.required_string(&tag, "until")?.to_owned());
                 if children.is_empty() {
                     return self.fail(
                         "workflow.invalid_children",
@@ -358,8 +362,8 @@ impl<'a> Parser<'a> {
             "Approval" => Ok(WorkflowNode::Approval(ApprovalNode {
                 id,
                 label,
-                authority: self.required_string(&tag, "authority")?,
-                when: self.optional_string(&tag, "when")?.map(PredicateLiteral),
+                authority: self.required_string(&tag, "authority")?.to_owned(),
+                when: self.optional_string(&tag, "when").map(PredicateLiteral),
             })),
             "Review" => {
                 if !tag.attributes.contains_key("independent") {
@@ -390,14 +394,14 @@ impl<'a> Parser<'a> {
             "Wait" => Ok(WorkflowNode::Wait(WaitNode {
                 id,
                 label,
-                predicate: PredicateLiteral(self.required_string(&tag, "predicate")?),
+                predicate: PredicateLiteral(self.required_string(&tag, "predicate")?.to_owned()),
             })),
             _ => unreachable!(),
         }
     }
 
     #[allow(clippy::excessive_nesting, reason = "workflow tag lexer")]
-    fn parse_opening_tag(&mut self) -> CompileResult<ParsedTag> {
+    fn parse_opening_tag(&mut self) -> CompileResult<ParsedTag<'a>> {
         let offset = self.cursor;
         if !self.consume("<") || self.remaining().starts_with('/') {
             return self.fail(
@@ -416,7 +420,6 @@ impl<'a> Parser<'a> {
                 1,
             );
         }
-        let name = name.to_owned();
         let mut attributes = BTreeMap::new();
         loop {
             let had_whitespace = self.skip_whitespace();
@@ -454,7 +457,6 @@ impl<'a> Parser<'a> {
                     1,
                 );
             }
-            let attribute = attribute.to_owned();
             self.skip_whitespace();
             if !self.consume("=") {
                 return self.fail(
@@ -466,9 +468,9 @@ impl<'a> Parser<'a> {
             }
             self.skip_whitespace();
             let quote = if self.consume("\"") {
-                '"'
+                b'"'
             } else if self.consume("'") {
-                '\''
+                b'\''
             } else {
                 return self.fail(
                     "workflow.unquoted_attribute",
@@ -478,19 +480,21 @@ impl<'a> Parser<'a> {
                 );
             };
             let value_start = self.cursor;
-            while let Some(character) = self.remaining().chars().next() {
-                if character == quote {
-                    break;
-                }
-                if matches!(character, '<' | '>' | '{' | '}') {
-                    return self.fail(
-                        "workflow.invalid_literal",
-                        "attribute values must be inert literal strings",
-                        self.cursor,
-                        character.len_utf8(),
-                    );
-                }
-                self.cursor += character.len_utf8();
+            // All delimiters are ASCII, so the first match is a UTF-8 boundary.
+            // Brace syntax has already been rejected across the entire fence.
+            let remaining = self.remaining().as_bytes();
+            let length = remaining
+                .iter()
+                .position(|&byte| byte == quote || matches!(byte, b'<' | b'>'))
+                .unwrap_or(remaining.len());
+            self.cursor += length;
+            if remaining.get(length).is_some_and(|&byte| byte != quote) {
+                return self.fail(
+                    "workflow.invalid_literal",
+                    "attribute values must be inert literal strings",
+                    self.cursor,
+                    1,
+                );
             }
             if self.cursor == self.input.len() {
                 return self.fail(
@@ -500,9 +504,11 @@ impl<'a> Parser<'a> {
                     1,
                 );
             }
-            let value = self.input[value_start..self.cursor].to_owned();
-            self.cursor += quote.len_utf8();
-            if value.is_empty() || value.chars().count() > MAX_STRING_LENGTH {
+            let value = &self.input[value_start..self.cursor];
+            self.cursor += 1;
+            if value.is_empty()
+                || (value.len() > MAX_STRING_LENGTH && value.chars().count() > MAX_STRING_LENGTH)
+            {
                 return self.fail(
                     "workflow.invalid_literal",
                     format!("attribute values must contain 1..={MAX_STRING_LENGTH} characters"),
@@ -515,7 +521,7 @@ impl<'a> Parser<'a> {
                 name_offset: attribute_offset,
                 value_offset: value_start,
             };
-            if attributes.insert(attribute.clone(), parsed).is_some() {
+            if attributes.insert(attribute, parsed).is_some() {
                 return self.fail(
                     "workflow.duplicate_attribute",
                     format!("duplicate attribute `{attribute}`"),
@@ -538,7 +544,7 @@ impl<'a> Parser<'a> {
             self.skip_whitespace();
             if self.consume("</") {
                 let closing_offset = self.cursor;
-                let closing = self.parse_identifier().to_owned();
+                let closing = self.parse_identifier();
                 self.skip_whitespace();
                 if !self.consume(">") {
                     return self.fail(
@@ -586,33 +592,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn required_string(&self, tag: &ParsedTag, name: &str) -> CompileResult<String> {
-        let attribute = self.required_attribute(tag, name)?;
-        validate_string(
-            self.full_source,
-            &attribute.value,
-            self.base_offset + attribute.value_offset,
-            name,
-        )?;
-        Ok(attribute.value.clone())
+    fn required_string(&self, tag: &ParsedTag<'a>, name: &str) -> CompileResult<&'a str> {
+        // parse_tag checks length and inertness once for every attribute.
+        Ok(self.required_attribute(tag, name)?.value)
     }
 
-    fn optional_string(&self, tag: &ParsedTag, name: &str) -> CompileResult<Option<String>> {
+    fn optional_string(&self, tag: &ParsedTag<'a>, name: &str) -> Option<String> {
         tag.attributes
             .get(name)
-            .map(|attribute| {
-                validate_string(
-                    self.full_source,
-                    &attribute.value,
-                    self.base_offset + attribute.value_offset,
-                    name,
-                )?;
-                Ok(attribute.value.clone())
-            })
-            .transpose()
+            .map(|attribute| attribute.value.to_owned())
     }
 
-    fn required_u32(&self, tag: &ParsedTag, name: &str) -> CompileResult<u32> {
+    fn required_u32(&self, tag: &ParsedTag<'a>, name: &str) -> CompileResult<u32> {
         let attribute = self.required_attribute(tag, name)?;
         attribute.value.parse::<u32>().map_err(|_| {
             vec![diagnostic(
@@ -625,7 +616,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn optional_u64(&self, tag: &ParsedTag, name: &str) -> CompileResult<Option<u64>> {
+    fn optional_u64(&self, tag: &ParsedTag<'a>, name: &str) -> CompileResult<Option<u64>> {
         tag.attributes
             .get(name)
             .map(|attribute| {
@@ -652,9 +643,11 @@ impl<'a> Parser<'a> {
     }
 
     #[allow(clippy::excessive_nesting, reason = "typed execution-policy parser")]
-    fn execution_policy(&self, tag: &ParsedTag) -> CompileResult<NodeExecutionPolicy> {
+    fn execution_policy(&self, tag: &ParsedTag<'a>) -> CompileResult<NodeExecutionPolicy> {
         let list = |name| -> CompileResult<Vec<String>> {
-            self.optional_string(tag, name)?
+            tag.attributes
+                .get(name)
+                .map(|attribute| attribute.value)
                 .map_or(Ok(Vec::new()), |value| {
                     let values = value
                         .split(',')
@@ -673,24 +666,24 @@ impl<'a> Parser<'a> {
                 })
         };
         Ok(NodeExecutionPolicy {
-            profile: self.optional_string(tag, "profile")?,
-            output: self.optional_string(tag, "output")?,
-            when: self.optional_string(tag, "when")?,
+            profile: self.optional_string(tag, "profile"),
+            output: self.optional_string(tag, "output"),
+            when: self.optional_string(tag, "when"),
             capabilities: list("capabilities")?,
             tools: list("tools")?,
-            sandbox: self.optional_string(tag, "sandbox")?,
-            egress: self.optional_string(tag, "egress")?,
+            sandbox: self.optional_string(tag, "sandbox"),
+            egress: self.optional_string(tag, "egress"),
             context_budget_tokens: self.optional_u64(tag, "contextBudgetTokens")?,
             token_budget: self.optional_u64(tag, "tokenBudget")?,
             adapter_classes: list("adapterClasses")?,
-            fallback: self.optional_string(tag, "fallback")?,
-            handbook_knowledge: self.optional_string(tag, "handbookKnowledge")?,
+            fallback: self.optional_string(tag, "fallback"),
+            handbook_knowledge: self.optional_string(tag, "handbookKnowledge"),
         })
     }
 
-    fn required_bool(&self, tag: &ParsedTag, name: &str) -> CompileResult<bool> {
+    fn required_bool(&self, tag: &ParsedTag<'a>, name: &str) -> CompileResult<bool> {
         let attribute = self.required_attribute(tag, name)?;
-        match attribute.value.as_str() {
+        match attribute.value {
             "true" => Ok(true),
             "false" => Ok(false),
             _ => self.fail(
@@ -704,9 +697,9 @@ impl<'a> Parser<'a> {
 
     fn required_attribute<'b>(
         &self,
-        tag: &'b ParsedTag,
+        tag: &'b ParsedTag<'a>,
         name: &str,
-    ) -> CompileResult<&'b ParsedAttribute> {
+    ) -> CompileResult<&'b ParsedAttribute<'a>> {
         tag.attributes.get(name).ok_or_else(|| {
             vec![diagnostic(
                 self.full_source,
@@ -718,24 +711,24 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_identifier(&mut self) -> &str {
+    fn parse_identifier(&mut self) -> &'a str {
         let start = self.cursor;
-        while let Some(character) = self.remaining().chars().next() {
-            if !(character.is_ascii_alphanumeric() || matches!(character, '_' | '-')) {
+        for byte in self.remaining().bytes() {
+            if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
                 break;
             }
-            self.cursor += character.len_utf8();
+            self.cursor += 1;
         }
         &self.input[start..self.cursor]
     }
 
     fn skip_whitespace(&mut self) -> bool {
         let start = self.cursor;
-        while let Some(character) = self.remaining().chars().next() {
-            if !character.is_ascii_whitespace() {
+        for byte in self.remaining().bytes() {
+            if !byte.is_ascii_whitespace() {
                 break;
             }
-            self.cursor += character.len_utf8();
+            self.cursor += 1;
         }
         self.cursor != start
     }
@@ -749,7 +742,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn remaining(&self) -> &str {
+    fn remaining(&self) -> &'a str {
         &self.input[self.cursor..]
     }
 

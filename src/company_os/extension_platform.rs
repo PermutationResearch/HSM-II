@@ -1725,6 +1725,37 @@ mod tests {
     }
 
     #[test]
+    fn signed_manifest_must_name_the_admitted_package_digest() {
+        use crate::company_os::extension_trust::{
+            verify_signed_package_binding, PackageBindingRefusal,
+        };
+
+        let package = format!("sha256:{}", "a".repeat(64));
+        let other = format!("sha256:{}", "b".repeat(64));
+        let manifest = |digest: Option<&str>| {
+            let mut metadata = json!({"id": "crm", "version": "1.0.0", "publisher": "acme"});
+            if let Some(digest) = digest {
+                metadata["digest"] = json!(digest);
+            }
+            json!({"metadata": metadata})
+        };
+
+        let unbound = verify_signed_package_binding(&manifest(None), &package)
+            .expect_err("a manifest without metadata.digest must not admit any package");
+        assert_eq!(unbound, PackageBindingRefusal::DIGEST_MISSING);
+
+        let swapped = verify_signed_package_binding(&manifest(Some(&other)), &package)
+            .expect_err("a signed manifest must not admit a different package digest");
+        assert_eq!(swapped, PackageBindingRefusal::DIGEST_MISMATCH);
+
+        let upper = format!("sha256:{}", "A".repeat(64));
+        assert!(
+            verify_signed_package_binding(&manifest(Some(&upper)), &package).is_ok(),
+            "the declared digest binds the package regardless of hex case"
+        );
+    }
+
+    #[test]
     fn crash_threshold_is_explicit() {
         assert_eq!(CRASH_LOOP_THRESHOLD, 3);
     }

@@ -229,6 +229,45 @@ class AgentMeMemoryBridgeTests(unittest.TestCase):
         self.assertEqual(second["conflicts_with"], [first["id"]])
         self.assertEqual(pack["manifest"]["excluded"]["prompt_injection"], 1)
 
+    def test_ignores_assistant_lines_quoted_inside_owner_messages(self):
+        handoff = "\n".join(
+            [
+                "Here is the earlier thread:",
+                "[90] user: can you design it?",
+                "[91] assistant: Yes. I completed a source-backed design here.",
+                "I started the shell services.",
+                "[92] user: thanks",
+                "I prefer short answers.",
+            ]
+        )
+        fixture = record("conv_handoff", [message("user", handoff, "evt_handoff")])
+        with tempfile.TemporaryDirectory() as directory:
+            corpus = Path(directory) / "normalized.jsonl"
+            write_corpus(corpus, [fixture])
+            pack = self.module.build_candidate_pack([corpus])
+
+        self.assertEqual(
+            [candidate["content"] for candidate in pack["candidates"]],
+            ["short answers"],
+            "sentences inside a quoted assistant turn are not the owner's",
+        )
+
+    def test_remember_is_a_memory_request_only_when_it_opens_the_message(self):
+        pasted_skill = "Audit the interface.\nCheck contrast and spacing.\nRemember: You're a technical quality auditor."
+        fixtures = [
+            record("conv_skill", [message("user", pasted_skill, "evt_skill")]),
+            record("conv_request", [message("user", "Remember: I take my coffee black.", "evt_request")]),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            corpus = Path(directory) / "normalized.jsonl"
+            write_corpus(corpus, fixtures)
+            pack = self.module.build_candidate_pack([corpus])
+
+        self.assertEqual(
+            [candidate["content"] for candidate in pack["candidates"]],
+            ["I take my coffee black"],
+        )
+
     def test_private_writer_and_verifier_reject_tampering(self):
         fixture = record(
             "conv_one", [message("user", "I prefer concise answers.", "evt_one")]

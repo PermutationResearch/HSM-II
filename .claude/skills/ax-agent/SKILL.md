@@ -55,28 +55,22 @@ Map user intent to agent shape before writing code:
 ## Canonical Pattern
 
 ```typescript
-import { agent, ai, f } from '@ax-llm/ax';
+import { agent, ai, f } from "@ax-llm/ax";
 
 const llm = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
 });
 
-const assistant = agent(
-  f()
-    .input('query', f.string())
-    .output('answer', f.string())
-    .build(),
-  {
-    agentIdentity: {
-      name: 'Assistant',
-      description: 'Answers user questions',
-    },
-    contextFields: [],
-  }
-);
+const assistant = agent(f().input("query", f.string()).output("answer", f.string()).build(), {
+  agentIdentity: {
+    name: "Assistant",
+    description: "Answers user questions",
+  },
+  contextFields: [],
+});
 
-const result = await assistant.forward(llm, { query: 'What is TypeScript?' });
+const result = await assistant.forward(llm, { query: "What is TypeScript?" });
 console.log(result.answer);
 ```
 
@@ -85,16 +79,16 @@ console.log(result.answer);
 Child agents are passed in the parent's `functions` list. There is no separate `agents` option for new code. Each child agent's `agentIdentity.namespace` (or `utils`, the default) determines where it lands in the JS runtime:
 
 ```typescript
-const writer = agent('draft:string -> revision:string', {
+const writer = agent("draft:string -> revision:string", {
   agentIdentity: {
-    name: 'Writer',
-    description: 'Polishes drafts',
-    namespace: 'team',
+    name: "Writer",
+    description: "Polishes drafts",
+    namespace: "team",
   },
   contextFields: [],
 });
 
-const coordinator = agent('query:string -> answer:string', {
+const coordinator = agent("query:string -> answer:string", {
   functions: [writer],
   contextFields: [],
 });
@@ -103,13 +97,13 @@ const coordinator = agent('query:string -> answer:string', {
 Generated runtime call:
 
 ```javascript
-const result = await team.writer({ draft: '...' });
+const result = await team.writer({ draft: "..." });
 ```
 
 Without `agentIdentity.namespace`, the child lands under `utils.<name>` like any other tool:
 
 ```javascript
-const result = await utils.writer({ draft: '...' });
+const result = await utils.writer({ draft: "..." });
 ```
 
 Rules:
@@ -139,21 +133,21 @@ Pick any other lowercase identifier such as `utils`, `kb`, `tools`, `team`, or `
 ## Tool Functions And Namespaces
 
 ```typescript
-import { agent, f, fn } from '@ax-llm/ax';
+import { agent, f, fn } from "@ax-llm/ax";
 
-const findSnippets = fn('findSnippets')
-  .description('Find handbook snippets by topic')
-  .namespace('kb')
-  .arg('topic', f.string('Topic keyword'))
-  .returns(f.string('Matching snippet').array())
+const findSnippets = fn("findSnippets")
+  .description("Find handbook snippets by topic")
+  .namespace("kb")
+  .arg("topic", f.string("Topic keyword"))
+  .returns(f.string("Matching snippet").array())
   .example({
-    title: 'Find severity guidance',
+    title: "Find severity guidance",
     code: 'await kb.findSnippets({ topic: "severity" });',
   })
   .handler(async ({ topic }) => [])
   .build();
 
-const analyst = agent('query:string -> answer:string', {
+const analyst = agent("query:string -> answer:string", {
   functions: [findSnippets],
   contextFields: [],
 });
@@ -162,7 +156,7 @@ const analyst = agent('query:string -> answer:string', {
 Generated runtime call:
 
 ```javascript
-const snippets = await kb.findSnippets({ topic: 'severity' });
+const snippets = await kb.findSnippets({ topic: "severity" });
 ```
 
 Rules:
@@ -177,19 +171,19 @@ Rules:
 For discovery mode, group functions into modules using the `AxAgentFunctionGroup` shape when you want a clean namespace tree such as `kb.find(...)` or `metrics.score(...)` without setting `namespace` on every individual `fn(...)`:
 
 ```typescript
-const parent = agent('query:string -> answer:string', {
+const parent = agent("query:string -> answer:string", {
   functions: [
     {
-      namespace: 'kb',
-      title: 'Knowledge Base',
-      selectionCriteria: 'Use for handbook and documentation lookups.',
-      description: 'Knowledge base lookups',
+      namespace: "kb",
+      title: "Knowledge Base",
+      selectionCriteria: "Use for handbook and documentation lookups.",
+      description: "Knowledge base lookups",
       functions: [findSnippetsFn, searchPagesFn],
     },
     {
-      namespace: 'workflow',
-      title: 'Workflow Controls',
-      description: 'Small control functions the actor should always see',
+      namespace: "workflow",
+      title: "Workflow Controls",
+      description: "Small control functions the actor should always see",
       alwaysInclude: true,
       functions: [completeFn],
     },
@@ -214,24 +208,24 @@ Rules:
 Use this pattern when the actor should call a namespaced function, but the host-side function implementation should decide to end the turn:
 
 ```typescript
-import { f, fn } from '@ax-llm/ax';
+import { f, fn } from "@ax-llm/ax";
 
-const finishReply = fn('finishReply')
-  .description('Complete the actor turn with the final reply text')
-  .namespace('workflow')
-  .arg('reply', f.string('Final reply text'))
-  .returns(f.string('Final reply text'))
+const finishReply = fn("finishReply")
+  .description("Complete the actor turn with the final reply text")
+  .namespace("workflow")
+  .arg("reply", f.string("Final reply text"))
+  .returns(f.string("Final reply text"))
   .handler(async ({ reply }, extra) => {
     extra?.protocol?.final(reply);
     return reply;
   })
   .build();
 
-const askForOrderId = fn('askForOrderId')
-  .description('Complete the actor turn by requesting clarification')
-  .namespace('workflow')
-  .arg('question', f.string('Clarification question'))
-  .returns(f.string('Clarification question'))
+const askForOrderId = fn("askForOrderId")
+  .description("Complete the actor turn by requesting clarification")
+  .namespace("workflow")
+  .arg("question", f.string("Clarification question"))
+  .returns(f.string("Clarification question"))
   .handler(async ({ question }, extra) => {
     extra?.protocol?.askClarification(question);
     return question;
@@ -252,19 +246,14 @@ Rules:
 Use this pattern when the actor should pause for user input and continue later from the same runtime state.
 
 ```typescript
-import {
-  AxAgentClarificationError,
-  AxJSRuntime,
-  agent,
-  ai,
-} from '@ax-llm/ax';
+import { AxAgentClarificationError, AxJSRuntime, agent, ai } from "@ax-llm/ax";
 
 const llm = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
 });
 
-const tripAgent = agent('request:string, answer?:string -> reply:string', {
+const tripAgent = agent("request:string, answer?:string -> reply:string", {
   contextFields: [],
   runtime: new AxJSRuntime(),
 });
@@ -273,7 +262,7 @@ let savedState = tripAgent.getState();
 
 try {
   await tripAgent.forward(llm, {
-    request: 'Plan a Lisbon trip',
+    request: "Plan a Lisbon trip",
   });
 } catch (error) {
   if (error instanceof AxAgentClarificationError) {
@@ -287,8 +276,8 @@ try {
 if (savedState) {
   tripAgent.setState(savedState);
   const resumed = await tripAgent.forward(llm, {
-    request: 'Plan a Lisbon trip',
-    answer: 'June 1-5',
+    request: "Plan a Lisbon trip",
+    answer: "June 1-5",
   });
   console.log(resumed.reply);
 }
@@ -311,9 +300,9 @@ Structured clarification payloads:
 
 ```javascript
 askClarification({
-  question: 'Which route should I use?',
-  type: 'single_choice',
-  choices: ['Fastest', 'Scenic'],
+  question: "Which route should I use?",
+  type: "single_choice",
+  choices: ["Fastest", "Scenic"],
 });
 ```
 
@@ -336,27 +325,27 @@ State notes:
 Use `bubbleErrors` when certain exceptions thrown inside function handlers or `llmQuery(...)` sub-agent calls should propagate all the way out to `.forward()` instead of being caught by the actor loop and returned as `[ERROR]` strings.
 
 ```typescript
-import { agent, f, fn } from '@ax-llm/ax';
+import { agent, f, fn } from "@ax-llm/ax";
 
 class DatabaseError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = 'DatabaseError';
+    this.name = "DatabaseError";
   }
 }
 
-const dbTool = fn('queryUsers')
-  .description('Query the user database')
-  .namespace('db')
-  .arg('filter', f.string('Filter expression'))
-  .returns(f.string('JSON result'))
+const dbTool = fn("queryUsers")
+  .description("Query the user database")
+  .namespace("db")
+  .arg("filter", f.string("Filter expression"))
+  .returns(f.string("JSON result"))
   .handler(async ({ filter }) => {
-    if (!isConnected()) throw new DatabaseError('DB connection refused');
+    if (!isConnected()) throw new DatabaseError("DB connection refused");
     return JSON.stringify(await db.query(filter));
   })
   .build();
 
-const myAgent = agent('query:string -> answer:string', {
+const myAgent = agent("query:string -> answer:string", {
   contextFields: [],
   functions: [dbTool],
   bubbleErrors: [DatabaseError],
@@ -392,13 +381,13 @@ Rules:
 Enable discovery mode when you want the actor to discover modules and fetch callable definitions on demand:
 
 ```typescript
-const analyst = agent('context:string, query:string -> answer:string', {
+const analyst = agent("context:string, query:string -> answer:string", {
   agentIdentity: {
-    name: 'Analyst',
-    description: 'Analyzes long context',
-    namespace: 'team',
+    name: "Analyst",
+    description: "Analyzes long context",
+    namespace: "team",
   },
-  contextFields: ['context'],
+  contextFields: ["context"],
   functions: [writer, ...tools],
   functionDiscovery: true,
 });
@@ -428,18 +417,18 @@ Rules:
 If a child agent requires a parent field such as `audience`, declare it on the child's signature and pass it explicitly when calling the child from the actor:
 
 ```typescript
-const writingCoach = agent('draft:string, audience:string -> revision:string', {
+const writingCoach = agent("draft:string, audience:string -> revision:string", {
   agentIdentity: {
-    name: 'Writing Coach',
-    description: 'Polishes summaries for a target audience',
-    namespace: 'team',
+    name: "Writing Coach",
+    description: "Polishes summaries for a target audience",
+    namespace: "team",
   },
   contextFields: [],
 });
 
-const analyst = agent('context:string, audience:string, query:string -> answer:string', {
+const analyst = agent("context:string, audience:string, query:string -> answer:string", {
   functions: [writingCoach],
-  contextFields: ['context'],
+  contextFields: ["context"],
 });
 ```
 

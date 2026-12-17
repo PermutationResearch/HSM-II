@@ -25,7 +25,7 @@ import {
 } from "./setup.js";
 import type { CompanyOsCliCommand, CompletionResource } from "./cli-command.js";
 import { approvalPendingOutcome, classifyError, CliUsageError, exitCodeFor } from "./cli-errors.js";
-import { cliSchema, cliVersion, commandForArgv, findCommand, helpFor, parseCommandLine, rootHelp } from "./cli-parse.js";
+import { cliSchema, cliVersion, commandForArgv, commandMap, findCommand, helpFor, parseCommandLine, parseMapFlag, rootHelp } from "./cli-parse.js";
 import { collectAllPages, extractGlobalOptions, renderValue, type GlobalOptions, type Terminal } from "./cli-output.js";
 import { cachedIdLister, candidatesFromPayload, completeWords, completionScript, formatCandidates, type Candidate } from "./cli-completions.js";
 import { buildToday, gatherToday, renderToday } from "./cli-today.js";
@@ -740,8 +740,13 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
   const ask = io.ask ?? askOnTerminal;
   const first = argv[0]?.replaceAll("_", "-").toLowerCase();
   try {
-    if (first === "--version" || first === "version") {
+    if (first === "--version" || argv[0] === "-V" || first === "version") {
       stdout(`${cliVersion()}\n`);
+      return 0;
+    }
+    const mapFormat = parseMapFlag(argv[0]);
+    if (mapFormat) {
+      stdout(`${commandMap(mapFormat)}\n`);
       return 0;
     }
     if (argv[0] === "__complete") {
@@ -766,7 +771,7 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
         if (options.explicitFormat && options.format === "json") {
           stdout(`${JSON.stringify(cliSchema(command.topic), null, 2)}\n`);
         } else {
-          stdout(`${helpFor(command.topic)}\n`);
+          stdout(`${command.topic?.length ? helpFor(command.topic) : rootHelp(env)}\n`);
         }
         return 0;
       case "schema":

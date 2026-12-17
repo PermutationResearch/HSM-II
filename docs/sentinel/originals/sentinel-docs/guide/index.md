@@ -8,12 +8,12 @@ Good behavior gets rewarded with faster, cheaper AI access. Risky behavior gets 
 
 Sentinel operates in four stages:
 
-| Stage | What it does |
-|-------|-------------|
+| Stage       | What it does                                                                       |
+| ----------- | ---------------------------------------------------------------------------------- |
 | **Inspect** | Dual-model ML pipeline scans every prompt for injection, jailbreaks, and PII leaks |
-| **Score** | On-chain ERC-8004 reputation with two-speed decay lanes and network consensus |
-| **Enforce** | Block, challenge, or throttle based on trust tier |
-| **Price** | Dynamic multipliers via multi-armed bandit optimization |
+| **Score**   | On-chain ERC-8004 reputation with two-speed decay lanes and network consensus      |
+| **Enforce** | Block, challenge, or throttle based on trust tier                                  |
+| **Price**   | Dynamic multipliers via multi-armed bandit optimization                            |
 
 ## Key concepts
 

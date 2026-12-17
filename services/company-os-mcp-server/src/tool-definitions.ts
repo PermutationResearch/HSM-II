@@ -91,6 +91,8 @@ export type CompanyOsToolDefinition = {
  * Contextual tools remain separate because their authority depends on input.
  */
 export const COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES = new Set<string>([
+  "company_os_instance_events",
+  "company_os_instance_journal",
   "company_os_health",
   "company_os_application_inspect",
   "company_os_list_companies",
@@ -293,7 +295,7 @@ export function createCompanyOsMcpServer(
           const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
           const value = await withGovernedMcpCall(client, name, input, definition.authority, async () => {
             recordMcpCallAudit(name);
-            return definition.handler(input);
+            return client.withToolCall(name, () => definition.handler(input));
           }, COMPANY_OS_MCP_TOOL_RISK[name]);
           const completedCompanyOsRoundTrip =
             client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
@@ -805,6 +807,19 @@ tool(
 );
 
 tool(
+  "company_os_set_task_state",
+  "Move one governed Company OS task to a new state. Owners and admins may set any listed state; a model-backed worker holding company_os:tasks may move only a task it created itself between open, blocked, done and cancelled, while no human decision is pending on it. Direct in_progress is refused (runs check tasks out). Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid(),
+    state: z.enum(["open", "blocked", "done", "cancelled", "closed", "waiting_admin"]),
+    reason: z.string().max(1024).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_set_task_state(input),
+);
+
+tool(
   "company_os_execute_task",
   "Execute one governed Company OS task through the canonical worker admission path. A caller-stable idempotency key is required so retries bind to the same normalized execution intent. Requires confirm=true in strict approval mode.",
   {
@@ -860,12 +875,15 @@ tool(
 
 tool(
   "company_os_delegate_subagent",
-  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
+  "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. Do trivial work yourself: directives under 12 words are refused. Every directive must name Scope (files or area to look at), Done when (the exact deliverable), and Do not (what is out of bounds), as labelled lines or the scope/done_when/do_not fields. A cap on children in flight per run tree applies; wait for a completion before delegating more. Each child ends with a close block (completed, omitted, lessons), and your final response must list the subagents that contributed. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
   {
     company_id: companyId,
     parent_run_id: z.string().uuid(),
     role: z.enum(["scout", "researcher", "reviewer", "oracle", "worker"]),
     directive: z.string().min(1).max(8_192),
+    scope: z.string().max(2_000).optional(),
+    done_when: z.string().max(2_000).optional(),
+    do_not: z.string().max(2_000).optional(),
     spawn_key: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
     approval_event_id: z.string().uuid().optional(),
     dispatch: z.boolean().optional(),
@@ -1464,6 +1482,41 @@ tool(
     limit: z.number().int().min(0).max(2000).optional(),
   },
   (input) => tools.company_os_list_run_events(input),
+);
+
+tool(
+  "company_os_instance_send",
+  "Send a message to a Company OS address as your principal: instance:<agent> (also agent:, run:) delivers into your direct channel with that agent and wakes it; mcp:<principal> delivers to an outside harness; email:<address> goes to a known contact only after a person approves (first call returns approval_required, repeat it after approval) and is queued for the mail worker, never transmitted by Company OS. Requires confirm=true.",
+  {
+    company_id: companyId,
+    to: z.string().trim().min(3).max(400),
+    body: z.string().trim().min(1).max(16_384),
+    subject: z.string().trim().min(1).max(500).optional(),
+    idempotency_key: z.string().trim().min(1).max(300).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_instance_send(input),
+);
+
+const instanceView = {
+  company_id: companyId,
+  agent: z.string().trim().min(1).max(200).describe("Agent name or id."),
+  limit: z.number().int().min(1).max(200).optional(),
+  before: z.string().datetime({ offset: true }).optional().describe("Page with the previous result's next_before."),
+};
+
+tool(
+  "company_os_instance_events",
+  "Read-only. What reached an agent instance, newest first: direct messages from others (ids and channels, never bodies) and the wakes recorded for it.",
+  instanceView,
+  (input) => tools.company_os_instance_events(input),
+);
+
+tool(
+  "company_os_instance_journal",
+  "Read-only. What an agent instance did, newest first: its runs and their execution events, messages it sent, and email it asked to send with each one's status.",
+  instanceView,
+  (input) => tools.company_os_instance_journal(input),
 );
 
   assertCompanyOsMcpToolScopeSatisfied(toolScope, registeredTools);

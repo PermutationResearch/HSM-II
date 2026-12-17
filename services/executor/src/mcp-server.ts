@@ -4,7 +4,7 @@
  * Exposes one tool to the Claude Code agent:
  *   execute(code)              — run TypeScript in the executor sandbox
  *
- * Spawned as a subprocess by the claude-harness runner via --mcp-config.
+ * Spawned as a subprocess by a vendor CLI (vendor_cli lane) via --mcp-config.
  * Communicates with the executor HTTP service at HSM_EXECUTOR_URL.
  */
 

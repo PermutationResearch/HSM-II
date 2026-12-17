@@ -52,13 +52,13 @@ into it and are not written as business truth.
 The download page copy (`web_interface/company-os-site/pages.json`, key
 `download`) says:
 
-| Item | Exact text |
-| --- | --- |
-| Page title | "Download Company OS Desktop" |
-| Status label | "Preview build not yet published" |
-| Status note | "The packaged desktop build will appear here as soon as it is published to this site. Until then, use the Company Console or build the app from source." |
-| Platform | "Apple silicon, macOS 12 or later" |
-| First launch | "This preview build is not notarized. On first launch, right-click the app and choose Open." |
+| Item         | Exact text                                                                                                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page title   | "Download Company OS Desktop"                                                                                                                            |
+| Status label | "Preview build not yet published"                                                                                                                        |
+| Status note  | "The packaged desktop build will appear here as soon as it is published to this site. Until then, use the Company Console or build the app from source." |
+| Platform     | "Apple silicon, macOS 12 or later"                                                                                                                       |
+| First launch | "This preview build is not notarized. On first launch, right-click the app and choose Open."                                                             |
 
 When a build is published, the page shows these steps: open `Company OS.dmg`,
 drag Company OS into Applications and launch it, then "The Company Passport
@@ -125,11 +125,11 @@ failure output.
 
 When the app opens it starts or reuses the Company OS service:
 
-| Situation | What the app does | On quit |
-| --- | --- | --- |
-| The API is already healthy | Attaches to it. | Leaves it running. |
-| A source checkout is known (`HSMII_HOME`) | Starts `scripts/company-os --no-open`. | Stops it only if this app started it. |
-| No source checkout | Runs the published installer, which pulls, provisions, and starts a Docker stack. | The stack keeps running; only an installer still mid-run is stopped. |
+| Situation                                 | What the app does                                                                 | On quit                                                              |
+| ----------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| The API is already healthy                | Attaches to it.                                                                   | Leaves it running.                                                   |
+| A source checkout is known (`HSMII_HOME`) | Starts `scripts/company-os --no-open`.                                            | Stops it only if this app started it.                                |
+| No source checkout                        | Runs the published installer, which pulls, provisions, and starts a Docker stack. | The stack keeps running; only an installer still mid-run is stopped. |
 
 Set `COMPANY_OS_DESKTOP_AUTOSTART` to `0`, `false`, or `off` to stop the app
 from starting a service. Use this when an operator owns the service lifecycle

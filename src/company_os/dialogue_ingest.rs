@@ -128,13 +128,13 @@ pub fn ingest_redacted_agent_chat_turn(
         });
         payloads.extend(messages);
     }
-    let mut sequence = committed
+    let first_sequence = committed
         .iter()
         .map(|event| event.sequence)
         .max()
         .map_or(0, |seq| seq + 1);
     let mut batch = Vec::with_capacity(payloads.len());
-    for payload in payloads {
+    for (payload, sequence) in payloads.into_iter().zip(first_sequence..) {
         let event = DialogueEvent::new(
             DialogueEventId(Uuid::new_v4()),
             parent,
@@ -145,7 +145,6 @@ pub fn ingest_redacted_agent_chat_turn(
             payload,
         );
         parent = Some(event.event_id);
-        sequence += 1;
         batch.push(event);
     }
     store

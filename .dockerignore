@@ -14,12 +14,16 @@
 !crates
 !native
 !research
-!external_integrations/hermes/hermes-bridge
 !migrations
 
 # Compile-time includes that reach outside `src/` (`include_str!`).
 !config
 !web/company-console
+!integrations/company-os-openui
+!scripts/agent-research.mjs
+!scripts/agent-research-openjev-judge.mjs
+!scripts/lib/agent-research-discovery.mjs
+!scripts/lib/agent-research-symbols.mjs
 !architecture
 
 # Runtime data the binary reads from its working directory.

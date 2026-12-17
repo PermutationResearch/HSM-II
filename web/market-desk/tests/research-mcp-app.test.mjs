@@ -20,7 +20,7 @@ assert.ok(catalog.total>0);assert.equal(catalog.rows.length,3);
 const venues=(await call('tools/call',{name:'search_connector_catalog',arguments:{query:'Meteora',limit:10}})).result.structuredContent;
 assert.ok(venues.total>0);assert.match(venues.source,/not evidence of a live connection/);
 const address='ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq';
-const poolServer={tools:researchTools(jobs,{}, {marketData:{meteoraPool:async args=>({kind:'meteora_pool',pool:args,source:'fixture'})}}),serverInfo:{name:'test',version:'1'}};
+const poolServer={tools:researchTools(jobs,{}, {sourceContext:{fetchImpl:async()=>Response.json({address,name:'Fixture pool'})}}),serverInfo:{name:'test',version:'1'}};
 const pool=await handleMcpMessage({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'get_meteora_dlmm_pool',arguments:{address}}},poolServer);
 assert.equal(pool.result.structuredContent.pool.address,address,'MCP exposes the exact requested pool');
 const bookServer={tools:researchTools(jobs,{}, {marketData:{polymarketBook:async args=>({kind:'polymarket_book',token_id:args.token_id,bids:[],asks:[]})}}),serverInfo:{name:'test',version:'1'}};

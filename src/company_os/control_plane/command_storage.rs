@@ -34,14 +34,14 @@ pub(super) async fn replay_tx(
     principal: &AuthenticatedCompanyAgent,
     expected_request_hash: &str,
 ) -> Result<Option<CommandResult>, ApiError> {
+    // The caller serializes both command identities. Commands and offers are append-only.
     let rows: Vec<ReplayRow> = sqlx::query_as(
         r#"SELECT command.command_id,command.idempotency_key,command.request_hash,
                   command.result,offer.token_hash,offer.principal_token_id,offer.principal_id
            FROM company_control_commands command
            JOIN company_control_action_offers offer ON offer.id=command.offer_id
            WHERE command.command_id=$2
-              OR (command.company_id=$1 AND command.idempotency_key=$3)
-           FOR SHARE OF command,offer"#,
+              OR (command.company_id=$1 AND command.idempotency_key=$3)"#,
     )
     .bind(envelope.company_id)
     .bind(envelope.command_id)
@@ -82,13 +82,13 @@ pub(super) async fn load_offer_tx(
     tx: &mut Transaction<'_, Postgres>,
     envelope: &CommandEnvelope,
 ) -> Result<StoredOffer, ApiError> {
+    // The caller locks the work before checking and consuming its immutable offer.
     sqlx::query_as(
         r#"SELECT id,company_id,token_hash,principal_token_id,principal_id,
                   work_id,run_id,operation,operation_id,bead_id,terminal_generation,
                   expected_versions,expires_at
            FROM company_control_action_offers
-           WHERE token_hash=$1
-           FOR UPDATE"#,
+           WHERE token_hash=$1"#,
     )
     .bind(token_hash(&envelope.offer_token))
     .fetch_optional(&mut **tx)

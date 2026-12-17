@@ -1,0 +1,432 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const cli =
+  process.env.HSM_CI_SUITE_INVENTORY ??
+  fileURLToPath(new URL("./ci-suite-inventory.mjs", import.meta.url));
+const consoleGuard = readFileSync(new URL("./console-orphan-tests.mjs", import.meta.url), "utf8");
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
+);
+const pass = 'import test from "node:test"; test("fixture", () => {});\n';
+const fail =
+  'import test from "node:test"; test("fixture", () => { throw new Error("fixture failure"); });\n';
+
+function fixture(t, files = {}) {
+  const root = mkdtempSync(join(tmpdir(), "hsm-ci-suite-inventory-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: root, env });
+  const add = (entries) => {
+    for (const [path, body] of Object.entries(entries)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), body);
+    }
+    if (Object.keys(entries).length)
+      execFileSync("git", ["add", "--", ...Object.keys(entries)], { cwd: root, env });
+  };
+  add(files);
+  return { root, add };
+}
+
+function invoke(root, ...args) {
+  const child = spawnSync(process.execPath, [cli, ...args, "--root", root], {
+    env,
+    encoding: "utf8",
+  });
+  assert.ifError(child.error);
+  return { status: child.status, stdout: child.stdout, stderr: child.stderr };
+}
+
+function listing(root) {
+  const result = invoke(root, "list");
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test("new tracked packages and canonical root tests immediately enter the inventory", (t) => {
+  const repo = fixture(t, {
+    "services/first/package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+    "scripts/a.test.mjs": pass,
+  });
+  const before = listing(repo.root);
+  assert.deepEqual(
+    before.suites.map(({ id }) => id),
+    ["node:scripts", "package:services/first"],
+  );
+  repo.add({
+    "services/second/package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+    "scripts/b.test.mjs": pass,
+  });
+  const after = listing(repo.root);
+  assert.ok(after.suites.some(({ id }) => id === "package:services/second"));
+  assert.deepEqual(after.suites.find(({ id }) => id === "node:scripts").inputs, [
+    "scripts/a.test.mjs",
+    "scripts/b.test.mjs",
+  ]);
+});
+
+test("untracked work and explicitly documented vendor/evidence/fixture copies are not swept in", (t) => {
+  const repo = fixture(t, {
+    "scripts/authored.test.mjs": pass,
+    "vendor/lib/package.json": "unparsed upstream manifest",
+    "third_party/test_vendor.py": "not a canonical test",
+    "tests/fixtures/sample/package.json": "unparsed fixture manifest",
+    "scripts/fixtures/sample.test.mjs": fail,
+    "docs/company-os/evidence/snapshot/test_snapshot.py": "not a current test",
+  });
+  writeFileSync(join(repo.root, "scripts/untracked.test.mjs"), fail);
+  const inventory = listing(repo.root);
+  assert.deepEqual(
+    inventory.suites.map(({ id }) => id),
+    ["node:scripts"],
+  );
+  assert.deepEqual(inventory.suites[0].inputs, ["scripts/authored.test.mjs"]);
+  assert.equal(inventory.excluded.length, 5);
+  assert.ok(inventory.excluded.every(({ reason }) => reason.length > 0));
+});
+
+test("node suite execution preserves a failing test", (t) => {
+  const repo = fixture(t, { "scripts/failing.test.mjs": fail });
+  const result = invoke(repo.root, "run", "--suite", "node:scripts");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /fixture failure/);
+});
+
+test("package execution preserves its exit status and working directory", (t) => {
+  const repo = fixture(t, {
+    "services/fixture/package.json": JSON.stringify({ scripts: { test: "node check.mjs" } }),
+    "services/fixture/check.mjs":
+      'import { existsSync } from "node:fs"; process.exit(existsSync("package.json") ? 23 : 99);\n',
+  });
+  const result = invoke(repo.root, "run", "--suite", "package:services/fixture");
+  assert.equal(result.status, 23, result.stdout + result.stderr);
+});
+
+test("a tracked Bun lock selects frozen Bun installation without a packageManager field", (t) => {
+  const repo = fixture(t, {
+    "services/durable/package.json": JSON.stringify({
+      scripts: { test: "node --test" },
+      dependencies: { fixture: "1.0.0" },
+    }),
+    "services/durable/bun.lock": "fixture lock\n",
+  });
+  const suite = listing(repo.root).suites.find(({ id }) => id === "package:services/durable");
+  assert.equal(suite.runner, "bun");
+  assert.deepEqual(suite.args, ["run", "test"]);
+  assert.equal(suite.requirements.lockfile, "services/durable/bun.lock");
+  assert.equal(suite.requirements.install, "bun install --frozen-lockfile");
+});
+
+test("unknown, missing and empty suite IDs fail instead of executing an empty selection", (t) => {
+  const repo = fixture(t);
+  assert.deepEqual(listing(repo.root).suites, []);
+  for (const args of [["run"], ["run", "--suite", ""], ["run", "--suite", "node:scripts"]]) {
+    const result = invoke(repo.root, ...args);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /nonempty|missing argument|no tracked selection/);
+  }
+});
+
+test("Python groups use their import directory and reject zero-test modules", (t) => {
+  const repo = fixture(t, {
+    "tests/test_ok.py":
+      "import unittest\nclass Example(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+    "scripts/test_empty.py": "import unittest\n",
+    "scripts/meta-harness/test_plain.py": "def test_example(): assert True\n",
+  });
+  const suites = listing(repo.root).suites;
+  assert.deepEqual(
+    suites.map(({ id }) => id),
+    ["python:scripts/meta-harness:pytest", "python:scripts:unittest", "python:tests:unittest"],
+  );
+  assert.equal(suites.find(({ id }) => id === "python:tests:unittest").cwd, "tests");
+  assert.equal(invoke(repo.root, "run", "--suite", "python:tests:unittest").status, 0);
+  const empty = invoke(repo.root, "run", "--suite", "python:scripts:unittest");
+  assert.equal(empty.status, 66, empty.stdout + empty.stderr);
+  assert.match(empty.stderr, /selected zero tests/);
+});
+
+test("skipped Python tests fail full-suite execution instead of reporting success", (t) => {
+  const repo = fixture(t, {
+    "tests/test_skipped.py":
+      'import unittest\nclass Example(unittest.TestCase):\n    @unittest.skip("fixture prerequisite missing")\n    def test_skipped(self): pass\n',
+  });
+  const result = invoke(repo.root, "run", "--suite", "python:tests:unittest");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /skipped Python tests are not full-suite evidence/);
+});
+
+test("pytest framework output is verified once and skipped output cannot report success", (t) => {
+  const repo = fixture(t, { "tests/test_fixture.py": "def test_fixture(): assert True\n" });
+  // pytest is the external framework seam. This scratch module writes the same
+  // public JUnit artifact; it does not import or replace inventory internals.
+  writeFileSync(
+    join(repo.root, "tests/pytest.py"),
+    `import pathlib, sys
+pathlib.Path("calls").open("a").write("called\\n")
+report = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--junitxml="))
+pathlib.Path(report).write_text('<testsuite><testcase><skipped/></testcase></testsuite>')
+`,
+  );
+  const result = invoke(repo.root, "run", "--suite", "python:tests:pytest");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /skipped tests are not full-suite evidence/);
+  assert.equal(readFileSync(join(repo.root, "tests/calls"), "utf8"), "called\n");
+});
+
+test("pytest framework nonzero exit is preserved without requiring a report or rerunning", (t) => {
+  const repo = fixture(t, { "tests/test_fixture.py": "def test_fixture(): assert True\n" });
+  writeFileSync(
+    join(repo.root, "tests/pytest.py"),
+    'import pathlib, sys\npathlib.Path("calls").open("a").write("called\\n")\nprint("fixture pytest failure", file=sys.stderr)\nsys.exit(7)\n',
+  );
+  const result = invoke(repo.root, "run", "--suite", "python:tests:pytest");
+  assert.equal(result.status, 7, result.stdout + result.stderr);
+  assert.match(result.stderr, /fixture pytest failure/);
+  assert.equal(readFileSync(join(repo.root, "tests/calls"), "utf8"), "called\n");
+});
+
+test("console allowlisted orphans remain executable with the existing Node loader", (t) => {
+  const repo = fixture(t, {
+    "web/company-console/package.json": JSON.stringify({
+      scripts: { test: "node --test scripts/a.test.mjs" },
+    }),
+    "web/company-console/scripts/a.test.mjs": pass,
+    "web/company-console/scripts/b.test.mjs": fail,
+    "web/company-console/scripts/register-tsx.mjs": "export {};\n",
+    "scripts/console-orphan-tests.mjs": consoleGuard,
+    "scripts/console-orphan-tests.allowlist": "scripts/b.test.mjs\n",
+  });
+  const orphan = listing(repo.root).suites.find(({ id }) => id === "node:console-orphans");
+  assert.deepEqual(orphan.inputs, ["web/company-console/scripts/b.test.mjs"]);
+  assert.ok(orphan.args.includes("./scripts/register-tsx.mjs"));
+  const result = invoke(repo.root, "run", "--suite", orphan.id);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /fixture failure/);
+});
+
+test("a missing console reachability guard fails discovery", (t) => {
+  const repo = fixture(t, {
+    "web/company-console/package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+  });
+  const result = invoke(repo.root, "list");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /reachability guard is missing/);
+});
+
+test("Rust workspace execution forwards include-ignored through the repository build wrapper", (t) => {
+  const repo = fixture(t, {
+    "Cargo.toml": "[workspace]\nmembers = []\n",
+    "scripts/cargo-reliable.sh": 'exec cargo "$@"\n',
+  });
+  const rust = listing(repo.root).suites.find(({ id }) => id === "rust:workspace");
+  assert.equal(rust.runner, "bash");
+  assert.deepEqual(rust.args, [
+    "scripts/cargo-reliable.sh",
+    "test",
+    "--workspace",
+    "--locked",
+    "--",
+    "--include-ignored",
+  ]);
+  const bin = join(repo.root, "bin");
+  mkdirSync(bin);
+  const cargo = join(bin, "cargo");
+  writeFileSync(cargo, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CI_CARGO_ARGS"\n');
+  chmodSync(cargo, 0o755);
+  const argsFile = join(repo.root, "cargo-args");
+  const child = spawnSync(process.execPath, [cli, "run", "--suite", rust.id, "--root", repo.root], {
+    env: { ...env, PATH: `${bin}:${env.PATH}`, CI_CARGO_ARGS: argsFile },
+    encoding: "utf8",
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stdout + child.stderr);
+  assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n"), [
+    "test",
+    "--workspace",
+    "--locked",
+    "--",
+    "--include-ignored",
+  ]);
+});
+
+test("authored standalone Node/Bun tests use a known runner and their package or skill boundary", (t) => {
+  const repo = fixture(t, {
+    "skills/example/SKILL.md": "# Test skill\n",
+    "skills/example/scripts/standalone.test.mjs": pass,
+    "tools/extension/package.json": JSON.stringify({}),
+    "tools/extension/tests/example.test.ts":
+      'import { test } from "bun:test"; test("fixture", () => {});\n',
+  });
+  const result = listing(repo.root);
+  const node = result.suites.find(({ id }) => id === "node:skills/example/scripts");
+  assert.equal(node.cwd, "skills/example");
+  assert.deepEqual(node.args, [
+    "--experimental-strip-types",
+    "--test",
+    "scripts/standalone.test.mjs",
+  ]);
+  const bun = result.suites.find(({ id }) => id === "bun:tools/extension/tests");
+  assert.equal(bun.cwd, "tools/extension");
+  assert.deepEqual(bun.args, ["test", "./tests/example.test.ts"]);
+  assert.deepEqual(result.unassignedJavaScriptTests, []);
+});
+
+test("unknown test runtimes are reported as coverage gaps instead of guessed", (t) => {
+  const repo = fixture(t, {
+    "web/standalone.test.mjs": "import { test } from 'unknown-runtime';\n",
+  });
+  const result = listing(repo.root);
+  assert.deepEqual(result.unassignedJavaScriptTests, ["web/standalone.test.mjs"]);
+  assert.ok(result.gaps.some((gap) => gap.includes("explicit runner")));
+});
+
+for (const [behavior, body, expected] of [
+  ["real selected tests", 'test("fixture", () => {});', 0],
+  ["skipped tests", 'test.skip("fixture", () => {});', 1],
+  ["failing tests", 'test("fixture", () => { throw new Error("Bun fixture failure"); });', 1],
+]) {
+  test(`Bun suite execution rejects skips and preserves failures: ${behavior}`, (t) => {
+    const repo = fixture(t, {
+      "tools/extension/package.json": "{}\n",
+      "tools/extension/tests/fixture.test.ts": `import { test } from "bun:test"; ${body}\n`,
+    });
+    const result = invoke(repo.root, "run", "--suite", "bun:tools/extension/tests");
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+    if (behavior === "skipped tests")
+      assert.match(result.stderr, /skipped tests are not full-suite evidence/);
+    if (behavior === "real selected tests") assert.match(result.stdout, /verified 1 tests/);
+    if (behavior === "failing tests") assert.match(result.stderr, /Bun fixture failure/);
+  });
+}
+
+test("live Research series remain inventoried separately from offline Research tests", (t) => {
+  const offline = "web/research/tests/series-catalog.test.mjs";
+  const live = "web/research/tests/series-catalog-live.test.mjs";
+  const repo = fixture(t, { [offline]: pass, [live]: pass });
+
+  const result = listing(repo.root);
+  const offlineSuite = result.suites.find(({ id }) => id === "node:web/research/tests");
+  assert.deepEqual(offlineSuite.inputs, [offline]);
+  assert.deepEqual(offlineSuite.args, ["--experimental-strip-types", "--test", offline]);
+  assert.equal(offlineSuite.profile, "full");
+  const liveSuite = result.suites.find(({ inputs }) => inputs.includes(live));
+  assert.ok(liveSuite, "the live Research test should have its own inventory entry");
+  assert.deepEqual(
+    { id: liveSuite.id, args: liveSuite.args },
+    { id: "node:web/research/tests/series-catalog-live", args: ["--test", live] },
+  );
+  assert.deepEqual(liveSuite.inputs, [live]);
+  assert.equal(liveSuite.profile, "scenario");
+  assert.ok(liveSuite.requirements.notes.some((note) => note.includes("RESEARCH_LIVE_SERIES=1")));
+  assert.deepEqual(result.unassignedJavaScriptTests, []);
+});
+
+test("Research package runs each offline file once and leaves live sources to the scenario", (t) => {
+  const manifest = "web/research/core/package.json";
+  const offline = "web/research/tests/series-catalog.test.mjs";
+  const other = "web/research/tests/another-live.test.mjs";
+  const live = "web/research/tests/series-catalog-live.test.mjs";
+  const repo = fixture(t, {
+    [manifest]: readFileSync(new URL("../web/research/core/package.json", import.meta.url)),
+    [offline]: pass.replace("fixture", "offline catalog"),
+    [other]: pass.replace("fixture", "another offline test"),
+    [live]: `import test from "node:test";
+      test("live catalog", () => {
+        if (process.env.RESEARCH_LIVE_SERIES !== "1") throw Error("unexpected live execution");
+      });`,
+  });
+  const offlineRun = invoke(repo.root, "run", "--suite", "package:web/research/core");
+  assert.equal(offlineRun.status, 0, offlineRun.stdout + offlineRun.stderr);
+  assert.match(offlineRun.stdout, /offline catalog/);
+  assert.match(offlineRun.stdout, /another offline test/);
+  assert.doesNotMatch(offlineRun.stdout, /live catalog/);
+  const { suites } = listing(repo.root);
+  for (const path of [offline, other, live]) {
+    const owners = suites.filter((suite) => suite.inputs.includes(path));
+    assert.deepEqual(
+      owners.map(({ id, profile }) => [id, profile]),
+      path === live
+        ? [["node:web/research/tests/series-catalog-live", "scenario"]]
+        : [["package:web/research/core", "full"]],
+      path,
+    );
+  }
+  const liveRun = spawnSync("npm", ["run", "test:live"], {
+    cwd: join(repo.root, "web/research/core"),
+    env: { ...env, NODE_TEST_CONTEXT: undefined },
+    encoding: "utf8",
+  });
+  assert.equal(liveRun.status, 0, liveRun.stdout + liveRun.stderr);
+  assert.match(liveRun.stdout, /live catalog/);
+  assert.doesNotMatch(liveRun.stdout, /offline/);
+});
+
+test("external Harbor verifiers remain declared scenario profiles with their prerequisites", (t) => {
+  const repo = fixture(t, {
+    "eval/harbor-tasks/example/tests/test_outputs.py": "def test_example(): assert True\n",
+  });
+  const result = listing(repo.root);
+  const suite = result.suites[0];
+  assert.equal(suite.profile, "scenario");
+  assert.deepEqual(result.profiles.full, []);
+  assert.deepEqual(result.profiles.scenario, [suite.id]);
+  assert.ok(suite.requirements.notes.some((note) => note.includes("/app")));
+});
+
+test("the dependency key follows both installed packages without unrelated invalidations", (t) => {
+  const manifest = JSON.stringify({
+    scripts: { test: "node --test" },
+    packageManager: "bun@1.4.4",
+    dependencies: { dep: "1" },
+  });
+  const app = "integrations/company-os-chatgpt";
+  const peer = "services/company-os-mcp-server";
+  const repo = fixture(t, {
+    [app + "/package.json"]: manifest,
+    [app + "/bun.lock"]: "one",
+    [peer + "/package.json"]: manifest,
+    [peer + "/bun.lock"]: "two",
+    "tools/other/package.json": manifest,
+    "tools/other/bun.lock": "three",
+  });
+  const current = () => listing(repo.root).suites.find(({ id }) => id === "package:" + app);
+  const original = current();
+  assert.match(original.dependencyDigest, /^[a-f0-9]{64}$/);
+  repo.add({ "tools/other/bun.lock": "unrelated" });
+  assert.equal(current().dependencyDigest, original.dependencyDigest);
+  let previous = original.dependencyDigest;
+  for (const path of [
+    app + "/bun.lock",
+    peer + "/bun.lock",
+    peer + "/package.json",
+    app + "/package.json",
+  ]) {
+    repo.add({ [path]: path.endsWith(".json") ? manifest + "\n" : "updated" });
+    const digest = current().dependencyDigest;
+    assert.notEqual(digest, previous, path);
+    previous = digest;
+  }
+});
+
+test("an empty package setup cannot schedule an empty module cache", (t) => {
+  const repo = fixture(t, {
+    "services/plain/package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+    "scripts/test_one.py": "import unittest\n",
+    "services/deps/package.json": JSON.stringify({
+      scripts: { test: "node --test" },
+      dependencies: { dep: "1" },
+    }),
+    "services/deps/package-lock.json": "{}",
+  });
+  const suites = listing(repo.root).suites;
+  const byId = (id) => suites.find((s) => s.id === id);
+  assert.equal(byId("package:services/plain").cacheDependencies, false);
+  assert.equal(byId("python:scripts:unittest").cacheDependencies, false);
+  assert.equal(byId("package:services/deps").cacheDependencies, true);
+});

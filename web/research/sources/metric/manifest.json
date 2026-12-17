@@ -1,0 +1,23 @@
+{
+  "schema": "research-source/v1",
+  "id": "metric",
+  "title": "Metric exchange pools",
+  "module": "./metric.mjs",
+  "provider": "https://api.metric.xyz/public/v1",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "metric_pools",
+      "group": "markets",
+      "label": "Reading Metric pools"
+    },
+    {
+      "name": "metric_quote",
+      "group": "markets",
+      "label": "Quoting the Metric pool"
+    }
+  ],
+  "feeds": [],
+  "limits": "public endpoints are rate limited per IP (429 with Retry-After; a key raises it); metadata pages 500 pools; never send an Authorization header without a valid key",
+  "terms": "public market data; quotes include the pool spread and fees and are not a promise the swap fills"
+}

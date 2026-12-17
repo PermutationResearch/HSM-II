@@ -427,37 +427,59 @@ mod tests {
     }
 
     use super::insert_llm_spend_with_price;
-    use sqlx::{ConnectOptions, Connection, Executor, PgConnection, PgPool};
+    use futures_util::FutureExt;
+    use sqlx::{
+        postgres::PgConnectOptions, ConnectOptions, Connection, Executor, PgConnection, PgPool,
+    };
     use uuid::Uuid;
 
-    #[sqlx::test]
-    async fn auxiliary_spend_pool_assumes_the_runtime_capability_role(admin: PgPool) {
+    // Roles live at cluster scope, outside SQLx's per-test database cleanup.
+    async fn with_runtime_login<F>(admin: PgPool, check: impl FnOnce(PgPool, PgConnectOptions) -> F)
+    where
+        F: std::future::Future<Output = ()>,
+    {
         let runtime_login = format!("spend_runtime_{}", Uuid::new_v4().simple());
+        let password = Uuid::new_v4().simple().to_string();
+        let mut tx = admin.begin().await.expect("begin test role setup");
         sqlx::query(&format!(
-            "CREATE ROLE {runtime_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            "CREATE ROLE {runtime_login} LOGIN PASSWORD '{password}' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
         ))
-        .execute(&admin)
+        .execute(&mut *tx)
         .await
         .expect("create isolated runtime login");
         sqlx::query(&format!(
             "GRANT hsm_company_runtime TO {runtime_login} WITH INHERIT FALSE, SET TRUE"
         ))
-        .execute(&admin)
+        .execute(&mut *tx)
         .await
         .expect("grant runtime capability");
+        tx.commit().await.expect("commit test role setup");
 
-        // Derive the runtime login's URL from the pool this test was handed, not
-        // from `DATABASE_URL`. `#[sqlx::test]` runs against a per-test
-        // `_sqlx_test_*` database, while the env var still names the base
-        // database — connecting there would look for `company_id` in a database
-        // that never saw the INSERT below and fail as "unknown Company OS
-        // tenant", which reads like a role/tenant-context defect rather than a
-        // fixture pointed at the wrong database.
+        // Keep SQLx's per-test database and replace both admin credentials.
         let options = admin
             .connect_options()
             .as_ref()
             .clone()
-            .username(&runtime_login);
+            .username(&runtime_login)
+            .password(&password);
+        let result = std::panic::AssertUnwindSafe(check(admin.clone(), options))
+            .catch_unwind()
+            .await;
+        sqlx::query(&format!("DROP ROLE {runtime_login}"))
+            .execute(&admin)
+            .await
+            .expect("remove isolated runtime login");
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[sqlx::test]
+    async fn auxiliary_spend_pool_assumes_the_runtime_capability_role(admin: PgPool) {
+        with_runtime_login(admin, check_auxiliary_spend_pool).await;
+    }
+
+    async fn check_auxiliary_spend_pool(admin: PgPool, options: PgConnectOptions) {
         let runtime_url = options.to_url_lossy().to_string();
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
@@ -499,25 +521,10 @@ mod tests {
 
     #[sqlx::test]
     async fn runtime_spend_inserts_require_matching_tenant_context(admin: PgPool) {
-        let runtime_login = format!("spend_rls_runtime_{}", Uuid::new_v4().simple());
-        sqlx::query(&format!(
-            "CREATE ROLE {runtime_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
-        ))
-        .execute(&admin)
-        .await
-        .expect("create isolated runtime login");
-        sqlx::query(&format!(
-            "GRANT hsm_company_runtime TO {runtime_login} WITH INHERIT FALSE, SET TRUE"
-        ))
-        .execute(&admin)
-        .await
-        .expect("grant runtime capability");
+        with_runtime_login(admin, check_spend_tenant_context).await;
+    }
 
-        let options = admin
-            .connect_options()
-            .as_ref()
-            .clone()
-            .username(&runtime_login);
+    async fn check_spend_tenant_context(admin: PgPool, options: PgConnectOptions) {
         let mut runtime = PgConnection::connect_with(&options)
             .await
             .expect("connect isolated runtime login");

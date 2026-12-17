@@ -57,9 +57,7 @@ For example, a typed JSON request is:
     "building_key": "example-building",
     "question": {
       "kind": "selected_invoice_reconciliation",
-      "invoices": [
-        {"supplier_key": "example-supplier", "invoice_number": "EXAMPLE-1"}
-      ]
+      "invoices": [{ "supplier_key": "example-supplier", "invoice_number": "EXAMPLE-1" }]
     }
   }
 }
@@ -71,14 +69,14 @@ definition. Changes produce a different candidate. Recompilation checks the
 complete definition, semantic manifest and source-evidence digest at review,
 execution and publication.
 
-| Question kind | Supported result | Enforced limit or refusal |
-| --- | --- | --- |
-| `selected_invoice_reconciliation` | Selected invoice faces, acknowledgments, currency-separated totals and dated invoice balances | No vendor-wide balance or bank settlement inferred; ambiguous acknowledgments refuse |
-| `invoice_payment_review` | Original faces and later reported payment values remain separate, with a numeric difference | No fresh payable inferred; unknown currency and unexplained differences stay explicit |
-| `heating_annex_coverage` | Distinct documented unit coverage from an identified annex | Missing original annex evidence refuses; empty `units` selects the whole declared annex |
-| `dated_intercom_observations` | Individual dated statuses and aspects through the requested date | Refuses a current pending count; directory listing is not successful call routing |
-| `incident_associations` | Distinct selected units, broker identities, separate insurer identities and scoped statements | Refuses a current open-claim count; unit overlap does not merge namespaces |
-| `current_pending_count`, `current_open_claim_count`, `payment_action` | None | Deterministic compiler refusal |
+| Question kind                                                         | Supported result                                                                              | Enforced limit or refusal                                                               |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `selected_invoice_reconciliation`                                     | Selected invoice faces, acknowledgments, currency-separated totals and dated invoice balances | No vendor-wide balance or bank settlement inferred; ambiguous acknowledgments refuse    |
+| `invoice_payment_review`                                              | Original faces and later reported payment values remain separate, with a numeric difference   | No fresh payable inferred; unknown currency and unexplained differences stay explicit   |
+| `heating_annex_coverage`                                              | Distinct documented unit coverage from an identified annex                                    | Missing original annex evidence refuses; empty `units` selects the whole declared annex |
+| `dated_intercom_observations`                                         | Individual dated statuses and aspects through the requested date                              | Refuses a current pending count; directory listing is not successful call routing       |
+| `incident_associations`                                               | Distinct selected units, broker identities, separate insurer identities and scoped statements | Refuses a current open-claim count; unit overlap does not merge namespaces              |
+| `current_pending_count`, `current_open_claim_count`, `payment_action` | None                                                                                          | Deterministic compiler refusal                                                          |
 
 Amounts are decimal strings. Source lexemes remain unchanged; computed totals
 and differences are canonical decimal text without floating-point transport,

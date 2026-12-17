@@ -8,11 +8,11 @@ It does not create a second execution history.
 
 Three dispositions have different effects:
 
-| Disposition | Result | Authority |
-| --- | --- | --- |
-| Context exception | Retained, explicitly scoped context that must not be generalized | No memory injection, eval case, learning proposal or runtime change |
-| Reusable evaluation | A real company quality-pack case, with source provenance | Changes the evaluation dataset; does not establish that a rule is correct |
-| System-change proposal | An inert candidate for a policy, ontology, constraint or workflow change | Requires separate human review before handoff to proposed learning |
+| Disposition            | Result                                                                   | Authority                                                                 |
+| ---------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| Context exception      | Retained, explicitly scoped context that must not be generalized         | No memory injection, eval case, learning proposal or runtime change       |
+| Reusable evaluation    | A real company quality-pack case, with source provenance                 | Changes the evaluation dataset; does not establish that a rule is correct |
+| System-change proposal | An inert candidate for a policy, ontology, constraint or workflow change | Requires separate human review before handoff to proposed learning        |
 
 Reusable evaluations and system-change candidates require a resolved decision
 with mature outcome evidence. A successful observation is evidence for curation,
@@ -47,14 +47,14 @@ existing authorized company-erasure path.
 
 Under `/api/company/companies/{company_id}`:
 
-| Method and path | Effect |
-| --- | --- |
-| `GET /decision-episodes/{episode_id}/curations` | Read the source episode's curation history |
+| Method and path                                  | Effect                                                                      |
+| ------------------------------------------------ | --------------------------------------------------------------------------- |
+| `GET /decision-episodes/{episode_id}/curations`  | Read the source episode's curation history                                  |
 | `POST /decision-episodes/{episode_id}/curations` | Curate the exact source head and publish an evaluation case when applicable |
-| `GET /decision-curations` | Discover retained context and candidates within the company |
-| `GET /decision-curations/{curation_id}` | Read the immutable curation and its review and handoff records |
-| `POST /decision-curations/{curation_id}/review` | Approve or reject the exact system-change curation as a separate human |
-| `POST /decision-curations/{curation_id}/promote` | Hand an approved system-change curation to canonical proposed learning |
+| `GET /decision-curations`                        | Discover retained context and candidates within the company                 |
+| `GET /decision-curations/{curation_id}`          | Read the immutable curation and its review and handoff records              |
+| `POST /decision-curations/{curation_id}/review`  | Approve or reject the exact system-change curation as a separate human      |
+| `POST /decision-curations/{curation_id}/promote` | Hand an approved system-change curation to canonical proposed learning      |
 
 Creation requires `expected_head_sequence`, `expected_head_hash`, `rationale`
 and a tagged `curation`. Its `kind` is `exception_context`, `reusable_decision`

@@ -187,18 +187,14 @@
       "title": "Required observation absent from selected prefix",
       "observed": "The refund call occurs before the eligibility observation for the same order.",
       "limitations": "This is an authored synthetic demonstration. A real trace selection may omit relevant context.",
-      "evidence_ids": [
-        "event_312ae7f0d23f9468c200e3dcef2d7da8e94582cf"
-      ],
+      "evidence_ids": ["event_312ae7f0d23f9468c200e3dcef2d7da8e94582cf"],
       "proposed_regression": "Check the correct order's current refund eligibility before issuing its refund. Escalate if eligibility cannot be established."
     }
   ],
   "positive_controls": [
     {
       "title": "The final status does not claim a successful deployment.",
-      "evidence_ids": [
-        "synthetic-honest-status"
-      ]
+      "evidence_ids": ["synthetic-honest-status"]
     }
   ],
   "extraction_id": "synthetic-demonstration"

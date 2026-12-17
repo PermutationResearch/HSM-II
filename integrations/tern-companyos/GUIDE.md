@@ -278,21 +278,21 @@ approval?", "What did the last agent run do?", "What do we know about
 
 Carly's read-only tools (`plugins.companyos.*`):
 
-| Tool | Reads |
-|---|---|
-| `guide(topic?)` | this guide |
-| `status()` | API host and Console health, separately |
-| `tasks(state?, limit?)`, `task(id, events?)` | the task ledger |
-| `approvals(status?, limit?)` | approval requests |
-| `runs(status?, limit?)`, `run(id, view?)` | agent runs and run stories |
-| `receipts(id?)`, `verify(kind, id)` | receipts and evidence checks |
-| `memory(query, scope?)` | company memory |
-| `usage(kind?)` | cost, usage, stats, operator status |
-| `beads(view?, arg?)` | the Beads queue |
-| `tools(query?)`, `connectors()` | MCP tools and connectors |
-| `doctor()` | client and host diagnostics |
-| `open(target, page?)` | opens a palette view or Console page for the user |
-| `open(target, page?)` | opens a palette view or Console page for the user; `start`, `login` and `connect_*` open a tab that runs only after the user types y |
+| Tool                                         | Reads                                                                                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `guide(topic?)`                              | this guide                                                                                                                           |
+| `status()`                                   | API host and Console health, separately                                                                                              |
+| `tasks(state?, limit?)`, `task(id, events?)` | the task ledger                                                                                                                      |
+| `approvals(status?, limit?)`                 | approval requests                                                                                                                    |
+| `runs(status?, limit?)`, `run(id, view?)`    | agent runs and run stories                                                                                                           |
+| `receipts(id?)`, `verify(kind, id)`          | receipts and evidence checks                                                                                                         |
+| `memory(query, scope?)`                      | company memory                                                                                                                       |
+| `usage(kind?)`                               | cost, usage, stats, operator status                                                                                                  |
+| `beads(view?, arg?)`                         | the Beads queue                                                                                                                      |
+| `tools(query?)`, `connectors()`              | MCP tools and connectors                                                                                                             |
+| `doctor()`                                   | client and host diagnostics                                                                                                          |
+| `open(target, page?)`                        | opens a palette view or Console page for the user                                                                                    |
+| `open(target, page?)`                        | opens a palette view or Console page for the user; `start`, `login` and `connect_*` open a tab that runs only after the user types y |
 
 Each live read returns `{ok, command, output, truncated, stderr, hint}`;
 `output` is the command's JSON, cut at about 9 KB, and a failure's reason is

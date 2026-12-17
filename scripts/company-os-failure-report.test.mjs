@@ -41,7 +41,8 @@ const emitted = {
     between(worker, '/// Publishes why the worker loop ended', 'fn publish_agent_loop_stop'),
     /`([a-z_]+)`/g,
   )
-    .filter((reason) => !['finalize_tool', 'plain_answer'].includes(reason))
+    // Two ordinary endings, and the flag that says a closing answer is still to come.
+    .filter((reason) => !['finalize_tool', 'plain_answer', 'post_loop_finalize'].includes(reason))
     .map((reason) => `agent_loop_${reason}`),
   'native-grader': all(between(read('src/company_os/native_api.rs'), 'let failure_class = if passed', '};'), /Some\("([a-z_]+)"/g),
 };

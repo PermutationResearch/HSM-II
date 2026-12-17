@@ -124,10 +124,13 @@ the returned show-once credential through protected local input, then select
 it for the check/refresh commands. Neither maintenance command issues tokens,
 changes grants, rebinds a company, or changes the outbox executor secret. A
 successful principal check does not verify outbox executor admission or scopes.
+
 ## Audit plan-to-Beads transfer
+
 When an epic is filed from a plan document, check the translation in both
 directions before implementation starts and again before the epic closes:
 node scripts/beads-verification-gates.mjs transfer <epic-id> --plan docs/plans/<plan>.md
+
 - Plan items are the plan's level-2 and level-3 headings by default
   (`--levels 2,3`). For plans that name work with stable ids, pass
   `--item-pattern 'G\d+[a-z]?'`; the id in a child Bead's title then counts as

@@ -1,30 +1,34 @@
 {
   "name": "@hsm/executor",
   "version": "1.0.0",
-  "description": "HSM-II Executor — sandboxed TypeScript runtime with tool discovery, elicitation, and per-workspace lifecycle management",
+  "description": "HSM-II Executor \u2014 sandboxed TypeScript runtime with tool discovery, elicitation, and per-workspace lifecycle management",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
     "dev": "node --import tsx/esm src/index.ts",
-    "build": "tsc && npm run copy-assets && npm run build:linux-sandbox",
+    "build": "tsc && bun run copy-assets && bun run build:linux-sandbox",
     "build:linux-sandbox": "node scripts/build-linux-sandbox.mjs",
     "verify:linux-sandbox": "node scripts/verify-linux-sandbox.mjs",
     "copy-assets": "node -e \"require('node:fs').copyFileSync('src/code-mode-runtime.mjs','dist/code-mode-runtime.mjs')\"",
-    "pretest": "npm run build:linux-sandbox",
+    "pretest": "bun run build:linux-sandbox",
     "test": "node --import tsx --test src/*.test.ts",
     "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check --no-script --types node",
     "mcp": "node --import tsx/esm src/mcp-server.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.10.2"
   },
   "devDependencies": {
+    "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
-    "typescript": "^5.6.3",
-    "@types/node": "^22.10.2"
+    "typescript": "^5.6.3"
   },
   "engines": {
     "node": ">=20.0.0"
-  }
+  },
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "esbuild"
+  ]
 }

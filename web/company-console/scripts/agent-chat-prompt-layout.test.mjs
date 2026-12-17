@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  alignedFoldCount,
   layoutTurnMessages,
   renderStableFirst,
   splitStableAndPerTurn,
@@ -92,12 +91,6 @@ test("cache layout: no turn context leaves the latest message untouched", () => 
     { role: "system", content: "s" },
     { role: "user", content: "only" },
   ]);
-});
-
-test("block-aligned folding moves the fold boundary once per block, not once per note", () => {
-  const folds = [16, 17, 18, 19, 20, 23, 24].map((total) => alignedFoldCount(total, 8, 4));
-  assert.deepEqual(folds, [8, 8, 8, 8, 12, 12, 16]);
-  assert.equal(alignedFoldCount(6, 8, 4), 0, "threads shorter than the verbatim window never fold");
 });
 
 test("split keeps stable and per-turn sections apart in insertion order", () => {

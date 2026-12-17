@@ -205,8 +205,24 @@ async fn begin_inner(
             "episode is terminal",
         ));
     }
-    let mut intent:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('intent_id',id,'lease_id',lease_id,'payload',payload,'payload_sha256',payload_sha256,'external_ref',external_ref,'status',status) FROM company_world_repair_publications WHERE company_id=$1 AND episode_id=$2 FOR UPDATE").bind(c).bind(id).fetch_optional(&mut *tx).await.map_err(db)?;
-    if intent.is_none() {
+    let existing:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('intent_id',id,'lease_id',lease_id,'payload',payload,'payload_sha256',payload_sha256,'external_ref',external_ref,'status',status) FROM company_world_repair_publications WHERE company_id=$1 AND episode_id=$2 FOR UPDATE").bind(c).bind(id).fetch_optional(&mut *tx).await.map_err(db)?;
+    let intent = if let Some(mut intent) = existing {
+        let current: bool = sqlx::query_scalar("SELECT company_world_repair_policy_current($1,$2)")
+            .bind(c)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        if !current {
+            return Err(refuse(StatusCode::CONFLICT,"repair_policy_changed","publication is bound to a prior human enrollment decision; explicit reconciliation required"));
+        }
+        // Replay keeps the effect identity and payload; an expired lease rotates only the observation nonce.
+        let rotated:Option<Uuid>=sqlx::query_scalar("UPDATE company_world_repair_publications SET lease_id=gen_random_uuid(),lease_until=now()+interval '2 minutes' WHERE company_id=$1 AND episode_id=$2 AND status<>'observed' AND lease_until<now() RETURNING lease_id").bind(c).bind(id).fetch_optional(&mut *tx).await.map_err(db)?;
+        if let Some(lease) = rotated {
+            intent["lease_id"] = json!(lease);
+        }
+        intent
+    } else {
         let recent:i64=sqlx::query_scalar("SELECT count(*) FROM company_world_repair_publications WHERE company_id=$1 AND created_at>now()-interval '1 hour'").bind(c).fetch_one(&mut *tx).await.map_err(db)?;
         if recent >= 20 {
             return Err(refuse(
@@ -224,23 +240,8 @@ async fn begin_inner(
         let external_ref = format!("companyos-world-repair:{c}:{id}");
         let payload = json!({"schema":"hsm.company_os.world_repair_publication.v1","companyId":c,"episodeId":id,"externalRef":external_ref,"title":format!("Repair world definition {}",ep["name"].as_str().unwrap_or("unknown")),"type":"bug","priority":2,"labels":if unattended {vec!["living-world","world-repair","company-os-auto"]}else{vec!["living-world","world-repair"]},"description":"Inspect retained company-private failure context through Company OS. Propose a regression-bearing definition; human acceptance and canonical verification are mandatory.","acceptanceCriteria":"Original regression fails on pinned old source and passes on human-accepted active candidate; dependent examples pass; canonical verification run and external close receipts settle the task.","sourceEventIds":events,"context":{"artifactId":events.first()},"dependencyExternalRefs":dependency_refs,"executionPolicy":{"unattended":unattended,"decisionReceiptId":decision,"builderAgentId":builder}});
         let hash = digest(&payload);
-        intent=Some(sqlx::query_scalar("INSERT INTO company_world_repair_publications(company_id,episode_id,external_ref,payload,payload_sha256) VALUES($1,$2,$3,$4,$5) RETURNING jsonb_build_object('intent_id',id,'lease_id',lease_id,'payload',payload,'payload_sha256',payload_sha256,'external_ref',external_ref,'status',status)").bind(c).bind(id).bind(external_ref).bind(payload).bind(hash).fetch_one(&mut *tx).await.map_err(db)?);
-    } else {
-        let current: bool = sqlx::query_scalar("SELECT company_world_repair_policy_current($1,$2)")
-            .bind(c)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        if !current {
-            return Err(refuse(StatusCode::CONFLICT,"repair_policy_changed","publication is bound to a prior human enrollment decision; explicit reconciliation required"));
-        }
-        // Replay keeps the effect identity and payload; an expired lease rotates only the observation nonce.
-        let rotated:Option<Uuid>=sqlx::query_scalar("UPDATE company_world_repair_publications SET lease_id=gen_random_uuid(),lease_until=now()+interval '2 minutes' WHERE company_id=$1 AND episode_id=$2 AND status<>'observed' AND lease_until<now() RETURNING lease_id").bind(c).bind(id).fetch_optional(&mut *tx).await.map_err(db)?;
-        if let Some(lease) = rotated {
-            intent.as_mut().unwrap()["lease_id"] = json!(lease);
-        }
-    }
+        sqlx::query_scalar("INSERT INTO company_world_repair_publications(company_id,episode_id,external_ref,payload,payload_sha256) VALUES($1,$2,$3,$4,$5) RETURNING jsonb_build_object('intent_id',id,'lease_id',lease_id,'payload',payload,'payload_sha256',payload_sha256,'external_ref',external_ref,'status',status)").bind(c).bind(id).bind(external_ref).bind(payload).bind(hash).fetch_one(&mut *tx).await.map_err(db)?
+    };
     sqlx::query("UPDATE company_world_repair_episodes SET stage=CASE WHEN bead_id IS NULL THEN 'publishing' ELSE stage END,updated_at=now() WHERE company_id=$1 AND id=$2").bind(c).bind(id).execute(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(Json(json!({"publication":intent,"episode":ep})))

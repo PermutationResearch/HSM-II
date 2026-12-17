@@ -247,17 +247,85 @@ pub async fn transition_tx(
     actor: &str,
     reason: &str,
 ) -> Result<AppliedTransition, TransitionError> {
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE")
-            .bind(task_id)
-            .bind(company_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-    let Some(current) = current else {
+    apply_change_tx(
+        tx,
+        task_id,
+        company_id,
+        TaskChange::State { expected_from, to },
+        actor,
+        reason,
+    )
+    .await?
+    .ok_or(TransitionError::Refused(TransitionRefusal::NotFound))
+}
+
+/// Changes whose lease, human hold, or terminal run must move with the state.
+/// Each variant fixes the allowed source and destination as well as its metadata.
+#[derive(Clone, Copy)]
+pub(super) enum TaskChange<'a> {
+    State {
+        expected_from: Option<TaskState>,
+        to: TaskState,
+    },
+    CancelUnclaimedStep(Uuid),
+    RetryRepair,
+    AcceptRepair,
+    ClaimVerifier(&'a str),
+    StageVerification(Uuid),
+    BlockVerification,
+}
+
+/// None means a conditional change did not move the task. In particular, a
+/// reviewed retry of an open task only clears its hold and checkout.
+pub(super) async fn apply_change_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: Uuid,
+    company_id: Uuid,
+    change: TaskChange<'_>,
+    actor: &str,
+    reason: &str,
+) -> Result<Option<AppliedTransition>, TransitionError> {
+    use TaskChange::*;
+    use TaskState::*;
+    let current: Option<(String, bool)> = sqlx::query_as(
+        "SELECT state, requires_human FROM tasks WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((current, requires_human)) = current else {
+        if matches!(change, CancelUnclaimedStep(_)) {
+            return Ok(None);
+        }
         return Err(TransitionError::Refused(TransitionRefusal::NotFound));
     };
     let from = TaskState::parse(&current)
         .ok_or_else(|| TransitionError::Refused(TransitionRefusal::UnknownState(current)))?;
+    let (expected_from, to) = match change {
+        State { expected_from, to } => (expected_from, to),
+        CancelUnclaimedStep(_) if matches!(from, Open | Blocked | WaitingAdmin) => {
+            (None, Cancelled)
+        }
+        RetryRepair if from == Open => {
+            sqlx::query(
+                "UPDATE tasks SET requires_human=false, checked_out_by=NULL, checked_out_until=NULL, updated_at=now() WHERE id=$1 AND company_id=$2",
+            )
+            .bind(task_id)
+            .bind(company_id)
+            .execute(&mut **tx)
+            .await?;
+            return Ok(None);
+        }
+        RetryRepair if matches!(from, Blocked | InProgress) => (None, Open),
+        AcceptRepair if from == Blocked && requires_human => (Some(Blocked), Open),
+        CancelUnclaimedStep(_) | RetryRepair | AcceptRepair => return Ok(None),
+        // Checkout admission can also admit a renewal, which already holds the lease.
+        ClaimVerifier(_) if from == InProgress => return Ok(None),
+        ClaimVerifier(_) => (Some(Open), InProgress),
+        StageVerification(_) => (Some(InProgress), ClosePending),
+        BlockVerification => (Some(InProgress), Blocked),
+    };
     if let Some(expected) = expected_from {
         if expected != from {
             return Err(TransitionError::Refused(TransitionRefusal::Unexpected {
@@ -282,21 +350,51 @@ pub async fn transition_tx(
     .bind(reason)
     .execute(&mut **tx)
     .await?;
-    let written: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE tasks SET state=$3, updated_at=now() \
-         WHERE id=$1 AND company_id=$2 AND state=$4 RETURNING id",
-    )
-    .bind(task_id)
-    .bind(company_id)
-    .bind(to.as_str())
-    .bind(from.as_str())
-    .fetch_optional(&mut **tx)
-    .await?;
+    let mut update = sqlx::QueryBuilder::<Postgres>::new("UPDATE tasks SET state=");
+    update.push_bind(to.as_str()).push(", updated_at=now()");
+    match change {
+        State { .. } => {}
+        CancelUnclaimedStep(instance_id) => {
+            update
+                .push(", checked_out_by=NULL, checked_out_until=NULL, status_reason=")
+                .push_bind(format!("process_instance_cancelled:{instance_id}"));
+        }
+        AcceptRepair => {
+            update.push(", requires_human=false");
+        }
+        ClaimVerifier(agent) => {
+            update
+                .push(", checked_out_by=")
+                .push_bind(agent)
+                .push(", checked_out_until=now()+interval '2 minutes'");
+        }
+        RetryRepair | StageVerification(_) | BlockVerification => {
+            update
+                .push(", checked_out_by=NULL, checked_out_until=NULL, requires_human=")
+                .push_bind(matches!(change, BlockVerification));
+            if let StageVerification(run) = change {
+                // PostgreSQL validates the exact settlement-pending run on this UPDATE.
+                update.push(", terminal_run_id=").push_bind(run);
+            }
+        }
+    }
+    update
+        .push(" WHERE id=")
+        .push_bind(task_id)
+        .push(" AND company_id=")
+        .push_bind(company_id)
+        .push(" AND state=")
+        .push_bind(from.as_str())
+        .push(" RETURNING id");
+    let written = update
+        .build_query_scalar::<Uuid>()
+        .fetch_optional(&mut **tx)
+        .await?;
     if written != Some(task_id) {
         // The row was locked, so this can only be a concurrent DELETE.
         return Err(TransitionError::Refused(TransitionRefusal::NotFound));
     }
-    Ok(AppliedTransition { from, to })
+    Ok(Some(AppliedTransition { from, to }))
 }
 
 #[cfg(test)]

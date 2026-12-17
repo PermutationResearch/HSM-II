@@ -37,6 +37,7 @@ pub(crate) use super::company_tool_http::{
     apply_company_bearer, company_api_base, resolve_company_id_param,
 };
 
+mod catalog_call;
 mod control_v2;
 pub use control_v2::CompanyOperatingContextTool;
 
@@ -1524,6 +1525,7 @@ impl Tool for CompanyToolCallTool {
                 "company_id":{"type":"string","description":"Company UUID (or set HSM_COMPANY_ID)."},
                 "tool_key":{"type":"string","description":"Catalog tool_key to invoke."},
                 "args":{"type":"object","description":"Tool arguments payload."},
+                "idempotency_key":{"type":"string","description":"Stable identifier for one external action. Required for mutations. Reuse with the same arguments after human approval."},
                 "flow":{"type":"object","description":"Optional flow metadata; defaults to {}."},
                 "dry_run":{"type":"boolean","description":"Validate/record without real side-effect."},
                 "simulate_pause":{"type":"string","description":"Optional: auth|approval for checkpoint testing."}
@@ -1568,6 +1570,23 @@ impl Tool for CompanyToolCallTool {
             "flow": flow,
             "dry_run": dry_run
         });
+        if let Some(key) = params.get("idempotency_key") {
+            let Some(key) = key.as_str().map(str::trim).filter(|key| !key.is_empty()) else {
+                return ToolOutput::error(
+                    "company_tool_call: idempotency_key must be a nonempty string",
+                );
+            };
+            body["idempotency_key"] = json!(key);
+        }
+        if let Some(context) = crate::company_os::worker_environment_lease::current_context() {
+            if context.owner.company_id.to_string() != company_id {
+                return ToolOutput::error(
+                    "company_tool_call: company differs from the worker lease",
+                );
+            }
+            body["task_id"] = json!(context.owner.task_id);
+            body["run_id"] = json!(context.owner.run_id);
+        }
         if let Some(kind) = simulate_pause {
             body["simulate_pause"] = Value::String(kind.to_string());
         }
@@ -1586,17 +1605,12 @@ impl Tool for CompanyToolCallTool {
         match req.send().await {
             Ok(resp) => {
                 let status = resp.status();
-                let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
-                    .await
-                    .unwrap_or_default();
-                if !status.is_success() {
-                    return ToolOutput::error(format!(
-                        "company_tool_call failed HTTP {}: {}",
-                        status.as_u16(),
-                        text.chars().take(600).collect::<String>()
-                    ));
+                match response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES).await {
+                    Ok(text) => catalog_call::output(&company_id, tool_key, status.as_u16(), text),
+                    Err(error) => ToolOutput::error(format!(
+                        "company_tool_call HTTP {status}: receipt unavailable ({error}). Verify the outcome before retrying."
+                    )),
                 }
-                ToolOutput::success("tool call submitted").with_metadata(json!({ "body": text }))
             }
             Err(e) => ToolOutput::error(format!("company_tool_call request failed: {e}")),
         }
@@ -1928,8 +1942,9 @@ impl Tool for CompanyWebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web for Company OS work through the company search gateway. Providers \
-         (SearXNG, Brave, Serper, DuckDuckGo) are tried in order; answers are cached per \
+        "Search the web for Company OS work through the company search gateway. A SearXNG \
+         service configured by the operator is used alone; otherwise Brave, Serper and \
+         DuckDuckGo are tried in order. Answers are cached per \
          company (freshness `news` expires fast, `stable` lasts days) and every result set is \
          kept as immutable evidence. The result names an evidence_ref \
          (web_search_evidence:<id>) to cite in decisions. Search-only; use company_web_extract \
@@ -3093,6 +3108,65 @@ impl Tool for CompanyPromoteFeedbackToTaskTool {
 
 const TOOL_DELEGATE_SUBAGENT: &str = "company_delegate_subagent";
 
+/// Appends the structured brief fields (`scope`, `done_when`, `do_not`) to the
+/// directive as the labelled lines the spawn boundary requires. The labelled
+/// text is what the server hashes into the spawn key, so a retry with the same
+/// fields stays idempotent.
+fn compose_delegation_directive(directive: &str, params: &Value) -> String {
+    let mut composed = directive.to_string();
+    for (field, label) in [
+        ("scope", "Scope"),
+        ("done_when", "Done when"),
+        ("do_not", "Do not"),
+    ] {
+        if let Some(value) = params
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            composed.push_str(&format!("\n{label}: {value}"));
+        }
+    }
+    composed
+}
+
+#[cfg(test)]
+mod delegation_directive_tests {
+    use super::*;
+
+    #[test]
+    fn structured_fields_compose_into_an_admissible_directive() {
+        let params = json!({
+            "scope": "src/company_os/subagent_delegation.rs",
+            "done_when": "a list of every settlement path with file:line",
+            "do_not": "edit files or run cargo",
+        });
+        let directive = compose_delegation_directive(
+            "Map how a subagent spawn reaches its terminal state.",
+            &params,
+        );
+        assert!(
+            directive.ends_with("\nDo not: edit files or run cargo"),
+            "{directive}"
+        );
+        assert_eq!(
+            crate::company_os::subagent_delegation::validate_delegation_directive(&directive),
+            Ok(()),
+            "{directive}"
+        );
+    }
+
+    #[test]
+    fn blank_fields_add_nothing() {
+        let params = json!({"scope": "  ", "done_when": null});
+        assert_eq!(
+            compose_delegation_directive("already structured", &params),
+            "already structured"
+        );
+    }
+}
+
 /// Delegate one focused unit of work to a governed subagent child run
 /// (bead `hsm-subagent-delegate-tool-l4lk`).  Prepares the spawn on the
 /// server's spawn ledger, then (by default) dispatches the child through the
@@ -3126,9 +3200,18 @@ impl Tool for CompanyDelegateSubagentTool {
          under a fixed role. Roles: `scout` (codebase/system reconnaissance), `researcher` \
          (evidence gathering with citations), `reviewer` (assess work, report ranked findings), \
          `oracle` (challenge assumptions) — all read-only scout lane — and `worker` (implement \
-         changes, full lane). The child is an ordinary governed task/run with parent lineage; \
-         spawn depth and per-run-tree spawn budgets are enforced server-side, so a refused spawn \
-         means the tree budget or depth cap is exhausted — do not retry with a new wording. \
+         changes, full lane). Do trivial work yourself: a lookup one search or read answers is \
+         refused (fewer than 12 words). Every directive must stand alone with three sections — \
+         `Scope:` (the files or area to look at), `Done when:` (the exact deliverable), and \
+         `Do not:` (what is out of bounds); pass them as `scope`, `done_when`, and `do_not` or \
+         write the labelled lines yourself, or the spawn is refused. \
+         The child is an ordinary governed task/run with parent lineage; \
+         spawn depth, per-run-tree spawn budgets, and a cap on children in flight at once are \
+         enforced server-side. A refused spawn over the depth or tree budget means that budget \
+         is exhausted — do not retry with a new wording; over the in-flight cap, wait for a \
+         child's completion nudge first. Each child ends with a close block (what it completed, \
+         omitted, and learned); its completion nudge tells you what it did, and your final \
+         response must list the subagents that contributed (role and child run id). \
          `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
          Set `wait_for_completion: true` to wait for the child run to finish and return its summary \
@@ -3163,7 +3246,19 @@ impl Tool for CompanyDelegateSubagentTool {
                 },
                 "directive": {
                     "type": "string",
-                    "description": "REQUIRED. The focused instruction the child executes. Self-contained: the child does not see this conversation."
+                    "description": "REQUIRED. The focused instruction the child executes. Self-contained: the child does not see this conversation. Must contain `Scope:`, `Done when:`, and `Do not:` lines unless those are passed as the fields below."
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "The specific files, directories, or system area the child should look at. Appended to the directive as a `Scope:` line."
+                },
+                "done_when": {
+                    "type": "string",
+                    "description": "What \"done\" looks like: the exact deliverable and its format. Appended as a `Done when:` line."
+                },
+                "do_not": {
+                    "type": "string",
+                    "description": "What the child must NOT do (paths to leave alone, actions it may not take). Appended as a `Do not:` line."
                 },
                 "parent_run_id": {
                     "type": "string",
@@ -3226,7 +3321,7 @@ impl Tool for CompanyDelegateSubagentTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(d) => d.to_string(),
+            Some(d) => compose_delegation_directive(d, &params),
             None => return ToolOutput::error("company_delegate_subagent: directive is required"),
         };
         let base = company_api_base();

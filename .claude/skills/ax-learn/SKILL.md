@@ -35,14 +35,7 @@ Use this skill to generate `AxLearn` code that matches the current API.
 ## Preferred Construction
 
 ```typescript
-import {
-  AxLearn,
-  ax,
-  ai,
-  type AxCheckpoint,
-  type AxStorage,
-  type AxTrace,
-} from '@ax-llm/ax';
+import { AxLearn, ax, ai, type AxCheckpoint, type AxStorage, type AxTrace } from "@ax-llm/ax";
 
 const storage: AxStorage = {
   save: async (_name, _item) => {
@@ -55,12 +48,12 @@ const storage: AxStorage = {
 };
 
 const teacher = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
 });
 
 const runtimeAI = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
 });
 
@@ -70,20 +63,20 @@ const gen = ax(`
 `);
 
 const agent = new AxLearn(gen, {
-  name: 'support-bot-v1',
+  name: "support-bot-v1",
   storage,
   teacher,
   runtimeAI,
-  mode: 'continuous',
+  mode: "continuous",
   budget: 12,
   examples: [
     {
-      customerQuery: 'Where is my order?',
-      supportReply: 'Your order is in transit and should arrive in 2 days.',
+      customerQuery: "Where is my order?",
+      supportReply: "Your order is in transit and should arrive in 2 days.",
     },
     {
-      customerQuery: 'I need a refund.',
-      supportReply: 'I can help with that. Please share your order number.',
+      customerQuery: "I need a refund.",
+      supportReply: "I can help with that. Please share your order number.",
     },
   ],
   generateExamples: false,
@@ -96,15 +89,15 @@ await agent.ready();
 
 ```typescript
 const prediction = await agent.forward(runtimeAI, {
-  customerQuery: 'My package is late.',
+  customerQuery: "My package is late.",
 });
 
 const traces = await agent.getTraces({ limit: 1 });
 if (traces[0]) {
   await agent.addFeedback(traces[0].id, {
     score: 0,
-    label: 'needs-empathy',
-    comment: 'Acknowledge the frustration more directly.',
+    label: "needs-empathy",
+    comment: "Acknowledge the frustration more directly.",
   });
 }
 ```
@@ -139,13 +132,13 @@ Use `applyUpdate(...)` only in `continuous` or `playbook` mode.
 ```typescript
 const update = await agent.applyUpdate({
   example: {
-    customerQuery: 'My package is late.',
+    customerQuery: "My package is late.",
   },
   prediction,
   feedback: {
     score: 0,
-    label: 'needs-empathy',
-    comment: 'Acknowledge the frustration more directly.',
+    label: "needs-empathy",
+    comment: "Acknowledge the frustration more directly.",
   },
 });
 ```
@@ -169,16 +162,16 @@ const update = await agent.applyUpdate({
 
 ```typescript
 const agent = new AxLearn(gen, {
-  name: 'agent-id',
+  name: "agent-id",
   storage,
   teacher,
   runtimeAI,
-  mode: 'batch', // 'batch' | 'continuous' | 'playbook'
+  mode: "batch", // 'batch' | 'continuous' | 'playbook'
   budget: 20,
   metric: async ({ prediction, example }) => {
     return prediction.supportReply === example.supportReply ? 1 : 0;
   },
-  criteria: 'accuracy and tone',
+  criteria: "accuracy and tone",
   judgeOptions: {},
   examples: [],
   useTraces: true,
@@ -206,7 +199,7 @@ const agent = new AxLearn(gen, {
 
 ```typescript
 type AxLearnResult = {
-  mode: 'batch' | 'continuous' | 'playbook';
+  mode: "batch" | "continuous" | "playbook";
   score: number;
   improvement: number;
   checkpointVersion: number;
@@ -215,10 +208,10 @@ type AxLearnResult = {
     validationExamples: number;
     feedbackExamples: number;
     durationMs: number;
-    mode: 'batch' | 'continuous' | 'playbook';
+    mode: "batch" | "continuous" | "playbook";
   };
   state?: {
-    mode: 'batch' | 'continuous' | 'playbook';
+    mode: "batch" | "continuous" | "playbook";
     instruction?: string;
     baseInstruction?: string;
     score?: number;

@@ -1,23 +1,16 @@
-// Per-trigger reputation (2026-11-08). Every hit of a trigger (a watch alert, a screener crossing) is recorded with
-// the definition it fired under, frozen at that moment: the direction it points, the horizon and the cost a move must
-// clear. After the horizon the hit is graded on prices published after it: the close of the minute holding the hit
-// and the close of the minute holding hit + horizon, or, for a measurement with no price history, a live reading taken
-// within tolerance of the horizon (later than that, the hit is recorded as missed, never graded on the wrong price).
-// A hit that starts while an earlier hit of the same trigger on the same reference is still open overlaps it and is
-// kept but not counted, so one move is not scored several times. Reputation is per trigger: graded hits, hit rate with
-// a Wilson interval, and the base rate (how often the same move cleared the cost over the reference's recent history).
-// Before an outcome counts, it is attributed (after SPAR): strategy-driven, external or uncertain. A hit whose move the
-// market made anyway (the reference moved with the market, within the cost of it) is external, so a cascade cannot
-// deprecate a rule and beta cannot promote one; a hit with no market price, or a measurement with no market to compare,
-// is uncertain. Only strategy-attributed hits move the hit rate and the Beta-Bernoulli lifecycle (lifecycle.mjs).
-// State lives in <home>/triggers.sqlite.
+// Per-trigger reputation (2026-11-08); the full rules are in web/research/AGENTS.md ("Grading, playbooks and memory").
+// Each hit is stored with the definition it fired under (direction, horizon, cost) and graded after the horizon on the
+// minute closes holding the hit and hit + horizon, or a live reading within tolerance (later is missed, never graded on
+// the wrong price). Hits overlapping an open hit of the same trigger and reference are kept, not counted. Reputation:
+// graded hits, hit rate with a Wilson interval, base rate. Outcomes are attributed first (strategy, external when the
+// market made the move within cost, uncertain without a market price); only strategy hits move the hit rate and the
+// Beta-Bernoulli lifecycle (lifecycle.mjs). State: <home>/triggers.sqlite.
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { lifecycleStatus, explorationScore } from './lifecycle.mjs';
+import { lifecycleStatus, explorationScore, round } from './lifecycle.mjs';
 
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 /** 95% Wilson interval for k hits in n trials. */
 export function wilson(k, n, z = 1.96) {

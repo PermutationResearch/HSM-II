@@ -4,30 +4,45 @@
 // is a card in <home>/ideas.sqlite. With a flow screener attached, its recent threshold crossings are candidates too,
 // each carrying its trigger's forward record so far (trigger-reputation.mjs). A saved idea that can be tracked from an entry value and checked for decay. market_pulse is
 // the live cross-venue snapshot: majors, funding, top prediction markets, and the desk's own alerts and ideas.
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { lifecycleStatus, explorationScore } from './lifecycle.mjs';
+import { lifecycleStatus, explorationScore, round, schema } from './lifecycle.mjs';
+import { gradeMove } from './trigger-reputation.mjs';
 
 // A saved idea is a hypothesis (after SPAR): preconditions, steps, rationale, success and failure patterns, and one
 // evidence source (a flow trigger, a frozen hypothesis, or a tracked price) whose attributed outcomes give it a computed
 // confidence and status. The book is capped and deduplicated.
 export const MAX_OPEN_IDEAS = 40;
+
+// A saved idea is a decision, graded once at its review date (web/research/AGENTS.md, 2026-11-09).
+export const SIZE_CLASSES = ['probe', 'small', 'standard', 'large'], MAX_HORIZON_HOURS = 8760;
+const KINDS = ['crypto', 'perp', 'equity', 'fx', 'rate'];
+export function readDeskState(home) {
+  try { const s = JSON.parse(readFileSync(join(home, 'desk-state.json'), 'utf8')); return { entries: (s.entries || []).slice(0, 20).map(({ key, kind, status, text, evidence }) => ({ key, kind, status, text, evidence })), recent: (s.recent || []).map(({ at, trace_id, question }) => ({ at, trace_id, question })) }; } catch { return null; }
+}
+function decisionOf({ selection, size_class, horizon_hours: h, asset, series_kind = 'crypto', direction, cost_bps = 10 }, at) {
+  const sel = String(selection ?? '').trim(), a = String(asset ?? '').trim();
+  if (sel.length < 3 || sel.length > 200 || !SIZE_CLASSES.includes(size_class) || !(h >= 0.25 && h <= MAX_HORIZON_HOURS)) throw new Error('a saved idea is a decision: selection, size_class and horizon_hours');
+  if (a && (!KINDS.includes(series_kind) || !['up', 'down'].includes(direction))) throw new Error('to be priced, give asset, series_kind and direction');
+  if (!(cost_bps >= 0 && cost_bps <= 1000)) throw new Error('cost_bps is 0 to 1000');
+  return { selection: sel, size_class, horizon_hours: h, review_at: at + Math.round(h * 3600), cost_bps, ...(a && { asset: a, series_kind, direction }) };
+}
 const normTitle = t => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 const pct = v => (Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : 'n/a');
 
-export function createIdeaDesk({ home, scanners, price, research, summaries = () => ({}), reputation = () => null, now = () => Date.now() }) {
+export function createIdeaDesk({ home, scanners, price, priceAt = async () => null, research, summaries = () => ({}), reputation = () => null, deskState = () => readDeskState(home), now = () => Date.now() }) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'ideas.sqlite'), db = new DatabaseSync(path);
   chmodSync(path, 0o600);
   db.exec(`CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, title TEXT NOT NULL, thesis TEXT NOT NULL, invalidation TEXT, evidence TEXT, test TEXT, tags TEXT, hypothesis_id TEXT,
     status TEXT NOT NULL, created_at INTEGER NOT NULL, tracking TEXT, outcome TEXT, closed_at INTEGER)`);
-  for (const col of ['shape TEXT', 'trig TEXT']) { try { db.exec(`ALTER TABLE ideas ADD COLUMN ${col}`); } catch { /* already there */ } }
+  for (const col of ['shape TEXT', 'trig TEXT', 'decision TEXT', 'desk_state TEXT', 'grade TEXT']) { try { db.exec(`ALTER TABLE ideas ADD COLUMN ${col}`); } catch { /* already there */ } }
   const sec = () => Math.floor(now() / 1000);
-  const parse = r => r && { ...r, evidence: JSON.parse(r.evidence || '[]'), test: r.test ? JSON.parse(r.test) : null, tags: JSON.parse(r.tags || '[]'), tracking: r.tracking ? JSON.parse(r.tracking) : null, shape: r.shape ? JSON.parse(r.shape) : null, trigger: r.trig ?? null };
+  const parse = r => r && { ...r, evidence: JSON.parse(r.evidence || '[]'), test: r.test ? JSON.parse(r.test) : null, tags: JSON.parse(r.tags || '[]'), tracking: r.tracking ? JSON.parse(r.tracking) : null, shape: r.shape ? JSON.parse(r.shape) : null, trigger: r.trig ?? null,
+    decision: r.decision ? JSON.parse(r.decision) : null, desk_state: r.desk_state ? JSON.parse(r.desk_state) : null, grade: r.grade ? JSON.parse(r.grade) : null };
   const recordOf = rep => (rep && Number.isFinite(rep.graded) ? lifecycleStatus({ hits: rep.hit ?? 0, n: rep.graded, base: rep.base_rate }) : null);
 
   async function proposeIdeas({ focus = 'all', limit = 6 } = {}) {
@@ -94,7 +109,7 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
   }
 
   const lines = (v, max = 6) => (Array.isArray(v) ? v.map(x => String(x).trim().slice(0, 300)).filter(Boolean).slice(0, max) : []);
-  function ideaCard({ title, thesis, invalidation, evidence = [], test = null, tags = [], hypothesis_id = null, trigger = null, preconditions = [], steps = [], rationale = '', success_patterns = [], failure_patterns = [] } = {}) {
+  async function ideaCard({ title, thesis, invalidation, evidence = [], test = null, tags = [], hypothesis_id = null, trigger = null, preconditions = [], steps = [], rationale = '', success_patterns = [], failure_patterns = [], selection, size_class, horizon_hours, asset, series_kind, direction, cost_bps } = {}) {
     const t = String(title ?? '').trim(), th = String(thesis ?? '').trim();
     if (!t || t.length > 160) throw new Error('title must be 1–160 characters');
     if (th.length < 10 || th.length > 1200) throw new Error('thesis must be 10–1200 characters');
@@ -103,25 +118,51 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
     const open = db.prepare("SELECT * FROM ideas WHERE status='open'").all().map(parse);
     const dup = open.find(i => normTitle(i.title) === normTitle(t) || (trig && i.trigger === trig) || (hypothesis_id && i.hypothesis_id === hypothesis_id));
     if (dup) return { kind: 'idea', duplicate_of: dup.id, idea: dup, note: 'Already on the book (same title, trigger or hypothesis); nothing saved. Add to it instead of a second card.' };
+    const created = sec(), decision = decisionOf({ selection, size_class, horizon_hours, asset, series_kind, direction, cost_bps }, created);
     if (open.length >= MAX_OPEN_IDEAS) throw new Error(`the book holds ${MAX_OPEN_IDEAS} open ideas, its cap; close one first (list_ideas shows each one's status)`);
+    let tracking = null;
+    if (decision.asset) {
+      const entry = await price({ asset: decision.asset, series_kind: decision.series_kind });
+      if (!Number.isFinite(entry)) throw new Error(`no price for ${decision.asset}`);
+      tracking = { asset: decision.asset, series_kind: decision.series_kind, direction: decision.direction, entry, entry_at: created };
+    }
+    const snapshot = { taken_at: created, ...(deskState() ?? { entries: [], recent: [] }) };
     const shape = { preconditions: lines(preconditions), steps: lines(steps), rationale: String(rationale ?? '').slice(0, 600), success_patterns: lines(success_patterns), failure_patterns: lines(failure_patterns) };
     const id = randomUUID();
-    db.prepare("INSERT INTO ideas (id, title, thesis, invalidation, evidence, test, tags, hypothesis_id, status, created_at, shape, trig) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)")
-      .run(id, t, th, invalidation ? String(invalidation).slice(0, 600) : null, JSON.stringify(ev), test ? JSON.stringify(test) : null, JSON.stringify((tags || []).slice(0, 8).map(String)), hypothesis_id, sec(), JSON.stringify(shape), trig);
-    return { kind: 'idea', idea: parse(db.prepare('SELECT * FROM ideas WHERE id=?').get(id)), note: 'Saved as a hypothesis. Its confidence comes from its evidence source (trigger, hypothesis or tracked price): list_ideas and decay_check compute it.' };
+    db.prepare("INSERT INTO ideas (id, title, thesis, invalidation, evidence, test, tags, hypothesis_id, status, created_at, shape, trig, decision, tracking, desk_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)")
+      .run(id, t, th, invalidation ? String(invalidation).slice(0, 600) : null, JSON.stringify(ev), test ? JSON.stringify(test) : null, JSON.stringify((tags || []).slice(0, 8).map(String)), hypothesis_id, created, JSON.stringify(shape), trig, JSON.stringify(decision), tracking ? JSON.stringify(tracking) : null, JSON.stringify(snapshot));
+    return { kind: 'idea', idea: parse(db.prepare('SELECT * FROM ideas WHERE id=?').get(id)), note: `Saved as a decision, graded at review_at${tracking ? '' : ' by hand (no asset)'}.` };
   }
 
-  /** The idea's Beta-Bernoulli record from its evidence source: a trigger's attributed hits, a hypothesis's forward fires, or the tracked move. */
+  // Kept once made. A live price counts only within a quarter of the horizon after review_at; later is missed.
+  async function gradeOf(idea) {
+    const d = idea.decision;
+    if (!d || idea.grade) return idea.grade;
+    const t = sec(), tr = idea.tracking, store = g => { db.prepare('UPDATE ideas SET grade=? WHERE id=?').run(JSON.stringify(g), idea.id); return g; };
+    if (t < d.review_at) return { status: 'pending' };
+    if (!tr || tr.entry_at >= d.review_at) return store({ status: 'ungradeable', graded_at: t });
+    const [histEntry, histExit] = await Promise.all([priceAt(tr, tr.entry_at), priceAt(tr, d.review_at)]).catch(() => [null, null]);
+    let entry = tr.entry, exit = null, source = null;
+    if (Number.isFinite(histExit)) { exit = histExit; source = 'history'; if (histEntry > 0) entry = histEntry; }
+    else if (t - d.review_at <= d.horizon_hours * 900) { exit = await price(tr).catch(() => null); source = 'live'; if (!Number.isFinite(exit)) return { status: 'waiting' }; }
+    const g = gradeMove({ entry, exit, direction: tr.direction === 'down' ? -1 : 1, cost_bps: d.cost_bps });
+    return store(g ? { status: g.hit ? 'hit' : 'miss', graded_at: t, entry, exit, move: g.move, price_source: source } : { status: 'missed', graded_at: t });
+  }
+
+  /** The idea's Beta-Bernoulli record from its evidence source: a trigger's attributed hits, a hypothesis's forward fires, or the decision's grade (older cards: the tracked move). */
   async function confidenceOf(idea) {
     if (idea.trigger) return { source: 'trigger', ...recordOf(reputation(idea.trigger)) ?? lifecycleStatus({ hits: 0, n: 0 }) };
     if (idea.hypothesis_id) { const g = await research.grade({ id: idea.hypothesis_id }).catch(() => null), o = g?.out_of_sample; if (o && Number.isFinite(o.fires)) return { source: 'hypothesis', ...lifecycleStatus({ hits: Math.round((o.hit_rate ?? 0) * o.fires), n: o.fires, base: o.base_rate }) }; }
+    if (idea.decision) { const g = await gradeOf(idea); return ['hit', 'miss'].includes(g.status) ? { source: 'decision', ...lifecycleStatus({ hits: g.status === 'hit' ? 1 : 0, n: 1 }) } : { source: null, ...lifecycleStatus({ hits: 0, n: 0 }) }; }
     if (idea.tracking && sec() - idea.tracking.entry_at >= 86400) { const p = await price(idea.tracking).catch(() => null); if (Number.isFinite(p)) return { source: 'tracked', ...lifecycleStatus({ hits: (p / idea.tracking.entry - 1) * (idea.tracking.direction === 'down' ? -1 : 1) > 0 ? 1 : 0, n: 1 }) }; }
     return { source: null, ...lifecycleStatus({ hits: 0, n: 0 }) };
   }
   const getIdea = id => { const r = parse(db.prepare('SELECT * FROM ideas WHERE id=?').get(String(id ?? ''))); if (!r) throw new Error('No such idea; list_ideas shows them'); return r; };
 
   async function trackIdea({ id, asset, series_kind = 'crypto', direction = 'up' } = {}) {
-    const idea = getIdea(id), entry = await price({ asset, series_kind });
+    const idea = getIdea(id);
+    if (idea.decision && (idea.tracking || sec() >= idea.decision.review_at)) throw new Error('a decision took its entry when saved');
+    const entry = await price({ asset, series_kind });
     if (!Number.isFinite(entry)) throw new Error(`no price for ${asset}`);
     const tracking = { asset, series_kind, direction, entry, entry_at: sec() };
     db.prepare('UPDATE ideas SET tracking=? WHERE id=?').run(JSON.stringify(tracking), idea.id);
@@ -139,15 +180,20 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
       const inLift = g.in_sample?.holdout?.lift ?? g.in_sample?.train?.lift, outLift = g.out_of_sample.lift;
       checks.push({ check: 'hypothesis out of sample', status: g.status, in_sample_lift: inLift, out_of_sample_lift: outLift, fires: g.out_of_sample.fires, decaying: Number.isFinite(inLift) && Number.isFinite(outLift) ? outLift < inLift * 0.8 : null });
     }
+    const grade = await gradeOf(idea);
+    if (grade) checks.push({ check: 'decision', ...grade });
     const confidence = await confidenceOf(idea);
-    const verdict = confidence.status === 'deprecated' ? 'deprecated: its attributed record fell below its base rate' : !checks.length && !idea.trigger ? 'nothing to check: track it or link a hypothesis or trigger' : checks.some(c => c.decaying === true) ? 'decaying' : checks.some(c => c.status === 'not_supported') ? 'not supported' : checks.some(c => Number.isFinite(c.move_pct) && c.move_pct < 0) ? 'moving against' : 'holding';
+    const verdict = confidence.status === 'deprecated' ? 'deprecated: its attributed record fell below its base rate' : ['hit', 'miss', 'missed', 'ungradeable'].includes(grade?.status) ? `${grade.status} at review` : !checks.length && !idea.trigger ? 'nothing to check: track it or link a hypothesis or trigger' : checks.some(c => c.decaying === true) ? 'decaying' : checks.some(c => c.status === 'not_supported') ? 'not supported' : checks.some(c => Number.isFinite(c.move_pct) && c.move_pct < 0) ? 'moving against' : 'holding';
     return { kind: 'idea_decay', id: idea.id, title: idea.title, checked_at: sec(), verdict, checks, confidence, note: 'Decay compares how the idea is doing now with what raised it: the tracked move since entry, and a linked hypothesis\'s out-of-sample lift against its in-sample lift (decaying below 80%).' };
   }
 
   async function listIdeas({ status = 'open' } = {}) {
     const rows = db.prepare(`SELECT * FROM ideas ${status === 'all' ? '' : 'WHERE status=?'} ORDER BY created_at DESC LIMIT 50`).all(...(status === 'all' ? [] : [status])).map(parse);
-    return { kind: 'ideas', cap: MAX_OPEN_IDEAS, ideas: await Promise.all(rows.map(async i => ({ id: i.id, title: i.title, status: i.status, created_at: i.created_at, tracking: i.tracking, hypothesis_id: i.hypothesis_id, trigger: i.trigger, tags: i.tags, shape: i.shape, confidence: await confidenceOf(i) }))) };
+    const listed = await Promise.all(rows.map(async i => ({ id: i.id, title: i.title, status: i.status, created_at: i.created_at, decision: i.decision, grade: await gradeOf(i), tracking: i.tracking, hypothesis_id: i.hypothesis_id, trigger: i.trigger, tags: i.tags, shape: i.shape, confidence: await confidenceOf(i) })));
+    return { kind: 'ideas', cap: MAX_OPEN_IDEAS, ideas: listed, by_size_class: sizeRecord() };
   }
+  // Hits per size class over all graded decisions: a larger class should hit more often.
+  const sizeRecord = () => Object.fromEntries(SIZE_CLASSES.map(c => { const r = db.prepare("SELECT COUNT(*) n, SUM(grade->>'status'='hit') k FROM ideas WHERE decision->>'size_class'=? AND grade->>'status' IN ('hit','miss')").get(c); return [c, { graded: r.n, hits: r.k ?? 0, hit_rate: r.n ? round(r.k / r.n) : null }]; }));
   /** Open ideas' ids and titles, synchronously (for the launcher). */
   const openIdeas = () => db.prepare("SELECT id, title FROM ideas WHERE status='open' ORDER BY created_at DESC LIMIT 50").all();
   function closeIdea({ id, outcome } = {}) {
@@ -168,13 +214,12 @@ export function createIdeaDesk({ home, scanners, price, research, summaries = ()
       note: 'A live snapshot: Hyperliquid perps for prices and funding (perp marks, not spot), Polymarket\'s most traded events, and this desk\'s watches, alerts and ideas. Not the saved-signal pulse (research_market_pulse).' };
   }
 
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = () => [
     { name: 'propose_ideas', description: 'Scan live sources for research ideas worth a look: funding spreads between venues and funding extremes with open interest behind them (perps), a supply-rate gap (lending), cross-venue prediction gaps (prediction, slow), frozen hypotheses holding out of sample (series), and the flow screener\'s recent threshold crossings with each trigger\'s forward record (flow). Each comes with evidence, a test and what would invalidate it; nothing is saved.', inputSchema: schema({ focus: { type: 'string', enum: ['all', 'perps', 'flow', 'lending', 'prediction', 'series'] }, limit: { type: 'integer', minimum: 1, maximum: 10 } }), handler: proposeIdeas },
-    { name: 'idea_card', description: 'Save an idea as a hypothesis: title, thesis, what would invalidate it, preconditions, steps, rationale, success and failure patterns, its evidence and the test that checks it, and its evidence source (a frozen hypothesis id or a flow trigger key). Duplicates are refused; the book is capped. Only when the person asks to keep or save an idea.', inputSchema: schema({ preconditions: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, steps: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, rationale: { type: 'string', maxLength: 600 }, success_patterns: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, failure_patterns: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, trigger: { type: 'string', maxLength: 120 }, title: { type: 'string', maxLength: 160 }, thesis: { type: 'string', maxLength: 1200 }, invalidation: { type: 'string', maxLength: 600 }, evidence: { type: 'array', maxItems: 8 }, test: { type: 'object' }, tags: { type: 'array', items: { type: 'string', maxLength: 30 }, maxItems: 8 }, hypothesis_id: { type: 'string', maxLength: 64 } }, ['title', 'thesis']), handler: ideaCard },
+    { name: 'idea_card', description: 'Save an idea as a decision: selection (what is traded, which side), size_class (relative conviction, never an order), horizon_hours; with asset and direction it is graded on the price at its review date. Also title, thesis, what would invalidate it, preconditions, steps, rationale, success and failure patterns, its evidence and the test that checks it, and its evidence source (a frozen hypothesis id or a flow trigger key). Duplicates are refused; the book is capped. Only when the person asks to keep or save an idea.', inputSchema: schema({ selection: { type: 'string', maxLength: 200 }, size_class: { type: 'string', enum: SIZE_CLASSES }, horizon_hours: { type: 'number', minimum: 0.25, maximum: MAX_HORIZON_HOURS }, asset: { type: 'string', maxLength: 32 }, series_kind: { type: 'string', enum: KINDS }, direction: { type: 'string', enum: ['up', 'down'] }, cost_bps: { type: 'number', minimum: 0, maximum: 1000 }, preconditions: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, steps: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, rationale: { type: 'string', maxLength: 600 }, success_patterns: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, failure_patterns: { type: 'array', items: { type: 'string', maxLength: 300 }, maxItems: 6 }, trigger: { type: 'string', maxLength: 120 }, title: { type: 'string', maxLength: 160 }, thesis: { type: 'string', maxLength: 1200 }, invalidation: { type: 'string', maxLength: 600 }, evidence: { type: 'array', maxItems: 8 }, test: { type: 'object' }, tags: { type: 'array', items: { type: 'string', maxLength: 30 }, maxItems: 8 }, hypothesis_id: { type: 'string', maxLength: 64 } }, ['title', 'thesis', 'selection', 'size_class', 'horizon_hours']), handler: ideaCard },
     { name: 'track_idea', description: 'Track a saved idea against a price: records the entry value now (asset and series_kind: crypto, perp, equity, fx, rate) and the direction the idea expects.', inputSchema: schema({ id: { type: 'string', maxLength: 64 }, asset: { type: 'string', maxLength: 32 }, series_kind: { type: 'string', enum: ['crypto', 'perp', 'equity', 'fx', 'rate'] }, direction: { type: 'string', enum: ['up', 'down'] } }, ['id', 'asset']), handler: trackIdea },
     { name: 'decay_check', description: 'Check whether a saved idea still holds: the tracked move since entry and a linked hypothesis\'s out-of-sample lift against its in-sample lift, with a verdict (holding, moving against, decaying, not supported).', inputSchema: schema({ id: { type: 'string', maxLength: 64 } }, ['id']), handler: decayCheck },
-    { name: 'list_ideas', description: 'List saved ideas (open, closed or all).', inputSchema: schema({ status: { type: 'string', enum: ['open', 'closed', 'all'] } }), handler: listIdeas },
+    { name: 'list_ideas', description: 'List saved ideas (open, closed or all) with each decision\'s grade and hits per size class.', inputSchema: schema({ status: { type: 'string', enum: ['open', 'closed', 'all'] } }), handler: listIdeas },
     { name: 'close_idea', description: 'Close a saved idea with its outcome. Only when asked.', inputSchema: schema({ id: { type: 'string', maxLength: 64 }, outcome: { type: 'string', maxLength: 600 } }, ['id']), handler: closeIdea },
     { name: 'market_pulse', description: 'A live cross-venue snapshot: BTC, ETH, SOL and HYPE perp marks with 24 h change, funding and open interest, the funding regime across large perps, Polymarket\'s most traded events, and this desk\'s watches, alerts and open ideas.', inputSchema: schema({}), handler: marketPulse },
   ];

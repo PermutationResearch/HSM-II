@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, writeFile, chmod, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {codexStreamingModelCall} from '../core/streaming-models.mjs';
+import {codexStreamingModelCall} from '../models/streaming-models.mjs';
 
 // Behaves like `codex app-server` 0.163 as probed on 2026-11-17: thread/start launches every server defined in the
 // config unless the thread's config sets it `enabled: false`, and disabling a name that is not defined fails the thread.

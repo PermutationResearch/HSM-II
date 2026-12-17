@@ -27,7 +27,6 @@ import {
 } from "@/app/lib/prompt-data-fence";
 import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import {
-  alignedFoldCount,
   renderStableFirst,
   splitStableAndPerTurn,
 } from "@/app/lib/agent-chat-prompt-layout.mjs";
@@ -69,6 +68,8 @@ import {
 } from "@/app/lib/hsm-api-types";
 import { selectCompanyOsQualityContextForPrompt } from "@/app/lib/company-os-quality-context";
 import { hostBoundRuntimeModel } from "@/app/lib/host-bound-runtime-model.mjs";
+import { persistAgentRunFinalization, postTaskNote } from "@/app/lib/agent-run-finalization";
+import { startWorkerExecute } from "@/app/lib/worker-execute-start";
 export { planWorkflowEconomicsConversation, planWorkflowEconomicsFromNotes };
 export {
   buildContextWindowUsage,
@@ -814,11 +815,8 @@ async function postTaskActionNote(
   actor: string,
   failureContext: string,
 ): Promise<void> {
-  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, actor }),
-  }).catch((error) => logBestEffortFailure(failureContext, error));
+  const written = await postTaskNote({ upstream: UPSTREAM, taskId, text, actor });
+  if (!written.ok) logBestEffortFailure(failureContext, written.detail);
 }
 
 async function executeCreateTaskAction(params: TaskActionExecution): Promise<TaskActionResult> {
@@ -3736,27 +3734,30 @@ async function startDirectWorkerExecution(params: {
   if (params.profileDispatch.ralphIterations > 0) {
     payload.ralph_iterations = Math.min(5, params.profileDispatch.ralphIterations);
   }
-  const response = await fetch(
-    `${UPSTREAM}/api/company/tasks/${encodeURIComponent(params.activeTaskId)}/execute-worker`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: params.signal,
-    },
-  );
-  if (!response.ok) {
-    const detail = (await readTextCapped(response).catch(() => "")) || response.statusText;
+  const start = await startWorkerExecute({
+    upstream: UPSTREAM,
+    companyId: params.companyId,
+    taskId: params.activeTaskId,
+    runId: params.runId,
+    payload,
+    signal: params.signal,
+    fetchImpl: fetch,
+  });
+  if (!start.ok) {
+    if (!start.runSettled.ok) {
+      logBestEffortFailure("worker start-failure run settle", start.runSettled.detail);
+    }
     return {
       ok: false,
       result: {
         ok: false,
-        error: `worker execute start failed: ${detail || response.statusText}`,
-        httpStatus: response.status || 502,
+        error: start.error,
+        httpStatus: start.httpStatus,
         runId: params.runId,
       },
     };
   }
+  const response = start.response;
   const payloadBody = await readResponseObject(response);
   const canonicalRunId = isStringValue(payloadBody.run_id) && payloadBody.run_id.trim()
     ? payloadBody.run_id.trim()
@@ -4031,26 +4032,28 @@ async function finalizeTerminalWorker(params: {
     evidenceItemCount: params.observation.taskToolCalls,
     runMeta: params.observation.run?.meta ?? {},
   });
-  await fetch(
-    `${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.runId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        status: params.observation.status,
-        summary: params.summary,
-        finished_at: true,
-        meta: {
-          ...params.observation.run?.meta,
-          ...params.canonicalRunMeta,
-          execution_mode: finalMode,
-          execution_verified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
-          artifact_grade: grade.artifact_grade,
-          promotion_gate: grade.promotion_gate,
-        },
-      }),
+  const recorded = await persistAgentRunFinalization({
+    upstream: UPSTREAM,
+    companyId: params.companyId,
+    runId: params.runId,
+    body: {
+      status: params.observation.status,
+      summary: params.summary,
+      finished_at: true,
+      meta: {
+        ...params.observation.run?.meta,
+        ...params.canonicalRunMeta,
+        execution_mode: finalMode,
+        execution_verified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
+        artifact_grade: grade.artifact_grade,
+        promotion_gate: grade.promotion_gate,
+      },
     },
-  );
+  });
+  if (!recorded.ok) {
+    // The outcome is not in Company OS, so the turn is not finalized there.
+    logBestEffortFailure(`agent run ${params.runId} finalize write`, recorded.detail);
+  }
   const shouldMirror = params.persistAgentNote
     && params.observation.status === "success"
     && params.state.sawWorkerEvidence
@@ -4067,7 +4070,7 @@ async function finalizeTerminalWorker(params: {
     workerEvidence: params.state.sawWorkerEvidence,
     executionVerified: params.state.sawWorkerEvidence && params.state.sawHighValueToolEvidence,
     summary: params.summary,
-    finalized: true,
+    finalized: recorded.ok,
   };
 }
 
@@ -4552,265 +4555,5 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     turnPlan,
     canonicalRunMeta,
     signal,
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Context compaction — keeps LLM message history bounded so long operator
-// threads don't blow the context window or inflate costs.
-//
-// Strategy:
-//   • If notes ≤ COMPACT_NOTE_THRESHOLD AND total chars ≤ COMPACT_CHAR_THRESHOLD → no-op.
-//   • Otherwise: take the older (N - COMPACT_KEEP_RECENT) notes, build a
-//     compact prose summary, fold it into the system prompt extension, and
-//     only send the COMPACT_KEEP_RECENT most recent notes as actual
-//     user/assistant turns.
-//   • The summary is also written to company_memory_entries (scope=shared,
-//     source=agent_chat_compaction) so the supermemory can surface it later
-//     as relevant history.
-// ---------------------------------------------------------------------------
-
-/** Compact when the thread exceeds this many notes … */
-const COMPACT_NOTE_THRESHOLD = 18;
-/** … or this many total characters across all note texts. */
-const COMPACT_CHAR_THRESHOLD = 7_000;
-/** How many recent notes to keep verbatim as LLM messages after compaction. */
-const COMPACT_KEEP_RECENT = 8;
-/** Block-aligned folding moves the fold boundary this many notes at a time. */
-const COMPACT_FOLD_BLOCK = 4;
-
-function conversationMessageRole(actor: string): "user" | "assistant" {
-  return actor === "operator" ? "user" : "assistant";
-}
-
-export type ArchivedNote = {
-  /** 1-based index in the original thread (stable across compactions). */
-  index: number;
-  actor: string;
-  at: string;
-  /** Full text — never truncated.  This is the "lossless" half of LCM. */
-  text: string;
-};
-
-export type CompactionResult = {
-  /** Whether compaction was applied. */
-  compacted: boolean;
-  /** Older notes condensed into prose (present only when compacted). */
-  compactionSummary: string | null;
-  /** Number of notes that were compacted away. */
-  compactedCount: number;
-  /** LLM message history ready to be sent (recent notes only after compaction). */
-  messageHistory: Array<{ role: "user" | "assistant"; content: string }>;
-  /**
-   * Full text of every archived note, keyed by 1-based index.
-   * Present only when `compacted === true`.  The model can retrieve any of
-   * these via the `recall_archived_notes` tool during the chat turn.
-   */
-  archivedNotes: ArchivedNote[];
-};
-
-/**
- * Decide whether to compact and build the message history + optional summary.
- *
- * Call this **before** building the `messages` array for the LLM.  When
- * `compacted === true`, prepend `compactionSummary` to the system prompt.
- */
-export function compactNotesForLlm(
-  notes: StigNote[],
-  /**
-   * `blockAligned` (HSM_AGENT_CHAT_CACHE_LAYOUT) folds in whole blocks so the
-   * summary and verbatim window stay byte-identical between folds, and drops
-   * the recall-tool pointer on paths that expose no tools.
-   */
-  options: { blockAligned?: boolean } = {},
-): CompactionResult {
-  const filtered = notes.filter((n) => n.text?.trim());
-  const totalChars = filtered.reduce((s, n) => s + n.text.length, 0);
-  const needsCompaction =
-    filtered.length > COMPACT_NOTE_THRESHOLD || totalChars > COMPACT_CHAR_THRESHOLD;
-  const foldCount = options.blockAligned
-    ? alignedFoldCount(filtered.length, COMPACT_KEEP_RECENT, COMPACT_FOLD_BLOCK)
-    : Math.max(0, filtered.length - COMPACT_KEEP_RECENT);
-
-  if (!needsCompaction || (options.blockAligned && foldCount === 0)) {
-    return {
-      compacted: false,
-      compactionSummary: null,
-      compactedCount: 0,
-      archivedNotes: [],
-      messageHistory: filtered.map((n) => ({
-        role: conversationMessageRole(n.actor),
-        content: n.text,
-      })),
-    };
-  }
-
-  const olderNotes = filtered.slice(0, foldCount);
-  const recentNotes = filtered.slice(foldCount);
-
-  // ── LCM: preserve full archived notes for on-demand retrieval ─────────
-  const archivedNotes: ArchivedNote[] = olderNotes.map((n, i) => ({
-    index: i + 1,
-    actor: n.actor,
-    at: n.at ?? "",
-    text: n.text,
-  }));
-
-  // Build a compact prose summary with indexed references so the model can
-  // request any specific archived note via the recall_archived_notes tool.
-  const summaryLines = olderNotes.map((n, i) => {
-    const idx = i + 1;
-    const actor = n.actor === "operator" ? "Operator" : n.actor;
-    const ts = n.at ? n.at.slice(0, 16).replace("T", " ") : "";
-    const snippet = n.text.trim().replace(/\n+/g, " ").slice(0, 240);
-    const ellipsis = n.text.length > 240 ? "…" : "";
-    return `- [#${idx} ${actor}${ts ? ` @ ${ts}` : ""}]: ${snippet}${ellipsis}`;
-  });
-
-  const compactionSummary = [
-    `## Compacted conversation history (${olderNotes.length} earlier message${olderNotes.length === 1 ? "" : "s"})`,
-    "",
-    "The following is a condensed record of the thread before the current exchange.",
-    "Treat it as authoritative context but do not repeat or re-summarize it in your reply.",
-    options.blockAligned
-      ? "Exact wording of archived messages that match the latest message is attached to it."
-      : `If you need the exact wording of any archived message, call the **recall_archived_notes** tool with the note indices (e.g. [1, 3, 7]).`,
-    "",
-    summaryLines.join("\n"),
-  ].join("\n");
-
-  return {
-    compacted: true,
-    compactionSummary,
-    compactedCount: olderNotes.length,
-    archivedNotes,
-    messageHistory: recentNotes.map((n) => ({
-      role: conversationMessageRole(n.actor),
-      content: n.text,
-    })),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// LCM: Deterministic recall — engine-driven retrieval of archived notes.
-//
-// After compaction, the engine (not the model) scans the latest user message
-// for references to archived content.  Matching notes are injected into the
-// system prompt so the model has exact wording without needing to call a tool.
-//
-// Matching strategies (applied in order, deduplicated):
-//   1. Explicit index references:  #1, #3, "note 5", "message 12"
-//   2. Keyword overlap:  BM25-lite scoring between user query and each note
-// ---------------------------------------------------------------------------
-
-const LCM_MAX_RECALL_NOTES = 4;
-const LCM_MAX_RECALL_CHARS = 3_000;
-const LCM_KEYWORD_MIN_SCORE = 2;
-
-function extractReferencedIndices(query: string): number[] {
-  const indices: number[] = [];
-  // #1, #3, note 5, message 12, turn 7
-  const patterns = [
-    /#(\d{1,3})\b/g,
-    /\b(?:note|message|turn|msg)\s*(\d{1,3})\b/gi,
-  ];
-  for (const re of patterns) {
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(query)) !== null) {
-      const idx = parseInt(m[1], 10);
-      if (idx > 0) indices.push(idx);
-    }
-  }
-  return [...new Set(indices)];
-}
-
-function keywordOverlapScore(query: string, text: string): number {
-  const queryWords = new Set(
-    query
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((w) => w.length > 2),
-  );
-  const textLower = text.toLowerCase();
-  let score = 0;
-  for (const word of queryWords) {
-    if (textLower.includes(word)) score++;
-  }
-  return score;
-}
-
-export function recallRelevantArchivedNotes(
-  query: string,
-  archived: ArchivedNote[],
-): string | null {
-  if (!archived.length || !query.trim()) return null;
-
-  const recalled = new Map<number, ArchivedNote>();
-
-  // Strategy 1: explicit index references
-  for (const idx of extractReferencedIndices(query)) {
-    const note = archived.find((n) => n.index === idx);
-    if (note) recalled.set(note.index, note);
-  }
-
-  // Strategy 2: keyword overlap (fill up to LCM_MAX_RECALL_NOTES)
-  if (recalled.size < LCM_MAX_RECALL_NOTES) {
-    const scored = archived
-      .filter((n) => !recalled.has(n.index))
-      .map((n) => ({ note: n, score: keywordOverlapScore(query, n.text) }))
-      .filter((s) => s.score >= LCM_KEYWORD_MIN_SCORE)
-      .sort((a, b) => b.score - a.score);
-
-    for (const { note } of scored) {
-      if (recalled.size >= LCM_MAX_RECALL_NOTES) break;
-      recalled.set(note.index, note);
-    }
-  }
-
-  if (recalled.size === 0) return null;
-
-  // Build recall block, respecting char budget
-  const sorted = [...recalled.values()].sort((a, b) => a.index - b.index);
-  const lines: string[] = [];
-  let chars = 0;
-  for (const n of sorted) {
-    const line = `[#${n.index} ${n.actor}${n.at ? ` @ ${n.at.slice(0, 16).replace("T", " ")}` : ""}]:\n${n.text}`;
-    if (chars + line.length > LCM_MAX_RECALL_CHARS && lines.length > 0) break;
-    lines.push(line);
-    chars += line.length;
-  }
-
-  return [
-    `## LCM Recall — ${lines.length} archived note(s) retrieved`,
-    "Full text of notes matching your current query (retrieved from the compacted history).",
-    "",
-    lines.join("\n\n"),
-  ].join("\n");
-}
-
-/**
- * Persist a compaction summary to company shared memory (supermemory) so it
- * remains searchable after the active task thread is long gone.
- *
- * Persist asynchronously; callers should log any failure they choose not to await.
- */
-export async function saveCompactionToMemory(
-  companyId: string,
-  taskId: string,
-  persona: string,
-  summary: string,
-): Promise<void> {
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/memory`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: `Chat compaction · ${persona} · task ${taskId.slice(0, 8)}`,
-      body: summary,
-      scope: "shared",
-      source: "agent_chat_compaction",
-      kind: "general",
-      tags: ["compaction", `task:${taskId}`, `persona:${persona}`],
-    }),
   });
 }

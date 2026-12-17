@@ -242,18 +242,14 @@ pub(crate) async fn company_host_proof(
             no_store,
             Json(json!({ "error": error, "code": "host_proof_nonce_invalid" })),
         ),
-        Err(super::run_capability_grant::HostProofError::Unconfigured(error)) => {
-            // The caller is unauthenticated, so the cause goes to the log only.
-            tracing::warn!(%error, "host proof unavailable");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                no_store,
-                Json(json!({
-                    "error": "run capability signing authority is not configured",
-                    "code": "host_proof_unavailable"
-                })),
-            )
-        }
+        Err(super::run_capability_grant::HostProofError::Unconfigured) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            no_store,
+            Json(json!({
+                "error": "run capability signing authority is not configured",
+                "code": "host_proof_unavailable"
+            })),
+        ),
     }
 }
 
@@ -4425,7 +4421,7 @@ pub(crate) async fn company_ops_overview(
     };
     let cost_per_resolved_operation =
         (tasks_closed_14d > 0).then(|| spend_last_14d_usd / tasks_closed_14d as f64);
-    let audit = load_company_audit_summary(company.hsmii_home.as_deref()).await;
+    let audit = load_company_audit_summary(pool, company_id).await;
     let heartbeat_runtime = if let Some(home_str) = company
         .hsmii_home
         .as_deref()
@@ -4574,7 +4570,7 @@ pub(crate) async fn company_ops_overview(
                 "bundle_export_import": true,
             },
             "persistent_audit_views": {
-                "task_trail_available": audit.available,
+                "run_audit_available": audit.available,
                 "governance_events_available": true,
                 "spend_events_available": true,
             },
@@ -5372,7 +5368,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
              AND scope = 'shared'
              AND is_latest = true
              AND (valid_from IS NULL OR valid_from <= NOW())
-             AND (valid_to IS NULL OR valid_to >= NOW())
+             AND (valid_to IS NULL OR valid_to > NOW())
              AND artifact_type = 'context_map'
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT 4"#,
@@ -5387,6 +5383,11 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
                 "Compact reusable map of this recurring company context. Use it to orient first; verify details with tools/memory before acting.\n\n",
             );
             out.push_str(super::task_note_fence::UNTRUSTED_MEMORY_PREAMBLE);
+            let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+            let contested =
+                super::memory_arbitrator::unresolved_contradictions(pool, company_id, &ids)
+                    .await
+                    .unwrap_or_default();
             for row in &rows {
                 let body = row
                     .summary_l1
@@ -5399,6 +5400,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
                     writer_model: row.writer_model.as_deref(),
                     source: Some(row.source.as_str()),
                     run_id: row.run_id.map(|r| r.to_string()),
+                    contested_with: super::memory_arbitrator::contested_ids(&contested, row.id),
                 };
                 out.push_str(&super::task_note_fence::render_untrusted_memory(
                     &provenance,
@@ -6196,6 +6198,10 @@ async fn bot_persona_for_thread(
     let Some(Some(companion_key)) = companion_key else {
         return Ok(None);
     };
+    // Provider chat sessions (`acp-session:…`) have no roster persona.
+    if !companion_key.starts_with("agent:") {
+        return Ok(None);
+    }
     type PersonaRow = (
         String,
         String,
@@ -6373,7 +6379,7 @@ async fn run_admitted_agent_chat_inner(
     let mut skill_routing = super::agent_chat_skill_routing::prepare(
         pool,
         company_id,
-        &message,
+        message,
         &agent_history,
         body.skill_selection_mode,
         body.explicit_skills,
@@ -6456,7 +6462,7 @@ async fn run_admitted_agent_chat_inner(
         }
     };
     let trace_route =
-        trace_router::route_worker_path(Some(pool), Some(company_id), &message, None, None).await;
+        trace_router::route_worker_path(Some(pool), Some(company_id), message, None, None).await;
     trace_router::log_decision(
         pool,
         company_id,
@@ -6641,10 +6647,9 @@ async fn run_admitted_agent_chat_inner(
             )
             .map_err(|error| error.to_string())?;
 
+        // No agent-home task trail: this turn's tool executions are journaled
+        // per run in Company OS (`RunScopeToolExecutionJournal` below).
         let mut registry = crate::tools::ToolRegistry::new();
-        registry.set_audit_trail(Some(crate::personal::task_trail::TaskTrail::from_home(
-            &st.home,
-        )));
         crate::tools::register_all_tools(&mut registry);
         crate::tools::chat_memory_tool::register_for_conversation(
             &mut registry,

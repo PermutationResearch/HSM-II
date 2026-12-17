@@ -242,16 +242,6 @@
       ]
     },
     {
-      "id": "claude_ax_harness",
-      "name": "Claude/Ax harness",
-      "status": "opt_in",
-      "purpose": "Sidecar harness, Ax typed turn, and optional Claude CLI path.",
-      "enable_with": [
-        "HSM_CLAUDE_HARNESS=1",
-        "HSM_EXECUTION_BACKEND=claude"
-      ]
-    },
-    {
       "id": "openrouter",
       "name": "OpenRouter cloud lane",
       "status": "opt_in",

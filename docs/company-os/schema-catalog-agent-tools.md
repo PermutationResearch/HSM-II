@@ -4,15 +4,15 @@ Agents get a **persisted catalog** of Postgres schemas/tables/columns with **bus
 
 ## Agent tools
 
-| Tool | Purpose |
-|------|---------|
-| `company_schema_catalog` | List sources (`company_os`, optional `external`) and table counts |
-| `company_schema_search` | Search tables/columns by name or business text |
-| `company_schema_describe` | Full structure + semantic fields for one table |
-| `company_analytics_compile` | Compile a typed JSON or GraphQL recorded-order/property question through authenticated HTTP admission and register/retrieve its draft; separate human review required |
-| `company_analytics_contract_get` | Read pinned semantic meaning and review requirements for an exact compiled version, without expected answers |
-| `company_sql_query` | Execute an exact approved version and exact instance certificate; lossless decimal validation, bounded results and an immutable receipt |
-| `company_schema_evolution` | Migration changelog + catalog fingerprint snapshots |
+| Tool                             | Purpose                                                                                                                                                               |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `company_schema_catalog`         | List sources (`company_os`, optional `external`) and table counts                                                                                                     |
+| `company_schema_search`          | Search tables/columns by name or business text                                                                                                                        |
+| `company_schema_describe`        | Full structure + semantic fields for one table                                                                                                                        |
+| `company_analytics_compile`      | Compile a typed JSON or GraphQL recorded-order/property question through authenticated HTTP admission and register/retrieve its draft; separate human review required |
+| `company_analytics_contract_get` | Read pinned semantic meaning and review requirements for an exact compiled version, without expected answers                                                          |
+| `company_sql_query`              | Execute an exact approved version and exact instance certificate; lossless decimal validation, bounded results and an immutable receipt                               |
+| `company_schema_evolution`       | Migration changelog + catalog fingerprint snapshots                                                                                                                   |
 
 First call to `company_schema_catalog` **auto-syncs** the Company OS ledger (`public` schema).
 

@@ -166,7 +166,11 @@ fn parse_scopes(raw: Option<&str>) -> Result<Vec<String>, &'static str> {
         .collect();
     scopes.sort();
     scopes.dedup();
-    if scopes.is_empty() || scopes.iter().any(|s| !SUPPORTED_SCOPES.contains(&s.as_str())) {
+    if scopes.is_empty()
+        || scopes
+            .iter()
+            .any(|s| !SUPPORTED_SCOPES.contains(&s.as_str()))
+    {
         return Err("unsupported scope");
     }
     Ok(scopes)
@@ -200,7 +204,8 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 /// Append `code` and `state` to the registered redirect URI, keeping any query
 /// it already carries.
 fn redirect_with_code(redirect_uri: &str, code: &str, state: Option<&str>) -> String {
-    let mut url = url::Url::parse(redirect_uri).expect("redirect URI was validated at registration");
+    let mut url =
+        url::Url::parse(redirect_uri).expect("redirect URI was validated at registration");
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("code", code);
@@ -245,7 +250,10 @@ fn pool(st: &ConsoleState) -> Result<&PgPool, ApiError> {
     st.company_db.as_ref().ok_or_else(no_db)
 }
 
-async fn begin<'a>(pool: &'a PgPool, company_id: Uuid) -> Result<Transaction<'a, Postgres>, ApiError> {
+async fn begin<'a>(
+    pool: &'a PgPool,
+    company_id: Uuid,
+) -> Result<Transaction<'a, Postgres>, ApiError> {
     verify_company(pool, company_id).await?;
     company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
@@ -275,7 +283,12 @@ async fn admin<'a>(
 ) -> Result<Admin<'a>, ApiError> {
     let mut tx = begin(pool, company_id).await?;
     match authenticated_company_admin(&mut tx, company_id, headers).await {
-        Ok((actor, kind, id)) => Ok(Admin { tx, actor, kind, id }),
+        Ok((actor, kind, id)) => Ok(Admin {
+            tx,
+            actor,
+            kind,
+            id,
+        }),
         Err(refusal) => Err(record_admin_refusal(
             st,
             tx,
@@ -423,7 +436,12 @@ async fn register_client(
         .map_err(|_| bad_request("scopes must be a subset of the supported customer scopes"))?;
 
     let pool = pool(&st)?;
-    let Admin { mut tx, actor, kind, id } = admin(&st, pool, company_id, &headers).await?;
+    let Admin {
+        mut tx,
+        actor,
+        kind,
+        id,
+    } = admin(&st, pool, company_id, &headers).await?;
     let client_id = mint_client_id();
     let row_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO company_customer_agent_clients
@@ -578,7 +596,12 @@ async fn issue_invite(
         .unwrap_or(INVITE_DEFAULT_HOURS)
         .clamp(1, INVITE_MAX_HOURS);
     let pool = pool(&st)?;
-    let Admin { mut tx, actor, kind, id } = admin(&st, pool, company_id, &headers).await?;
+    let Admin {
+        mut tx,
+        actor,
+        kind,
+        id,
+    } = admin(&st, pool, company_id, &headers).await?;
     let customer_name: String = sqlx::query_scalar(
         "SELECT name FROM company_customers WHERE company_id=$1 AND id=$2 AND status IN ('active','prospect')",
     )
@@ -868,7 +891,11 @@ async fn authorize(
             "PKCE with code_challenge_method=S256 is required",
         ));
     }
-    if body.state.as_deref().is_some_and(|s| s.len() > MAX_STATE_LEN) {
+    if body
+        .state
+        .as_deref()
+        .is_some_and(|s| s.len() > MAX_STATE_LEN)
+    {
         return Err(oauth_error("invalid_request", "state is too long"));
     }
     let invite_code = body.invite_code.trim();
@@ -1068,7 +1095,10 @@ async fn exchange_code(
         ));
     };
     if !plausible_secret(code, CODE_PREFIX) {
-        return Err(oauth_error("invalid_grant", "authorization code is invalid"));
+        return Err(oauth_error(
+            "invalid_grant",
+            "authorization code is invalid",
+        ));
     }
     let mut tx = begin(pool, company_id).await?;
     let row = sqlx::query(
@@ -1093,16 +1123,25 @@ async fn exchange_code(
     .ok_or_else(|| oauth_error("invalid_grant", "authorization code is invalid"))?;
     let consent_id: Uuid = row.get("consent_id");
     if row.get::<String, _>("client_id") != body.client_id {
-        return Err(oauth_error("invalid_grant", "authorization code is invalid"));
+        return Err(oauth_error(
+            "invalid_grant",
+            "authorization code is invalid",
+        ));
     }
     if row.get::<bool, _>("used") {
         // RFC 6749 §4.1.2: a replayed code revokes what it already issued.
         revoke_consent_tokens_tx(&mut tx, company_id, consent_id).await?;
         commit(tx).await?;
-        return Err(oauth_error("invalid_grant", "authorization code was already used"));
+        return Err(oauth_error(
+            "invalid_grant",
+            "authorization code was already used",
+        ));
     }
     if !row.get::<bool, _>("live") || !row.get::<bool, _>("consent_live") {
-        return Err(oauth_error("invalid_grant", "authorization code has expired"));
+        return Err(oauth_error(
+            "invalid_grant",
+            "authorization code has expired",
+        ));
     }
     if row.get::<String, _>("redirect_uri") != redirect_uri {
         return Err(oauth_error("invalid_grant", "redirect_uri does not match"));
@@ -1195,7 +1234,10 @@ async fn rotate_refresh(
         || !row.get::<bool, _>("consent_live")
         || !row.get::<bool, _>("client_live")
     {
-        return Err(oauth_error("invalid_grant", "refresh token has expired or was revoked"));
+        return Err(oauth_error(
+            "invalid_grant",
+            "refresh token has expired or was revoked",
+        ));
     }
     sqlx::query("UPDATE company_customer_agent_tokens SET revoked_at=clock_timestamp() WHERE company_id=$1 AND id=$2")
         .bind(company_id)
@@ -1255,8 +1297,14 @@ async fn revoke_token(
         let consent_id: Uuid = row.get("consent_id");
         if row.get::<String, _>("token_kind") == "refresh" {
             let actor = format!("client:{}", body.client_id);
-            revoke_consent_tx(&mut tx, company_id, consent_id, &actor, "client_disconnected")
-                .await?;
+            revoke_consent_tx(
+                &mut tx,
+                company_id,
+                consent_id,
+                &actor,
+                "client_disconnected",
+            )
+            .await?;
             receipt_tx(
                 &mut tx,
                 company_id,
@@ -1358,21 +1406,41 @@ async fn requests(
     let pool = pool(&st)?;
     let mut tx = begin(pool, company_id).await?;
     let grant = verify_access_tx(&mut tx, company_id, &headers, SCOPE_REQUESTS_READ).await?;
-    let customer_name: String = sqlx::query_scalar(
-        "SELECT name FROM company_customers WHERE company_id=$1 AND id=$2",
-    )
-    .bind(company_id)
-    .bind(grant.customer_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|db| db_err("customer agent customer", db))?;
+    let customer_name: String =
+        sqlx::query_scalar("SELECT name FROM company_customers WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(grant.customer_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|db| db_err("customer agent customer", db))?;
     let rows = sqlx::query(
         r#"SELECT request.id,request.title,request.request_type,request.status,
                   request.created_at,request.updated_at,
-                  task.state AS task_state,task.updated_at AS task_updated_at
+                  task.state AS task_state,task.updated_at AS task_updated_at,
+                  field_outcome.created_at AS field_outcome_attested_at
              FROM customer_requests request
              LEFT JOIN tasks task
                ON task.company_id=request.company_id AND task.id=request.task_id
+             LEFT JOIN LATERAL (
+                 SELECT event.created_at
+                   FROM company_terminal_receipts terminal
+                   JOIN governance_events event ON event.company_id=terminal.company_id
+                    AND event.subject_type='customer_request' AND event.subject_id=request.id::text
+                    AND event.origin='system' AND event.action='customer_request_field_outcome_attested'
+                    AND event.payload->>'terminal_receipt_id'=terminal.id::text
+                    AND event.payload->'task_state_version'=(
+                         SELECT to_jsonb(max(state_event.aggregate_version))
+                           FROM company_task_state_events state_event
+                          WHERE state_event.company_id=task.company_id AND state_event.task_id=task.id)
+                  WHERE terminal.company_id=task.company_id AND terminal.task_id=task.id
+                    AND terminal.terminal_generation=task.terminal_generation
+                    AND terminal.terminal_state=task.state
+                    AND terminal.run_id IS NOT DISTINCT FROM task.terminal_run_id
+                    AND terminal.receipt_kind='terminal_settled' AND task.state='done'
+                    AND request.status='linked'
+                  ORDER BY event.created_at DESC
+                  LIMIT 1
+             ) field_outcome ON true
             WHERE request.company_id=$1 AND request.customer_id=$2
             ORDER BY request.created_at DESC,request.id
             LIMIT $3"#,
@@ -1388,6 +1456,7 @@ async fn requests(
         .into_iter()
         .map(|row| {
             let task_state: Option<String> = row.get("task_state");
+            let attested_at: Option<DateTime<Utc>> = row.get("field_outcome_attested_at");
             json!({
                 "id": row.get::<Uuid, _>("id"),
                 "title": row.get::<String, _>("title"),
@@ -1395,6 +1464,7 @@ async fn requests(
                 "status": row.get::<String, _>("status"),
                 "createdAt": row.get::<DateTime<Utc>, _>("created_at"),
                 "updatedAt": row.get::<DateTime<Utc>, _>("updated_at"),
+                "fieldOutcome": attested_at.map(|at| json!({ "status": "attested", "attestedAt": at })),
                 "work": task_state.map(|state| json!({
                     "state": state,
                     "updatedAt": row.get::<Option<DateTime<Utc>>, _>("task_updated_at"),

@@ -1,0 +1,24 @@
+{
+  "schema": "research-source/v1",
+  "id": "meteora",
+  "title": "Meteora DLMM",
+  "module": "./meteora.mjs",
+  "factory": "createTools",
+  "provider": "https://dlmm.datapi.meteora.ag",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "search_meteora_pools",
+      "group": "onchain",
+      "label": "Searching Meteora pools"
+    },
+    {
+      "name": "get_meteora_dlmm_pool",
+      "group": "markets",
+      "label": "Reading the Meteora pool"
+    }
+  ],
+  "feeds": [],
+  "limits": "Public API: 30 requests/second per Meteora documentation. Adapter: one request, 12-second timeout, 1 MiB response cap, 25 pools/page. No automatic full crawl.",
+  "terms": "https://docs.meteora.ag/developer-guides/dlmm/api-reference/overview"
+}

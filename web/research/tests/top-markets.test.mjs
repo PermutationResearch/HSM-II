@@ -38,6 +38,16 @@ function kalshiFixture() {
   return { ranking, scans: () => scans, advance: ms => { clock += ms; } };
 }
 
+// The hover card is titled by the leading market, so that market's own end date and totals travel with it (2026-11-09).
+test('Polymarket: the leading market carries its own end date, volume and liquidity, apart from the event\'s', async () => {
+  const fetchImpl = async () => json([{ title: 'Ceasefire continues through...?', volume24hr: 879157, liquidity: 647016, endDate: '2026-12-31T20:29:00Z', markets: [
+    { question: 'Ceasefire continues through November 15?', endDate: '2026-11-16T04:59:00Z', volume24hr: 412000.5, liquidity: '131034.87', outcomePrices: '["0.935","0.065"]', outcomes: '["Yes","No"]', clobTokenIds: '["81","82"]' },
+    { question: 'Ceasefire continues through December 31?', endDate: '2026-12-31T20:29:00Z', volume24hr: 900, liquidity: '5000', outcomePrices: '["0.5","0.5"]', outcomes: '["Yes","No"]', clobTokenIds: '["83","84"]' }] }]);
+  const [event] = (await polymarketTop({ limit: 1, fetchImpl })).events;
+  assert.deepEqual([event.end_date, event.volume_24h, event.liquidity], ['2026-12-31T20:29:00Z', 879157, 647016], 'the event keeps its own totals');
+  assert.deepEqual([event.lead.question, event.lead.end_date, event.lead.volume_24h, event.lead.liquidity], ['Ceasefire continues through November 15?', '2026-11-16T04:59:00Z', 412000.5, 131034.87], 'the leading market carries its own');
+});
+
 test('Kalshi: one full scan, events ranked by summed 24-hour contracts with their most traded market; idle markets ignored', async () => {
   const { ranking, scans } = kalshiFixture();
   const out = await ranking.top({ limit: 5 });

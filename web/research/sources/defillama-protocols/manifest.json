@@ -8,7 +8,8 @@
   "tools": [
     {
       "name": "protocol_state",
-      "group": "onchain"
+      "group": "onchain",
+      "label": "Reading protocol state"
     }
   ],
   "feeds": [],

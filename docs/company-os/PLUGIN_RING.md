@@ -23,12 +23,12 @@ Contract: `node --test scripts/plugin-ring-contract.test.mjs`
 
 ## What a family gates
 
-| Site | How |
-|---|---|
-| Routers | `src/company_os/http_api/families.rs`: one `#[cfg(feature)]` / `#[cfg(not(feature))]` pair per family. The core chain in `http_api::router()` mounts `families::<family>_routes()` and must never merge a family module directly. |
-| Tool registrations | `src/tools/mod.rs::register_all_tools`: a family's tools are HTTP clients of that family's routes, so they register only with the family — a core-only build never advertises a tool whose endpoint it does not serve. |
-| Boot hooks | `src/bin/hsm_console.rs`: desktop adapter registration, fleet heartbeat, external-adapter and bead-correlation reconcilers. |
-| Binaries | `required-features` on family-owned entrypoints (`economics_backfill`, `hsm_vcs_broker*`). |
+| Site               | How                                                                                                                                                                                                                               |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Routers            | `src/company_os/http_api/families.rs`: one `#[cfg(feature)]` / `#[cfg(not(feature))]` pair per family. The core chain in `http_api::router()` mounts `families::<family>_routes()` and must never merge a family module directly. |
+| Tool registrations | `src/tools/mod.rs::register_all_tools`: a family's tools are HTTP clients of that family's routes, so they register only with the family — a core-only build never advertises a tool whose endpoint it does not serve.            |
+| Boot hooks         | `src/bin/hsm_console.rs`: desktop adapter registration, fleet heartbeat, external-adapter and bead-correlation reconcilers.                                                                                                       |
+| Binaries           | `required-features` on family-owned entrypoints (`economics_backfill`, `hsm_vcs_broker*`).                                                                                                                                        |
 
 What a family does **not** gate yet: the `mod` declarations. Every family
 module is still compiled in every configuration. That is deliberate for the
@@ -48,24 +48,24 @@ into a core-owned module and every family module can be gated independently.
 
 ## The families
 
-| Feature | Ring | Modules (`src/company_os/`) | Also gates |
-|---|---|---|---|
-| `desktop-control` | R2a | `desktop_control`, `web_run_api` | `company_web_run` tool; desktop adapter boot hook |
-| `openapi-connectors` | R2a | `openapi_connector`, `connector_oauth` | |
-| `passkeys` | R2a | `webauthn_api` | |
-| `fleet-telemetry` | R2a | `fleet_telemetry` | heartbeat boot hook |
-| `email-control-plane` | R2a | `email_control_plane`, `customer_intake` | |
-| `beads-bridge` | R2a | `bead_outbox`, `bead_correlation` | correlation reconciler boot hook |
-| `external-adapters` | R2a | `external_adapter`, `adapter_protocol`, `executor_bridge`, `gateway`, `trigger_delivery` | adapter reconciler boot hook |
-| `vcs-broker` | R2a | `vcs_broker`, `vcs_backend`, `vcs_workspace_ledger`, `vcs_rewind` | `hsm_vcs_broker`, `_probe`, `_supervisor` binaries |
-| `flywheel` | R2b | `flywheel_selector`, `flywheel_dynamics`, `flywheel_calibration`, `flywheel_context` | |
-| `self-improvement` | R2b | `self_improvement`, `decision_curation`, `trace_skill_promotion`, `store_promotion`, `promotion_registry`, `context_map_promotion`, `improvement_episodes_http`, `quality_ratchet`, `dsh_adaptation_catalog` | |
-| `review-intelligence` | R2b | `review_delivery_store`, `review_artifacts`, `review_calibration_store`, `review_intelligence`, `review_maps`, `review_readiness_store`, `review_annotation_store` | |
-| `decision-calibration` | R2b | `decision_calibration`, `decision_episodes_http`, `decision_outcomes_http`, `decision_action_bindings_http` | |
-| `scenario-lab` | R2b | `scenario_lab`, `company_resilience`, `company_navigator`, `workflow_economics`, `outcome_radar`, `outcome_quality` | `company_scenario_run` tool; `economics_backfill` binary |
-| `radars` | R2b | `operational_health`, `paperclip_parity`, `investor_demo`, `dead_star`, `sentinel`, `board`, `gepa_service`, `intelligence_signals`, `intelligence_operator`, `goal_graph`, `risk_posture`, `handoff_brief`, `ccir_registry`, `business_data`, `enterprise_context`, `db_intelligence` | |
-| `execution-lanes` | R2c | `rlm_tools_bridge`, `rlm_repl`, `code_mode_driver`, `code_mode_session`, `ttsr_runtime`, `ttsr`, `run_fork_execution`, `run_fork`, `trace_router`, `hitl_scheduler`, `validation_broker` | `company_validation_*` tools (5) |
-| `living-world` | R2b | `world_http` | `company_world_*` tools (5); kernel crate `crates/company-os-world` |
+| Feature                | Ring | Modules (`src/company_os/`)                                                                                                                                                                                                                                                            | Also gates                                                          |
+| ---------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `desktop-control`      | R2a  | `desktop_control`, `web_run_api`                                                                                                                                                                                                                                                       | `company_web_run` tool; desktop adapter boot hook                   |
+| `openapi-connectors`   | R2a  | `openapi_connector`, `connector_oauth`                                                                                                                                                                                                                                                 |                                                                     |
+| `passkeys`             | R2a  | `webauthn_api`                                                                                                                                                                                                                                                                         |                                                                     |
+| `fleet-telemetry`      | R2a  | `fleet_telemetry`                                                                                                                                                                                                                                                                      | heartbeat boot hook                                                 |
+| `email-control-plane`  | R2a  | `email_control_plane`, `customer_intake`                                                                                                                                                                                                                                               |                                                                     |
+| `beads-bridge`         | R2a  | `bead_outbox`, `bead_correlation`                                                                                                                                                                                                                                                      | correlation reconciler boot hook                                    |
+| `external-adapters`    | R2a  | `external_adapter`, `adapter_protocol`, `executor_bridge`, `gateway`, `trigger_delivery`                                                                                                                                                                                               | adapter reconciler boot hook                                        |
+| `vcs-broker`           | R2a  | `vcs_broker`, `vcs_backend`, `vcs_workspace_ledger`, `vcs_rewind`                                                                                                                                                                                                                      | `hsm_vcs_broker`, `_probe`, `_supervisor` binaries                  |
+| `flywheel`             | R2b  | `flywheel_selector`, `flywheel_dynamics`, `flywheel_calibration`, `flywheel_context`                                                                                                                                                                                                   |                                                                     |
+| `self-improvement`     | R2b  | `self_improvement`, `decision_curation`, `trace_skill_promotion`, `store_promotion`, `promotion_registry`, `context_map_promotion`, `improvement_episodes_http`, `quality_ratchet`, `dsh_adaptation_catalog`                                                                           |                                                                     |
+| `review-intelligence`  | R2b  | `review_delivery_store`, `review_artifacts`, `review_calibration_store`, `review_intelligence`, `review_maps`, `review_readiness_store`, `review_annotation_store`                                                                                                                     |                                                                     |
+| `decision-calibration` | R2b  | `decision_calibration`, `decision_episodes_http`, `decision_outcomes_http`, `decision_action_bindings_http`                                                                                                                                                                            |                                                                     |
+| `scenario-lab`         | R2b  | `scenario_lab`, `company_resilience`, `company_navigator`, `workflow_economics`, `outcome_radar`, `outcome_quality`                                                                                                                                                                    | `company_scenario_run` tool; `economics_backfill` binary            |
+| `radars`               | R2b  | `operational_health`, `paperclip_parity`, `investor_demo`, `dead_star`, `sentinel`, `board`, `gepa_service`, `intelligence_signals`, `intelligence_operator`, `goal_graph`, `risk_posture`, `handoff_brief`, `ccir_registry`, `business_data`, `enterprise_context`, `db_intelligence` |                                                                     |
+| `execution-lanes`      | R2c  | `rlm_tools_bridge`, `rlm_repl`, `code_mode_driver`, `code_mode_session`, `ttsr_runtime`, `ttsr`, `run_fork_execution`, `run_fork`, `trace_router`, `hitl_scheduler`, `validation_broker`                                                                                               | `company_validation_*` tools (5)                                    |
+| `living-world`         | R2b  | `world_http`                                                                                                                                                                                                                                                                           | `company_world_*` tools (5); kernel crate `crates/company-os-world` |
 
 Rings: R2a wraps an external system (plugin by transport); R2b reads ledgers
 and proposes, owning no authority (plugin by effect class); R2c is an alternate

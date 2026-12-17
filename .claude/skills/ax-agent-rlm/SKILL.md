@@ -62,7 +62,7 @@ Small reuse example:
 Turn 1:
 
 ```javascript
-const customers = await kb.findCustomers({ segment: 'active' });
+const customers = await kb.findCustomers({ segment: "active" });
 console.log(customers.length);
 ```
 
@@ -147,39 +147,39 @@ Use these top-level controls consistently:
 Canonical shape:
 
 ```typescript
-const researchAgent = agent('query:string -> answer:string', {
-  contextFields: ['query'],
+const researchAgent = agent("query:string -> answer:string", {
+  contextFields: ["query"],
   runtime,
-  mode: 'advanced',
+  mode: "advanced",
   recursionOptions: {
     maxDepth: 2,
   },
   maxRuntimeChars: 3000,
   summarizerOptions: {
-    model: 'gpt-5.4-mini',
+    model: "gpt-5.4-mini",
     modelConfig: { temperature: 0.1, maxTokens: 180 },
   },
   contextPolicy: {
-    preset: 'checkpointed',
-    budget: 'balanced',
+    preset: "checkpointed",
+    budget: "balanced",
   },
   contextOptions: {
-    model: 'gpt-5.4-mini',
+    model: "gpt-5.4-mini",
     maxTurns: 3,
   },
   executorOptions: {
-    description: 'Use tools first and keep JS steps small.',
-    model: 'gpt-5.4-mini',
+    description: "Use tools first and keep JS steps small.",
+    model: "gpt-5.4-mini",
   },
   executorModelPolicy: [
     {
-      model: 'gpt-5.4',
+      model: "gpt-5.4",
       aboveErrorTurns: 2,
-      namespaces: ['db', 'kb'],
+      namespaces: ["db", "kb"],
     },
   ],
   responderOptions: {
-    model: 'gpt-5.4-mini',
+    model: "gpt-5.4-mini",
   },
 });
 ```
@@ -226,15 +226,15 @@ Key fields:
 Good split-model pattern:
 
 ```typescript
-const researchAgent = agent('query:string -> answer:string', {
-  contextFields: ['query'],
+const researchAgent = agent("query:string -> answer:string", {
+  contextFields: ["query"],
   runtime,
-  contextPolicy: { preset: 'checkpointed', budget: 'balanced' },
+  contextPolicy: { preset: "checkpointed", budget: "balanced" },
   executorOptions: {
-    model: 'gpt-5.4',
+    model: "gpt-5.4",
   },
   responderOptions: {
-    model: 'gpt-5.4-mini',
+    model: "gpt-5.4-mini",
   },
 });
 ```
@@ -249,8 +249,8 @@ Model guidance:
 Invalid actor turn:
 
 ```javascript
-await discover(['kb.findSnippets']);
-const snippets = await kb.findSnippets({ topic: 'severity' });
+await discover(["kb.findSnippets"]);
+const snippets = await kb.findSnippets({ topic: "severity" });
 await final("Summarize severity findings", { snippets });
 ```
 
@@ -287,11 +287,11 @@ new AxJSRuntime({ permissions: [AxJSRuntimePermission.NETWORK] });
 
 new AxJSRuntime({
   permissions: [AxJSRuntimePermission.FILESYSTEM],
-  allowedModules: ['node:fs', 'node:fs/promises', 'node:path'],
-  useNodePermissionModel: 'auto',
+  allowedModules: ["node:fs", "node:fs/promises", "node:path"],
+  useNodePermissionModel: "auto",
   nodePermissionAllowlist: {
-    fsRead: ['/app/data'],
-    fsWrite: ['/app/data'],
+    fsRead: ["/app/data"],
+    fsWrite: ["/app/data"],
   },
 });
 ```
@@ -311,32 +311,28 @@ Rules for the LLM author:
 Use `agent.test(code, contextFieldValues?, options?)` when the user wants to validate JavaScript snippets against the actual AxAgent runtime environment without running the full actor/responder loop.
 
 ```typescript
-import { AxJSRuntime, agent, f, fn } from '@ax-llm/ax';
+import { AxJSRuntime, agent, f, fn } from "@ax-llm/ax";
 
 const runtime = new AxJSRuntime();
 
 const tools = [
-  fn('sum')
-    .description('Return the sum of the provided numeric values')
-    .namespace('math')
-    .arg('values', f.number('Value to add').array())
-    .returns(f.number('Sum of all values'))
-    .handler(async ({ values }) =>
-      values.reduce((total, value) => total + value, 0)
-    )
+  fn("sum")
+    .description("Return the sum of the provided numeric values")
+    .namespace("math")
+    .arg("values", f.number("Value to add").array())
+    .returns(f.number("Sum of all values"))
+    .handler(async ({ values }) => values.reduce((total, value) => total + value, 0))
     .build(),
 ];
 
-const toolHarness = agent('query:string -> answer:string', {
+const toolHarness = agent("query:string -> answer:string", {
   contextFields: [],
   runtime,
   functions: tools,
-  contextPolicy: { preset: 'checkpointed', budget: 'balanced' },
+  contextPolicy: { preset: "checkpointed", budget: "balanced" },
 });
 
-const toolOutput = await toolHarness.test(
-  'console.log(await math.sum({ values: [3, 5, 8] }))'
-);
+const toolOutput = await toolHarness.test("console.log(await math.sum({ values: [3, 5, 8] }))");
 
 console.log(toolOutput);
 ```
@@ -385,8 +381,8 @@ Rules:
 Minimal example:
 
 ```javascript
-const summary = await llmQuery('Summarize this incident', inputs.context);
-if (summary.startsWith('[ERROR]')) {
+const summary = await llmQuery("Summarize this incident", inputs.context);
+if (summary.startsWith("[ERROR]")) {
   console.log(summary);
 } else {
   console.log(summary);
@@ -405,29 +401,29 @@ const narrowedIncidents = incidents.map((incident) => ({
 const [severityReview, followupReview] = await llmQuery([
   {
     query:
-      'Use discovery and available tools to review severity policy alignment. Return compact findings.',
+      "Use discovery and available tools to review severity policy alignment. Return compact findings.",
     context: {
       incidents: narrowedIncidents,
-      rubric: 'severity-policy',
+      rubric: "severity-policy",
     },
   },
   {
     query:
-      'Use discovery and available tools to review postmortem and follow-up obligations. Return compact findings.',
+      "Use discovery and available tools to review postmortem and follow-up obligations. Return compact findings.",
     context: {
       incidents: narrowedIncidents,
-      rubric: 'postmortem-followup',
+      rubric: "postmortem-followup",
     },
   },
 ]);
 
 const merged = await llmQuery(
-  'Merge these delegated reviews into one manager-ready summary with next steps.',
+  "Merge these delegated reviews into one manager-ready summary with next steps.",
   {
     severityReview,
     followupReview,
     audience: inputs.audience,
-  }
+  },
 );
 ```
 

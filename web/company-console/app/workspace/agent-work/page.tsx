@@ -5,7 +5,13 @@ import Link from "next/link";
 import { RefreshCw } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/app/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/app/components/ui/sheet";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import {
@@ -63,11 +69,21 @@ function TaskId({ id }: { id: string }) {
   return <span className="min-w-0 break-all font-mono text-[11px] text-primary">{id}</span>;
 }
 
-function Stat({ label, value, detail }: { label: string; value: number | undefined; detail?: string }) {
+function Stat({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: number | undefined;
+  detail?: string;
+}) {
   return (
     <div className="bg-card px-4 py-3.5">
       <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 text-2xl font-semibold tabular-nums tracking-tight text-foreground">{value ?? "–"}</p>
+      <p className="mt-1 text-2xl font-semibold tabular-nums tracking-tight text-foreground">
+        {value ?? "–"}
+      </p>
       {detail ? <p className="mt-0.5 text-xs text-muted-foreground">{detail}</p> : null}
     </div>
   );
@@ -100,7 +116,9 @@ function HeldDetail({ task }: { task: HeldTask }) {
     ["Status", words(task.status) ?? "unknown"],
     [
       "Last update",
-      task.updatedAt ? `${stamp(task.updatedAt)} (${formatMinutes(task.ageMinutes)} ago)` : "not recorded",
+      task.updatedAt
+        ? `${stamp(task.updatedAt)} (${formatMinutes(task.ageMinutes)} ago)`
+        : "not recorded",
     ],
     ["Waits on", plural(task.dependsOn, "task")],
     ["Waiting on this", plural(task.blocks, "task")],
@@ -136,7 +154,9 @@ function HeldDetail({ task }: { task: HeldTask }) {
           {task.recommendedAction ? ` · suggested next step: ${words(task.recommendedAction)}` : ""}
         </p>
         {task.evidenceSources.length > 0 ? (
-          <p className="mt-1 text-xs text-muted-foreground">Based on {task.evidenceSources.map(words).join(", ")}.</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Based on {task.evidenceSources.map(words).join(", ")}.
+          </p>
         ) : null}
       </section>
 
@@ -147,11 +167,17 @@ function HeldDetail({ task }: { task: HeldTask }) {
         ) : (
           <ol className="mt-2 space-y-4">
             {task.comments.map((comment, index) => (
-              <li key={`${comment.createdAt ?? "note"}-${index}`} className="border-l border-admin-border pl-3">
+              <li
+                key={`${comment.createdAt ?? "note"}-${index}`}
+                className="border-l border-admin-border pl-3"
+              >
                 <p className="text-xs text-muted-foreground">
-                  <span className="font-medium text-foreground">{comment.author}</span> · {stamp(comment.createdAt)}
+                  <span className="font-medium text-foreground">{comment.author}</span> ·{" "}
+                  {stamp(comment.createdAt)}
                 </p>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-foreground">{comment.text}</p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-foreground">
+                  {comment.text}
+                </p>
               </li>
             ))}
           </ol>
@@ -174,7 +200,8 @@ export default function AgentWorkPage() {
       const response = await fetch("/api/beads-viewer?mode=agents", { cache: "no-store" });
       const payload: JsonValue = await response.json().catch(() => null);
       if (!response.ok) {
-        const message = isRecordValue(payload) && isStringValue(payload.error) ? payload.error : null;
+        const message =
+          isRecordValue(payload) && isStringValue(payload.error) ? payload.error : null;
         throw new Error(message ?? `The ledger could not be read (HTTP ${response.status}).`);
       }
       setSnapshot(parseAgentWork(payload));
@@ -201,18 +228,24 @@ export default function AgentWorkPage() {
   const closed = snapshot?.closed ?? [];
 
   return (
-    <main data-testid="agent-work-surface" className="mx-auto max-w-6xl px-4 py-8 text-foreground sm:px-6">
+    <main
+      data-testid="agent-work-surface"
+      className="mx-auto max-w-6xl px-4 py-8 text-foreground sm:px-6"
+    >
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
         <div className="max-w-2xl">
           <p className="pc-page-eyebrow">Team</p>
           <h1 className="pc-page-title">Agent work</h1>
           <p className="pc-page-desc">
-            Who holds each task in the ledger, how long since it last moved, and what finished recently.
+            Who holds each task in the ledger, how long since it last moved, and what finished
+            recently.
           </p>
         </div>
         <div className="flex items-center gap-3">
           {snapshot?.generatedAt ? (
-            <span className="text-xs text-muted-foreground">Read {stamp(snapshot.generatedAt)}</span>
+            <span className="text-xs text-muted-foreground">
+              Read {stamp(snapshot.generatedAt)}
+            </span>
           ) : null}
           <Button
             type="button"
@@ -229,7 +262,10 @@ export default function AgentWorkPage() {
       </header>
 
       {error ? (
-        <p role="alert" className="mt-5 border-l-2 border-red-400 bg-red-400/5 px-3 py-2 text-sm text-red-200">
+        <p
+          role="alert"
+          className="mt-5 border-l-2 border-red-400 bg-red-400/5 px-3 py-2 text-sm text-red-200"
+        >
           {error}
         </p>
       ) : null}
@@ -276,13 +312,17 @@ export default function AgentWorkPage() {
 
             <TabsContent value="held" className="mt-4">
               {groups.length === 0 ? (
-                <Empty>No agent is holding a task right now. Claimed and in-progress tasks appear here.</Empty>
+                <Empty>
+                  No agent is holding a task right now. Claimed and in-progress tasks appear here.
+                </Empty>
               ) : (
                 <div className="space-y-5">
                   {thresholds ? (
                     <p className="text-xs text-muted-foreground">
-                      A task counts as quiet after {formatMinutes(thresholds.quietAfterMinutes)} without an update and
-                      stalled after {formatMinutes(thresholds.stalledAfterMinutes)}. Those limits come from the ledger.
+                      A task counts as quiet after {formatMinutes(thresholds.quietAfterMinutes)}{" "}
+                      without an update and stalled after{" "}
+                      {formatMinutes(thresholds.stalledAfterMinutes)}. Those limits come from the
+                      ledger.
                     </p>
                   ) : null}
                   {groups.map((group) => (
@@ -298,7 +338,9 @@ export default function AgentWorkPage() {
                         >
                           {(group.holder ?? "?").slice(0, 1)}
                         </span>
-                        <h2 className="text-sm font-medium text-foreground">{group.holder ?? "Nobody assigned"}</h2>
+                        <h2 className="text-sm font-medium text-foreground">
+                          {group.holder ?? "Nobody assigned"}
+                        </h2>
                         <span className="ml-auto text-xs text-muted-foreground">
                           {plural(group.tasks.length, "task")}
                           {group.stalled > 0 ? ` · ${group.stalled} stalled` : ""}
@@ -336,17 +378,29 @@ export default function AgentWorkPage() {
 
             <TabsContent value="ready" className="mt-4">
               {ready.length === 0 ? (
-                <Empty>Nothing is ready to pick up. Tasks appear here once everything they wait on is closed.</Empty>
+                <Empty>
+                  Nothing is ready to pick up. Tasks appear here once everything they wait on is
+                  closed.
+                </Empty>
               ) : (
                 <ul className="divide-y divide-admin-border overflow-hidden rounded-lg border border-admin-border bg-card">
                   {ready.map((task) => (
-                    <li key={task.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
+                    <li
+                      key={task.id}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5"
+                    >
                       <TaskId id={task.id} />
-                      <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
+                      <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">
+                        {task.title}
+                      </span>
                       {task.priority !== undefined ? (
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">P{task.priority}</span>
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                          P{task.priority}
+                        </span>
                       ) : null}
-                      <span className="shrink-0 text-xs text-muted-foreground">{task.assignee ?? "Unclaimed"}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {task.assignee ?? "Unclaimed"}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -363,16 +417,23 @@ export default function AgentWorkPage() {
                     <li key={task.id} className="px-4 py-2.5">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <TaskId id={task.id} />
-                        <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
+                        <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">
+                          {task.title}
+                        </span>
                         {task.priority !== undefined ? (
-                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">P{task.priority}</span>
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                            P{task.priority}
+                          </span>
                         ) : null}
                       </div>
                       <p className="mt-1 break-words text-xs text-muted-foreground">
                         Waiting on {plural(task.blockedByCount, "task")}
                         {task.blockedBy.length > 0 ? (
                           <>
-                            : <span className="font-mono">{task.blockedBy.slice(0, 3).join(", ")}</span>
+                            :{" "}
+                            <span className="font-mono">
+                              {task.blockedBy.slice(0, 3).join(", ")}
+                            </span>
                           </>
                         ) : null}
                         {task.blockedByCount > 3 ? ` and ${task.blockedByCount - 3} more` : ""}
@@ -381,7 +442,11 @@ export default function AgentWorkPage() {
                   ))}
                 </ul>
               )}
-              <Shortened shown={blocked.length} total={snapshot.blockedTotal} noun="blocked tasks" />
+              <Shortened
+                shown={blocked.length}
+                total={snapshot.blockedTotal}
+                noun="blocked tasks"
+              />
             </TabsContent>
 
             <TabsContent value="closed" className="mt-4">
@@ -393,7 +458,9 @@ export default function AgentWorkPage() {
                     <li key={task.id} className="px-4 py-2.5">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <TaskId id={task.id} />
-                        <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">{task.title}</span>
+                        <span className="min-w-0 flex-1 basis-56 truncate text-sm text-foreground">
+                          {task.title}
+                        </span>
                         <span className="shrink-0 text-xs text-muted-foreground">
                           {task.assignee ?? "No holder recorded"}
                         </span>

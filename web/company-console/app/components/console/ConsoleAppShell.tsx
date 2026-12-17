@@ -2,7 +2,15 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import {
   ClipboardCheck,
   ChevronDown,
@@ -91,14 +99,22 @@ const WORKSPACE_NAV_PRIMARY: NavItem[] = [
  * Vocabulary contract: work = "task", evidence = "receipt", automation = "daemon".
  */
 export type SurfaceDirectoryEntry = { href: string; label: string; title: string };
-export type SurfaceDirectorySection = { heading: string; blurb: string; entries: SurfaceDirectoryEntry[] };
+export type SurfaceDirectorySection = {
+  heading: string;
+  blurb: string;
+  entries: SurfaceDirectoryEntry[];
+};
 
 export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
   {
     heading: "Work views",
     blurb: "Lenses over the same task ledger.",
     entries: [
-      { href: "/workspace/dashboard", label: "Overview", title: "Agents, tasks, and spend at a glance" },
+      {
+        href: "/workspace/dashboard",
+        label: "Overview",
+        title: "Agents, tasks, and spend at a glance",
+      },
       {
         href: "/workspace/world",
         label: "World",
@@ -109,11 +125,31 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
         label: "Recovery",
         title: "Review recovery proposals and monitor approved recovery actions",
       },
-      { href: "/workspace/radar", label: "Outcome Radar", title: "Ranked, evidence-backed next moves" },
-      { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
-      { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
-      { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
-      { href: "/workspace/beads", label: "Ledger", title: "Task graph, dependencies, and ready work" },
+      {
+        href: "/workspace/radar",
+        label: "Outcome Radar",
+        title: "Ranked, evidence-backed next moves",
+      },
+      {
+        href: "/workspace/scenarios",
+        label: "Scenario rehearsal",
+        title: "Forecasts and decision rehearsal",
+      },
+      {
+        href: "/workspace/voice",
+        label: "Voice intake",
+        title: "Reviewed dictation to verified task evidence",
+      },
+      {
+        href: "/workspace/review",
+        label: "Diff review",
+        title: "Diff review and worktree recovery",
+      },
+      {
+        href: "/workspace/beads",
+        label: "Ledger",
+        title: "Task graph, dependencies, and ready work",
+      },
       { href: "/workspace/search", label: "Search", title: "Company-wide search" },
       { href: "/workspace/files", label: "Files", title: "Workspace files and document evidence" },
       {
@@ -132,16 +168,32 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     heading: "Automation",
     blurb: "Daemons do narrow, repeatable company work with receipts.",
     entries: [
-      { href: "/workspace/daemons", label: "Daemons", title: "Versioned DAEMON.md automation packages" },
-      { href: "/workspace/workflows", label: "Daemon flows", title: "Multi-step compiled pipelines" },
+      {
+        href: "/workspace/daemons",
+        label: "Daemons",
+        title: "Versioned DAEMON.md automation packages",
+      },
+      {
+        href: "/workspace/workflows",
+        label: "Daemon flows",
+        title: "Multi-step compiled pipelines",
+      },
       { href: "/workspace/routines", label: "Daemon runs", title: "Runs, env, and coalescing" },
-      { href: "/workspace/automations", label: "One-click tasks", title: "Reports, triage, quality scans" },
+      {
+        href: "/workspace/automations",
+        label: "One-click tasks",
+        title: "Reports, triage, quality scans",
+      },
       {
         href: "/workspace/mission-control",
         label: "Admission",
         title: "What can start now — decisions, limits, budgets, and receipts",
       },
-      { href: "/workspace/playbooks", label: "SOPs", title: "Author procedures and implement them as tasks" },
+      {
+        href: "/workspace/playbooks",
+        label: "SOPs",
+        title: "Author procedures and implement them as tasks",
+      },
       {
         href: "/workspace/context-canvas",
         label: "Context canvas",
@@ -152,7 +204,13 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
   {
     heading: "Review & proof",
     blurb: "Inspect what happened before it becomes durable company practice.",
-    entries: [{ href: "/workspace/learn", label: "Lessons", title: "Repeated human overrides ready for review" }],
+    entries: [
+      {
+        href: "/workspace/learn",
+        label: "Lessons",
+        title: "Repeated human overrides ready for review",
+      },
+    ],
   },
   {
     heading: "Access & governance",
@@ -168,7 +226,11 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
         label: "System prompts",
         title: "Versioned prompt layers, review, and activation gates",
       },
-      { href: "/workspace/permissions", label: "Grants", title: "Protected assignment permissions" },
+      {
+        href: "/workspace/permissions",
+        label: "Grants",
+        title: "Protected assignment permissions",
+      },
       { href: "/workspace/credentials", label: "Connectors", title: "API keys and integrations" },
       {
         href: "/financial-agents",
@@ -180,7 +242,11 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
         label: "Extensions",
         title: "Stage signed packages and manage capability grants",
       },
-      { href: "/workspace/applications", label: "Applications", title: "Use installed company forms and records" },
+      {
+        href: "/workspace/applications",
+        label: "Applications",
+        title: "Use installed company forms and records",
+      },
       { href: "/workspace/models", label: "Models", title: "Provider keys and connection tests" },
     ],
   },
@@ -210,7 +276,11 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/hire", label: "Hire", title: "Build your AI team" },
       { href: "/workspace/squads", label: "Squads", title: "Stable agent-team routing" },
       { href: "/workspace/council", label: "Council", title: "Multi-agent decisions" },
-      { href: "/workspace/marketplace", label: "Skills", title: "Install company packs and skills" },
+      {
+        href: "/workspace/marketplace",
+        label: "Skills",
+        title: "Install company packs and skills",
+      },
     ],
   },
   {
@@ -227,10 +297,18 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
         label: "Business Data",
         title: "Business entities, definitions, quality, and analytics",
       },
-      { href: "/workspace/sync", label: "Sync", title: "Import, export, and local-cloud activation" },
+      {
+        href: "/workspace/sync",
+        label: "Sync",
+        title: "Import, export, and local-cloud activation",
+      },
       { href: "/workspace/graph", label: "Map", title: "How knowledge connects" },
       { href: "/workspace/intelligence", label: "Activity", title: "Goals and workflow feed" },
-      { href: "/workspace/news", label: "News digest", title: "On-demand AI-news digests from the configured feed" },
+      {
+        href: "/workspace/news",
+        label: "News digest",
+        title: "On-demand AI-news digests from the configured feed",
+      },
       {
         href: "/workspace/dialogue",
         label: "Dialogue branches",
@@ -243,22 +321,46 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "Cost, health, and advanced configuration.",
     entries: [
       { href: "/workspace/costs", label: "Spend", title: "Cost by agent and task" },
-      { href: "/workspace/runtime", label: "System health", title: "Local services and detected tools" },
-      { href: "/workspace/rust-space", label: "Build & disk", title: "Rust, Cargo, and workspace build storage" },
-      { href: "/workspace/notifications", label: "Notify", title: "Slack and Discord notifications" },
-      { href: "/workspace/pixels", label: "Agent Pixels", title: "Pixel operations map for agents and tasks" },
+      {
+        href: "/workspace/runtime",
+        label: "System health",
+        title: "Local services and detected tools",
+      },
+      {
+        href: "/workspace/rust-space",
+        label: "Build & disk",
+        title: "Rust, Cargo, and workspace build storage",
+      },
+      {
+        href: "/workspace/notifications",
+        label: "Notify",
+        title: "Slack and Discord notifications",
+      },
+      {
+        href: "/workspace/pixels",
+        label: "Agent Pixels",
+        title: "Pixel operations map for agents and tasks",
+      },
       {
         href: "/workspace/browser-lab",
         label: "Browser agent",
         title: "Browser-local agent workspace, checkpoints, and receipts",
       },
-      { href: "/workspace/dead-star", label: "Dead Star", title: "Preserved contributors and royalty ledger" },
+      {
+        href: "/workspace/dead-star",
+        label: "Dead Star",
+        title: "Preserved contributors and royalty ledger",
+      },
       {
         href: "/workspace/fleet",
         label: "Fleet",
         title: "Opted-in installs reporting health telemetry to this collector",
       },
-      { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
+      {
+        href: "/workspace/architecture",
+        label: "Blueprint",
+        title: "Advanced architecture and configuration",
+      },
       {
         href: "/workspace/~architecture",
         label: "Architecture map",
@@ -376,83 +478,139 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   const root: Crumb = { label: "Workspace", href: "/workspace/dashboard" };
   if (pathname.startsWith("/workspace/start")) return [root, { label: "Start", href: null }];
   if (pathname.startsWith("/workspace/together")) return [root, { label: "Together", href: null }];
-  if (pathname.startsWith("/workspace/radar")) return [root, { label: "Outcome Radar", href: null }];
+  if (pathname.startsWith("/workspace/radar"))
+    return [root, { label: "Outcome Radar", href: null }];
   if (pathname.startsWith("/workspace/recovery")) return [root, { label: "Recovery", href: null }];
-  if (pathname.startsWith("/workspace/dashboard")) return [root, { label: "Dashboard", href: null }];
+  if (pathname.startsWith("/workspace/dashboard"))
+    return [root, { label: "Dashboard", href: null }];
   if (/^\/workspace\/companies\/[^/]+\/runs\/[^/]+(?:\/|$)/.test(pathname)) {
-    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipt", href: null }];
+    return [
+      root,
+      { label: "Proof", href: "/workspace/quality" },
+      { label: "Run receipt", href: null },
+    ];
   }
   if (/^\/workspace\/companies\/[^/]+\/agents\/[^/]+(?:\/|$)/.test(pathname)) {
     return [root, { label: "Agents", href: "/workspace/agents" }, { label: "Agent", href: null }];
   }
   if (/^\/workspace\/companies\/[^/]+\/workflows\/[^/]+(?:\/|$)/.test(pathname)) {
-    return [root, { label: "Daemon flows", href: "/workspace/workflows" }, { label: "Workflow", href: null }];
+    return [
+      root,
+      { label: "Daemon flows", href: "/workspace/workflows" },
+      { label: "Workflow", href: null },
+    ];
   }
   if (/^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/.test(pathname)) {
     return [root, { label: "Agents", href: "/workspace/agents" }, { label: "Agent", href: null }];
   }
-  if (pathname.startsWith("/workspace/agent-work")) return [root, { label: "Agent work", href: null }];
+  if (pathname.startsWith("/workspace/agent-work"))
+    return [root, { label: "Agent work", href: null }];
   if (pathname.startsWith("/workspace/agents")) return [root, { label: "Agents", href: null }];
-  if (pathname.startsWith("/workspace/credentials")) return [root, { label: "Connectors", href: null }];
-  if (pathname.startsWith("/workspace/extensions")) return [root, { label: "Extensions", href: null }];
-  if (pathname.startsWith("/workspace/mission-control")) return [root, { label: "Admission", href: null }];
+  if (pathname.startsWith("/workspace/credentials"))
+    return [root, { label: "Connectors", href: null }];
+  if (pathname.startsWith("/workspace/extensions"))
+    return [root, { label: "Extensions", href: null }];
+  if (pathname.startsWith("/workspace/mission-control"))
+    return [root, { label: "Admission", href: null }];
   if (pathname.startsWith("/workspace/operate")) return [root, { label: "Operate", href: null }];
   if (pathname.startsWith("/workspace/issues")) return [root, { label: "Work", href: null }];
   if (pathname.startsWith("/workspace/beads"))
     return [root, { label: "Work", href: "/workspace/issues" }, { label: "Ledger", href: null }];
-  if (pathname.startsWith("/workspace/scenarios")) return [root, { label: "Scenario Lab", href: null }];
-  if (pathname.startsWith("/workspace/business-data")) return [root, { label: "Business Data", href: null }];
-  if (pathname.startsWith("/workspace/workflows")) return [root, { label: "Daemon flows", href: null }];
-  if (pathname.startsWith("/workspace/browser-lab")) return [root, { label: "Browser Agent Lab", href: null }];
-  if (pathname.startsWith("/workspace/pixels")) return [root, { label: "Agent Pixels", href: null }];
+  if (pathname.startsWith("/workspace/scenarios"))
+    return [root, { label: "Scenario Lab", href: null }];
+  if (pathname.startsWith("/workspace/business-data"))
+    return [root, { label: "Business Data", href: null }];
+  if (pathname.startsWith("/workspace/workflows"))
+    return [root, { label: "Daemon flows", href: null }];
+  if (pathname.startsWith("/workspace/browser-lab"))
+    return [root, { label: "Browser Agent Lab", href: null }];
+  if (pathname.startsWith("/workspace/pixels"))
+    return [root, { label: "Agent Pixels", href: null }];
   if (pathname.startsWith("/workspace/squads")) return [root, { label: "Squads", href: null }];
   if (pathname.startsWith("/workspace/approvals"))
     return [root, { label: "Work", href: "/workspace/issues" }, { label: "Approvals", href: null }];
   if (pathname.startsWith("/workspace/learn"))
     return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Lessons", href: null }];
   if (pathname.startsWith("/workspace/quality/decision-calibration")) {
-    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Calibration", href: null }];
+    return [
+      root,
+      { label: "Proof", href: "/workspace/quality" },
+      { label: "Calibration", href: null },
+    ];
   }
   if (pathname.startsWith("/workspace/quality")) return [root, { label: "Proof", href: null }];
   if (pathname.startsWith("/workspace/diagnostics"))
-    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Diagnostics", href: null }];
+    return [
+      root,
+      { label: "Proof", href: "/workspace/quality" },
+      { label: "Diagnostics", href: null },
+    ];
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
   if (pathname.startsWith("/workspace/fleet")) return [root, { label: "Fleet", href: null }];
-  if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Lab System", href: null }];
-  if (pathname.startsWith("/workspace/intelligence")) return [root, { label: "Intelligence", href: null }];
-  if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];
+  if (pathname.startsWith("/workspace/architecture"))
+    return [root, { label: "Lab System", href: null }];
+  if (pathname.startsWith("/workspace/intelligence"))
+    return [root, { label: "Intelligence", href: null }];
+  if (pathname.startsWith("/workspace/marketplace"))
+    return [root, { label: "Marketplace", href: null }];
   if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "SOPs", href: null }];
   if (pathname.startsWith("/workspace/my-work"))
-    return [root, { label: "Work", href: "/workspace/issues" }, { label: "Your tasks", href: null }];
+    return [
+      root,
+      { label: "Work", href: "/workspace/issues" },
+      { label: "Your tasks", href: null },
+    ];
   if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
-  if (pathname.startsWith("/workspace/web-clone")) return [root, { label: "Website Studio", href: null }];
+  if (pathname.startsWith("/workspace/web-clone"))
+    return [root, { label: "Website Studio", href: null }];
   if (pathname.startsWith("/workspace/crm")) return [root, { label: "CRM", href: null }];
-  if (pathname.startsWith("/workspace/openvid")) return [root, { label: "Openvid Studio", href: null }];
+  if (pathname.startsWith("/workspace/openvid"))
+    return [root, { label: "Openvid Studio", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
   if (pathname.startsWith("/workspace/review")) return [root, { label: "Review", href: null }];
   if (pathname.startsWith("/workspace/runs"))
-    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipts", href: null }];
+    return [
+      root,
+      { label: "Proof", href: "/workspace/quality" },
+      { label: "Run receipts", href: null },
+    ];
   if (pathname.startsWith("/workspace/papercuts"))
-    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Papercuts", href: null }];
-  if (pathname.startsWith("/workspace/routines")) return [root, { label: "Daemon runs", href: null }];
+    return [
+      root,
+      { label: "Proof", href: "/workspace/quality" },
+      { label: "Papercuts", href: null },
+    ];
+  if (pathname.startsWith("/workspace/routines"))
+    return [root, { label: "Daemon runs", href: null }];
   if (pathname.startsWith("/workspace/permissions")) return [root, { label: "Grants", href: null }];
-  if (pathname.startsWith("/workspace/governance")) return [root, { label: "Governance", href: null }];
-  if (pathname.startsWith("/workspace/prompts")) return [root, { label: "System prompts", href: null }];
+  if (pathname.startsWith("/workspace/governance"))
+    return [root, { label: "Governance", href: null }];
+  if (pathname.startsWith("/workspace/prompts"))
+    return [root, { label: "System prompts", href: null }];
   if (pathname.startsWith("/workspace/world")) return [root, { label: "World", href: null }];
   if (pathname.startsWith("/workspace/sync")) return [root, { label: "Sync", href: null }];
-  if (pathname.startsWith("/workspace/notifications")) return [root, { label: "Notifications", href: null }];
-  if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];
+  if (pathname.startsWith("/workspace/notifications"))
+    return [root, { label: "Notifications", href: null }];
+  if (pathname.startsWith("/workspace/automations"))
+    return [root, { label: "One-click tasks", href: null }];
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
-  if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
-  if (pathname.startsWith("/workspace/rust-space")) return [root, { label: "Build & disk", href: null }];
+  if (pathname.startsWith("/workspace/runtime"))
+    return [root, { label: "System Health", href: null }];
+  if (pathname.startsWith("/workspace/rust-space"))
+    return [root, { label: "Build & disk", href: null }];
   if (pathname === "/workspace/map" || pathname.startsWith("/workspace/map/"))
     return [root, { label: "Code map", href: null }];
   if (pathname.startsWith("/workspace/trace"))
-    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trace explorer", href: null }];
-  if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
+    return [
+      root,
+      { label: "Proof", href: "/workspace/quality" },
+      { label: "Trace explorer", href: null },
+    ];
+  if (pathname.startsWith("/workspace/dead-star"))
+    return [root, { label: "Dead Star", href: null }];
   return [root];
 }
 
@@ -474,7 +632,9 @@ function BreadcrumbTrail({ crumbs }: { crumbs: Crumb[] }) {
                 </Link>
               </BreadcrumbLink>
             ) : (
-              <BreadcrumbPage className="font-medium text-[color:var(--apple-label)]">{c.label}</BreadcrumbPage>
+              <BreadcrumbPage className="font-medium text-[color:var(--apple-label)]">
+                {c.label}
+              </BreadcrumbPage>
             )}
           </BreadcrumbItem>
         </span>
@@ -513,7 +673,9 @@ function AgentDetailBreadcrumbs() {
     }
     const id = agentMatch[1];
     const rawName =
-      propertiesSelection?.kind === "agent" && propertiesSelection.id === id ? (propertiesSelection.name ?? "") : "";
+      propertiesSelection?.kind === "agent" && propertiesSelection.id === id
+        ? (propertiesSelection.name ?? "")
+        : "";
     const displayName = rawName ? humanizePackName(rawName) : "Agent";
     return [
       root,
@@ -564,11 +726,15 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
       })),
     [isFeatureVisible],
   );
-  const hydratedPowerNav = useMemo(() => (mounted ? visiblePowerNav : []), [mounted, visiblePowerNav]);
+  const hydratedPowerNav = useMemo(
+    () => (mounted ? visiblePowerNav : []),
+    [mounted, visiblePowerNav],
+  );
 
   /** Keep Select controlled for component lifetime using a stable sentinel. */
   const companySelectValue = useMemo(
-    () => (companyId && companies.some((c) => c.id === companyId) ? companyId : NO_COMPANY_SELECT_VALUE),
+    () =>
+      companyId && companies.some((c) => c.id === companyId) ? companyId : NO_COMPANY_SELECT_VALUE,
     [companyId, companies],
   );
 
@@ -584,7 +750,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const [invitationCode, setInvitationCode] = useState("");
   const [companyAccessConfirmation, setCompanyAccessConfirmation] = useState<string | null>(null);
   const [companyAccessActionError, setCompanyAccessActionError] = useState<string | null>(null);
-  const [pendingAccessRequests, setPendingAccessRequests] = useState<PendingCompanyAccessRequest[]>([]);
+  const [pendingAccessRequests, setPendingAccessRequests] = useState<PendingCompanyAccessRequest[]>(
+    [],
+  );
   const [pendingAccessRequestId, setPendingAccessRequestId] = useState<string | null>(null);
   const rightRailResizingRef = useRef(false);
   const hasRailContext = Boolean(propertiesSelection);
@@ -617,10 +785,17 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
         const raw = await response.json().catch(() => null);
         const body = isRecordValue(raw) ? raw : {};
         if (!response.ok)
-          throw new Error(isStringValue(body.error) ? body.error : "Pending access requests are unavailable");
+          throw new Error(
+            isStringValue(body.error) ? body.error : "Pending access requests are unavailable",
+          );
         const rows: unknown[] = Array.isArray(body.requests) ? body.requests : [];
         return rows.flatMap((value): PendingCompanyAccessRequest[] => {
-          if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.displayName)) return [];
+          if (
+            !isRecordValue(value) ||
+            !isStringValue(value.id) ||
+            !isStringValue(value.displayName)
+          )
+            return [];
           return [
             {
               id: value.id,
@@ -636,7 +811,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
         if (!cancelled) setPendingAccessRequests(requests);
       })
       .catch((error) => {
-        if (!cancelled) setCompanyAccessActionError(error instanceof Error ? error.message : String(error));
+        if (!cancelled)
+          setCompanyAccessActionError(error instanceof Error ? error.message : String(error));
       });
     return () => {
       cancelled = true;
@@ -722,10 +898,14 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const onAgentDetail = /^\/workspace\/agents\/[0-9a-fA-F-]{36}\/?$/i.test(pathname ?? "");
 
   const moreSectionHasActiveRoute = useMemo(() => {
-    const primaryRouteActive = WORKSPACE_NAV_PRIMARY.some((item) => workspaceNavActive(pathname, item.href));
+    const primaryRouteActive = WORKSPACE_NAV_PRIMARY.some((item) =>
+      workspaceNavActive(pathname, item.href),
+    );
     return (
       WORKSPACE_SURFACE_DIRECTORY.some((section) =>
-        section.entries.some((entry) => !primaryRouteActive && workspaceNavActive(pathname, entry.href)),
+        section.entries.some(
+          (entry) => !primaryRouteActive && workspaceNavActive(pathname, entry.href),
+        ),
       ) || hydratedPowerNav.some((item) => workspaceNavActive(pathname, item.href))
     );
   }, [pathname, hydratedPowerNav]);
@@ -788,10 +968,16 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                   key={href}
                   href={href}
                   title={title}
-                  className={cn("nd-ws-nav-link", active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle")}
+                  className={cn(
+                    "nd-ws-nav-link",
+                    active ? "nd-ws-nav-link--active" : "nd-ws-nav-link--idle",
+                  )}
                 >
                   <Icon
-                    className={cn("nd-ws-nav-icon size-4 shrink-0", active ? "opacity-100" : "opacity-60")}
+                    className={cn(
+                      "nd-ws-nav-icon size-4 shrink-0",
+                      active ? "opacity-100" : "opacity-60",
+                    )}
                     strokeWidth={1.5}
                     aria-hidden
                   />
@@ -877,7 +1063,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                             )}
                           >
                             <Icon
-                              className={cn("size-3.5 shrink-0", active ? "opacity-100" : "opacity-55")}
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                active ? "opacity-100" : "opacity-55",
+                              )}
                               strokeWidth={1.5}
                               aria-hidden
                             />
@@ -913,7 +1102,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               href="/classic"
               className="flex items-center gap-2 rounded-lg px-2 py-1.5 font-sans text-[12px] text-[color:var(--apple-tertiary-label)] hover:bg-[color:var(--apple-fill-secondary)] hover:text-[color:var(--apple-label)]"
             >
-              <span className="size-1.5 rounded-full bg-[color:var(--apple-separator)]" aria-hidden />
+              <span
+                className="size-1.5 rounded-full bg-[color:var(--apple-separator)]"
+                aria-hidden
+              />
               <span>Legacy console</span>
             </Link>
             {healthRecoveryCommand ? (
@@ -960,7 +1152,10 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <Icon
-                  className={cn("nd-ws-nav-icon size-5 shrink-0", active ? "opacity-100" : "opacity-60")}
+                  className={cn(
+                    "nd-ws-nav-icon size-5 shrink-0",
+                    active ? "opacity-100" : "opacity-60",
+                  )}
                   strokeWidth={1.5}
                   aria-hidden
                 />
@@ -1014,7 +1209,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               disabled={companiesLoading || companySelectionPending || companies.length === 0}
               className="h-8 w-full rounded-lg border border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-3)] px-3 font-sans text-[13px] text-[color:var(--apple-label)] outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ring)]/25 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <option value={NO_COMPANY_SELECT_VALUE}>{companiesLoading ? "Loading…" : "Company…"}</option>
+              <option value={NO_COMPANY_SELECT_VALUE}>
+                {companiesLoading ? "Loading…" : "Company…"}
+              </option>
               {companies.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.display_name}
@@ -1107,8 +1304,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-foreground">Join another company</p>
                 <p className="mt-0.5 text-muted-foreground">
-                  Ask its owner for access, or use an invitation they sent you. Approval happens securely on this
-                  device.
+                  Ask its owner for access, or use an invitation they sent you. Approval happens
+                  securely on this device.
                 </p>
                 <div className="mt-2 flex gap-1" role="tablist" aria-label="Company access method">
                   <Button
@@ -1210,7 +1407,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
               <p
                 className={cn(
                   "mx-auto mt-2 max-w-4xl text-[11px]",
-                  companySelectionError ? "text-destructive" : "text-emerald-700 dark:text-emerald-300",
+                  companySelectionError
+                    ? "text-destructive"
+                    : "text-emerald-700 dark:text-emerald-300",
                 )}
                 role="status"
               >
@@ -1257,7 +1456,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                               const body = isRecordValue(raw) ? raw : {};
                               if (!response.ok) {
                                 throw new Error(
-                                  isStringValue(body.error) ? body.error : "This access request could not be approved",
+                                  isStringValue(body.error)
+                                    ? body.error
+                                    : "This access request could not be approved",
                                 );
                               }
                               setPendingAccessRequests((requests) =>
@@ -1268,7 +1469,9 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                               );
                             })
                             .catch((error) => {
-                              setCompanyAccessActionError(error instanceof Error ? error.message : String(error));
+                              setCompanyAccessActionError(
+                                error instanceof Error ? error.message : String(error),
+                              );
                             })
                             .finally(() => setPendingAccessRequestId(null));
                         }}

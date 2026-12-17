@@ -198,7 +198,34 @@
         "recommended_at": {
           "type": "string",
           "format": "date-time"
+        },
+        "model_provenance": {
+          "$ref": "#/$defs/recommendationModelProvenance"
         }
+      }
+    },
+    "recommendationModelProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "requested_model",
+        "reported_model",
+        "checkpoint",
+        "provider_thread_id",
+        "inference_receipt_id",
+        "input_digest",
+        "output_digest"
+      ],
+      "properties": {
+        "provider": { "$ref": "#/$defs/nonEmptyString" },
+        "requested_model": { "$ref": "#/$defs/nonEmptyString" },
+        "reported_model": { "anyOf": [{ "$ref": "#/$defs/nonEmptyString" }, { "type": "null" }] },
+        "checkpoint": { "anyOf": [{ "$ref": "#/$defs/nonEmptyString" }, { "type": "null" }] },
+        "provider_thread_id": { "$ref": "#/$defs/nonEmptyString" },
+        "inference_receipt_id": { "type": "string", "format": "uuid" },
+        "input_digest": { "$ref": "#/$defs/digest" },
+        "output_digest": { "$ref": "#/$defs/digest" }
       }
     },
     "missingContext": {

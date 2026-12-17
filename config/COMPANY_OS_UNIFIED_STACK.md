@@ -15,7 +15,6 @@ Integrations detail: **`config/COMPANY_OS_INTEGRATIONS.md`**
 | **Chat / worker** | Local LLM | **OpenRouter `openai/gpt-oss-120b:free`** — rlm_repl worker, thin harness; smol_code meta-harness only |
 | **Data graph** | GraphJin | Optional **`HSM_GRAPHJIN_*`** + company **`graphify`** |
 | **Code graph** | GraphJin CodeSQL | **`codegraph`** prefix on `repo-intel` |
-| **AI programs** | Ax | **`claude-harness` `POST /run-ax`** (`HSM_AX_MODEL=openai/gpt-oss-120b:free`) |
 | **Ledger / tools** | Connectors + rules | **Postgres Company OS** + `company_*` / `rlm-tools` |
 | **Escalation** | Auto-actions | **OpenCode** when worker lacks evidence |
 
@@ -27,7 +26,6 @@ flowchart TB
   Worker["hsm_native_worker or rlm_repl"]
   OpenRouter["OpenRouter openai/gpt-oss-120b:free"]
   Tools["hsm_console rlm-tools + company_*"]
-  Ax["claude-harness /run-ax"]
   GJ["GraphJin gateway optional"]
   Op --> Next
   Next --> Intel
@@ -35,8 +33,6 @@ flowchart TB
   Intel --> Worker
   Worker --> OpenRouter
   Worker --> Tools
-  Next -.-> Ax
-  Ax --> OpenRouter
 ```
 
 ---
@@ -81,21 +77,6 @@ export HSM_GRAPHJIN_URL=http://127.0.0.1:7703
 ```
 
 ---
-
-## Ax on the same model
-
-```bash
-export HSM_CLAUDE_HARNESS=1          # set in qwen3-ollama.env
-export HSM_AX_PROVIDER=openrouter
-export HSM_AX_MODEL=openai/gpt-oss-120b:free
-curl -s http://127.0.0.1:3848/health
-```
-
-Typed demo turn (not meta-harness KPI):
-
-```bash
-bash scripts/company-os-meta-harness-ax.sh
-```
 
 Scored path remains **meta-harness smol_code** (console → execute-worker rlm_repl) with `company_*` tools — see **`config/COMPANY_OS_HARNESS.md`**.
 

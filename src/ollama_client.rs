@@ -78,7 +78,7 @@ impl Default for OllamaConfig {
             port,
             model: std::env::var("HSM_AGENT_CHAT_MODEL")
                 .or_else(|_| std::env::var("OLLAMA_MODEL"))
-                .unwrap_or_else(|_| "qwen3-coder:480b-cloud".to_string()),
+                .unwrap_or_else(|_| crate::model_config::defaults::OLLAMA_CLOUD_CODER.to_string()),
             latency_budget_ms: latency_budget_ms_from_env(60_000),
             enable_batching: false,
             batch_size: 4,
@@ -324,17 +324,18 @@ impl OllamaConfig {
                     }
                 }
                 eprintln!(
-                    "[HSM-II] No suitable chat models found in Ollama. Run: ollama pull qwen3.5:9b"
+                    "[HSM-II] No suitable chat models found in Ollama. Run: ollama pull {}",
+                    crate::model_config::defaults::LOCAL_DETECT_FALLBACK
                 );
                 eprintln!("[HSM-II] Or import: ./scripts/import_qwen9b.sh");
-                "qwen3.5:9b".to_string()
+                crate::model_config::defaults::LOCAL_DETECT_FALLBACK.to_string()
             }
             Err(_) => {
                 eprintln!(
                     "[HSM-II] Cannot reach Ollama at {}:{}. Is it running?",
                     host, port
                 );
-                "qwen3.5:9b".to_string()
+                crate::model_config::defaults::LOCAL_DETECT_FALLBACK.to_string()
             }
         }
     }
@@ -514,28 +515,13 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
             tracing::warn!(target: "hsm_llm_gateway", "{e}");
             return None;
         }
-        let base_url = std::env::var("OPENROUTER_API_BASE")
-            .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
-            .trim_end_matches('/')
-            .to_string();
-        if g.key_mode == "byo" {
-            let key = g.openrouter_api_key.as_deref()?.trim();
-            if key.is_empty() {
-                return None;
-            }
-            return Some(CloudConfig {
-                base_url,
-                api_key: key.to_string(),
-                model_id: default_model_id,
-            });
-        }
-        let api_key = std::env::var("OPENROUTER_API_KEY").ok()?.trim().to_string();
-        if api_key.is_empty() {
+        let key = g.openrouter_api_key.as_deref()?.trim();
+        if key.is_empty() {
             return None;
         }
         return Some(CloudConfig {
-            base_url,
-            api_key,
+            base_url: g.openrouter_base_url,
+            api_key: key.to_owned(),
             model_id: default_model_id,
         });
     }
@@ -543,8 +529,7 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
     // OpenRouter: preferred when OPENROUTER_API_KEY is set
     if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
         if !api_key.is_empty() {
-            let base_url = std::env::var("OPENROUTER_API_BASE")
-                .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
+            let base_url = crate::llm::client::openrouter_endpoint().ok()?;
             return Some(CloudConfig {
                 base_url: base_url.trim_end_matches('/').to_string(),
                 api_key,
@@ -817,10 +802,7 @@ pub async fn try_cloud_chat_env(
             if !api_key.trim().is_empty() {
                 let model_id = model_hint.clone();
                 return Some(CloudConfig {
-                    base_url: std::env::var("OPENROUTER_API_BASE")
-                        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string())
-                        .trim_end_matches('/')
-                        .to_string(),
+                    base_url: crate::llm::client::openrouter_endpoint().ok()?,
                     api_key: api_key.trim().to_string(),
                     model_id,
                 });
@@ -1520,7 +1502,7 @@ impl OllamaClient {
                         response
                             .final_data
                             .as_ref()
-                            .and_then(|d| d.prompt_eval_count.map(|value| value as usize)),
+                            .map(|d| usize::from(d.prompt_eval_count)),
                         response
                             .final_data
                             .as_ref()
@@ -1540,7 +1522,7 @@ impl OllamaClient {
                         prompt_tokens: response
                             .final_data
                             .as_ref()
-                            .and_then(|d| d.prompt_eval_count.map(|value| value as usize)),
+                            .map(|d| usize::from(d.prompt_eval_count)),
                         completion_tokens: response
                             .final_data
                             .as_ref()
@@ -1564,14 +1546,12 @@ impl OllamaClient {
                     eprintln!("Ollama chat error: {}", err_msg);
                     // Fall back to cloud API if model is cloud-named and configured
                     if let Some(cloud) = get_cloud_config(&self.config.model) {
-                        let mut api_messages =
-                            vec![json!({"role": "system", "content": system_prompt})];
-                        for (user_msg, assistant_msg) in history {
-                            api_messages.push(json!({"role": "user", "content": user_msg}));
-                            api_messages
-                                .push(json!({"role": "assistant", "content": assistant_msg}));
-                        }
-                        api_messages.push(json!({"role": "user", "content": user_message}));
+                        let api_messages = cloud_chat_messages(
+                            system_prompt,
+                            history,
+                            user_message,
+                            reasoning_passback_enabled(),
+                        );
                         if let Ok(r) = call_cloud_chat(
                             &cloud,
                             api_messages,

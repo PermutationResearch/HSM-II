@@ -591,10 +591,25 @@ mod tests {
                 .unwrap(),
         )
         .await;
+        // Demotion lapses the human's desktop workers outright
+        // (company_human_desktop_agents_lapse), so the worker no longer even
+        // authenticates.
         assert_eq!(
             status,
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
             "a demoted human's device worker keeps no assignment authority: {body}"
+        );
+        let worker_status: String = sqlx::query_scalar(
+            "SELECT status FROM company_principal_tokens WHERE company_id=$1 AND principal=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(&worker)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            worker_status, "revoked",
+            "demotion revokes the device worker"
         );
         let assigned: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM tasks WHERE company_id=$1 AND owner_persona='builder'",
