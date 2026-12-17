@@ -242,14 +242,18 @@ pub(crate) async fn company_host_proof(
             no_store,
             Json(json!({ "error": error, "code": "host_proof_nonce_invalid" })),
         ),
-        Err(super::run_capability_grant::HostProofError::Unconfigured(_)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            no_store,
-            Json(json!({
-                "error": "run capability signing authority is not configured",
-                "code": "host_proof_unavailable"
-            })),
-        ),
+        Err(super::run_capability_grant::HostProofError::Unconfigured(error)) => {
+            // The caller is unauthenticated, so the cause goes to the log only.
+            tracing::warn!(%error, "host proof unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                no_store,
+                Json(json!({
+                    "error": "run capability signing authority is not configured",
+                    "code": "host_proof_unavailable"
+                })),
+            )
+        }
     }
 }
 

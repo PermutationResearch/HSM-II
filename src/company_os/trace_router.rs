@@ -1153,7 +1153,6 @@ fn drain_capped_pipe(
     mut pipe: impl std::io::Read + Send + 'static,
     cap: usize,
 ) -> std::thread::JoinHandle<Vec<u8>> {
-    use std::io::Read;
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];

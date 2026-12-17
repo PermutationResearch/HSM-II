@@ -280,9 +280,9 @@ pub use transaction_layer::{Transaction, TransactionManager};
 
 // Re-export new modules
 pub use council::{
-    debate::{Argument, DebateCouncil, DebateRound},
+    debate::DebateCouncil,
     llm_deliberation::{DebatePhase, LLMArgument, LLMDebateCouncil, LLMDeliberationConfig, Stance},
-    orchestrate::{Command, OrchestratorCouncil, SubTask},
+    orchestrate::OrchestratorCouncil,
     ralph::{AgentConfig, RalphConfig, RalphCouncil, RalphIteration, RalphState, RalphVerdict},
     simple::{SimpleCouncil, Vote},
     Council, CouncilDecision, CouncilDecisionMetadata, CouncilEvidence, CouncilEvidenceKind,

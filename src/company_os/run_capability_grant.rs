@@ -6,7 +6,7 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use company_os_run_capability::{
-    decode_base64_key_material, issue, issue_child, verify_encoded, verifying_key_from_signing_key,
+    decode_base64_key_material, issue_child, verify_encoded, verifying_key_from_signing_key,
     VerificationTime,
 };
 pub(crate) use company_os_run_capability::{
@@ -241,13 +241,6 @@ mod worker_lease_assertion_tests {
             Uuid::from_u128(99)
         ));
     }
-}
-
-pub(crate) fn issue_run_capability_grant_from_environment(
-    request: RunCapabilityGrantRequest,
-) -> Result<SignedRunCapabilityGrant, String> {
-    let signing_key = signing_key_from_environment()?;
-    issue(&signing_key, request)
 }
 
 pub(crate) fn issue_task_capability_grant_from_environment(
