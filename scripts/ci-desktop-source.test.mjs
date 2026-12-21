@@ -26,6 +26,16 @@ const required = [
   "scripts/fetch-rtk.sh",
   "scripts/package-linux.sh",
   "scripts/package-macos.sh",
+  "apps/zeron/src/company_os_supervisor.rs",
+  "apps/zeron/src/daemon.rs",
+  "apps/zeron/src/update_cli.rs",
+  "crates/company-os-viewport/src/lib.rs",
+  "crates/rpc/Cargo.toml",
+  "crates/ui/src/company.rs",
+  "crates/ui/src/company/first_run.rs",
+  "crates/update/src/lib.rs",
+  "edge/src/update-log.test.ts",
+  "scripts/e2e-smoke-contract.test.sh",
 ];
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(

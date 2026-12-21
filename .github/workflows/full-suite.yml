@@ -264,6 +264,20 @@ jobs:
           tar -xzf "$bin/br.tar.gz" -C "$bin" br
           test "$("$bin/br" --version)" = "br 0.7.6"
           echo "$bin" >> "$GITHUB_PATH"
+      - name: Install verified ripgrep for agent research script tests
+        id: scripts_rg
+        if: matrix.suite.id == 'node:scripts'
+        env:
+          RG_SHA256: 54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          bin=$(mktemp -d "$RUNNER_TEMP/ripgrep.XXXXXXXX")
+          curl --proto '=https' -fsSL https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz > "$bin/rg.tar.gz"
+          printf '%s  %s\n' "$RG_SHA256" "$bin/rg.tar.gz" | sha256sum -c -
+          tar -xzf "$bin/rg.tar.gz" -C "$bin" --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
+          "$bin/rg" --version | head -1 | grep -qx 'ripgrep 16.0.0'
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Locate PostgreSQL binaries for temporary script test clusters
         id: scripts_postgres
         if: matrix.suite.id == 'node:scripts'
