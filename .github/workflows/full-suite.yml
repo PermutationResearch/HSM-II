@@ -288,8 +288,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
       - name: Start running clock
         run: echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites

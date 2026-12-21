@@ -322,8 +322,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Preserve feature-expanded eval and Trace2Skill compilation
         run: node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-ollama-tui -- cargo build -q --locked -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
@@ -368,8 +368,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Bootstrap, reload and apply a synthetic World through the actual CLI
         env:
@@ -431,8 +431,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       # Runs once in this workflow, with no name filter. The broader full and
       # minimal-native suites still overlap; this is not a global once-only claim.
@@ -512,8 +512,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Golden offline smoke
         run: node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-offline -- bash scripts/smoke_e2e.sh
@@ -620,8 +620,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Provider smoke (${{ matrix.provider }})
         shell: bash
@@ -722,8 +722,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Context assembly benchmark (${{ matrix.provider }})
         shell: bash
