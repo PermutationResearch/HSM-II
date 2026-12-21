@@ -242,6 +242,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/provider-evidence",
+      "handler": "post_grant_bound_observation",
+      "classification": "specialized_auth",
+      "reason": "The broker reports provider health for its own run, authorised by its SIGNED, run-bound capability grant rather than a principal token: the transport middleware accepts the grant only on the exact capability-action endpoints (capability_path_identity lists provider-evidence) and refuses a grant whose company, run or delegability does not match the path. The route is handler-owned, so the central guard releases first; record_grant_evidence, a reviewed locking helper, then takes the canonical SCOPE_TASKS lock and re-verifies the same grant in its own tenant transaction through validate_live_grant_tx, requires the company_os:provider_evidence scope and the grant's own run, harness and model, and appends the observation in that transaction. Refusals are recorded through the bound-MCP refusal ledger.",
+      "evidence": [
+        "record_grant_evidence(&state, company_id, run_id, &headers, body)",
+        "run_capability_provider_evidence_invalid",
+        "record_bound_mcp_refusal("
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/authorize",
       "handler": "authorize_action",
       "classification": "specialized_auth",

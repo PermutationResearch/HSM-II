@@ -1095,7 +1095,7 @@ enum CompanyRootErasure {
     OwnerOrAdminRequired,
     /// Any other SCOPE_ANY mutation, including PATCH of the company root
     /// (which can repoint `hsmii_home`): platform authority only.
-    NotCompanyRootErasure,
+    OtherScopeAnyMutation,
 }
 
 /// Every SCOPE_ANY route mutates across tenants, so only the platform may
@@ -1110,7 +1110,7 @@ fn company_root_erasure_admission(
     is_owner_or_admin: bool,
 ) -> CompanyRootErasure {
     if *method != Method::DELETE || company_root_resource_id(path) != Some(company_id) {
-        return CompanyRootErasure::NotCompanyRootErasure;
+        return CompanyRootErasure::OtherScopeAnyMutation;
     }
     if is_owner_or_admin {
         CompanyRootErasure::Admitted
@@ -1765,6 +1765,13 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // chat; the handler revalidates the live grant in its own transaction.
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/conversation",
+    ),
+    // The broker's provider evidence is authorised by its signed run grant:
+    // record_grant_evidence takes the canonical task lock and validates the
+    // live grant in its own transaction before appending the observation, so
+    // the central guard must release first or the two locks deadlock.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/provider-evidence",
     ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
@@ -3381,7 +3388,7 @@ async fn admit_company_mutation_guard(
                     })),
                 ));
             }
-            CompanyRootErasure::NotCompanyRootErasure => {
+            CompanyRootErasure::OtherScopeAnyMutation => {
                 return Err((
                     StatusCode::FORBIDDEN,
                     Json(

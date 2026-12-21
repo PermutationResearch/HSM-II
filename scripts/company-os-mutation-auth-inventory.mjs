@@ -1886,6 +1886,12 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   // The handler repeats the lock and revalidation in the transaction that
   // records its governed receipt, so authority is current at the write.
   ["verify_trace_export_authority", ["src/company_os/trace_router.rs"]],
+  // Fixed Mac workspace baseline self-test: opens its own tenant transaction, takes the
+  // canonical SCOPE_TASKS lock and revalidates the admission envelope before the run claim.
+  ["admit", ["src/company_os/workspace_baseline/store.rs"]],
+  // Grant-bound provider evidence: takes the canonical SCOPE_TASKS lock, then validates the
+  // live signed run grant in the same transaction that appends the observation.
+  ["record_grant_evidence", ["src/company_os/company_resilience/producers.rs"]],
 ]);
 for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
   const actualSites = [...(discoveredLockingHelperSites.get(name) ?? [])].sort();
@@ -2206,6 +2212,20 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
         /pool\s*\.\s*begin\s*\(/,
         /lock_mutation_authority_tx\s*\(/,
         /revalidate_mutation_admission_tx\s*\(/,
+      ],
+    },
+  ],
+  // Fixed Mac workspace baseline self-test. Same sequence on its own tenant
+  // transaction, scoped SCOPE_TASKS, before the owner check and run claim.
+  [
+    "admit",
+    {
+      site: "src/company_os/workspace_baseline/store.rs",
+      params: [/&\s*PgPool/],
+      body: [
+        /\bbegin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+        /\block_mutation_authority_tx\s*\(\s*&mut\s+tx\s*,\s*company_id\s*,\s*super::super::work_package_governance::SCOPE_TASKS\s*,?\s*\)/,
+        /\brevalidate_mutation_admission_envelope_tx\s*\(\s*&mut\s+tx\s*,\s*headers\s*,\s*admission\s*,\s*super::super::work_package_governance::SCOPE_TASKS\s*,?\s*\)/,
       ],
     },
   ],
