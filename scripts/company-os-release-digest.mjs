@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 export const RELEASE_MANIFEST_SCHEMA = "hsm.company_os.release_manifest.v1";
 export const DEFAULT_PROVIDER_CONFIG = "config/company-os-truth.json";
 export const DEFAULT_RUNTIME_POLICY_SOURCE = "config/company_os_harness/active-policy.example.json";
-export const DEFAULT_MCP_LOCK = "services/company-os-mcp-server/package-lock.json";
+export const DEFAULT_MCP_LOCK = "services/company-os-mcp-server/bun.lock";
 export const DEFAULT_VELORA_PACK = "packs/gestion-velora-property-management/manifest.json";
 export const ROOT_CARGO_LOCK = "Cargo.lock";
 export const DESKTOP_CARGO_LOCK = "external/company-os-desktop/Cargo.lock";
