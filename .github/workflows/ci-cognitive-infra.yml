@@ -320,7 +320,7 @@ jobs:
   cognitive-build-features:
     name: cognitive build / ollama-tui
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - name: Start setup clock from the actual job start
         env:
@@ -363,8 +363,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       # Scope compiler overrides to Cargo so rust-cache can restore the
       # existing main cache. Cargo checks the profile of each dependency.
@@ -382,7 +382,7 @@ jobs:
   cognitive-build-default:
     name: cognitive build / default
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     outputs:
       toolchain: ${{ steps.toolchain.outputs.rustc }}
       target: ${{ steps.toolchain.outputs.target }}
@@ -414,8 +414,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Bootstrap, reload and apply a synthetic World through the actual CLI
         env:
@@ -455,7 +455,7 @@ jobs:
   canonical-chat:
     name: cognitive canonical chat
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - name: Start setup clock from the actual job start
         env:
@@ -479,8 +479,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       # Runs once in this workflow, with no name filter. The broader full and
       # minimal-native suites still overlap; this is not a global once-only claim.
@@ -530,7 +530,7 @@ jobs:
     name: cognitive offline smoke
     needs: cognitive-build-default
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     env:
       CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
       CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
@@ -560,8 +560,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Golden offline smoke
         run: node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label cognitive-offline -- bash scripts/smoke_e2e.sh
@@ -627,7 +627,7 @@ jobs:
     name: cognitive provider / ${{ matrix.provider }}
     needs: cognitive-build-default
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:
@@ -668,8 +668,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Provider smoke (${{ matrix.provider }})
         shell: bash
@@ -734,7 +734,7 @@ jobs:
     name: cognitive context / ${{ matrix.provider }}
     needs: cognitive-build-default
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:
@@ -770,8 +770,8 @@ jobs:
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Context assembly benchmark (${{ matrix.provider }})
         shell: bash

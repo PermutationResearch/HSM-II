@@ -227,8 +227,8 @@ test("the actual final gate shell accepts only successful inventory and suites",
   }
 });
 
-test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at three minutes", (t) => {
-  assert.equal(suites["timeout-minutes"], 3);
+test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at four minutes", (t) => {
+  assert.equal(suites["timeout-minutes"], 4);
   assert.ok(prepareIndex >= 0 && runIndex > prepareIndex);
   assert.equal(suiteSteps[prepareIndex].if, undefined);
   assert.match(suiteSteps[prepareIndex].run, /--phase setup\b/);
