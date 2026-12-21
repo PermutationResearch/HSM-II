@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PYTHONPATH="$PWD/scripts/linux-workspace-pilot" python3 -m unittest test_pilot.ProofTests.test_guard_judge_rejects_removed_ipv4_enforcement

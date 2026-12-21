@@ -1,0 +1,65 @@
+{
+  "pid": 87484,
+  "log": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/cached-1.log",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "stage": 1
+}
+{
+  "schema": "hsm.private_candidate_actual_build.v1",
+  "source_root": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "target": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate/target/company-os-commands",
+  "mode": "cached",
+  "elapsed_seconds": 1.04,
+  "abort": null,
+  "stages": [
+    {
+      "argv": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/owned-process-double.py"
+      ],
+      "exit_code": 0,
+      "log": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/cached-1.log"
+    }
+  ],
+  "ambient_operating_credentials_inherited": false,
+  "packages": {
+    "hyper-stigmergy": "hsm_console",
+    "company-os-command-runner": "company-os-command-runner",
+    "company-os-provider-broker-cli": "company-os-provider-broker-cli",
+    "company-os-credentials": "company-os-credentials",
+    "company-os-provider-evidence-cli": "company-os-provider-evidence"
+  },
+  "cargo_launch_utc": "2026-10-13T19:36:08.584988+00:00",
+  "deadline_utc": "2026-10-13T19:39:08.584988+00:00",
+  "deadline_seconds": 180,
+  "external_TMPDIR": "/Volumes/HSMAuditBuildCache/zeron-C9-api-tmp-01a13466",
+  "binaries": {
+    "hsm_console": {
+      "path": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate/target/company-os-commands/debug/hsm_console",
+      "bytes": 27,
+      "sha256": "777c15f3be34187ee9d7a36c51e6e6fd144ae51cc0093b413e03f3da013369cc"
+    },
+    "company-os-command-runner": {
+      "path": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate/target/company-os-commands/debug/company-os-command-runner",
+      "bytes": 27,
+      "sha256": "777c15f3be34187ee9d7a36c51e6e6fd144ae51cc0093b413e03f3da013369cc"
+    },
+    "company-os-provider-broker-cli": {
+      "path": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate/target/company-os-commands/debug/company-os-provider-broker-cli",
+      "bytes": 27,
+      "sha256": "777c15f3be34187ee9d7a36c51e6e6fd144ae51cc0093b413e03f3da013369cc"
+    },
+    "company-os-credentials": {
+      "path": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate/target/company-os-commands/debug/company-os-credentials",
+      "bytes": 27,
+      "sha256": "777c15f3be34187ee9d7a36c51e6e6fd144ae51cc0093b413e03f3da013369cc"
+    },
+    "company-os-provider-evidence": {
+      "path": "/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/C9-prelaunch-observable-pgic7eis/prior/candidate/target/company-os-commands/debug/company-os-provider-evidence",
+      "bytes": 27,
+      "sha256": "777c15f3be34187ee9d7a36c51e6e6fd144ae51cc0093b413e03f3da013369cc"
+    }
+  },
+  "status": "passed"
+}

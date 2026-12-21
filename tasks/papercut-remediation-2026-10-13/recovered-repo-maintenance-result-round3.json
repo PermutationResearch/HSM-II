@@ -1,0 +1,42 @@
+{
+  "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+  "signal_count": 1,
+  "binding_refreshed": true,
+  "issuer_attempts": 0,
+  "manual_lock_deletion": false,
+  "process_environment_read": false,
+  "credential_output": false,
+  "checks": [
+    {
+      "attempt": 0,
+      "code": "binding_locked",
+      "status": "failed",
+      "refreshed": false
+    },
+    {
+      "attempt": 1,
+      "code": null,
+      "status": "verified",
+      "refreshed": true
+    }
+  ],
+  "signaled_pid": 35746,
+  "principal_usage_stamp": true,
+  "status": "refreshed-runtime-reload-unverified",
+  "only_principal_value_changed": true,
+  "company_preserved": true,
+  "executor_preserved": true,
+  "private_mode_preserved": true,
+  "identity": {
+    "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+    "principal": "owner",
+    "kind": "company_agent",
+    "role": "owner",
+    "token_id": "[opaque credential-row identifier verified privately]"
+  },
+  "actual_cli": {
+    "exit_code": 0,
+    "status": "verified",
+    "refreshed": false
+  }
+}

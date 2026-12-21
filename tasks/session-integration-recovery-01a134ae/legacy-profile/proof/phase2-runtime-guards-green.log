@@ -1,0 +1,19 @@
+✔ refuses a shared database name even on the local host and migration principal (101.056458ms)
+✔ refuses a lane pointed at another cluster (57.054875ms)
+✔ refuses an executor credential substituted into the migration lane (52.266875ms)
+✔ refuses dotenv loading and automatic migrations before launching anything (108.854959ms)
+✔ private database routing alone cannot substitute for a built app (49.993958ms)
+✔ legacy profile refuses an absent or false generated-cluster proof (107.261833ms)
+✔ legacy profile refuses the canonical fixture socket namespace (50.546291ms)
+✔ owned legacy fixture routing still requires actual built app inputs (61.289791ms)
+✔ canonical workflow refuses the legacy-only upgrade_ui kind (51.945791ms)
+✔ upgrade_ui refuses an absent generated legacy proof (49.851958ms)
+✔ owned legacy upgrade_ui still requires built app inputs (52.854084ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 803.541375

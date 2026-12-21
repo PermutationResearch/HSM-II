@@ -540,7 +540,10 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
         return Err("run capability guardrail contract digest is invalid".into());
     }
     if request.expires_at_unix <= request.issued_at_unix
-        || request.expires_at_unix - request.issued_at_unix > MAX_LIFETIME_SECONDS
+        || request
+            .expires_at_unix
+            .checked_sub(request.issued_at_unix)
+            .is_none_or(|duration| duration > MAX_LIFETIME_SECONDS)
     {
         return Err("run capability grant lifetime is invalid".into());
     }
@@ -807,14 +810,19 @@ pub fn verify_signed(
         }
     };
     if signed.claims.expires_at_unix <= signed.claims.issued_at_unix
-        || signed.claims.expires_at_unix - signed.claims.issued_at_unix > MAX_LIFETIME_SECONDS
+        || signed
+            .claims
+            .expires_at_unix
+            .checked_sub(signed.claims.issued_at_unix)
+            .is_none_or(|duration| duration > MAX_LIFETIME_SECONDS)
         || signed.claims.delegable
         || !lineage_complete
     {
         return Err("run capability grant is expired or has invalid time bounds".into());
     }
     if let VerificationTime::ActiveAt(now_unix) = verification_time {
-        if signed.claims.issued_at_unix > now_unix + 30 || signed.claims.expires_at_unix <= now_unix
+        if signed.claims.issued_at_unix > now_unix.saturating_add(30)
+            || signed.claims.expires_at_unix <= now_unix
         {
             return Err("run capability grant is expired or has invalid time bounds".into());
         }

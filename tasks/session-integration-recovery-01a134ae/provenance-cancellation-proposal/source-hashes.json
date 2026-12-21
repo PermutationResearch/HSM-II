@@ -1,0 +1,7 @@
+{
+  "crates/company-os-core/src/migration_history.rs": "ad582095dba1a4e372aff86bd242bedc2a5e6c4f12595b506d67e8a9bd57eabe",
+  "crates/company-os-core/src/migration_profile_provenance.rs": "96623e50b516cc8cd7a3609d84d419ababc97248a970c7748ebe986d94aef67a",
+  "crates/company-os-core/src/migration_provenance.rs": "226acc560b014ca5d0f50e435391fc9c16c079c213da27bb488f533b4d47c0a1",
+  "crates/company-os-core/src/lib.rs": "5a352e1d9a097e329948989009967c2350f986ce0becb4ce23897895125899be",
+  "crates/company-os-core/Cargo.toml": "c654ab924d166e6daa6f7eb7603e017638547f2729880363ca61a0361d29ab96"
+}

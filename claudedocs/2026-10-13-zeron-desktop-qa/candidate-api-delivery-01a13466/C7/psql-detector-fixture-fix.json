@@ -1,0 +1,8 @@
+{
+  "schema": "hsm.private_API_fixture_portability_repair.v1",
+  "old_sha256": "92645a4e26b99ec52a176faaddab839f41a688fdf4b7c7e39047d82bad8d6d13",
+  "new_sha256": "3239a6eaec637745cff1ead1ff3547e080ed8429624891083ba4f9172a4427e3",
+  "failure": "Mac lacks /usr/bin/test; child statusnull/errorENOENT. Actual /bin/test status0 for installedpsql, portablefsaccess now used.",
+  "changed": "Only Nodefs import and executable-access detector; no authority/sourceRoot/gates/SQL/serverbehavior changes",
+  "production_source_tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e"
+}

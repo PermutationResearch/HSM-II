@@ -1,0 +1,38 @@
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+r=Path('/private/tmp/company-os-integration-active-01a134ae');d=r/'.git/integration-artifacts/one-shot-http-test';p=d/'probe.mjs';t=p.read_text()
+t=t.replace("import { verifyPostgres } from '../../../scripts/company-os-integration-postgres.mjs';", "import { verifyPostgres } from '../external-pg/private-postgres.mjs';")
+anchor="const binaryHash = sha(readFileSync(binary));"
+insert="""const pgModule = join(out, '../external-pg/private-postgres.mjs');
+const pgProvenancePath = join(out, '../external-pg/provenance.json');
+const pgProvenanceBytes = readFileSync(pgProvenancePath);
+const pgProvenance = JSON.parse(pgProvenanceBytes);
+const pgHash = sha(readFileSync(pgModule));
+assert.equal(pgHash, '73ae3f6b2ca0ed5701127365468b9d540a9f405ecfac80a5900a03c3c2c572dc');
+assert.equal(pgProvenance.copy_sha256, pgHash);
+assert.equal(pgProvenance.fixture_copy, pgModule.replace('/one-shot-http-test/../', '/'));
+const pgParent = statSync(pgProvenance.parent);
+assert.equal(pgParent.uid, 501); assert.equal(pgParent.mode & 0o777, 0o700);
+assert.equal(readFileSync(pgModule, 'utf8'), readFileSync(pgProvenance.source, 'utf8')
+  .replace(pgProvenance.exact_change.from, pgProvenance.exact_change.to), 'PG copy must differ only by generated scratch location');
+"""
+t=t.replace(anchor,insert+anchor)
+t=t.replace("build_executed: false, gates: [],", "build_executed: false, gates: [],\n  postgres_fixture: { module: pgModule, sha256: pgHash, provenance_sha256: sha(pgProvenanceBytes),\n    scratch_parent: pgProvenance.parent, database_scope: pgProvenance.database_scope },")
+t=t.replace("assert.equal(sha(readFileSync(manifestPath)), proof.manifest_sha256, 'manifest changed');", "assert.equal(sha(readFileSync(manifestPath)), proof.manifest_sha256, 'manifest changed');\n  assert.equal(sha(readFileSync(pgModule)), pgHash, 'external PG fixture changed');\n  assert.equal(sha(readFileSync(pgProvenancePath)), sha(pgProvenanceBytes), 'PG provenance changed');")
+t=t.replace("gate: row => { proof.gates.push(row); save(); },", """gate: row => {
+      proof.gates.push(row);
+      if (row.name === 'initialize temporary cluster') {
+        const found = readFileSync(row.log, 'utf8').match(/\/Volumes\/HSMAuditBuildCache\/cos-pg-01a134ae\/pg-[A-Za-z0-9]+/);
+        assert(found, 'actual external generated scratch must be evidenced by initdb');
+        proof.postgres_fixture.actual_generated_scratch = found[0];
+      }
+      save();
+    },""")
+p.write_text(t)
+m=json.loads((d/'source-manifest.json').read_text());m['postgres_fixture']=json.loads((r/'.git/integration-artifacts/external-pg/provenance.json').read_text());m['runtime_hold']='Released by parent after main84706; old RED then new GREEN sequential; stop on setup failure.'
+for f in m['files']:
+ q=Path(f['path']);f['sha256']=hashlib.sha256(q.read_bytes()).hexdigest();f['lines']=len(q.read_text().splitlines())
+(d/'source-manifest.json').write_text(json.dumps(m,indent=2)+'\n')
+PY
+node --check .git/integration-artifacts/one-shot-http-test/probe.mjs

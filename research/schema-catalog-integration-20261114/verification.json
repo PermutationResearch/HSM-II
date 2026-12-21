@@ -1,0 +1,127 @@
+{
+  "schema": "hsm.integration_verification.v1",
+  "base": "e8577eb0c75e5405f3fc5833ab5e5379f82a52e3",
+  "picks": ["881af389732a2953e5133e65704ee020df02c2f5"],
+  "tree": "f2d7e4edf21442d8a2efd10f45c9c96277f8d5f9",
+  "started_at": "2026-11-14T07:00:19.832Z",
+  "status": "integration_verified",
+  "checks": [
+    {
+      "name": "Schema tracking parses",
+      "kind": "build",
+      "argv": [
+        "/Users/cno/.nvm/versions/node/v24.22.1/bin/node",
+        "--check",
+        "web/market-desk/research/schema-budget.mjs"
+      ]
+    },
+    {
+      "name": "Schema budget and routing controls",
+      "kind": "runtime",
+      "argv": [
+        "/Users/cno/.nvm/versions/node/v24.22.1/bin/node",
+        "--test",
+        "web/market-desk/tests/schema-budget.test.mjs",
+        "web/market-desk/tests/routing-eval.test.mjs",
+        "web/market-desk/tests/tool-map.test.mjs",
+        "web/research/tests/eval-report.test.mjs",
+        "web/research/tests/renderer-catalog.test.mjs"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh build: Schema tracking parses",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/07.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: Schema budget and routing controls",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/08.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_upgrade",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/09.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/10.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/11.log",
+      "exit_code": 0
+    },
+    {
+      "name": "baseline migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/12.log",
+      "exit_code": 0
+    },
+    {
+      "name": "upgrade migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/13.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_upgrade runtime: Schema budget and routing controls",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/14.log",
+      "exit_code": 0
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/research/schema-catalog-integration-20261114/logs-1794639619836-86109b2a/15.log",
+      "exit_code": 0
+    }
+  ],
+  "production_promoted": false,
+  "upgrade_scope": "baseline schema replay; no operating data copied",
+  "finished_at": "2026-11-14T07:00:37.888Z"
+}

@@ -1,0 +1,6 @@
+{
+  "status": "passed expected held refusal",
+  "exit_code": 1,
+  "PG_started": false,
+  "stderr": "Traceback (most recent call last):\n  File \"/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/verify-driver.py\", line 46, in <module>\n    assert release.get('PG_allowed') is True, 'C9 PG execution remains held until build joins and parent releases runtime'\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: C9 PG execution remains held until build joins and parent releases runtime\n"
+}

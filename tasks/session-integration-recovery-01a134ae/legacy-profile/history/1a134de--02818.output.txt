@@ -1,0 +1,2 @@
+all five active inputs unchanged; proposal patch remains isolated
+patch_bytes= 160135

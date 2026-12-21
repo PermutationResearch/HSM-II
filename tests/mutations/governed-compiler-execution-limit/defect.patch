@@ -1,0 +1,11 @@
+--- a/crates/company-os-governed-compiler/src/contract.rs
++++ b/crates/company-os-governed-compiler/src/contract.rs
+@@ -56,7 +56,7 @@
+ pub fn enforced_execution_limit(requested: Option<i64>) -> Result<i64, CompileError> {
+     let required = MAX_GROUPS as i64;
+     match requested {
+-        None => Ok(required),
++        None => Ok(100),
+         Some(limit) if limit == required => Ok(required),
+         Some(_) => Err(CompileError::new(
+             "compiler_execution_limit_required",

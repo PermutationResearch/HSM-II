@@ -1,0 +1,117 @@
+{
+  "schema": "zeron.operating_migration_acl_probe.v1",
+  "mode": "catalog-readonly",
+  "expectedLogin": "company_readonly_login",
+  "observedAt": "2026-10-13T14:21:15.009Z",
+  "exit": 0,
+  "status": "passed",
+  "rows": [
+    {
+      "schema": "zeron.operating_migration_acl_catalog.v1",
+      "database": "hsm_company_os",
+      "login": "company_readonly_login",
+      "effectiveRole": "company_readonly_login",
+      "transactionReadOnly": "on",
+      "table": {
+        "owner": "hsm_company_migration_owner",
+        "acl": "{hsm_company_migration_owner=arwdDxt/hsm_company_migration_owner,hsm_company_runtime=arwd/hsm_company_migration_owner}",
+        "rls": false,
+        "forcedRls": false
+      },
+      "roles": [
+        {
+          "name": "company_migration_login",
+          "login": true,
+          "inherit": false,
+          "superuser": false,
+          "bypassRls": false,
+          "schemaUsage": true,
+          "ledgerSelect": false,
+          "ledgerInsert": false,
+          "ledgerUpdate": false
+        },
+        {
+          "name": "company_readonly_login",
+          "login": true,
+          "inherit": false,
+          "superuser": false,
+          "bypassRls": false,
+          "schemaUsage": true,
+          "ledgerSelect": false,
+          "ledgerInsert": false,
+          "ledgerUpdate": false
+        },
+        {
+          "name": "company_runtime_login",
+          "login": true,
+          "inherit": false,
+          "superuser": false,
+          "bypassRls": false,
+          "schemaUsage": true,
+          "ledgerSelect": false,
+          "ledgerInsert": false,
+          "ledgerUpdate": false
+        },
+        {
+          "name": "hsm_company_migration_owner",
+          "login": false,
+          "inherit": true,
+          "superuser": false,
+          "bypassRls": false,
+          "schemaUsage": true,
+          "ledgerSelect": true,
+          "ledgerInsert": true,
+          "ledgerUpdate": true
+        },
+        {
+          "name": "hsm_company_readonly",
+          "login": false,
+          "inherit": true,
+          "superuser": false,
+          "bypassRls": false,
+          "schemaUsage": true,
+          "ledgerSelect": false,
+          "ledgerInsert": false,
+          "ledgerUpdate": false
+        },
+        {
+          "name": "hsm_company_runtime",
+          "login": false,
+          "inherit": true,
+          "superuser": false,
+          "bypassRls": false,
+          "schemaUsage": true,
+          "ledgerSelect": true,
+          "ledgerInsert": true,
+          "ledgerUpdate": true
+        }
+      ],
+      "memberships": [
+        {
+          "member": "company_migration_login",
+          "role": "hsm_company_migration_owner",
+          "admin": false,
+          "inherit": false,
+          "set": true
+        },
+        {
+          "member": "company_readonly_login",
+          "role": "hsm_company_readonly",
+          "admin": false,
+          "inherit": false,
+          "set": true
+        },
+        {
+          "member": "company_runtime_login",
+          "role": "hsm_company_runtime",
+          "admin": false,
+          "inherit": false,
+          "set": true
+        }
+      ]
+    }
+  ],
+  "readOnly": true,
+  "ownerFallback": false,
+  "operatingDatabaseMutated": false
+}

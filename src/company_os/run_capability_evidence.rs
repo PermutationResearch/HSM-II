@@ -1,4 +1,4 @@
-//! Exact, signed-run evidence from the terminal OMP driver. Provider children
+//! Exact, signed-run evidence from the broker and terminal driver. Provider children
 //! hold a run capability, never a general Company OS bearer or human token.
 
 use axum::{
@@ -137,6 +137,10 @@ struct FinishBody {
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/provider-evidence",
+            post(super::company_resilience::producers::post_grant_bound_observation),
+        )
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/capability-actions/events",
             post(append_event),

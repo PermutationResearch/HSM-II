@@ -652,6 +652,47 @@ def aggregate(results: list[dict]) -> dict:
         },
     }
 
+def split_holdout(tasks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(search, held-out): every fourth task by position is held out; none when there are fewer than four."""
+    if len(tasks) < 4:
+        return list(tasks), []
+    held = [t for i, t in enumerate(tasks) if i % 4 == 3]
+    search = [t for i, t in enumerate(tasks) if i % 4 != 3]
+    return search, held
+
+
+def report_auto_propose(checkpoint, candidate_dir: Path, has_heldout: bool, first_heldout: Optional[float], accepted_heldout: Optional[float]) -> None:
+    """Say what the --auto-propose run leaves for a reviewer. The live harness file was already restored."""
+    patch = checkpoint.accepted_patch()
+    if not patch:
+        print("\n[auto-propose] Nothing proposed: no edit beat the unmutated harness on the search tasks. The harness file is restored.")
+        return
+    if has_heldout and not accepted_heldout >= first_heldout:
+        print(
+            f"\n[auto-propose] Nothing proposed: accepted edits raised the search mean but the held-out mean fell "
+            f"from {first_heldout:.3f} to {accepted_heldout:.3f}. The harness file is restored."
+        )
+        return
+    out = candidate_dir / "accepted.patch"
+    out.write_text(patch)
+    note = "held-out mean did not fall" if has_heldout else "no held-out tasks, so this patch was not checked on unseen tasks"
+    print(f"\n[auto-propose] {out} (review-only, not applied; {note}). The harness file is restored.")
+
+
+def quality_gate_failures(agg: dict, min_mean_score: float, min_finalize_rate: float) -> list[str]:
+    """Gate messages for an aggregate. A non-finite value fails: NaN compares False to everything."""
+    failures = []
+    for key, minimum in (("mean_score", min_mean_score), ("finalize_rate", min_finalize_rate)):
+        value = agg[key]
+        if minimum < 0.0:
+            continue
+        if not math.isfinite(value):
+            failures.append(f"{key} is {value}, not a finite number")
+        elif value < minimum:
+            failures.append(f"{key} {value:.3f} < {minimum}")
+    return failures
+
+
 # ── Proposer context ─────────────────────────────────────────────────────────
 
 def build_proposer_context(candidate_id: str, agg: dict, results: list[dict]) -> str:
@@ -1174,6 +1215,7 @@ async def run_iteration(
     parallel_eval: int = 1,
     apply_overlay_task_id: str = "",
     delegate_workflow: bool = False,
+    heldout_labels: frozenset = frozenset(),
 ) -> dict:
     print(f"\n{'='*60}")
     print(f"Evaluating candidate: {candidate_id}")
@@ -1223,6 +1265,19 @@ async def run_iteration(
         inter_task_delay_s=inter_task_delay,
         pool_version=candidate_id,
     )
+
+    # Held-out rows leave everything the proposer can read: results.json, the
+    # taxonomy, the summary and results/*.ndjson. They go to heldout/ instead.
+    heldout_results = [r for r in results if r.get("label") in heldout_labels]
+    results = [r for r in results if r.get("label") not in heldout_labels]
+    if heldout_results:
+        held_dir = cand_dir / "heldout"
+        held_dir.mkdir(exist_ok=True)
+        (held_dir / "results.json").write_text(json.dumps(heldout_results, indent=2))
+        for row in heldout_results:
+            trace = cand_dir / "results" / f"{row['label']}.ndjson"
+            if trace.exists():
+                trace.replace(held_dir / trace.name)
 
     # Write results summary
     (cand_dir / "results.json").write_text(json.dumps(results, indent=2))
@@ -1297,7 +1352,13 @@ async def run_iteration(
         # Never fail the harness because of persistence
         print(f"  [persist] Skipped: {e}", file=sys.stderr)
 
-    return {"agg": agg, "results": results, "taxonomy": taxonomy_summary, "delegated_workflow": delegated_workflow}
+    return {
+        "agg": agg,
+        "results": results,
+        "heldout_agg": aggregate(heldout_results) if heldout_results else None,
+        "taxonomy": taxonomy_summary,
+        "delegated_workflow": delegated_workflow,
+    }
 
 
 async def main():
@@ -1349,8 +1410,9 @@ async def main():
         help=(
             "Enable GEPA-style automated proposer. Between iterations, the proposer "
             "reads the failure taxonomy, generates a mutation (via LLM or templates), "
-            "applies it to the harness, and re-evaluates. No manual intervention needed. "
-            "Requires --iterations > 1 to be useful."
+            "applies it to the harness, and re-evaluates. An edit stays only if it raises "
+            "the search-task mean; the harness file is restored on exit and the accepted "
+            "changes are written to accepted.patch for review. Requires --iterations > 1."
         ),
     )
     ap.add_argument(
@@ -1442,88 +1504,125 @@ async def main():
     prev_agg = None
     last_proposal = None
     delegation_blockers: list[str] = []
-    for iteration in range(args.iterations):
-        candidate_id = args.candidate_id or f"iter{iteration:02d}_{datetime.now(timezone.utc).strftime('%H%M%S')}"
+    # --auto-propose only: edits are checkpointed, and a quarter of the tasks are held out
+    # of everything the proposer sees. Without it the loop is unchanged.
+    search_tasks, heldout_tasks = split_holdout(tasks) if args.auto_propose else (tasks, [])
+    heldout_labels = frozenset(t["label"] for t in heldout_tasks)
+    candidate_id = ""
+    checkpoint = None
+    best_agg = first_heldout_mean = accepted_heldout_mean = None
+    if args.auto_propose:
+        from proposer import HarnessCheckpoint
+        checkpoint = HarnessCheckpoint(HARNESS_ROOT / "agent-chat-stream-server.ts")
+        if heldout_tasks:
+            print(f"[auto-propose] {len(search_tasks)} search tasks, {len(heldout_tasks)} held out: {', '.join(sorted(heldout_labels))}")
+        else:
+            print(f"[auto-propose] {len(tasks)} tasks is too few to hold any out (needs 4); no held-out check will run")
+    try:
+        for iteration in range(args.iterations):
+            candidate_id = args.candidate_id or f"iter{iteration:02d}_{datetime.now(timezone.utc).strftime('%H%M%S')}"
 
-        data = await run_iteration(
-            company_id,
-            candidate_id,
-            tasks,
-            pack_scoring=pack_scoring,
-            api_base=api_base,
-            parallel_eval=max(1, args.parallel_eval),
-            apply_overlay_task_id=args.apply_overlay_task_id,
-            delegate_workflow=args.delegate_improvement_workflow,
-        )
-        delegated_workflow = data.get("delegated_workflow")
-        if isinstance(delegated_workflow, dict) and delegated_workflow.get("status") not in {"complete", "not_applicable"}:
-            delegation_blockers.append(
-                f"{candidate_id}: " + "; ".join(str(item) for item in delegated_workflow.get("blockers", []))
+            data = await run_iteration(
+                company_id,
+                candidate_id,
+                tasks,
+                pack_scoring=pack_scoring,
+                api_base=api_base,
+                parallel_eval=max(1, args.parallel_eval),
+                apply_overlay_task_id=args.apply_overlay_task_id,
+                delegate_workflow=args.delegate_improvement_workflow,
+                heldout_labels=heldout_labels,
             )
-        agg = data["agg"]
-        results = data["results"]
-
-        record_measured_change(IMPROVEMENT_MEMORY, last_proposal, prev_agg, agg)
-        last_proposal = None
-
-        prev_agg = agg
-        last_agg = agg
-
-        log_candidate(candidate_id, agg, "current harness")
-        pareto = update_frontier(candidate_id, agg)
-
-        # Persist frontier to Supabase (no-op if not configured)
-        try:
-            from persist import persist_frontier
-            await persist_frontier(company_id, pareto)
-        except Exception:
-            pass  # Never block the harness
-
-        print(f"\nPareto frontier ({len(pareto)} candidates):")
-        for p in pareto:
-            tok = p.get('total_tokens', 0)
-            tok_str = f" tokens={tok}" if tok else ""
-            print(f"  {p['candidate_id']}: score={p['mean_score']} latency={p['mean_latency_s']}s{tok_str}")
-
-        if iteration < args.iterations - 1:
-            # Emit proposer context
-            ctx = build_proposer_context(candidate_id, agg, results)
-            proposer_file = CANDIDATES_DIR / candidate_id / "proposer_context.md"
-            proposer_file.write_text(ctx)
-
-            if args.auto_propose:
-                # GEPA auto-proposer: generate mutation from taxonomy → apply → next iteration
-                from proposer import auto_propose_and_apply
-                proposal = await auto_propose_and_apply(
-                    candidate_dir=CANDIDATES_DIR / candidate_id,
-                    harness_dir=HARNESS_ROOT,
-                    generation=iteration,
-                    memory_path=IMPROVEMENT_MEMORY,
-                    provenance={
-                        "model": evaluated_model(),
-                        "pack": Path(args.pack).name if args.pack else "builtin",
-                        "company_id": company_id,
-                        "git_head": _git_head(),
-                    },
+            delegated_workflow = data.get("delegated_workflow")
+            if isinstance(delegated_workflow, dict) and delegated_workflow.get("status") not in {"complete", "not_applicable"}:
+                delegation_blockers.append(
+                    f"{candidate_id}: " + "; ".join(str(item) for item in delegated_workflow.get("blockers", []))
                 )
-                if proposal:
-                    last_proposal = proposal
-                    print(f"\n[proposer] Auto-applied: {proposal.mutations[0].description}")
-                    print(f"[proposer] Hypothesis: {proposal.expected_improvement}")
-                    # Brief pause for rate limit recovery before next eval
-                    model = os.environ.get("HSM_AGENT_CHAT_MODEL", "")
-                    pause = 30 if ":free" in model else 10
-                    print(f"[proposer] Waiting {pause}s before next iteration…")
-                    await asyncio.sleep(pause)
-                else:
-                    print("[proposer] No mutation generated — stopping early.")
-                    break
+            agg = data["agg"]
+            results = data["results"]
+
+            record_measured_change(IMPROVEMENT_MEMORY, last_proposal, prev_agg, agg)
+            heldout_mean = data["heldout_agg"]["mean_score"] if data.get("heldout_agg") else None
+            if checkpoint is None:
+                prev_agg = agg
+            elif last_proposal is None:
+                # The unmutated harness: the search mean to beat and the held-out mean to hold.
+                best_agg, first_heldout_mean, accepted_heldout_mean = agg, heldout_mean, heldout_mean
+                prev_agg = agg
             else:
-                # Manual mode: human reads context and edits
-                print(f"\n[proposer] Context written to: {proposer_file}")
-                print("[proposer] Read it, make harness edits, then the next iteration will evaluate.")
-                print(ctx)
-                input("\n[meta-harness] Press ENTER after making harness edits to run next iteration…")
+                if agg["mean_score"] > best_agg["mean_score"]:
+                    checkpoint.accept()
+                    best_agg, accepted_heldout_mean = agg, heldout_mean
+                    print(f"[proposer] Kept: search mean {agg['mean_score']:.3f} beat {prev_agg['mean_score']:.3f}")
+                else:
+                    checkpoint.reject()
+                    print(
+                        f"[proposer] Reverted: search mean {agg['mean_score']:.3f} did not beat "
+                        f"{best_agg['mean_score']:.3f}; the harness file is back to its last accepted state"
+                    )
+                prev_agg = best_agg
+            last_proposal = None
+            last_agg = agg
+
+            log_candidate(candidate_id, agg, "current harness")
+            pareto = update_frontier(candidate_id, agg)
+
+            # Persist frontier to Supabase (no-op if not configured)
+            try:
+                from persist import persist_frontier
+                await persist_frontier(company_id, pareto)
+            except Exception:
+                pass  # Never block the harness
+
+            print(f"\nPareto frontier ({len(pareto)} candidates):")
+            for p in pareto:
+                tok = p.get('total_tokens', 0)
+                tok_str = f" tokens={tok}" if tok else ""
+                print(f"  {p['candidate_id']}: score={p['mean_score']} latency={p['mean_latency_s']}s{tok_str}")
+
+            if iteration < args.iterations - 1:
+                # Emit proposer context
+                ctx = build_proposer_context(candidate_id, agg, results)
+                proposer_file = CANDIDATES_DIR / candidate_id / "proposer_context.md"
+                proposer_file.write_text(ctx)
+
+                if args.auto_propose:
+                    # GEPA auto-proposer: generate mutation from taxonomy → apply → next iteration
+                    from proposer import auto_propose_and_apply
+                    proposal = await auto_propose_and_apply(
+                        candidate_dir=CANDIDATES_DIR / candidate_id,
+                        harness_dir=HARNESS_ROOT,
+                        generation=iteration,
+                        memory_path=IMPROVEMENT_MEMORY,
+                        provenance={
+                            "model": evaluated_model(),
+                            "pack": Path(args.pack).name if args.pack else "builtin",
+                            "company_id": company_id,
+                            "git_head": _git_head(),
+                        },
+                    )
+                    if proposal:
+                        last_proposal = proposal
+                        print(f"\n[proposer] Applied for evaluation: {proposal.mutations[0].description}")
+                        print(f"[proposer] Hypothesis: {proposal.expected_improvement}")
+                        # Brief pause for rate limit recovery before next eval
+                        model = os.environ.get("HSM_AGENT_CHAT_MODEL", "")
+                        pause = 30 if ":free" in model else 10
+                        print(f"[proposer] Waiting {pause}s before next iteration…")
+                        await asyncio.sleep(pause)
+                    else:
+                        print("[proposer] No mutation generated — stopping early.")
+                        break
+                else:
+                    # Manual mode: human reads context and edits
+                    print(f"\n[proposer] Context written to: {proposer_file}")
+                    print("[proposer] Read it, make harness edits, then the next iteration will evaluate.")
+                    print(ctx)
+                    input("\n[meta-harness] Press ENTER after making harness edits to run next iteration…")
+    finally:
+        if checkpoint is not None:
+            checkpoint.restore_original()
+            report_auto_propose(checkpoint, CANDIDATES_DIR / candidate_id, bool(heldout_tasks), first_heldout_mean, accepted_heldout_mean)
 
     print("\n✅ Meta-Harness run complete.")
     print(f"Evolution log: {EVOLUTION_LOG}")
@@ -1536,17 +1635,10 @@ async def main():
         sys.exit(1)
 
     if last_agg is not None:
-        if args.min_mean_score >= 0.0 and last_agg["mean_score"] < args.min_mean_score:
-            print(
-                f"\n❌ Quality gate: mean_score {last_agg['mean_score']:.3f} < {args.min_mean_score}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if args.min_finalize_rate >= 0.0 and last_agg["finalize_rate"] < args.min_finalize_rate:
-            print(
-                f"\n❌ Quality gate: finalize_rate {last_agg['finalize_rate']:.3f} < {args.min_finalize_rate}",
-                file=sys.stderr,
-            )
+        failures = quality_gate_failures(last_agg, args.min_mean_score, args.min_finalize_rate)
+        for failure in failures:
+            print(f"\n❌ Quality gate: {failure}", file=sys.stderr)
+        if failures:
             sys.exit(1)
 
 

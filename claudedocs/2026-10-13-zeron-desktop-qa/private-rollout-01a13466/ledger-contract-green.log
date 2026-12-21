@@ -1,0 +1,18 @@
+✔ actual runtime LOGIN with explicit capability role verifies the 493-row baseline (0.676583ms)
+✔ synthetic post-forward receipt verifies exactly the 494-row candidate (0.42925ms)
+✔ refuse wrong login ledger receipt (0.662791ms)
+✔ refuse wrong effective role ledger receipt (0.270916ms)
+✔ refuse writeable transaction ledger receipt (0.274666ms)
+✔ refuse unknown version ledger receipt (0.572875ms)
+✔ refuse duplicate version ledger receipt (0.313ms)
+✔ refuse checksum mismatch ledger receipt (0.264834ms)
+✔ refuse failed migration ledger receipt (0.327292ms)
+✔ refuse missing row ledger receipt (0.39625ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 61.902375

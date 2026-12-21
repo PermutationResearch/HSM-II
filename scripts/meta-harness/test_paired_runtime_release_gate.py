@@ -34,6 +34,7 @@ class PairedRuntimeReleaseGateTests(unittest.TestCase):
         self.scenario_raw = b'{"case_id":"scenario-1","prompt":"run the expected workflow"}\n'
         self.scenario_digest = _digest(self.scenario_raw)
         self.audio_raw: bytes | None = None
+        self.candidate_thresholds: dict | None = None
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
@@ -89,7 +90,7 @@ class PairedRuntimeReleaseGateTests(unittest.TestCase):
                     "runner_version": "test-runner-v1",
                     "active_runtime_policy_digest": policy_digest,
                 },
-                "thresholds": {
+                "thresholds": self.candidate_thresholds if bundle_role == "candidate" and self.candidate_thresholds else {
                     "minimum_score": 0.7,
                     "minimum_deterministic_score": 1.0,
                     "minimum_judge_score": 0.7,
@@ -158,7 +159,49 @@ class PairedRuntimeReleaseGateTests(unittest.TestCase):
     def test_equal_scores_fail_so_no_gain_changes_are_pruned(self) -> None:
         report = self._evaluate({runtime: 0.9 for runtime in RUNTIMES})
         self.assertEqual(report["verdict"], "fail")
-        self.assertTrue(any("no positive measured score delta" in row for row in report["findings"]))
+        self.assertTrue(any("not above zero" in row for row in report["findings"]))
+        self.assertEqual(report["paired_gain"], {"scenario_pairs": 2, "mean_score_delta": 0.0})
+
+    def test_one_small_gain_does_not_outweigh_a_larger_loss(self) -> None:
+        # Old rule: any single positive delta counted as a gain. Mean delta here is -0.015.
+        report = self._evaluate({"speech_to_speech": 0.91, "cascaded": 0.86})
+        self.assertEqual(report["verdict"], "fail")
+        self.assertTrue(any("not above zero" in row for row in report["findings"]), report["findings"])
+        self.assertEqual(report["paired_gain"]["scenario_pairs"], 2)
+        self.assertEqual(report["paired_gain"]["mean_score_delta"], -0.015)
+
+    def test_the_report_shows_how_many_pairs_back_a_passing_gain(self) -> None:
+        report = self._evaluate({"speech_to_speech": 0.9, "cascaded": 0.95})
+        self.assertEqual(report["paired_gain"], {"scenario_pairs": 2, "mean_score_delta": 0.025})
+
+    def test_candidate_cannot_set_its_own_pass_marks(self) -> None:
+        self.candidate_thresholds = {
+            "minimum_score": 0.0,
+            "minimum_deterministic_score": 0.0,
+            "minimum_judge_score": 0.0,
+            "maximum_score_drop": 1.0,
+        }
+        report = self._evaluate({runtime: 0.05 for runtime in RUNTIMES})
+        self.assertEqual(report["verdict"], "fail")
+        loose = [row for row in report["findings"] if "looser than the gate" in row]
+        self.assertEqual(len(loose), 8, report["findings"])  # four fields on each of two runtimes
+        self.assertTrue(any("minimum_score declared as 0.0" in row and "floor of 0.7" in row for row in loose), loose)
+        self.assertTrue(any("maximum_score_drop declared as 1.0" in row and "ceiling of 0.05" in row for row in loose), loose)
+        for runtime in RUNTIMES:
+            comparison = report["runtimes"][runtime]["comparison"]
+            self.assertTrue(any("did not meet score" in row for row in comparison["findings"]), "the gate's own floor still applies to the scenario")
+            self.assertTrue(any("regressed" in row for row in comparison["findings"]), "the gate's own drop ceiling still applies")
+
+    def test_candidate_may_declare_stricter_pass_marks(self) -> None:
+        self.candidate_thresholds = {
+            "minimum_score": 0.95,
+            "minimum_deterministic_score": 1.0,
+            "minimum_judge_score": 0.7,
+            "maximum_score_drop": 0.01,
+        }
+        report = self._evaluate({"speech_to_speech": 0.9, "cascaded": 0.99})
+        self.assertFalse(any("looser" in row for row in report["findings"]), report["findings"])
+        self.assertEqual(report["verdict"], "fail", "0.9 is under the stricter declared minimum of 0.95")
 
     def test_positive_gain_can_pass_when_both_runtime_scenarios_pass(self) -> None:
         report = self._evaluate({"speech_to_speech": 0.9, "cascaded": 0.95})

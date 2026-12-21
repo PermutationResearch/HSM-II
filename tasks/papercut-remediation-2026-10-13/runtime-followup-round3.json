@@ -1,0 +1,393 @@
+{
+  "schema": "papercut.round3.runtime.v1",
+  "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+  "company_identity": "Gestion Velora Inc.; company list advertised exactly this company and exact run/task reads establish the historical prefixes belong here.",
+  "scope": "Read-only connector correlation and targeted source/port/disk reads. No source edits, registry writes, provider dispatch, runtime control, grants, reconciliation, restart, build, Rust tests, cache cleanup, staging or commit.",
+  "resources": {
+    "available_kib_initial": 2800712,
+    "available_kib_final": 1152328,
+    "process_listing": "/bin/ps denied operation not permitted; compiler ownership/status not independently established",
+    "port_probe": {
+      "command": "lsof -nP -iTCP:27654 -sTCP:LISTEN",
+      "exit_code": 0,
+      "pid": 360,
+      "address": "127.0.0.1:27654",
+      "state": "LISTEN",
+      "limitation": "TCP listener only; not WebSocket authentication, readiness identity, or 12-second startup proof"
+    }
+  },
+  "health_observations": [
+    {
+      "observed_at": "2026-10-13T15:53:04.616Z",
+      "probe_ok": true,
+      "postgres_ok": true,
+      "status": "healthy",
+      "registered_workers": 14,
+      "workers": {
+        "company-automation": {
+          "last_started_at": "2026-10-13T07:11:31.173882Z",
+          "restart_count": 0,
+          "status": "progressing",
+          "successful_ticks": 1864,
+          "failed_ticks": 0,
+          "consecutive_failures": 0,
+          "last_success_at": "2026-10-13T15:52:49.224529Z"
+        },
+        "native-worker-reclaimer": {
+          "last_started_at": "2026-10-13T07:11:31.317865Z",
+          "restart_count": 0,
+          "status": "progressing",
+          "successful_ticks": 2082,
+          "failed_ticks": 0,
+          "consecutive_failures": 0,
+          "last_success_at": "2026-10-13T15:52:56.771419Z"
+        }
+      }
+    },
+    {
+      "observed_at": "2026-10-13T15:57:49.143Z",
+      "probe_ok": true,
+      "postgres_ok": true,
+      "status": "healthy",
+      "registered_workers": 14,
+      "workers": {
+        "company-automation": {
+          "last_started_at": "2026-10-13T07:11:31.173882Z",
+          "restart_count": 0,
+          "status": "progressing",
+          "successful_ticks": 1881,
+          "failed_ticks": 0,
+          "consecutive_failures": 0,
+          "last_success_at": "2026-10-13T15:57:33.618218Z"
+        },
+        "native-worker-reclaimer": {
+          "last_started_at": "2026-10-13T07:11:31.317865Z",
+          "restart_count": 0,
+          "status": "progressing",
+          "successful_ticks": 2101,
+          "failed_ticks": 0,
+          "consecutive_failures": 0,
+          "last_success_at": "2026-10-13T15:57:42.274315Z"
+        }
+      }
+    }
+  ],
+  "bounds": {
+    "task_list_returned": 66,
+    "task_list_truncated": false,
+    "run_lists": "Two bounded pages of 100; no full historical run inventory claim",
+    "run_story": "single_statement canonical projection, legacy_no_workflow_frames; completeness reported for inspected event/subagent collections",
+    "operator_status": {
+      "state": "refused",
+      "code": "an active company-agent principal is required for this read",
+      "message": "Company OS API error 403: an active company-agent principal is required for this read"
+    },
+    "refused_read_not_bypassed": true
+  },
+  "entries": [
+    {
+      "id": "global-301",
+      "status": "verified-observational-contract-with-identity-caveat",
+      "finding": "Linked historical parent/child receipts show successful observational parent has no canonical terminal execution receipt; canonical child has one successful execution_complete. Applying the canonical exactly-one execution receipt invariant indiscriminately to this observational parent would be a checker error. Original papercut has no full run ID, so this matching scenario is not asserted to be the exact original incident.",
+      "evidence": {
+        "parent": {
+          "run_id": "352d7c54-8f39-4cc1-af62-d2c07d71d17b",
+          "task_id": "ecf114ee-b261-4f7d-9aaf-49abc6077c97",
+          "status": "success",
+          "finished_at": "2026-08-25T07:02:13.799792Z",
+          "task_lifecycle_authority": "none",
+          "result_classification": "observational_nonterminal",
+          "execution_events": 0,
+          "terminal_receipts": 0,
+          "integrity": {
+            "code": "execution_integrity",
+            "evidence_refs": [],
+            "reason_code": "canonical_evidence_incomplete",
+            "statement": "This run has verified execution integrity.",
+            "status": "unverified"
+          }
+        },
+        "relation": [
+          {
+            "id": "94754628-b937-4ee7-91a2-591711ce4773",
+            "parent_run_id": "352d7c54-8f39-4cc1-af62-d2c07d71d17b",
+            "child_run_id": "aa70d94a-919e-44f0-a41f-aa05b40f441e",
+            "child_task_id": "7e7d6729-8771-4d00-97ec-49577769aabf",
+            "child_status": "success",
+            "state": "terminal",
+            "settled_at": "2026-08-25T06:52:22.401635+00:00"
+          }
+        ],
+        "child": {
+          "run_id": "aa70d94a-919e-44f0-a41f-aa05b40f441e",
+          "status": "success",
+          "terminal_receipts": [
+            {
+              "created_at": "2026-08-25T06:52:22.23592+00:00",
+              "dispatch_generation": "7c217d05-db9b-44f4-af76-7dbb15d72d77",
+              "event_type": "execution_complete",
+              "id": "6ae727fe-cf08-4586-8318-8cf776d5b61f",
+              "seq": 6,
+              "status": "success",
+              "terminal_fingerprint": "f84a5c925a7e87ec3235ca762515d19029d8fb3fa9e2ebcf2614bb3808dfc4ac"
+            }
+          ],
+          "integrity": {
+            "code": "execution_integrity",
+            "evidence_refs": [
+              {
+                "event_seq": 6,
+                "id": "6ae727fe-cf08-4586-8318-8cf776d5b61f",
+                "kind": "task_terminal_event"
+              }
+            ],
+            "reason_code": "canonical_evidence_passed",
+            "statement": "This run has verified execution integrity.",
+            "status": "supported"
+          }
+        }
+      },
+      "source": [
+        "src/company_os/agent_runs.rs:1451 forces task_lifecycle_authority=none/result_classification=observational_nonterminal",
+        "scripts/company-os-terminal-settlement-integrity.sh:54 defines canonical as authority != none; :93 excludes observational records"
+      ],
+      "next_action": "Use the existing canonical-only checker for this invariant. Locate the original checker/artifact if an exact original incident close is required; no runtime mutation necessary. Existing SQLx observational handler test unrun in this round."
+    },
+    {
+      "id": "global-376",
+      "status": "current-live-projection-failure-source-fix-pending-deployment-verification",
+      "finding": "Current list_tasks still reports running/null finished_at for task 34 and37, while exact same company/task/run canonical records are terminal error with execution_complete. get_task34 independently reproduces. Prior round source change is present but is not proven active in loaded service.",
+      "evidence": {
+        "projected": [
+          {
+            "display_number": 34,
+            "task_id": "8fa79e6e-d0f7-409a-b66f-4e23c4964054",
+            "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+            "state": "cancelled",
+            "run": {
+              "run_id": "16451dae-649a-4d7f-800f-bb43bb07c0dd",
+              "status": "running",
+              "finished_at": null,
+              "updated_at": "2026-08-25T05:38:10.369877+00:00"
+            }
+          },
+          {
+            "display_number": 37,
+            "task_id": "6f4c07f1-e8a8-47dd-9590-1639acf605a2",
+            "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+            "state": "cancelled",
+            "run": {
+              "run_id": "9f9eb274-b56b-40f1-aae8-39365e3c4231",
+              "status": "running",
+              "finished_at": null,
+              "updated_at": "2026-08-25T06:22:20.853860+00:00"
+            }
+          }
+        ],
+        "canonical": [
+          {
+            "run_id": "16451dae-649a-4d7f-800f-bb43bb07c0dd",
+            "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+            "task_id": "8fa79e6e-d0f7-409a-b66f-4e23c4964054",
+            "status": "error",
+            "finished_at": "2026-08-25 05:38:10.61846+00",
+            "external_system": "hsm",
+            "events": [
+              {
+                "event_seq": 1,
+                "event_type": "execution_complete",
+                "phase": "error",
+                "error_code": "native_worker_error"
+              }
+            ]
+          },
+          {
+            "run_id": "9f9eb274-b56b-40f1-aae8-39365e3c4231",
+            "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+            "task_id": "6f4c07f1-e8a8-47dd-9590-1639acf605a2",
+            "status": "error",
+            "finished_at": "2026-08-25 06:22:20.987007+00",
+            "external_system": "hsm",
+            "events": [
+              {
+                "event_seq": 1,
+                "event_type": "execution_complete",
+                "phase": "error",
+                "error_code": "native_worker_error"
+              }
+            ]
+          }
+        ],
+        "get_task34": {
+          "run_id": "16451dae-649a-4d7f-800f-bb43bb07c0dd",
+          "status": "running",
+          "finished_at": null
+        }
+      },
+      "source": [
+        "src/company_os/http_tasks.rs:1739 exact company/task/run LEFT JOIN to canonical run; only running snapshot gets central finished-status correction",
+        "src/company_os/http_tasks.rs:789 central RunStatus::is_finished filter and Cancelled->Error projection"
+      ],
+      "next_action": "Parent-controlled compile/deployment, then repeat exact get_task/list_tasks/get_agent_run readbacks for these UUIDs. If still discrepant after known candidate deployment, inspect SQLx/PostgreSQL parameter binding and terminal_run_id/generation visibility. Do not alter ledger or arbitrarily select latest run."
+    },
+    {
+      "id": "global-379",
+      "status": "needs-runtime-verification-original-identity-missing",
+      "finding": "No full original run/action/receipt IDs in original papercut. Time-nearby scoped runs/events do not contain POLICY_MCP_DENIAL_HANDLED, so successful completion cannot prove the denied-action continuation smoke passed.",
+      "evidence": {
+        "candidate_not_proven_original": "7e9556bb-2a31-4e8b-9756-da8bbca80ae3",
+        "candidate_started_at": "2026-08-26 08:30:04.157849+00",
+        "candidate_status": "success",
+        "candidate_events": [
+          {
+            "event_type": "runtime_turn_completed",
+            "marker_present": false
+          }
+        ],
+        "two_later_candidates": [
+          {
+            "run_id": "12abdd56-53c8-4e67-97d4-d6fee01557f2",
+            "events": 1,
+            "marker_present": false
+          },
+          {
+            "run_id": "6823bac2-c097-4c1e-9f84-c1e40df5b14e",
+            "events": 1,
+            "marker_present": false
+          }
+        ],
+        "identity_limit": "Timestamp proximity is not original run identity; no cross-company inference."
+      },
+      "source": [
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:5083 verifies company/run/action/binding/receipt/tool/argument identity",
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:6031 authenticated runtime_action_status; verified denied action settles cancelled",
+        "external/company-os-desktop/crates/harness/src/acp/mod.rs:11874 existing verified_company_os_typed_mcp_denial_cancels_without_killing_the_turn"
+      ],
+      "next_action": "Run existing isolated typed MCP denial continuation test under parent compiler coordination; recover original smoke artifact/run/action IDs before claiming historical incident resolution. A new provider smoke would need separate authorized runtime execution; none performed."
+    },
+    {
+      "id": "global-405",
+      "status": "current-health-verified-historical-startup-loss-unexplained",
+      "finding": "Two current API/worker health reads succeeded ~4m45s apart; all14 workers healthy, automation/reclaimer progressing without failures or restarts. This establishes present control-plane liveness, not the cause of the Aug26 process disappearing after health success.",
+      "evidence": "See health_observations; both observed_at values, tick deltas and unchanged last_started_at/restart_count retained.",
+      "next_action": "Parent can correlate prior boot/supervisor exit logs if retained. To verify startup reliability, use a separately authorized isolated lifecycle test; no restart performed here."
+    },
+    {
+      "id": "global-409",
+      "status": "current-ipc-listener-verified-startup-latency-unverified",
+      "finding": "PID360 currently listens127.0.0.1:27654. Old12-second IPC readiness timeout is not presently reproduced, but a listener alone does not establish authenticated engine readiness or bootstrap timing.",
+      "source": [
+        "external/company-os-desktop/apps/zeron/src/main.rs:408 default IPC port27654",
+        "external/company-os-desktop/crates/rpc/src/client.rs:385 authenticated engine loopback dial",
+        "external/company-os-desktop/crates/ui/src/state.rs:455 TCP readiness; :506 explicitly distinguishes a stranger holding the port"
+      ],
+      "next_action": "Read authenticated IPC health/engine identity through existing desktop connector or approved diagnostic seam before asserting ready. Preserve early-exit/bootstrap diagnostics; no desktop launch or restart performed."
+    },
+    {
+      "id": "global-419",
+      "status": "historical-tool-name-version-mismatch-current-alias-unsupported",
+      "finding": "Current installed connector catalog does not advertise company_update_task or company_os_update_task. Canonical task mutations are distinct purpose-built append_task_evidence, record_task_decision, set_task_requires_human, verify_task, etc. Missing historical name from current catalog cannot be repaired by inventing principal scopes or aliases.",
+      "evidence": {
+        "legacy_alias_advertised": false,
+        "current_task_tools": [
+          "mcp__company_os__company_os_append_task_evidence",
+          "mcp__company_os__company_os_create_task",
+          "mcp__company_os__company_os_execute_task",
+          "mcp__company_os__company_os_get_task",
+          "mcp__company_os__company_os_list_task_events",
+          "mcp__company_os__company_os_list_tasks",
+          "mcp__company_os__company_os_promote_customer_request_to_task",
+          "mcp__company_os__company_os_record_task_decision",
+          "mcp__company_os__company_os_set_task_requires_human",
+          "mcp__company_os__company_os_verify_task"
+        ],
+        "operator_status_refusal": "403 active company-agent principal required for this read; respected, not bypassed"
+      },
+      "next_action": "Compare the historical stdio launch/server version+advertised schema with current canonical server catalog. Use current documented task-specific tools; parent earlier isolated stdio catalog tests are separate fixture evidence. No live task mutation used as a read probe."
+    },
+    {
+      "id": "global-424",
+      "status": "original-stale-run-historically-terminal-current-schedulers-progressing",
+      "finding": "Original prefix91b2e43c resolves in advertised company to exact task40 canonical error, finishedSep5. run_story has execution_dead_letter seq22394 after5 host_model_authority_invalid refusals. Subagent relation is terminal and settledSep8. Original endlessly-running condition no longer exists for this exact run; recovery produced a failure rather than successful execution.",
+      "evidence": {
+        "task": {
+          "display_number": 40,
+          "task_id": "bf58ecbb-d794-46a8-9d94-20da1ec0edeb",
+          "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+          "state": "waiting_admin",
+          "run": {
+            "run_id": "91b2e43c-0e86-470e-b258-37e4527916f6",
+            "status": "error",
+            "finished_at": "2026-09-05T17:04:03.296177+00:00",
+            "updated_at": "2026-09-05T17:04:03.296177+00:00"
+          }
+        },
+        "canonical": {
+          "run_id": "91b2e43c-0e86-470e-b258-37e4527916f6",
+          "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+          "task_id": "bf58ecbb-d794-46a8-9d94-20da1ec0edeb",
+          "status": "error",
+          "finished_at": "2026-09-05 17:04:03.296177+00",
+          "external_system": "hsm",
+          "events": [
+            {
+              "event_seq": 1,
+              "event_type": "runtime_control_receipt",
+              "phase": "completed",
+              "error_code": "no_live_session"
+            }
+          ]
+        },
+        "terminal_receipts": [
+          {
+            "created_at": "2026-09-05T17:04:03.296177+00:00",
+            "dispatch_generation": "8c4209f2-8546-4e0a-89e1-2756a1a929c9",
+            "event_type": "execution_dead_letter",
+            "id": "b7ea8237-36bd-4138-8e48-54bb7b6de36c",
+            "seq": 22394,
+            "status": null,
+            "terminal_fingerprint": null
+          }
+        ],
+        "dead_letter_reason": "native-worker reclaim refused5 times; host_model_authority_invalid; unattended native worker requires company_adopted_fallback host model binding",
+        "subagent_relation": [
+          {
+            "id": "2c93fd9c-f155-4c40-a586-378c9ef5912f",
+            "state": "terminal",
+            "child_run_id": "91b2e43c-0e86-470e-b258-37e4527916f6",
+            "parent_run_id": "324008a8-6644-4e49-9ceb-1dfdb7d921ad",
+            "settled_at": "2026-09-08T09:02:58.458258+00:00"
+          }
+        ],
+        "task39": {
+          "display_number": 39,
+          "task_id": "a0941a11-c2c4-44f6-8984-a195dae03d3e",
+          "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+          "state": "open",
+          "run": null
+        },
+        "integrity": {
+          "code": "execution_integrity",
+          "evidence_refs": [
+            {
+              "event_seq": 22394,
+              "id": "b7ea8237-36bd-4138-8e48-54bb7b6de36c",
+              "kind": "task_terminal_event"
+            }
+          ],
+          "reason_code": "canonical_evidence_failed",
+          "statement": "This run has verified execution integrity.",
+          "status": "contradicted"
+        }
+      },
+      "limitation": "Automation tick progress does not prove every separate host-grant/leaseless reconciliation pass; no run reconciliation invoked. Task40 remains waiting_admin; task39 is open with no run.",
+      "next_action": "Historical stale-running report can be closed specifically for91b2e43c with dead-letter outcome retained. If product requires completion, address valid host binding via separately governed work; do not grant authority or mutate task just to close papercut. For future reclaimer reliability run isolated expiry/refusal/dead-letter tests under parent build coordination."
+    }
+  ],
+  "report_limitations": [
+    "No engine test, compile, full historical reconciliation, authenticated desktop IPC, provider smoke or source change performed in this round.",
+    "Domain error outcome on get_agent_run for terminal error is successful canonical retrieval, not a transport failure.",
+    "Original papercut text often has only prefixes or no IDs; uncertain identities remain explicit.",
+    "Parent owns durable registry disposition and integration."
+  ]
+}

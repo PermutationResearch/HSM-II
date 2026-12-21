@@ -1,0 +1,25 @@
+{
+  "measured_at": "2026-11-16T09:31:27.714581+00:00",
+  "platform": "Darwin",
+  "architecture": "arm64",
+  "features": ["bundled", "http", "ingest", "integrations"],
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "source_digest": "sha256:0a5782a965ba64779fd8ff07fb81d0d6861d96f73aedb16cbee2d12b63754d4a",
+  "sha256": "a1a488ab6367e6ce8f540bd5e6755632c788564e951fd9ef9f8b255bfa27a070",
+  "footprint": {
+    "binary": "belief-audit-integrations-http",
+    "binary_bytes": 2506080,
+    "first_help_ms": 163.316458,
+    "warm_samples": 100,
+    "warm_help_median_ms": 3.240292,
+    "warm_help_p95_ms": 4.093333,
+    "includes_process_spawn": true
+  },
+  "excludes": [
+    "curl executable",
+    "whisper-cli executable",
+    "ffmpeg executable",
+    "speech model weights",
+    "user history"
+  ]
+}

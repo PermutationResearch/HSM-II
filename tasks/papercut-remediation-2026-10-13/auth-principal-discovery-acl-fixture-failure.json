@@ -1,0 +1,350 @@
+{
+  "schema": "papercut.auth_sql_parity_proof.v1",
+  "status": "failed",
+  "free_bytes_preflight": 4526829568,
+  "duration_seconds": 3.677,
+  "records": [
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "exclusive-capability-no-raw-privileges",
+      "metadata": {
+        "runtime": true,
+        "readonly": false,
+        "superuser": false,
+        "raw_select": false,
+        "raw_update": false
+      },
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "valid-human",
+      "find_count": 0,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "existing-agent",
+      "find_count": 1,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "existing-binding",
+      "find_count": 1,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "token-revoked",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "token-expired",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "identity-inactive",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "membership-revoked",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "device-grant-revoked",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "device-grant-expired",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "device-grant-wrong-company",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "device-grant-wrong-membership",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "authorization-version-stale",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "refresh-purpose-credential",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "raw-device-inactive-parity-not-downstream-proof",
+      "find_count": 0,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "wrong-signed-tenant-no-candidates",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "wrong-signed-tenant-authentication-denied",
+      "sqlstate": "42501",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "invalid-hash-no-discovery-auth22023",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "ambiguity-count2-and-bound-tenant-no-leak",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_runtime",
+      "case": "read-only-verification-preserves-token-rows",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "exclusive-capability-no-raw-privileges",
+      "metadata": {
+        "runtime": false,
+        "readonly": true,
+        "superuser": false,
+        "raw_select": false,
+        "raw_update": false
+      },
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "valid-human",
+      "find_count": 0,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "existing-agent",
+      "find_count": 1,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "existing-binding",
+      "find_count": 1,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "token-revoked",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "token-expired",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "identity-inactive",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "membership-revoked",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "device-grant-revoked",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "device-grant-expired",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "device-grant-wrong-company",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "device-grant-wrong-membership",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "authorization-version-stale",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "refresh-purpose-credential",
+      "find_count": 0,
+      "authenticate_false_count": 0,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "raw-device-inactive-parity-not-downstream-proof",
+      "find_count": 0,
+      "authenticate_false_count": 1,
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "wrong-signed-tenant-no-candidates",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "wrong-signed-tenant-authentication-denied",
+      "sqlstate": "42501",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "invalid-hash-no-discovery-auth22023",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "ambiguity-count2-and-bound-tenant-no-leak",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_readonly",
+      "case": "read-only-verification-preserves-token-rows",
+      "passed": true
+    },
+    {
+      "phase": "installed-baseline",
+      "role": "fixture_inner_guard",
+      "case": "execute-only-untrusted-session-role-denied",
+      "sqlstate": "42501",
+      "passed": true
+    }
+  ],
+  "cases_passed": 41,
+  "failures": [
+    {
+      "type": "AssertionError",
+      "message": "expected 42501, got exit3: ERROR:  42883: function company_find_active_principal_token(unknown) does not exist\nLINE 1: SELECT * FROM company_find_active_principal_token('50f0e980c...\n                      ^\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.\nLOCATION:  ParseFuncOrColumn, parse_func.c:636\n"
+    }
+  ],
+  "cluster_started": true,
+  "cluster_stopped": true,
+  "owned_directory_removed": true,
+  "production_mutations": false,
+  "scope": "Tiny isolated schema fixture using exact installed baseline functions, signed tenant-context functions and proposed forward find function. Not complete migrations, application engine, current credential diagnosis, or live deployment.",
+  "source_artifacts": [
+    "/private/tmp/papercut-installed-auth-fixture-functions.json",
+    "/private/tmp/papercut-human-principal-discovery-forward.sql"
+  ],
+  "limitations": [
+    "No complete fresh/upgrade migration replay or SQLx application integration.",
+    "Actual current discovery401cause remains unconfirmed after restricted metadata query denied.",
+    "Raw human device status remains downstream scope policy, explicitly outside these helpers.",
+    "The fixture owner seeds/toggles only fixture rows; ordinary runtime/readonly LOGIN roles have no raw token table privileges. EXEC-only adversary receives no table access and validates independent inner role guard.",
+    "No provider call, grant/adoption, credential issuance or shared DB/schema writes."
+  ]
+}

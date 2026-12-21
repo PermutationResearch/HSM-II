@@ -1,0 +1,54 @@
+{
+  "schema": "zeron.C9_rollout_pending_inputs.v1",
+  "status": "provisional_eight_checks_pinned_review_not_authorizing",
+  "sourceCommit": "8882846e1b279f7003ed923119984f1069cb9ba9",
+  "expectedTree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "sourceFiles": [
+    "src/company_os/http_ops.rs",
+    "src/company_os/run_capability_actions.rs",
+    "src/company_os/run_capability_actions/mcp_transport.rs"
+  ],
+  "forwardSqlSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "draftSqlSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "baselineRows": 493,
+  "finalMigrationRows": 494,
+  "transactionBodyChanged": false,
+  "requiredCheckCount": 8,
+  "strengthenedApiFixture": "awaiting admission-owned authoritative fixture hashes; no C8 fixture borrowed",
+  "officialC9Prepared": false,
+  "C9Verified": false,
+  "clusterStarted": false,
+  "operatingChanges": false,
+  "helperSyntax": "passed",
+  "runnableVerificationContract": "plan-only; authorization denied until explicit applicability/provenance review",
+  "authoritativePapercutSource": {
+    "path": "/private/tmp/company-os-integration-active-01a134ae/scripts/company-os-integration-papercut.mjs",
+    "sha256": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+    "adaptedFixturePinned": false
+  },
+  "positiveOneShotBoundary": "Private C9 has no public World receipt producer; existing desktop issuer does not issue tools scope. Do not hand-widen a token or report positive public one-shot coverage. Await root scope decision.",
+  "finalEightCheckContractPinned": false,
+  "provisionalEightCheckContractPinned": true,
+  "planChecks": "passed",
+  "provisionalContractTests": {
+    "passed": 3,
+    "failed": 0
+  },
+  "apiFixtureSha256": "123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb",
+  "papercutHelperSha256": "c0173f52b33abb3445359c44d9b4f0288e9a9efe2e975572da9fea624c333f83",
+  "checksSha256": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d",
+  "contractSha256": "e8dba2b5cad7e64bcc0c0ab03e5622e0cf8816fe30039dbd1abda8eef0893188",
+  "syntheticDriverSha256": "99b010d070eedee8a9bd2e237d92415d1e9e8476051eb608d5d97da45a5f9623",
+  "files": {
+    "verification-contract.test.mjs": "d78274dbb93a80e33fe6697d58fe1916165a6df6101ec9f8854553d430b0f8d3",
+    "apply-single-forward.mjs": "377f706262b5a41efb2c21cfc530c82ffd9c585d048275fca34d941a44a4fbb1",
+    "verification-contract.mjs": "ee581796b757615b7abc4de442a227a67d7588c7930830e80635650ba1f61923",
+    "prepare-runtime-config.mjs": "f442292ac6f30e098aa75528b6d900b2b7e210b8580f2d1eff7fe1c2177ad8e0",
+    "verify-ledger.mjs": "95811a77a3d12c66c04243f2c9aecf238cc8617f653569037b268a1a73f51979",
+    "plan-scaffolding.mjs": "3d761892f0e40a2948184fd26f88aae70769b751a4063a9202bbd0d88c328150",
+    "prepare-single-forward.mjs": "b0feaac95ffdf928e4ff0193fabf0d7fed4e8ec3d63f07d7bf60ff412c69d491",
+    "verify-ledger.test.mjs": "0d23a1db7807159c31ad501cbc8d704ed18c9474cdf181cb03d47aeddd6c4309",
+    "read-operating-ledger.mjs": "7ba791b9470e92ce512e5fa8087795e9c9b9e83e25a4dc2049a19ac4027f87b4",
+    "pending-plan.mjs": "2f4b16efc76fe99138528c5b649b2a944ceaa172349125ba4db17514ebd950c0"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "hsm.owned_candidate_checkout_archive.v1",
+  "old_candidate": "/private/tmp/zeron-private-integration-candidate-01a13466-C2",
+  "archived_checkout": "/private/tmp/zeron-private-integration-candidate-01a13466-C2/checkout",
+  "tree": "cade1450f3d228361008ae89bb129d0ae60c3a7f",
+  "source_preserved": "/private/tmp/zeron-private-integration-source-01a13466",
+  "commits_resolvable": true,
+  "untracked_and_ignored_files": 0,
+  "archived_metadata": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/obsolete-C1-C4-candidate",
+  "reconstruct_from_source_cwd": "/private/tmp/zeron-private-integration-source-01a13466",
+  "reconstruct_argv": [
+    "node",
+    "/Users/cno/hyper-stigmergic-morphogenesisII/scripts/company-os-integrate.mjs",
+    "prepare",
+    "--base",
+    "9ac1990911670f8e085c0340a42c848ada35e134",
+    "--pick",
+    "8c23589495b5e272014aaeff4306bab428479775",
+    "--pick",
+    "d2d4c2092158d7e7ee9ef007effb9b395119dbd5",
+    "--pick",
+    "ed7d3ca0c51dbcf4d26a368d94150195503cf869",
+    "--out",
+    "/private/tmp/zeron-private-integration-candidate-01a13466-C2"
+  ],
+  "timestamp": "2026-10-13T13:17:49.373280+00:00",
+  "reason": "replace obsolete owned C1-C4 verification checkout with final C5",
+  "checkout_removed": true
+}

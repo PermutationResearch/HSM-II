@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/build.rs; cat crates/company-os-core/Cargo.toml; cat docs/company-os/SESSION_INTEGRATION.md | head -100; cat AGENTS.md | head -50; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/manifest-composition.json

@@ -1,0 +1,18 @@
+{
+  "schema": "hsm.private_candidate_C9_build_only_seam.v1",
+  "argv": [
+    "python3",
+    "/private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/cached-build-check.py"
+  ],
+  "cwd": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "max_seconds": 480,
+  "internal_floor_bytes": 1610612736,
+  "does_not_start_PG": true,
+  "subprocesses": "same required cached build check runs both Cargo stages then SHA-verified internal fixture binary copy; owns cancellation/join",
+  "checks_sha256": "93496f9c00658299e001aa300054d195ba0631ab211ee7ac9d0165f3b51efd6d",
+  "source_tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "status": "completed_passed_now_held",
+  "does_not_substitute_for_full_framework": "all eight gates on fresh+upgrade still required",
+  "maximum_cumulative_actual_Cargo_seconds": 180,
+  "no_PG": true
+}

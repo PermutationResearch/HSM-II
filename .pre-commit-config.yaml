@@ -62,6 +62,9 @@ repos:
         entry: scripts/hooks/rustfmt-staged.sh
         language: script
         types: [rust]
+        # Recorded copies of source at a point in time (QA proofs and fixture snapshots). They are
+        # evidence, not build inputs; reformatting them would rewrite the record.
+        exclude: ^(claudedocs/|tasks/session-integration-recovery-[^/]+/)
       - id: model-fallback-literals
         name: "[company-os] no inline fallback model names (use model_config::defaults)"
         entry: scripts/hooks/model-fallback-literals.py

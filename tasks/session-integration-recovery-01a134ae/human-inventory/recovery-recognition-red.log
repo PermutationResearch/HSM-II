@@ -1,0 +1,66 @@
+✖ protected human authority preserves the existing public inventory boundary (4988.67725ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5045.790084
+
+✖ failing tests:
+
+test at tasks/session-integration-recovery-01a134ae/human-inventory/recognition-red/scripts/company-os-mutation-auth-inventory.test.mjs:630:1
+✖ protected human authority preserves the existing public inventory boundary (4988.67725ms)
+  AssertionError [ERR_ASSERTION]: {
+    "schema": "hsm.company-os-mutation-auth-inventory.v2",
+    "summary": {
+      "mutation_routes": 574,
+      "principal_guarded": 479,
+      "central_admission_guarded": 388,
+      "central_lock_guard_only": 0,
+      "classified_exceptions": 109,
+      "guard_held_across_handler": 0,
+      "undiscovered_locking_helpers": 0,
+      "review_required": 0,
+      "global_object_id_review": 0,
+      "classification_errors": 15,
+      "wildcard_scope_routes": 25,
+      "unmatched_scope_routes": 0
+    },
+    "classification_errors": [
+      "revalidation class human-membership-approval no longer holds for require_human_approval_principal_tx (authenticated principal and live device-authorized human membership); missing inside the caller transaction: live, share-locked human membership/device/token authority",
+      "pool-owned revalidation helper no longer owns its transaction, lock and revalidation: human_decision_tx_for_task (missing live, share-locked human membership/device/token authority)",
+      "pool-owned revalidation helper no longer owns its transaction, lock and revalidation: claim_executor_elicitation_dispatch_tx (missing live, share-locked human membership/device/token authority)",
+      "delegating admission wrapper no longer delegates wholesale to its reviewed helper: human_decision_tx (human_decision_tx_for_task reviewed for lock and revalidation)",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/agent-runs/:run_id/interactions/:resume_token/respond post_executor_elicitation_response",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/hitl/preferences/:id/learned-flip/decision decide_learned_preference_flip",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/tasks/:task_id/decision post_task_decision",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/runtime-policy/deltas/:delta_id/review review_runtime_policy_delta",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/runtime-policy/deltas/:delta_id/verify verify_runtime_policy_delta",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/trace-skill-promotions/:promotion_id/activate activate_trace_skill_promotion",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/trace-skill-promotions/:promotion_id/monitor monitor_trace_skill_promotion",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/trace-skill-promotions/:promotion_id/review review_trace_skill_promotion",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/trace-skill-promotions/:promotion_id/rollback rollback_trace_skill_promotion",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/trace-skill-promotions/:promotion_id/verify verify_trace_skill_promotion",
+      "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/extensions/effects/approval/finish extension_effect_approval_finish"
+    ],
+    "unmatched_scope_routes": [],
+    "review_required_by_file": []
+  }
+  
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/human-inventory/recognition-red/scripts/company-os-mutation-auth-inventory.test.mjs:632:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

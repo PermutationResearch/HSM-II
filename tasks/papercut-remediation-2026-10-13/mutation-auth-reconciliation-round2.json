@@ -1,0 +1,119 @@
+{
+  "schema": "papercut.round2.mutation.v1",
+  "result": "source inventory gate green; source-scanner and adversarial fixture verification complete within stated scope",
+  "owned_files": [
+    "scripts/company-os-mutation-auth-inventory.mjs",
+    "scripts/company-os-mutation-auth-inventory.test.mjs",
+    "config/company-os-mutation-auth-classifications.json"
+  ],
+  "parent_owned_integration": [
+    "src/company_os/http_ops.rs exact extensions/applications guard-release registration"
+  ],
+  "before": {
+    "mutation_routes": 520,
+    "principal_guarded": 453,
+    "central_admission_guarded": 353,
+    "central_lock_guard_only": 1,
+    "classified_exceptions": 81,
+    "guard_held_across_handler": 1,
+    "undiscovered_locking_helpers": 0,
+    "review_required": 8,
+    "global_object_id_review": 8,
+    "classification_errors": 11,
+    "wildcard_scope_routes": 32,
+    "unmatched_scope_routes": 7
+  },
+  "before_errors": [
+    "classification evidence not found for POST /api/company/companies/:company_id/human-access/cli-grants issue_cli_grant: \"FOR UPDATE OF device_authorization,membership,identity\"",
+    "handler-owned admission route does not take the canonical authority lock: POST /api/company/companies/:company_id/openui handle",
+    "handler-owned admission route does not revalidate in its own transaction: POST /api/company/companies/:company_id/openui handle",
+    "mutation route has no explicit shared runtime scope rule: POST /actions action",
+    "mutation route has no explicit shared runtime scope rule: POST /clients register",
+    "mutation route has no explicit shared runtime scope rule: POST /grants/:grant_id/revoke revoke",
+    "mutation route has no explicit shared runtime scope rule: POST /introspect introspect",
+    "mutation route has no explicit shared runtime scope rule: POST /requests request",
+    "mutation route has no explicit shared runtime scope rule: POST /requests/:request_id/decision decide",
+    "mutation route has no explicit shared runtime scope rule: POST /token exchange",
+    "lock lifetime regressed: 1 routes now hold the central guard across their handler, above the recorded baseline of 0. Newly guard-held: POST /api/company/companies/:company_id/extensions/applications"
+  ],
+  "after": {
+    "mutation_routes": 520,
+    "principal_guarded": 454,
+    "central_admission_guarded": 352,
+    "central_lock_guard_only": 0,
+    "classified_exceptions": 90,
+    "guard_held_across_handler": 0,
+    "undiscovered_locking_helpers": 0,
+    "review_required": 0,
+    "global_object_id_review": 0,
+    "classification_errors": 0,
+    "wildcard_scope_routes": 25,
+    "unmatched_scope_routes": 0
+  },
+  "changes": [
+    "Resolve file-local const string route bases; retain full outside-agent tenant paths.",
+    "Resolve declared/explicit-path Rust child namespaces and use super::* delegates rather than borrowing same-named route handlers.",
+    "Parse runtime MutationScopeRule::template with segment matching and preserve tools-vs-policy sibling scope.",
+    "Follow scoped OpenUI delegations into the parent Surface transaction-owning handlers.",
+    "Verify explicit classification evidence against reachable transaction helpers and the latest SQL function definitions, including direct protected routine caller edges.",
+    "Move stale CLI grant lock evidence to the protected issuer while keeping device signature/owner-admin constraints.",
+    "Classify exact outside-agent consent and MCP credential routes with verified bridge/human/epoch/PKCE/allowlist/exact-session credential evidence; no new classification category or wildcard bypass.",
+    "Describe exact applications lifecycle guard release with token-bound company identity, guarded CAS resource/token transaction authority and refusal receipt; lock-lifetime baseline stays0."
+  ],
+  "verification": {
+    "parser_red_green": {
+      "command": "node --test --test-name-pattern='inventory resolves local route|inventory resolves the runtime template|inventory follows OpenUI' scripts/company-os-mutation-auth-inventory.test.mjs",
+      "before": "3failed before parser fixes",
+      "after": "3passed after fixes"
+    },
+    "full_suite_first": {
+      "command": "node --test scripts/company-os-mutation-auth-inventory.test.mjs",
+      "result": "42passed,1failed,43total;341.6s",
+      "log": "/private/tmp/papercut-round2-mutation-tests.log",
+      "failure": "New MCP actor-binding adversary replaced an identical predicate in an earlier unrelated SQL function instead of company_cli_bind_refresh_actor; gate stayed green for that incorrect mutation."
+    },
+    "corrected_focused_regression": {
+      "command": "node --test --test-name-pattern='MCP credential issuance cannot lose' scripts/company-os-mutation-auth-inventory.test.mjs",
+      "result": "1passed,0failed;13.7s; exact function-target adversary corrected without scanner or authority weakening",
+      "log": "/private/tmp/papercut-round2-mutation-mcp-corrected.log"
+    },
+    "production_source_filter": {
+      "command": "node --test scripts/company-os-mutation-auth-test-source-filter.test.mjs",
+      "result": "1passed,0failed;10.6s",
+      "log": "/private/tmp/papercut-round2-mutation-source-filter.log"
+    },
+    "inventory_gate": {
+      "command": "node scripts/company-os-mutation-auth-inventory.mjs --summary --check",
+      "result": "passed;520mutation routes;0review required;0classification errors;0unmatched scopes;0central lock guard only;0guard-held;0undiscovered helpers",
+      "artifact": "/private/tmp/papercut-round2-mutation-current.json"
+    },
+    "hooks": {
+      "command": "bash scripts/check-before-commit.sh scripts/company-os-mutation-auth-inventory.mjs scripts/company-os-mutation-auth-inventory.test.mjs config/company-os-mutation-auth-classifications.json",
+      "passed": [
+        "merge-conflict",
+        "case-conflict",
+        "large-file",
+        "json",
+        "gitleaks(staged diff)"
+      ],
+      "skipped": [
+        "yaml",
+        "toml",
+        "ruff",
+        "shellcheck",
+        "rustfmt",
+        "oxlint"
+      ]
+    },
+    "syntax": "node --check passed both changed mjs files",
+    "diff": "git diff --check passed owned files",
+    "red_squigglies": "PASS scoped owned files",
+    "shared_tree": "0fatal,2warnings unrelated untracked migrations; artifact /private/tmp/papercut-round2-mutation-shared-tree.txt"
+  },
+  "limitations": [
+    "The entire43-test suite was not repeated after correcting only the mis-targeted adversary;42already passed scenarios remained unchanged and the corrected focused test passed.",
+    "This is source-inventory/parser and isolated malicious-source fixture evidence, not live authorization, Rust compilation, deployed schema, or fresh/upgrade application integration proof.",
+    "No live DB roles, grants, migrations, company rows, provider dispatch, cache cleanup, commits or staging were performed.",
+    "Source/migration fixture size was about26MiB; tests ran serially and cleaned task-owned fixtures. Machine free space fell to about1.6GiB under other active work, so no compiler/database clone was started."
+  ]
+}

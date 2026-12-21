@@ -1,6 +1,6 @@
 //! Company OS web extraction facade.
 //!
-//! `company_web_search` is search-only (SearXNG can not extract page content).
+//! `company_web_search` is search-only (its providers return snippets, not pages).
 //! This tool gives agents the matching Company OS-native extraction surface:
 //! prefer Firecrawl when configured, otherwise fall back to a bounded direct
 //! HTTP extract that returns readable text.

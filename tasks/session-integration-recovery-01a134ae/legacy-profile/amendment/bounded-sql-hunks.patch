@@ -1,0 +1,38 @@
+--- migrations/20261007150000__agent_app_sessions.sql
++++ migration_profiles/legacy493/20261007150000__agent_app_sessions.sql
+@@ -62,7 +62,7 @@
+                         )
+                         OR (
+                             coalesce(metadata->>'grant_source','')='human_desktop_agent'
+-                            AND coalesce(action_scope,'')='company_os:tasks'
++                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:assignments')
+                         )
+                         OR (
+                             coalesce(metadata->>'grant_source','')='human_agent_app_grant'
+--- migrations/20261008030000__human_crm_capture_agent_exchange.sql
++++ migration_profiles/legacy493/20261008030000__human_crm_capture_agent_exchange.sql
+@@ -65,7 +65,7 @@
+                         )
+                         OR (
+                             coalesce(metadata->>'grant_source','')='human_desktop_agent'
+-                            AND coalesce(action_scope,'')='company_os:tasks'
++                            AND coalesce(action_scope,'') IN ('company_os:tasks','company_os:assignments')
+                         )
+                         OR (
+                             coalesce(metadata->>'grant_source','')='human_crm_capture_agent'
+@@ -131,7 +131,14 @@
+            AND delegation.grantee_kind='company_agent'
+            AND delegation.parent_delegation_id IS NULL
+            AND delegation.redelegable=false
+-           AND delegation.action_scope='company_os:tasks'
++           AND (
++               (delegation.metadata->>'grant_source'='human_desktop_agent'
++                AND worker.adapter_type='zeron-desktop'
++                AND delegation.action_scope IN ('company_os:tasks','company_os:assignments'))
++               OR (delegation.metadata->>'grant_source'='human_crm_capture_agent'
++                AND worker.adapter_type='crm-email-capture'
++                AND delegation.action_scope='company_os:tasks')
++           )
+            AND delegation.grantor='human-membership:'||membership.id::text
+            AND delegation.grantee=worker.name
+     )

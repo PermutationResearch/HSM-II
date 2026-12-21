@@ -1,0 +1,43 @@
+✔ UUIDv5 identity matches the production Python namespace convention (45.678875ms)
+✔ completed OMP health part correlates to exactly one successful action/run (0.372709ms)
+✔ wrong native call ID cannot correlate (0.117458ms)
+✔ a receipt with another run namespace cannot correlate (0.07825ms)
+✔ an unsettled health action remains unproven (0.08475ms)
+✔ a failed settlement is not successful correlation evidence (0.080917ms)
+✔ ambiguous exact run matches remain unproven (0.087125ms)
+✔ unsupported native harness cannot borrow the OMP correlation contract (0.052333ms)
+✔ incomplete governance pagination cannot establish uniqueness (0.075708ms)
+✔ refused native health part cannot establish correlation (0.106916ms)
+✔ two capture proof can complete while the server run remains running (0.811666ms)
+✔ a single completed native capture does not satisfy two-capture evidence (0.125292ms)
+✔ a refused second capture does not satisfy two-capture evidence (0.114792ms)
+✔ duplicate native capture parts are counted once (0.089167ms)
+✔ duplicate successful action IDs cannot masquerade as two captures (0.093459ms)
+✔ a failed capture action settlement is excluded from success counts (0.073666ms)
+✔ all matching occurrence actors must be bound (0.064833ms)
+✔ a terminal receipt cannot satisfy completed native turn evidence (0.10175ms)
+✔ an unrelated MCP server cannot supply native Company OS captures (0.088042ms)
+✔ all matching occurrence task IDs must bind the admitted run task (0.068375ms)
+✔ an admitted run without a task accepts only absent occurrence task links (0.062875ms)
+✔ an invented task link fails proof when the admitted run has no task (0.045459ms)
+✔ a missing occurrence task link fails proof when the run has an admitted task (0.057958ms)
+✔ aggregate and history count must both be exactly two (0.040958ms)
+✔ summaries without a parseable returned Papercut ID remain unproven (0.066209ms)
+✔ operator brief parses only its complete canonical JSON fence (1.7275ms)
+✔ refused or truncated MCP envelopes do not yield successful returned IDs (0.0695ms)
+✔ only exact refs stamped on completed capture parts are fetchable (0.060459ms)
+✔ unsafe or symlinked private files refuse without reading their content (2.37025ms)
+✔ private full-output saving never replaces an existing evidence file (1.073459ms)
+✔ signed grant verification rejects altered payload/signature and wrong run (10.326125ms)
+✔ exact worker principal verification refuses human fallback and uses only GET (23.006583ms)
+✔ native sidecar snapshot joins the external connection before resolving (5.533208ms)
+✔ CLI fixtures are explicitly offline and cannot leak raw text or authority (63.760125ms)
+✔ offline readback cannot assert a forged signature-verification flag (31.293625ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 238.099333

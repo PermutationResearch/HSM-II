@@ -1,0 +1,5 @@
+{
+  "scripts/company-os-mutation-auth-inventory.mjs": "94a194420c5199e427a32edb56d014cd5fe17bca217048fc0bfe528a75791bb4",
+  "scripts/company-os-mutation-auth-inventory.test.mjs": "2b22ef9e4aee1d189e10759a7a6b70df0b3d16a356adf4902a8e46a4ad5ffa22",
+  "config/company-os-mutation-auth-classifications.json": "96580c9f8101ca32d2543b63859fa1ae1fb7062d59078458e608aa4999b60260"
+}

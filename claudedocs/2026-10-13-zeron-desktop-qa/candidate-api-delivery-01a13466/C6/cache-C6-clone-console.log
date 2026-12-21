@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.private_candidate_cache_clone.v1",
+  "source": "/private/tmp/zeron-candidate-api-target-01a13466",
+  "destination": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "candidate_tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a",
+  "method": "clonefile without copy fallback",
+  "source_preserved": true,
+  "available_bytes": 2178363392,
+  "files": 4287,
+  "symlinks": 0,
+  "directories": 828,
+  "logical_bytes": 1345761684
+}

@@ -1,0 +1,2646 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -326,6 +326,17 @@
+     /// moves every frame; a device list changes when Spotify answers, which
+     /// is seconds apart, so it is written when it changes instead.
+     control_devices_stale: bool,
++    control_queue: Option<std::sync::Arc<std::sync::Mutex<String>>>,
++    control_queue_selection: Option<crate::control_queue::Selection>,
++    control_queue_read_at: Option<Instant>,
++    control_queue_confirmed: bool,
++    control_queue_episodes: HashMap<String, crate::api::models::Episode>,
++    control_queue_metadata_pending: Option<crate::control_queue::MetadataRequest>,
++    control_queue_metadata_generation: u64,
++    control_queue_metadata_attempted: Option<Instant>,
++    control_queue_metadata_error: Option<String>,
++    control_queue_dispatch: bool,
++    control_remote_snapshot_seq: Option<u64>,
+     /// Sample data is loaded; Spotify requests are disabled.
+     pub offline: bool,
+     /// OS reports network path is available.
+@@ -899,6 +910,17 @@
+             control_now_playing: None,
+             control_devices: None,
+             control_devices_stale: true,
++            control_queue: None,
++            control_queue_selection: None,
++            control_queue_read_at: None,
++            control_queue_confirmed: false,
++            control_queue_episodes: HashMap::new(),
++            control_queue_metadata_pending: None,
++            control_queue_metadata_generation: 0,
++            control_queue_metadata_attempted: None,
++            control_queue_metadata_error: None,
++            control_queue_dispatch: false,
++            control_remote_snapshot_seq: None,
+             offline: false,
+             network_reachable: true,
+             palette,
+@@ -1120,6 +1142,7 @@
+         self.control_commands = Some(guard.commands());
+         self.control_now_playing = Some(guard.now_playing_slot());
+         self.control_devices = Some(guard.devices_slot());
++        self.control_queue = Some(guard.queue_slot());
+     }
+ 
+     /// Per-window setup: fonts, icons, loaders, theme. Called every time a
+@@ -2503,6 +2526,12 @@
+ 
+     /// Clears account data while preserving request serials that reject late answers.
+     fn reset_data(&mut self) {
++        self.control_queue_metadata_pending = None;
++        self.control_queue_metadata_generation =
++            self.control_queue_metadata_generation.wrapping_add(1);
++        self.control_queue_metadata_attempted = None;
++        self.control_queue_metadata_error = None;
++        self.control_queue_episodes.clear();
+         self.local_transfer_sequence = None;
+         self.queue_start_pending = None;
+         self.pending_album_queues.clear();
+@@ -2614,6 +2643,7 @@
+     }
+ 
+     fn handle_local(&mut self, state: LocalState) {
++        let queue_changed = state.queue != self.local.queue;
+         if self
+             .local_transfer_sequence
+             .is_some_and(|sequence| sequence != state.track_sequence)
+@@ -2711,6 +2741,9 @@
+             self.poll_remote_soon();
+         }
+         self.local = state;
++        if queue_changed {
++            self.request_control_queue_metadata();
++        }
+         if let Some(volume) = held_volume {
+             self.local.volume = volume;
+         }
+@@ -3810,6 +3843,21 @@
+         for command in commands {
+             let playing = self.now_playing().is_some_and(|now| now.playing);
+             let action = match command {
++                ControlCommand::RefreshQueue => {
++                    self.refresh_control_queue();
++                    None
++                }
++                ControlCommand::QueuePlay {
++                    version,
++                    index,
++                    uri,
++                    token,
++                } => Some(Action::ControlQueuePlay {
++                    version,
++                    index,
++                    uri,
++                    token,
++                }),
+                 ControlCommand::Show => Some(Action::ShowWindow),
+                 ControlCommand::ReloadThemes => Some(Action::ReloadThemes),
+                 ControlCommand::PlayPause => Some(Action::TogglePlay),
+@@ -3957,6 +4005,12 @@
+     }
+ 
+     fn sync_media_controls(&mut self, ctx: &egui::Context) {
++        self.tick_control_queue();
++        if let Some(slot) = &self.control_queue {
++            let snapshot = serde_json::to_string(&self.control_queue_snapshot())
++                .unwrap_or_else(|_| crate::control_queue::EMPTY.to_owned());
++            *slot.lock().unwrap_or_else(|p| p.into_inner()) = snapshot;
++        }
+         let art_file = self
+             .now_playing()
+             .and_then(|now| now.art_url)
+@@ -4024,6 +4078,670 @@
+             *slot.lock().unwrap_or_else(|p| p.into_inner()) = snapshot;
+             self.control_devices_stale = false;
+         }
++    }
++
++    /// Uses the playback surfaces directly. Requested-track previews and saved
++    /// session rows are useful UI state, but cannot acknowledge a control click.
++    fn control_queue_snapshot(&self) -> crate::control_queue::Snapshot {
++        use crate::control_queue::{LIMIT, Snapshot, queue_uri, version};
++        let live = self.now_playing_live();
++        let current_uri = live.as_ref().map(|now| now.uri.clone());
++        let resume = self.resume_only();
++        let local = !resume && matches!(self.target(), Target::Local);
++        let source = if resume {
++            "saved_resume"
++        } else if local {
++            "local_engine"
++        } else {
++            "remote_api"
++        };
++        let context_uri = if local {
++            self.local.queue.as_ref().and_then(|queue| {
++                (!queue.context_uri.is_empty()).then(|| queue.context_uri.clone())
++            })
++        } else if resume {
++            self.resume_context.clone()
++        } else {
++            self.playing_context_uri()
++        };
++        let available = if local {
++            self.local.queue.is_some()
++        } else {
++            self.queue.get().is_some()
++        };
++        let uris: Vec<&str> = if local {
++            self.local
++                .queue
++                .as_ref()
++                .map(|queue| queue.next_uris.iter().map(String::as_str).collect())
++                .unwrap_or_default()
++        } else {
++            self.queue
++                .get()
++                .map(|queue| queue.queue.iter().map(PlayableItem::uri).collect())
++                .unwrap_or_default()
++        };
++        // A missing label cannot remove a row and silently shift the choice's
++        // occurrence index. Expose only the contiguous resolved prefix.
++        let mut budget = 12 * 1024usize;
++        let mut rows = Vec::new();
++        let mut metadata_waiting = false;
++        for uri in uris.iter().take(LIMIT) {
++            let Some(row) = self.control_queue_row(uri) else {
++                metadata_waiting = true;
++                break;
++            };
++            let bytes = serde_json::to_vec(&row).map_or(usize::MAX, |value| value.len() + 1);
++            if bytes > budget {
++                break;
++            }
++            budget -= bytes;
++            rows.push(row);
++        }
++        let pending = self
++            .control_queue_selection
++            .as_ref()
++            .is_some_and(|s| s.status == "pending");
++        let anchored = if local {
++            current_uri.is_some()
++                && self.local.queue.as_ref().is_some_and(|queue| {
++                    queue.current_uri == current_uri
++                        && queue.track_sequence == self.local.track_sequence
++                        && queue.shuffle == self.local.shuffle
++                        && queue.repeat == self.local.repeat
++                })
++        } else {
++            self.queue.get().is_some_and(|queue| {
++                resume
++                    || (self.control_queue_confirmed
++                        && current_uri.is_some()
++                        && current_uri.as_deref()
++                            == queue.currently_playing.as_ref().map(PlayableItem::uri))
++            })
++        };
++        let selectable = anchored
++            && !pending
++            && !(metadata_waiting && rows.is_empty())
++            && rows.iter().all(|row| queue_uri(&row.uri))
++            && !self.local.loading
++            && self.intent_track.as_ref().is_none_or(|intent| {
++                intent.at.elapsed() >= PLAYBACK_HOLD && self.queued_play.is_none()
++            })
++            && self.queue_shuffle_pending.is_none()
++            && self.queue_reorder_pending.is_none();
++        Snapshot {
++            available,
++            selectable,
++            source,
++            version: {
++                let version = version(current_uri.as_deref(), context_uri.as_deref(), &rows);
++                if local {
++                    format!("{version}{:016x}", self.local.track_sequence)
++                } else {
++                    version
++                }
++            },
++            current_uri,
++            context_uri,
++            rows,
++            selection: self.control_queue_selection.clone(),
++            message: if pending {
++                Some("Selecting your song…".into())
++            } else if !anchored {
++                Some("Refreshing Spotifast’s live queue…".into())
++            } else if metadata_waiting {
++                Some(
++                    self.control_queue_metadata_error
++                        .clone()
++                        .unwrap_or_else(|| "Loading local queue song details…".into()),
++                )
++            } else {
++                None
++            },
++        }
++    }
++
++    /// Queue labels join by URI only; their Web API order has no authority over
++    /// local playback. Unknown metadata stays outside the selectable prefix.
++    fn control_queue_row(&self, uri: &str) -> Option<crate::control_queue::Row> {
++        let item = self
++            .queue
++            .get()
++            .and_then(|queue| {
++                queue
++                    .currently_playing
++                    .iter()
++                    .chain(queue.queue.iter())
++                    .find(|item| item.uri() == uri)
++                    .cloned()
++            })
++            .or_else(|| {
++                self.track_cache
++                    .get(util::uri_id(uri)?)
++                    .cloned()
++                    .map(PlayableItem::Track)
++            })
++            .or_else(|| {
++                self.control_queue_episodes
++                    .get(uri)
++                    .cloned()
++                    .map(PlayableItem::Episode)
++            });
++        item.map(|item| crate::control_queue::Row {
++            uri: uri.to_owned(),
++            title: item.name().chars().take(512).collect(),
++            artist: item.subtitle().chars().take(512).collect(),
++            duration: f64::from(item.duration_ms()) / 1000.0,
++        })
++    }
++
++    fn request_control_queue_metadata(&mut self) {
++        // Backend deadlines include queueing. Allow cancelled sign-out work to
++        // recover too, without overlapping a still-running 30-second read.
++        if let Some(pending) = &self.control_queue_metadata_pending {
++            if pending.at.elapsed() < Duration::from_secs(35) {
++                return;
++            }
++            self.control_queue_metadata_pending = None;
++            self.control_queue_metadata_error =
++                Some("Loading queue song details timed out. Refresh the queue to retry.".into());
++        }
++        if self
++            .control_queue_metadata_attempted
++            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
++        {
++            return;
++        }
++        let Some(queue) = self.local.queue.clone() else {
++            return;
++        };
++        let wanted: HashSet<&str> = queue.next_uris.iter().map(String::as_str).collect();
++        self.control_queue_episodes
++            .retain(|uri, _| wanted.contains(uri.as_str()));
++        let mut uris = Vec::new();
++        for uri in queue.next_uris.iter().take(crate::control_queue::LIMIT) {
++            if self.control_queue_row(uri).is_none() {
++                self.cache_track_from_context(&queue.context_uri, uri);
++                if self.control_queue_row(uri).is_none() {
++                    uris.push(uri.clone());
++                }
++            }
++        }
++        if uris.is_empty() {
++            return;
++        }
++        self.control_queue_metadata_generation =
++            self.control_queue_metadata_generation.wrapping_add(1);
++        let generation = self.control_queue_metadata_generation;
++        self.control_queue_metadata_attempted = Some(Instant::now());
++        self.control_queue_metadata_pending = Some(crate::control_queue::MetadataRequest {
++            generation,
++            uris: uris.clone(),
++            at: Instant::now(),
++        });
++        self.backend
++            .api(ApiRequest::ControlQueueMetadata { generation, uris });
++    }
++
++    fn finish_control_queue_metadata(
++        &mut self,
++        generation: u64,
++        uris: Vec<String>,
++        result: crate::backend::ApiResult<HashMap<String, PlayableItem>>,
++    ) {
++        let Some(pending) = &self.control_queue_metadata_pending else {
++            return;
++        };
++        if pending.generation != generation {
++            return;
++        }
++        if pending.uris != uris {
++            self.control_queue_metadata_pending = None;
++            self.control_queue_metadata_error = Some(
++                "Spotify returned a different metadata request. Refresh the queue to retry.".into(),
++            );
++            return;
++        }
++        self.control_queue_metadata_pending = None;
++        let items = match result {
++            Ok(items) if crate::control_queue::valid_metadata(&uris, &items) => items,
++            Ok(_) => {
++                self.control_queue_metadata_error = Some(
++                    "Spotify returned mismatched queue song details. Refresh the queue or choose another playlist.".into(),
++                );
++                return;
++            }
++            Err(error) => {
++                self.control_queue_metadata_error =
++                    Some(format!("Cannot load queue song details: {error}"));
++                return;
++            }
++        };
++        self.control_queue_metadata_error = if uris.iter().all(|uri| items.contains_key(uri)) {
++            None
++        } else {
++            Some("Spotify could not provide some queue song details. Refresh the queue or choose another playlist.".into())
++        };
++        for (uri, item) in items {
++            // A different context may now be playing. Cache only identities
++            // still present in its native queue, never an old context's order.
++            if self
++                .local
++                .queue
++                .as_ref()
++                .is_none_or(|queue| !queue.next_uris.contains(&uri))
++            {
++                continue;
++            }
++            match item {
++                PlayableItem::Track(track) => {
++                    if let Some(id) = util::uri_id(&uri) {
++                        self.track_cache.insert(id.into(), track);
++                        self.track_used.insert(id.into(), Instant::now());
++                    }
++                }
++                PlayableItem::Episode(episode) => {
++                    self.control_queue_episodes.insert(uri, episode);
++                }
++            }
++        }
++    }
++
++    fn refresh_control_queue(&mut self) {
++        // Polling the private socket never bypasses the queue pipeline or its
++        // stale-answer handling. Multiple clients share this five-second cap.
++        if self
++            .control_queue_read_at
++            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
++        {
++            return;
++        }
++        self.control_queue_read_at = Some(Instant::now());
++        self.request_control_queue_metadata();
++        self.refresh_queue(false);
++    }
++
++    fn select_control_queue(&mut self, version: String, index: usize, uri: String, token: String) {
++        use crate::control_queue::Selection;
++        if self
++            .control_queue_selection
++            .as_ref()
++            .is_some_and(|s| s.token == token)
++        {
++            return;
++        }
++        let snapshot = self.control_queue_snapshot();
++        let mut selection = Selection::pending(token, uri.clone(), vec![]);
++        if !snapshot.selectable
++            || snapshot.version != version
++            || index == 0
++            || snapshot
++                .rows
++                .get(index - 1)
++                .is_none_or(|row| row.uri != uri)
++        {
++            selection.fail("The queue changed. Refresh the queue and choose your song again.");
++            self.control_queue_selection = Some(selection);
++            self.refresh_control_queue();
++            return;
++        }
++        // This accepted queue choice outranks a search result or reconnect
++        // request that was started before the click.
++        self.supersede_play_search();
++        self.queued_play = None;
++        selection.target = Some(self.target());
++        let resume = self.resume_only();
++        selection.remaining = if resume {
++            std::collections::VecDeque::new()
++        } else {
++            snapshot.rows[..index]
++                .iter()
++                .map(|row| row.uri.clone())
++                .collect()
++        };
++        self.control_queue_selection = Some(selection);
++        // A queue choice starts playback even when the original song was
++        // paused at zero, where a position-reset heuristic has no evidence.
++        match self.target() {
++            Target::Local if self.local.playback == Playback::Paused => {
++                self.backend.player(PlayerCommand::Toggle)
++            }
++            Target::Remote(device) if self.remote_fresh().is_some_and(|r| !r.state.is_playing) => {
++                self.remote(RemoteAction::Play, device)
++            }
++            _ => {}
++        }
++        if resume {
++            let mut step = self.control_queue_step(uri.clone());
++            step.acknowledged = true;
++            self.control_queue_selection.as_mut().unwrap().step = Some(step);
++            self.play_queue_item(index - 1, uri);
++        } else {
++            self.advance_control_queue();
++        }
++    }
++
++    fn control_queue_step(&self, uri: String) -> crate::control_queue::Step {
++        let local = matches!(self.target(), Target::Local);
++        let (previous_uri, position) = if local {
++            (
++                self.local.track.as_ref().map(|t| t.uri.clone()),
++                self.local.position_now(),
++            )
++        } else {
++            (
++                self.remote_fresh()
++                    .and_then(|r| r.state.item.as_ref())
++                    .map(|t| t.uri().to_owned()),
++                self.remote_fresh()
++                    .and_then(|r| r.state.progress_ms)
++                    .unwrap_or(0),
++            )
++        };
++        crate::control_queue::Step {
++            uri,
++            sequence: self.local.track_sequence,
++            queue_sequence: self.local.queue_sequence,
++            position,
++            previous_uri,
++            at: Instant::now(),
++            local,
++            sent: true,
++            acknowledged: local,
++            poll_after: self.remote_poll_seq,
++            number: 0,
++        }
++    }
++
++    fn advance_control_queue(&mut self) {
++        let Some(mut selection) = self.control_queue_selection.take() else {
++            return;
++        };
++        let Some(uri) = selection.remaining.pop_front() else {
++            selection.status = "confirmed";
++            self.control_queue_selection = Some(selection);
++            self.queue_recheck_at = Some(Instant::now() + QUEUE_RECHECK);
++            return;
++        };
++        // External queue edits or a natural transition between heads must
++        // never turn the remaining occurrence count into unrelated skips.
++        let valid = if matches!(self.target(), Target::Local) {
++            self.local.queue.as_ref().is_some_and(|queue| {
++                queue.next_uris.first() == Some(&uri)
++                    && queue.current_uri.as_deref()
++                        == self.local.track.as_ref().map(|track| track.uri.as_str())
++            })
++        } else {
++            self.queue.get().is_some_and(|queue| {
++                queue.queue.first().is_some_and(|head| head.uri() == uri)
++                    && self.now_playing_live().as_ref().map(|now| now.uri.as_str())
++                        == queue.currently_playing.as_ref().map(PlayableItem::uri)
++            })
++        };
++        if !valid {
++            selection
++                .fail("Playback or the queue changed during selection. Refresh and choose again.");
++            self.control_queue_selection = Some(selection);
++            self.refresh_queue(true);
++            return;
++        }
++        let mut step = self.control_queue_step(uri.clone());
++        selection.step_number += 1;
++        step.number = selection.step_number;
++        // A remote device has no local track sequence. Establish progress
++        // first for an identical-URI occurrence so its later reset is proof.
++        step.sent = step.local
++            || step.previous_uri.as_deref() != Some(uri.as_str())
++            || step.position > 2000;
++        let sent = step.sent;
++        selection.step = Some(step);
++        self.control_queue_selection = Some(selection);
++        if !sent {
++            return;
++        }
++        // Use precisely the native queue-head action, one confirmed occurrence
++        // at a time. The GUI's own queue picker remains unchanged.
++        self.dispatch_control_queue_head(uri);
++    }
++
++    fn dispatch_control_queue_head(&mut self, uri: String) {
++        if matches!(self.target(), Target::Local) {
++            // The Web queue may name the same current song but a completely
++            // different following order. Only the engine validated this head;
++            // do not optimistically drain or validate against the Web rows.
++            self.backend.player(PlayerCommand::Next);
++        } else {
++            self.control_queue_dispatch = true;
++            self.play_queue_item(0, uri);
++            self.control_queue_dispatch = false;
++        }
++    }
++
++    fn tick_control_queue(&mut self) {
++        let Some(mut selection) = self.control_queue_selection.take() else {
++            return;
++        };
++        if selection.status != "pending" {
++            self.control_queue_selection = Some(selection);
++            return;
++        }
++        if selection.expired() || selection.target.as_ref() != Some(&self.target()) {
++            selection.fail(
++                "Playback selection timed out or the device changed. Refresh the queue and retry.",
++            );
++        } else if let Some(step) = &selection.step {
++            if !step.sent {
++                let ready = self.remote_fresh().is_some_and(|r| {
++                    r.received_at > step.at
++                        && self
++                            .control_remote_snapshot_seq
++                            .is_some_and(|seq| seq > step.poll_after)
++                        && r.state.is_playing
++                        && r.state.progress_ms.is_some_and(|p| p > 2000)
++                        && r.state
++                            .item
++                            .as_ref()
++                            .is_some_and(|item| item.uri() == step.uri)
++                });
++                if ready {
++                    let uri = step.uri.clone();
++                    let valid = self.queue.get().is_some_and(|queue| {
++                        queue
++                            .currently_playing
++                            .as_ref()
++                            .is_some_and(|item| item.uri() == uri)
++                            && queue.queue.first().is_some_and(|head| head.uri() == uri)
++                    });
++                    if valid {
++                        let mut ready_step = self.control_queue_step(uri.clone());
++                        ready_step.number = step.number;
++                        selection.step = Some(ready_step);
++                        self.control_queue_selection = Some(selection);
++                        self.dispatch_control_queue_head(uri);
++                        return;
++                    }
++                    selection
++                        .fail("The queue changed while preparing the song. Refresh and retry.");
++                } else if step.at.elapsed() > Duration::from_secs(10) {
++                    selection.fail(
++                        "Spotify did not confirm playback progress. Refresh the queue and retry.",
++                    );
++                } else if !self.remote_poll_pending
++                    && self.remote_polled_at.elapsed() > REMOTE_RECHECK
++                {
++                    self.poll_remote(true);
++                }
++                self.control_queue_selection = Some(selection);
++                return;
++            }
++            if !step.local && !step.acknowledged {
++                if step.at.elapsed() > Duration::from_secs(10) {
++                    selection
++                        .fail("Spotify did not acknowledge the queue command. Refresh and retry.");
++                }
++                self.control_queue_selection = Some(selection);
++                return;
++            }
++            if step.at.elapsed() > Duration::from_secs(10) {
++                selection.fail(
++                    "Spotify did not confirm the selected song. Refresh the queue and retry.",
++                );
++            } else if step.local && self.local.error.is_some() && !self.local.loading {
++                selection
++                    .fail("Spotify could not play that song. Choose another song or playlist.");
++            } else {
++                let actual = self.now_playing_live();
++                let confirmed = actual.as_ref().is_some_and(|now| now.uri == step.uri)
++                    && if step.local {
++                        self.local.track_sequence != step.sequence
++                            && self.local.queue_sequence > step.queue_sequence
++                            && !self.local.loading
++                            && !self.local.replay_pending
++                            && self.local.playback == Playback::Playing
++                            && self.local.queue.as_ref().is_some_and(|queue| {
++                                queue.current_uri.as_deref() == Some(step.uri.as_str())
++                                    && queue.track_sequence == self.local.track_sequence
++                                    && selection
++                                        .remaining
++                                        .front()
++                                        .is_none_or(|next| queue.next_uris.first() == Some(next))
++                            })
++                    } else {
++                        self.remote_fresh().is_some_and(|r| {
++                            r.received_at > step.at
++                                && self
++                                    .control_remote_snapshot_seq
++                                    .is_some_and(|seq| seq > step.poll_after)
++                                && r.state.is_playing
++                                && (step.previous_uri.as_deref() != Some(step.uri.as_str())
++                                    || (step.position > 2000
++                                        && r.state.progress_ms.is_some_and(|p| p < 2000)))
++                        })
++                    };
++                // An unavailable item can be skipped by the engine itself.
++                // Reconcile only a unique later occurrence in this selection's
++                // prefix. Ambiguous duplicates never earn additional skips.
++                let advanced = actual
++                    .as_ref()
++                    .filter(|now| now.playing && now.uri != step.uri)
++                    .filter(|now| {
++                        step.local
++                            || step.previous_uri.as_deref() != Some(now.uri.as_str())
++                            || (step.position > 2000
++                                && self.remote_fresh().is_some_and(|r| {
++                                    r.received_at > step.at
++                                        && self
++                                            .control_remote_snapshot_seq
++                                            .is_some_and(|seq| seq > step.poll_after)
++                                        && r.state.progress_ms.is_some_and(|p| p < 2000)
++                                }))
++                    })
++                    .filter(|_| {
++                        if step.local {
++                            self.local.track_sequence != step.sequence
++                                && !self.local.loading
++                                && self.local.playback == Playback::Playing
++                        } else {
++                            self.remote_fresh().is_some_and(|r| {
++                                r.received_at > step.at
++                                    && self
++                                        .control_remote_snapshot_seq
++                                        .is_some_and(|seq| seq > step.poll_after)
++                                    && r.state.is_playing
++                            })
++                        }
++                    })
++                    .and_then(|now| {
++                        let matches: Vec<_> = selection
++                            .remaining
++                            .iter()
++                            .enumerate()
++                            .filter(|(_, uri)| **uri == now.uri)
++                            .map(|(index, _)| index)
++                            .collect();
++                        (matches.len() == 1).then(|| (matches[0], now.uri.clone()))
++                    });
++                if let Some((index, uri)) = advanced {
++                    if step.local {
++                        let accounted = self.local.queue_sequence > step.queue_sequence
++                            && self.local.queue.as_ref().is_some_and(|queue| {
++                                queue.current_uri.as_deref() == Some(uri.as_str())
++                                    && queue.track_sequence == self.local.track_sequence
++                                    && selection
++                                        .remaining
++                                        .get(index + 1)
++                                        .is_none_or(|next| queue.next_uris.first() == Some(next))
++                            });
++                        if accounted {
++                            selection.remaining.drain(..=index);
++                            selection.step = None;
++                            self.control_queue_selection = Some(selection);
++                            self.advance_control_queue();
++                            return;
++                        }
++                    } else {
++                        let accounted = self.queue.get().is_some_and(|queue| {
++                            queue
++                                .currently_playing
++                                .as_ref()
++                                .is_some_and(|item| item.uri() == uri)
++                        });
++                        if !accounted
++                            && let Loadable::Loaded(queue) = &mut self.queue
++                            && queue.queue.get(index).is_some_and(|item| item.uri() == uri)
++                            && queue
++                                .queue
++                                .iter()
++                                .take(index + 1)
++                                .map(PlayableItem::uri)
++                                .eq(selection
++                                    .remaining
++                                    .iter()
++                                    .take(index + 1)
++                                    .map(String::as_str))
++                        {
++                            let mut consumed: Vec<_> = queue.queue.drain(..=index).collect();
++                            let uris: Vec<_> =
++                                consumed.iter().map(|item| item.uri().to_owned()).collect();
++                            queue.currently_playing = consumed.pop();
++                            for uri in uris {
++                                if let Some(at) =
++                                    self.manual_queue.iter().position(|queued| queued == &uri)
++                                {
++                                    self.remove_manual_queue_row(at);
++                                }
++                            }
++                        }
++                        if self.queue.get().is_some_and(|queue| {
++                            queue
++                                .currently_playing
++                                .as_ref()
++                                .is_some_and(|item| item.uri() == uri)
++                        }) {
++                            selection.remaining.drain(..=index);
++                            selection.step = None;
++                            self.intent_track = None;
++                            self.control_queue_selection = Some(selection);
++                            self.advance_control_queue();
++                            return;
++                        }
++                    }
++                }
++                if confirmed {
++                    selection.step = None;
++                    self.control_queue_selection = Some(selection);
++                    self.advance_control_queue();
++                    return;
++                }
++                if !step.local
++                    && !self.remote_poll_pending
++                    && self.remote_polled_at.elapsed() > REMOTE_RECHECK
++                {
++                    self.poll_remote(true);
++                }
++            }
++        }
++        self.control_queue_selection = Some(selection);
+     }
+ 
+     /// One line for the control channel's `nowplaying` verb: tab-separated
+@@ -5921,6 +6639,7 @@
+                             state,
+                             received_at: Instant::now(),
+                         });
++                        self.control_remote_snapshot_seq = Some(seq);
+                         if let (Some(previous), Some(current)) = (
+                             previous_shuffle,
+                             self.remote
+@@ -6010,6 +6729,7 @@
+                     self.queue_reorder_pending = None;
+                     self.queue_removed = None;
+                 }
++                self.control_queue_confirmed = result.is_ok();
+                 self.queue = Loadable::from_result(result);
+                 self.reconcile_pending_queue();
+                 if let Some(queue) = self.queue.get() {
+@@ -7246,6 +7966,34 @@
+                         .replace("{error}", &error.to_string()),
+                 ),
+             },
++            ApiResponse::ControlQueueMetadata {
++                generation,
++                uris,
++                result,
++            } => {
++                self.finish_control_queue_metadata(generation, uris, result);
++            }
++            ApiResponse::ControlQueueNext { tag, result } => {
++                let mut poll = false;
++                if let Some(selection) = &mut self.control_queue_selection
++                    && selection.status == "pending"
++                    && selection.token == tag.token
++                    && let Some(step) = &mut selection.step
++                    && step.number == tag.step
++                {
++                    if result.is_ok() {
++                        step.acknowledged = true;
++                        step.poll_after = self.remote_poll_seq;
++                        step.at = Instant::now();
++                        poll = true;
++                    } else {
++                        selection.fail("Spotify could not advance this queue. Refresh and choose another song.");
++                    }
++                }
++                if poll {
++                    self.poll_remote(true);
++                }
++            }
+             ApiResponse::Remote { action, result } => {
+                 if matches!(action, RemoteAction::Play | RemoteAction::Pause) {
+                     self.clear_play_pending();
+@@ -7690,6 +8438,20 @@
+     // ---- playback --------------------------------------------------------------
+ 
+     fn remote(&mut self, action: RemoteAction, device_id: Option<String>) {
++        if action == RemoteAction::Next
++            && self.control_queue_dispatch
++            && let Some(selection) = &self.control_queue_selection
++            && let Some(step) = &selection.step
++        {
++            self.backend.api(ApiRequest::ControlQueueNext {
++                tag: crate::control_queue::Tag {
++                    token: selection.token.clone(),
++                    step: step.number,
++                },
++                device_id,
++            });
++            return;
++        }
+         if device_id.is_none() && self.remote_fresh().is_none() {
+             // Spotify would only answer "no active device found".
+             self.clear_play_pending();
+@@ -9464,6 +10226,25 @@
+     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+         if matches!(
+             &action,
++            Action::Next
++                | Action::Previous
++                | Action::TogglePlay
++                | Action::ToggleShuffle
++                | Action::SetShuffle(_)
++                | Action::PlayUris { .. }
++                | Action::PlayFromRow { .. }
++                | Action::PlayEpisode { .. }
++                | Action::ShufflePlay(_)
++                | Action::PlayContext { .. }
++                | Action::PlaySearch { .. }
++                | Action::Transfer(_)
++        ) && let Some(selection) = &mut self.control_queue_selection
++            && selection.status == "pending"
++        {
++            selection.fail("Playback changed during selection. Choose your song again.");
++        }
++        if matches!(
++            &action,
+             Action::Open(_)
+                 | Action::OpenSongRadio { .. }
+                 | Action::OpenUri(_)
+@@ -9486,6 +10267,12 @@
+             self.supersede_play_search();
+         }
+         match action {
++            Action::ControlQueuePlay {
++                version,
++                index,
++                uri,
++                token,
++            } => self.select_control_queue(version, index, uri, token),
+             Action::Open(page) => self.open(page),
+             Action::OpenSongRadio { uri, track } => self.open_song_radio(&uri, &track),
+             Action::PrepareTint(url) => {
+@@ -14923,6 +15710,890 @@
+         // picked to match.
+         let request = PlayRequest::context("spotify:playlist:x").starting_at_uri("spotify:track:a");
+         assert_eq!(local_load(&request, true).shuffle, Some(true));
++    }
++
++    #[test]
++    fn control_queue_snapshot_exposes_live_paused_zero_without_disk_age() {
++        let mut app = control_queue_app(&[CQ_B], true);
++        app.queue_fetched_at = Some(Instant::now() - Duration::from_secs(300));
++        let snapshot = app.control_queue_snapshot();
++        assert!(
++            snapshot.selectable,
++            "the live paused engine queue has no file age"
++        );
++        assert_eq!(snapshot.source, "local_engine");
++        assert_eq!(snapshot.current_uri.as_deref(), Some(CQ_A));
++        assert_eq!(snapshot.rows.len(), 1);
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_snapshot_never_selects_restored_rows_against_live_playback() {
++        let mut app = headless_app();
++        app.local_ready = true;
++        app.local = LocalState {
++            connected: true,
++            playback: Playback::Playing,
++            track: Some(crate::player::LocalTrack {
++                uri: "spotify:track:AAAAAAAAAAAAAAAAAAAAAA".into(),
++                ..Default::default()
++            }),
++            ..Default::default()
++        };
++        app.queue = Loadable::Loaded(Queue {
++            currently_playing: None,
++            queue: vec![queued_song("spotify:track:BBBBBBBBBBBBBBBBBBBBBB")],
++        });
++        assert!(!app.control_queue_snapshot().selectable);
++    }
++
++    const CQ_A: &str = "spotify:track:AAAAAAAAAAAAAAAAAAAAAA";
++    const CQ_B: &str = "spotify:track:BBBBBBBBBBBBBBBBBBBBBB";
++    const CQ_C: &str = "spotify:track:CCCCCCCCCCCCCCCCCCCCCC";
++    const CQ_D: &str = "spotify:track:DDDDDDDDDDDDDDDDDDDDDD";
++    const CQ_E: &str = "spotify:track:EEEEEEEEEEEEEEEEEEEEEE";
++    const CQ_F: &str = "spotify:track:FFFFFFFFFFFFFFFFFFFFFF";
++
++    #[test]
++    fn control_queue_local_engine_order_overrules_a_different_web_queue() {
++        let mut app = control_queue_app(&[CQ_B, CQ_C], false);
++        app.local.queue = Some(crate::player::LocalQueue {
++            context_uri: "spotify:playlist:engine-context".into(),
++            current_uri: Some(CQ_A.into()),
++            next_uris: [CQ_D, CQ_E, CQ_F, CQ_B].map(str::to_owned).into(),
++            ..Default::default()
++        });
++        for uri in [CQ_D, CQ_E, CQ_F] {
++            app.track_cache.insert(
++                util::uri_id(uri).unwrap().into(),
++                Track {
++                    uri: uri.into(),
++                    name: uri.into(),
++                    ..Default::default()
++                },
++            );
++        }
++        let snapshot = app.control_queue_snapshot();
++        assert_eq!(snapshot.source, "local_engine");
++        assert_eq!(
++            snapshot.context_uri.as_deref(),
++            Some("spotify:playlist:engine-context")
++        );
++        assert_eq!(
++            snapshot
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_D, CQ_E, CQ_F, CQ_B]
++        );
++        control_queue_pick(&mut app, 3, CQ_F, None);
++        for uri in [CQ_D, CQ_E, CQ_F] {
++            assert!(matches!(
++                app.backend.take_player_commands().as_slice(),
++                [PlayerCommand::Next]
++            ));
++            control_queue_observe(&mut app, uri);
++        }
++        let snapshot = app.control_queue_snapshot();
++        assert_eq!(snapshot.selection.unwrap().status, "confirmed");
++        assert_eq!(snapshot.current_uri.as_deref(), Some(CQ_F));
++        assert_eq!(
++            snapshot
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_B]
++        );
++        assert_eq!(
++            queue_uris(&app).1,
++            [CQ_B, CQ_C],
++            "local bridge never drains Web rows"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_local_duplicate_waits_for_queue_and_audio_in_either_arrival_order() {
++        for queue_first in [false, true] {
++            let mut app = control_queue_app(&[CQ_A, CQ_B], false);
++            control_queue_pick(&mut app, 2, CQ_B, None);
++            assert!(matches!(
++                app.backend.take_player_commands().as_slice(),
++                [PlayerCommand::Next]
++            ));
++            if queue_first {
++                let mut state = app.local.clone();
++                state.queue.as_mut().unwrap().next_uris.remove(0);
++                state.queue_sequence += 1;
++                app.handle_local(state);
++                app.tick_control_queue();
++                assert!(app.backend.take_player_commands().is_empty());
++            }
++            let mut state = app.local.clone();
++            state.track_sequence += 1;
++            app.handle_local(state);
++            app.tick_control_queue();
++            assert!(
++                app.backend.take_player_commands().is_empty(),
++                "Playing alone cannot earn another skip"
++            );
++            assert!(!app.control_queue_snapshot().selectable);
++            assert_eq!(
++                app.control_queue_snapshot().selection.unwrap().status,
++                "pending"
++            );
++            let mut state = app.local.clone();
++            let queue = state.queue.as_mut().unwrap();
++            queue.next_uris = vec![CQ_B.into()];
++            queue.track_sequence = state.track_sequence;
++            state.queue_sequence += 1;
++            app.handle_local(state);
++            app.tick_control_queue();
++            assert!(matches!(
++                app.backend.take_player_commands().as_slice(),
++                [PlayerCommand::Next]
++            ));
++            control_queue_observe(&mut app, CQ_B);
++            assert_eq!(
++                app.control_queue_snapshot().selection.unwrap().status,
++                "confirmed"
++            );
++            app.backend.shutdown();
++        }
++    }
++
++    #[test]
++    fn control_queue_local_metadata_never_removes_an_unknown_occurrence() {
++        let mut app = control_queue_app(&[CQ_B], false);
++        app.local.queue.as_mut().unwrap().next_uris = vec![CQ_D.into(), CQ_B.into()];
++        let snapshot = app.control_queue_snapshot();
++        assert!(
++            snapshot.rows.is_empty(),
++            "known B cannot shift ahead of unresolved D"
++        );
++        assert!(!snapshot.selectable);
++        app.handle_api(ApiResponse::Track {
++            id: util::uri_id(CQ_D).unwrap().into(),
++            result: Ok(Track {
++                uri: CQ_D.into(),
++                name: "Engine first".into(),
++                ..Default::default()
++            }),
++        });
++        let snapshot = app.control_queue_snapshot();
++        assert!(snapshot.selectable);
++        assert_eq!(
++            snapshot
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_D, CQ_B]
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_cold_metadata_uses_one_session_batch_despite_web_throttle() {
++        let mut app = control_queue_app(&[CQ_D, CQ_E, CQ_D, CQ_F], false);
++        app.queue = Loadable::Failed("Spotify is rate limiting requests".into());
++        assert!(app.control_queue_snapshot().rows.is_empty());
++        app.refresh_control_queue();
++        app.refresh_control_queue();
++        let requests = app.backend.take_queue_requests();
++        let batches: Vec<_> = requests
++            .into_iter()
++            .filter_map(|request| match request {
++                ApiRequest::ControlQueueMetadata { generation, uris } => Some((generation, uris)),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(
++            batches.len(),
++            1,
++            "cold labels need one session batch, independent of Web Catalog cooldown"
++        );
++        let (generation, uris) = batches.into_iter().next().unwrap();
++        assert_eq!(uris, [CQ_D, CQ_E, CQ_D, CQ_F]);
++        let details = uris
++            .iter()
++            .map(|uri| (uri.clone(), queued_song(uri)))
++            .collect();
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation,
++            uris,
++            result: Ok(details),
++        });
++        let snapshot = app.control_queue_snapshot();
++        assert!(
++            snapshot.selectable,
++            "native metadata unlocks a cold queue: {:?}",
++            snapshot.message
++        );
++        assert_eq!(
++            snapshot
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_D, CQ_E, CQ_D, CQ_F]
++        );
++        control_queue_pick(&mut app, 4, CQ_F, Some(&snapshot.version));
++        for uri in [CQ_D, CQ_E, CQ_D, CQ_F] {
++            control_queue_observe(&mut app, uri);
++        }
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "confirmed"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_metadata_keeps_one_task_across_queue_changes_and_ignores_old_answers() {
++        let mut app = control_queue_app(&[CQ_D], false);
++        app.queue = Loadable::Failed("Web API cooldown".into());
++        app.request_control_queue_metadata();
++        let (generation, uris) = match app.backend.take_queue_requests().pop().unwrap() {
++            ApiRequest::ControlQueueMetadata { generation, uris } => (generation, uris),
++            other => panic!("expected native batch, got {other:?}"),
++        };
++        app.local.queue.as_mut().unwrap().next_uris = vec![CQ_E.into()];
++        app.control_queue_metadata_attempted = None;
++        app.request_control_queue_metadata();
++        assert!(
++            app.backend.take_queue_requests().is_empty(),
++            "queue changes cannot duplicate in-flight tasks"
++        );
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation,
++            uris: uris.clone(),
++            result: Ok([(CQ_D.into(), queued_song(CQ_D))].into()),
++        });
++        assert!(
++            app.control_queue_snapshot().rows.is_empty(),
++            "previous context metadata cannot label E"
++        );
++        app.request_control_queue_metadata();
++        let (new_generation, new_uris) = match app.backend.take_queue_requests().pop().unwrap() {
++            ApiRequest::ControlQueueMetadata { generation, uris } => (generation, uris),
++            other => panic!("expected native batch, got {other:?}"),
++        };
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation,
++            uris,
++            result: Ok([(CQ_D.into(), queued_song(CQ_D))].into()),
++        });
++        app.request_control_queue_metadata();
++        assert!(
++            app.backend.take_queue_requests().is_empty(),
++            "old answers cannot release a newer task"
++        );
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation: new_generation,
++            uris: new_uris,
++            result: Ok([(CQ_E.into(), queued_song(CQ_E))].into()),
++        });
++        let snapshot = app.control_queue_snapshot();
++        assert!(snapshot.selectable);
++        assert_eq!(snapshot.rows[0].uri, CQ_E);
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_metadata_retries_bad_identity_without_shifting_the_queue() {
++        let mut app = control_queue_app(&[CQ_D, CQ_E], false);
++        app.queue = Loadable::Failed("Web API cooldown".into());
++        app.request_control_queue_metadata();
++        let (generation, uris) = match app.backend.take_queue_requests().pop().unwrap() {
++            ApiRequest::ControlQueueMetadata { generation, uris } => (generation, uris),
++            other => panic!("expected native batch, got {other:?}"),
++        };
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation,
++            uris,
++            result: Ok([
++                (CQ_D.into(), queued_song(CQ_F)),
++                (CQ_E.into(), queued_song(CQ_E)),
++            ]
++            .into()),
++        });
++        let snapshot = app.control_queue_snapshot();
++        assert!(!snapshot.selectable);
++        assert!(
++            snapshot.rows.is_empty(),
++            "E cannot shift over invalid first D"
++        );
++        assert!(snapshot.message.unwrap().contains("Refresh the queue"));
++        app.request_control_queue_metadata();
++        assert!(
++            app.backend.take_queue_requests().is_empty(),
++            "failures retain the five-second retry cap"
++        );
++        app.control_queue_metadata_attempted = None;
++        app.request_control_queue_metadata();
++        let (generation, uris) = match app.backend.take_queue_requests().pop().unwrap() {
++            ApiRequest::ControlQueueMetadata { generation, uris } => (generation, uris),
++            other => panic!("expected native batch, got {other:?}"),
++        };
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation,
++            uris,
++            result: Ok([
++                (CQ_D.into(), queued_song(CQ_D)),
++                (CQ_E.into(), queued_song(CQ_E)),
++            ]
++            .into()),
++        });
++        assert!(
++            app.control_queue_snapshot().selectable,
++            "valid retry recovers without reopening native pages"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_metadata_keeps_resolved_prefix_before_unavailable_item() {
++        let mut app = control_queue_app(&[CQ_D, CQ_E, CQ_F], false);
++        app.queue = Loadable::Failed("Web API cooldown".into());
++        app.request_control_queue_metadata();
++        let (generation, uris) = match app.backend.take_queue_requests().pop().unwrap() {
++            ApiRequest::ControlQueueMetadata { generation, uris } => (generation, uris),
++            other => panic!("expected native batch, got {other:?}"),
++        };
++        app.handle_api(ApiResponse::ControlQueueMetadata {
++            generation,
++            uris,
++            result: Ok([
++                (CQ_D.into(), queued_song(CQ_D)),
++                (CQ_F.into(), queued_song(CQ_F)),
++            ]
++            .into()),
++        });
++        let snapshot = app.control_queue_snapshot();
++        assert!(snapshot.selectable, "resolved prefix remains usable");
++        assert_eq!(snapshot.rows.len(), 1);
++        assert_eq!(
++            snapshot.rows[0].uri, CQ_D,
++            "known F cannot jump over unavailable E"
++        );
++        assert!(
++            snapshot
++                .message
++                .unwrap()
++                .contains("choose another playlist")
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_local_version_follows_audio_occurrences_not_notifications() {
++        let mut app = control_queue_app(&[CQ_A, CQ_A], false);
++        let version = app.control_queue_snapshot().version;
++        app.local.queue_sequence += 1;
++        assert_eq!(app.control_queue_snapshot().version, version);
++        app.local.track_sequence += 1;
++        assert!(
++            !app.control_queue_snapshot().selectable,
++            "old same-URI queue is not yet aligned"
++        );
++        app.local.queue.as_mut().unwrap().track_sequence = app.local.track_sequence;
++        app.local.queue_sequence += 1;
++        let snapshot = app.control_queue_snapshot();
++        assert!(snapshot.selectable);
++        assert_ne!(
++            snapshot.version, version,
++            "new same-URI occurrence invalidates old clicks"
++        );
++        app.backend.shutdown();
++    }
++
++    fn control_queue_app(rows: &[&str], paused: bool) -> App {
++        let mut app = headless_app();
++        app.local = LocalState {
++            connected: true,
++            playback: if paused {
++                Playback::Paused
++            } else {
++                Playback::Playing
++            },
++            track: Some(crate::player::LocalTrack {
++                uri: CQ_A.into(),
++                ..Default::default()
++            }),
++            ..Default::default()
++        };
++        app.local.queue = Some(crate::player::LocalQueue {
++            current_uri: Some(CQ_A.into()),
++            next_uris: rows.iter().map(|uri| (*uri).to_owned()).collect(),
++            ..Default::default()
++        });
++        app.local.queue_sequence = 1;
++        app.queue = loaded_queue(CQ_A, rows);
++        app.queue_fetched_at = Some(Instant::now());
++        app.control_queue_confirmed = true;
++        app
++    }
++
++    fn control_queue_pick(app: &mut App, index: usize, uri: &str, version: Option<&str>) {
++        let command = ControlCommand::QueuePlay {
++            version: version
++                .map(str::to_owned)
++                .unwrap_or_else(|| app.control_queue_snapshot().version),
++            index,
++            uri: uri.into(),
++            token: "native-test-1".into(),
++        };
++        app.control_commands = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![command])));
++        app.handle_control_commands();
++        app.apply_actions(&egui::Context::default());
++    }
++
++    fn control_queue_observe(app: &mut App, uri: &str) {
++        let mut local = app.local.clone();
++        local.track = Some(crate::player::LocalTrack {
++            uri: uri.into(),
++            ..Default::default()
++        });
++        local.track_sequence += 1;
++        local.playback = Playback::Playing;
++        local.loading = false;
++        local.replay_pending = false;
++        if let Some(queue) = &mut local.queue {
++            if let Some(index) = queue.next_uris.iter().position(|next| next == uri) {
++                queue.next_uris.drain(..=index);
++            }
++            queue.current_uri = Some(uri.into());
++            queue.track_sequence = local.track_sequence;
++        }
++        local.queue_sequence += 1;
++        app.handle_local(local);
++        app.tick_control_queue();
++    }
++
++    #[test]
++    fn control_queue_waits_for_an_accepted_live_answer_and_recovers_after_failed_intent() {
++        let mut app = control_queue_remote_app(&[CQ_B, CQ_C], false);
++        app.control_queue_confirmed = false;
++        app.queue_fetched_at = Some(Instant::now());
++        assert!(
++            !app.control_queue_snapshot().selectable,
++            "starting a request is not a confirmed queue answer"
++        );
++        let queue = app.queue.get().unwrap().clone();
++        app.handle_api(ApiResponse::Queue {
++            seq: app.queue_seq,
++            result: Ok(queue),
++        });
++        assert!(app.control_queue_snapshot().selectable);
++        app.expect_track(CQ_D.into(), 0);
++        assert!(!app.control_queue_snapshot().selectable);
++        app.intent_track.as_mut().unwrap().at =
++            Instant::now() - PLAYBACK_HOLD - Duration::from_secs(1);
++        assert!(
++            app.control_queue_snapshot().selectable,
++            "an expired failed intent does not disable the refreshed queue forever"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_snapshot_fits_the_private_channel_with_long_unicode_metadata() {
++        let mut app = control_queue_app(&[], false);
++        let rows: Vec<_> = (0..100)
++            .map(|_| {
++                PlayableItem::Track(Track {
++                    uri: CQ_B.into(),
++                    name: "🎵\n\"".repeat(512),
++                    artists: vec![ArtistRef {
++                        name: "東京".repeat(512),
++                        ..Default::default()
++                    }],
++                    ..Default::default()
++                })
++            })
++            .collect();
++        app.queue = Loadable::Loaded(Queue {
++            currently_playing: Some(queued_song(CQ_A)),
++            queue: rows,
++        });
++        app.local.queue.as_mut().unwrap().next_uris = vec![CQ_B.into(); 100];
++        let snapshot = app.control_queue_snapshot();
++        assert!(!snapshot.rows.is_empty());
++        assert!(snapshot.rows.len() <= 100);
++        let json = serde_json::to_string(&snapshot).unwrap();
++        assert!(
++            json.len() < 16 * 1024 - 64,
++            "{} bytes exceeds the private channel",
++            json.len()
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_waits_for_each_actual_occurrence_and_keeps_the_tail() {
++        let mut app = control_queue_app(&[CQ_B, CQ_C, CQ_D], false);
++        control_queue_pick(&mut app, 2, CQ_C, None);
++        assert_eq!(
++            app.control_queue_snapshot().current_uri.as_deref(),
++            Some(CQ_A),
++            "the optimistic chosen title is not a playback acknowledgement"
++        );
++        let commands = app.backend.take_player_commands();
++        assert!(matches!(commands.as_slice(), [PlayerCommand::Next]));
++        app.tick_control_queue();
++        assert!(
++            app.backend.take_player_commands().is_empty(),
++            "a delayed engine earns no extra skips"
++        );
++        control_queue_observe(&mut app, CQ_B);
++        assert!(matches!(
++            app.backend.take_player_commands().as_slice(),
++            [PlayerCommand::Next]
++        ));
++        control_queue_observe(&mut app, CQ_C);
++        let snapshot = app.control_queue_snapshot();
++        assert_eq!(snapshot.selection.unwrap().status, "confirmed");
++        assert_eq!(
++            snapshot
++                .rows
++                .iter()
++                .map(|r| r.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_D]
++        );
++        assert!(app.backend.take_player_commands().is_empty());
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_click_validates_after_pending_playback_events() {
++        let mut app = control_queue_app(&[CQ_B, CQ_C], false);
++        let version = app.control_queue_snapshot().version;
++        app.control_commands = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![
++            ControlCommand::QueuePlay {
++                version,
++                index: 2,
++                uri: CQ_C.into(),
++                token: "late-event-1".into(),
++            },
++        ])));
++        app.handle_control_commands();
++        let mut local = app.local.clone();
++        local.track = Some(crate::player::LocalTrack {
++            uri: CQ_B.into(),
++            ..Default::default()
++        });
++        local.track_sequence += 1;
++        app.handle_local(local);
++        app.apply_actions(&egui::Context::default());
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "error"
++        );
++        assert!(
++            app.backend.take_player_commands().is_empty(),
++            "an already-arrived playback event must not earn stale skips"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_outranks_an_older_play_search_result_in_the_same_frame() {
++        let mut app = control_queue_app(&[CQ_B, CQ_C], false);
++        let ctx = egui::Context::default();
++        app.apply(
++            Action::PlaySearch {
++                kind: "playlist".into(),
++                query: "old query".into(),
++            },
++            &ctx,
++        );
++        let serial = app.play_search_serial;
++        let version = app.control_queue_snapshot().version;
++        app.control_commands = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![
++            ControlCommand::QueuePlay {
++                version,
++                index: 2,
++                uri: CQ_C.into(),
++                token: "new-choice-1".into(),
++            },
++        ])));
++        app.handle_control_commands();
++        app.handle_api(ApiResponse::PlaySearch {
++            query: "old query".into(),
++            serial,
++            result: Ok(Some(CQ_D.into())),
++        });
++        app.apply_actions(&ctx);
++        assert_eq!(app.control_queue_snapshot().selection.unwrap().uri, CQ_C);
++        assert!(
++            matches!(
++                app.backend.take_player_commands().as_slice(),
++                [PlayerCommand::Next]
++            ),
++            "the old search cannot load a different context over the queue choice"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_rejects_a_changed_snapshot_without_skipping() {
++        let mut app = control_queue_app(&[CQ_B, CQ_C], false);
++        control_queue_pick(&mut app, 2, CQ_C, Some("older-version"));
++        let selection = app.control_queue_snapshot().selection.unwrap();
++        assert_eq!(selection.status, "error");
++        assert!(selection.error.unwrap().contains("queue changed"));
++        assert!(app.backend.take_player_commands().is_empty());
++        app.backend.shutdown();
++    }
++
++    fn control_queue_remote_ack(app: &mut App) {
++        let requests = app.backend.take_remote_play_requests();
++        assert_eq!(
++            requests.len(),
++            1,
++            "one bridge Next is dispatched before its ACK"
++        );
++        let ApiRequest::ControlQueueNext { tag, device_id } = requests.into_iter().next().unwrap()
++        else {
++            panic!("expected a tagged bridge Next");
++        };
++        assert_eq!(device_id.as_deref(), Some("phone"));
++        app.handle_api(ApiResponse::ControlQueueNext {
++            tag,
++            result: Ok(()),
++        });
++    }
++
++    fn control_queue_remote_poll(app: &mut App, uri: &str, position: u32, playing: bool) {
++        app.remote_poll_seq += 1;
++        let state = PlaybackState {
++            item: Some(queued_song(uri)),
++            progress_ms: Some(position),
++            is_playing: playing,
++            ..Default::default()
++        };
++        app.handle_api(ApiResponse::PlaybackState {
++            seq: app.remote_poll_seq,
++            result: Ok(Some(state)),
++        });
++        app.tick_control_queue();
++    }
++
++    fn control_queue_remote_app(rows: &[&str], paused: bool) -> App {
++        let mut app = control_queue_app(rows, false);
++        app.local = LocalState::default();
++        app.local_ready = false;
++        app.selected_device = Some("phone".into());
++        app.remote = Some(RemoteSnapshot {
++            state: PlaybackState {
++                item: Some(queued_song(CQ_A)),
++                progress_ms: Some(if paused { 0 } else { 5000 }),
++                is_playing: !paused,
++                ..Default::default()
++            },
++            received_at: Instant::now(),
++        });
++        app.control_remote_snapshot_seq = Some(0);
++        app
++    }
++
++    #[test]
++    fn control_queue_remote_unchanged_previous_track_never_confirms_a_later_copy() {
++        let mut app = control_queue_remote_app(&[CQ_B, CQ_C, CQ_A, CQ_D], false);
++        control_queue_pick(&mut app, 3, CQ_A, None);
++        control_queue_remote_ack(&mut app);
++        control_queue_remote_poll(&mut app, CQ_A, 6000, true);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending",
++            "a newer poll of unchanged A does not prove the later queued A started"
++        );
++        assert_eq!(
++            queue_uris(&app).1,
++            [CQ_C, CQ_A, CQ_D],
++            "the stale old track cannot consume remaining occurrences"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_remote_duplicate_at_paused_zero_waits_for_progress_then_reset() {
++        let mut app = control_queue_remote_app(&[CQ_A, CQ_B], true);
++        control_queue_pick(&mut app, 1, CQ_A, None);
++        assert_eq!(
++            queue_uris(&app).1,
++            [CQ_A, CQ_B],
++            "no unprovable skip before an authoritative progress baseline"
++        );
++        assert_eq!(
++            app.backend.take_remote_play_requests().len(),
++            1,
++            "paused selection resumes first"
++        );
++        control_queue_remote_poll(&mut app, CQ_A, 3000, true);
++        assert_eq!(
++            queue_uris(&app).1,
++            [CQ_B],
++            "one skip occurs once a later poll establishes progress"
++        );
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending"
++        );
++        control_queue_remote_ack(&mut app);
++        control_queue_remote_poll(&mut app, CQ_A, 0, true);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "confirmed"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_remote_waits_for_its_next_ack_and_a_later_requested_poll() {
++        let mut app = control_queue_remote_app(&[CQ_B, CQ_C], false);
++        app.remote_poll_seq = 10;
++        control_queue_pick(&mut app, 1, CQ_B, None);
++        // A pre-command request completes after the click.
++        app.handle_api(ApiResponse::PlaybackState {
++            seq: 10,
++            result: Ok(Some(PlaybackState {
++                item: Some(queued_song(CQ_B)),
++                progress_ms: Some(0),
++                is_playing: true,
++                ..Default::default()
++            })),
++        });
++        app.tick_control_queue();
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending"
++        );
++        // Even a newly issued poll cannot confirm before Next's own ACK.
++        control_queue_remote_poll(&mut app, CQ_B, 100, true);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending"
++        );
++        control_queue_remote_ack(&mut app);
++        app.tick_control_queue();
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending",
++            "the snapshot from before the ACK remains ineligible"
++        );
++        control_queue_remote_poll(&mut app, CQ_B, 200, true);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "confirmed"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_distinguishes_duplicate_uri_from_paused_zero() {
++        let mut app = control_queue_app(&[CQ_A, CQ_B], true);
++        control_queue_pick(&mut app, 1, CQ_A, None);
++        assert!(matches!(
++            app.backend.take_player_commands().as_slice(),
++            [PlayerCommand::Toggle, PlayerCommand::Next]
++        ));
++        app.tick_control_queue();
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending"
++        );
++        control_queue_observe(&mut app, CQ_A);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "confirmed"
++        );
++        assert_eq!(
++            app.control_queue_snapshot()
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_B]
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_does_not_confuse_repeated_target_occurrences() {
++        let mut app = control_queue_app(&[CQ_B, CQ_B, CQ_C], false);
++        control_queue_pick(&mut app, 2, CQ_B, None);
++        control_queue_observe(&mut app, CQ_B);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "pending"
++        );
++        control_queue_observe(&mut app, CQ_B);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "confirmed"
++        );
++        assert_eq!(
++            app.control_queue_snapshot()
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_C]
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_accounts_for_a_uniquely_skipped_unavailable_song() {
++        let mut app = control_queue_app(&[CQ_B, CQ_C, CQ_D], false);
++        control_queue_pick(&mut app, 2, CQ_C, None);
++        app.backend.take_player_commands();
++        control_queue_observe(&mut app, CQ_C);
++        assert_eq!(
++            app.control_queue_snapshot().selection.unwrap().status,
++            "confirmed"
++        );
++        assert_eq!(
++            app.control_queue_snapshot()
++                .rows
++                .iter()
++                .map(|row| row.uri.as_str())
++                .collect::<Vec<_>>(),
++            [CQ_D]
++        );
++        assert!(
++            app.backend.take_player_commands().is_empty(),
++            "the engine already advanced to the target"
++        );
++        app.backend.shutdown();
++    }
++
++    #[test]
++    fn control_queue_selection_stops_on_manual_next_and_timeout() {
++        for manual in [true, false] {
++            let mut app = control_queue_app(&[CQ_B, CQ_C], false);
++            control_queue_pick(&mut app, 2, CQ_C, None);
++            app.backend.take_player_commands();
++            if manual {
++                app.apply(Action::Next, &egui::Context::default());
++                app.backend.take_player_commands();
++            } else {
++                app.control_queue_selection.as_mut().unwrap().at =
++                    Some(Instant::now() - Duration::from_secs(61));
++            }
++            app.tick_control_queue();
++            assert_eq!(
++                app.control_queue_snapshot().selection.unwrap().status,
++                "error"
++            );
++            assert!(app.backend.take_player_commands().is_empty());
++            app.backend.shutdown();
++        }
+     }
+ 
+     fn queued_song(uri: &str) -> crate::api::models::PlayableItem {
+diff --git a/src/backend.rs b/src/backend.rs
+--- a/src/backend.rs
++++ b/src/backend.rs
+@@ -299,6 +299,15 @@
+     Episode {
+         id: String,
+     },
++    /// One bounded metadata read over the matching native playback session.
++    ControlQueueMetadata {
++        generation: u64,
++        uris: Vec<String>,
++    },
++    ControlQueueNext {
++        tag: crate::control_queue::Tag,
++        device_id: Option<String>,
++    },
+     Remote {
+         action: RemoteAction,
+         device_id: Option<String>,
+@@ -542,6 +551,15 @@
+     Episode {
+         id: String,
+         result: ApiResult<Episode>,
++    },
++    ControlQueueMetadata {
++        generation: u64,
++        uris: Vec<String>,
++        result: ApiResult<std::collections::HashMap<String, PlayableItem>>,
++    },
++    ControlQueueNext {
++        tag: crate::control_queue::Tag,
++        result: ApiResult<()>,
+     },
+     Remote {
+         action: RemoteAction,
+@@ -1183,6 +1201,7 @@
+         if matches!(
+             request,
+             ApiRequest::AlbumQueueTracks { .. }
++                | ApiRequest::ControlQueueMetadata { .. }
+                 | ApiRequest::AddToQueue { .. }
+                 | ApiRequest::AddManyToQueue { .. }
+         ) {
+@@ -1195,6 +1214,7 @@
+                 action: RemoteAction::Play,
+                 ..
+             } | ApiRequest::ShufflePlay { .. }
++                | ApiRequest::ControlQueueNext { .. }
+         ) {
+             self.remote_play_requests
+                 .lock()
+@@ -4237,6 +4257,7 @@
+         | ApiRequest::PlaybackState { .. }
+         | ApiRequest::Queue { .. }
+         | ApiRequest::Remote { .. }
++        | ApiRequest::ControlQueueNext { .. }
+         | ApiRequest::Transfer { .. }
+         | ApiRequest::ShufflePlay { .. }
+         | ApiRequest::AddToQueue { .. }
+@@ -4296,7 +4317,8 @@
+         | ApiRequest::ShowEpisodes { .. }
+         | ApiRequest::HomeEpisodes { .. }
+         | ApiRequest::Track { .. }
+-        | ApiRequest::Episode { .. } => Operation::Catalog,
++        | ApiRequest::Episode { .. }
++        | ApiRequest::ControlQueueMetadata { .. } => Operation::Catalog,
+     }
+ }
+ 
+@@ -4438,6 +4460,52 @@
+     background_session: &tokio::sync::Semaphore,
+     request: ApiRequest,
+ ) -> (ApiResponse, Vec<ApiSource>) {
++    if let ApiRequest::ControlQueueMetadata { generation, uris } = request {
++        // Include the semaphore wait in the same deadline as existing reads.
++        // A queue request never falls through to a throttled Web Catalog route.
++        let read = async {
++            let engine = engine
++                .filter(|engine| same_account(&engine.session().username(), api.account().as_ref()))
++                .ok_or_else(|| ApiError::Status {
++                    status: 503,
++                    message:
++                        "Set up local playback for this Spotify account, then refresh the queue."
++                            .into(),
++                })?;
++            let _permit = background_session
++                .acquire()
++                .await
++                .map_err(|_| ApiError::Status {
++                    status: 503,
++                    message: "Local playback is unavailable. Reconnect and refresh the queue."
++                        .into(),
++                })?;
++            session_reads::queue_metadata(engine.session(), &uris).await.map_err(|failure| match failure {
++                session_reads::Failure::Definitive(error) => error,
++                session_reads::Failure::Retry(_) => ApiError::Status {
++                    status: 503,
++                    message: "Spotify could not load these queue song details. Refresh the queue or choose another playlist.".into(),
++                },
++            })
++        };
++        let result = tokio::time::timeout(SESSION_READ_TIMEOUT, read)
++            .await
++            .unwrap_or_else(|_| {
++                Err(ApiError::Status {
++                    status: 504,
++                    message: "Loading queue song details timed out. Refresh the queue to retry."
++                        .into(),
++                })
++            });
++        return (
++            ApiResponse::ControlQueueMetadata {
++                generation,
++                uris,
++                result,
++            },
++            Vec::new(),
++        );
++    }
+     if let ApiRequest::MadeForYou { generation, force } = request {
+         let session_result = match engine
+             .filter(|engine| same_account(&engine.session().username(), api.account().as_ref()))
+@@ -4888,6 +4956,11 @@
+             result: routed!(episode(&id)),
+             id,
+         },
++        ApiRequest::ControlQueueMetadata { .. } => unreachable!("handled before Web API routing"),
++        ApiRequest::ControlQueueNext { tag, device_id } => ApiResponse::ControlQueueNext {
++            result: routed!(next(device_id.as_deref())),
++            tag,
++        },
+         ApiRequest::Remote {
+             action,
+             device_id,
+@@ -4966,6 +5039,14 @@
+ ) -> Option<ApiResponse> {
+     let session = engine.session();
+     Some(match request {
++        ApiRequest::ControlQueueNext { tag, device_id } => {
++            let to = connect.restricted_target(device_id.as_deref())?;
++            let body = crate::sonos::command_body(RemoteAction::Next, None, 0, false, "")?;
++            ApiResponse::ControlQueueNext {
++                tag: tag.clone(),
++                result: crate::sonos::command(session, &to, &body).await,
++            }
++        }
+         ApiRequest::Remote {
+             action,
+             device_id,
+diff --git a/src/control_queue.rs b/src/control_queue.rs
+--- /dev/null
++++ b/src/control_queue.rs
+@@ -0,0 +1,217 @@
++//! Bounded, live queue snapshots and occurrence-aware control selections.
++use serde::Serialize;
++use std::time::{Duration, Instant};
++
++pub const EMPTY: &str = r#"{"available":false,"selectable":false,"source":null,"version":"0","current_uri":null,"context_uri":null,"rows":[],"message":"Refreshing Spotifast queue…"}"#;
++pub const LIMIT: usize = 100;
++
++/// One task owns a native metadata batch, even if playback changes meanwhile.
++pub struct MetadataRequest {
++    pub generation: u64,
++    pub uris: Vec<String>,
++    pub at: Instant,
++}
++
++/// Validate both the response envelope and the decoded identity before caching.
++/// Repeated engine occurrences need one label, but never disappear from order.
++pub fn valid_metadata(
++    uris: &[String],
++    items: &std::collections::HashMap<String, crate::api::models::PlayableItem>,
++) -> bool {
++    uris.len() <= LIMIT
++        && uris.iter().all(|uri| queue_uri(uri))
++        && items
++            .iter()
++            .all(|(uri, item)| uris.contains(uri) && item.uri() == uri)
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Tag {
++    pub token: String,
++    pub step: usize,
++}
++
++#[derive(Clone, Debug, Serialize)]
++pub struct Row {
++    pub uri: String,
++    pub title: String,
++    pub artist: String,
++    pub duration: f64,
++}
++
++#[derive(Clone, Debug, Serialize)]
++pub struct Selection {
++    pub token: String,
++    pub uri: String,
++    pub status: &'static str,
++    pub error: Option<String>,
++    #[serde(skip)]
++    pub at: Option<Instant>,
++    #[serde(skip)]
++    pub remaining: std::collections::VecDeque<String>,
++    #[serde(skip)]
++    pub step: Option<Step>,
++    #[serde(skip)]
++    pub target: Option<crate::app::Target>,
++    #[serde(skip)]
++    pub step_number: usize,
++}
++
++#[derive(Clone, Debug)]
++pub struct Step {
++    pub uri: String,
++    pub sequence: u64,
++    pub queue_sequence: u64,
++    pub position: u32,
++    pub previous_uri: Option<String>,
++    pub at: Instant,
++    pub local: bool,
++    pub sent: bool,
++    pub acknowledged: bool,
++    pub poll_after: u64,
++    pub number: usize,
++}
++
++impl Selection {
++    pub fn pending(token: String, uri: String, rows: Vec<String>) -> Self {
++        Self {
++            token,
++            uri,
++            status: "pending",
++            error: None,
++            at: Some(Instant::now()),
++            remaining: rows.into(),
++            step: None,
++            target: None,
++            step_number: 0,
++        }
++    }
++    pub fn fail(&mut self, error: &str) {
++        self.status = "error";
++        self.error = Some(error.to_owned());
++        self.step = None;
++        self.remaining.clear();
++    }
++    pub fn expired(&self) -> bool {
++        self.status == "pending"
++            && self
++                .at
++                .is_some_and(|at| at.elapsed() > Duration::from_secs(60))
++    }
++}
++
++#[derive(Serialize)]
++pub struct Snapshot {
++    pub available: bool,
++    pub selectable: bool,
++    pub source: &'static str,
++    pub version: String,
++    pub current_uri: Option<String>,
++    pub context_uri: Option<String>,
++    pub rows: Vec<Row>,
++    pub selection: Option<Selection>,
++    pub message: Option<String>,
++}
++
++/// Stable while position changes, sensitive to order and repeated occurrences.
++pub fn version(current: Option<&str>, context: Option<&str>, rows: &[Row]) -> String {
++    use std::hash::{Hash, Hasher};
++    let mut hash = std::collections::hash_map::DefaultHasher::new();
++    current.hash(&mut hash);
++    context.hash(&mut hash);
++    for row in rows {
++        row.uri.hash(&mut hash);
++    }
++    format!("{:016x}", hash.finish())
++}
++
++pub fn queue_uri(uri: &str) -> bool {
++    let Some(id) = uri
++        .strip_prefix("spotify:track:")
++        .or_else(|| uri.strip_prefix("spotify:episode:"))
++    else {
++        return false;
++    };
++    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())
++}
++
++pub fn identifier(value: &str) -> bool {
++    !value.is_empty()
++        && value.len() <= 64
++        && value
++            .bytes()
++            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn row(uri: &str) -> Row {
++        Row {
++            uri: uri.into(),
++            title: String::new(),
++            artist: String::new(),
++            duration: 0.0,
++        }
++    }
++    #[test]
++    fn version_preserves_order_and_duplicate_occurrences() {
++        assert_ne!(
++            version(Some("a"), Some("list"), &[row("b"), row("b")]),
++            version(Some("a"), Some("list"), &[row("b")])
++        );
++        assert_ne!(
++            version(Some("a"), None, &[row("b"), row("c")]),
++            version(Some("a"), None, &[row("c"), row("b")])
++        );
++        assert_ne!(
++            version(Some("a"), None, &[row("b")]),
++            version(Some("b"), None, &[row("b")])
++        );
++    }
++    #[test]
++    fn strict_arguments_reject_injection_and_unsupported_uris() {
++        assert!(queue_uri("spotify:track:AAAAAAAAAAAAAAAAAAAAAA"));
++        assert!(!queue_uri("spotify:playlist:AAAAAAAAAAAAAAAAAAAAAA"));
++        assert!(!queue_uri("spotify:track:x"));
++        assert!(identifier("abc-1_2"));
++        assert!(!identifier("a\nb"));
++        assert!(!identifier(&"x".repeat(65)));
++    }
++}
++
++#[cfg(test)]
++mod metadata_tests {
++    use super::*;
++    use crate::api::models::{PlayableItem, Track};
++
++    #[test]
++    fn control_queue_metadata_validates_membership_identity_and_bounded_occurrences() {
++        let uri = "spotify:track:0000000000000000000001".to_owned();
++        let other = "spotify:track:0000000000000000000002".to_owned();
++        let item = |uri: &str| {
++            PlayableItem::Track(Track {
++                uri: uri.into(),
++                ..Default::default()
++            })
++        };
++        let valid = [(uri.clone(), item(&uri))].into();
++        assert!(
++            valid_metadata(&[uri.clone(), uri.clone()], &valid),
++            "duplicates share metadata without losing occurrences"
++        );
++        assert!(!valid_metadata(
++            std::slice::from_ref(&uri),
++            &[(uri.clone(), item(&other))].into()
++        ));
++        assert!(!valid_metadata(
++            std::slice::from_ref(&uri),
++            &[(uri.clone(), item(&uri)), (other.clone(), item(&other))].into()
++        ));
++        assert!(
++            valid_metadata(&[uri.clone(), other], &valid),
++            "Spotify may explicitly mark an unavailable row absent"
++        );
++        assert!(!valid_metadata(&vec![uri; LIMIT + 1], &valid));
++    }
++}
+diff --git a/src/entrypoint.rs b/src/entrypoint.rs
+--- a/src/entrypoint.rs
++++ b/src/entrypoint.rs
+@@ -157,6 +157,18 @@
+         #[arg(long)]
+         raw: bool,
+     },
++    /// Read the live upcoming queue as bounded JSON
++    Queue {
++        #[arg(long)]
++        raw: bool,
++    },
++    /// Select an occurrence from the queue snapshot (one-based index)
++    QueuePlay {
++        version: String,
++        index: usize,
++        uri: String,
++        token: String,
++    },
+     /// Bring the window of the running instance forward
+     Show,
+     /// Reload local palette files without starting the app or interrupting playback
+@@ -192,7 +204,9 @@
+ fn run_control(control: Control) -> i32 {
+     let raw = matches!(
+         control,
+-        Control::NowPlaying { raw: true } | Control::Devices { raw: true }
++        Control::NowPlaying { raw: true }
++            | Control::Devices { raw: true }
++            | Control::Queue { raw: true }
+     );
+     let verb = match control {
+         Control::PlayPause => "playpause".to_owned(),
+@@ -237,6 +251,13 @@
+         Control::Devices { .. } => "devices".to_owned(),
+         Control::Transfer { device_id } => format!("transfer {device_id}"),
+         Control::NowPlaying { .. } => "nowplaying".to_owned(),
++        Control::Queue { .. } => "queue".to_owned(),
++        Control::QueuePlay {
++            version,
++            index,
++            uri,
++            token,
++        } => format!("queue-play {version} {index} {uri} {token}"),
+         Control::Show => "show".to_owned(),
+         Control::ReloadThemes => "reload-themes".to_owned(),
+     };
+@@ -249,6 +270,7 @@
+                 format!("{}\n", format_now_playing(&snapshot))
+             }
+         }
++        Ok(single_instance::Reply::Queue(snapshot)) => format!("{snapshot}\n"),
+         Ok(single_instance::Reply::Devices(snapshot)) => {
+             if raw {
+                 format!("{snapshot}\n")
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,6 +10,7 @@
+ pub mod backend;
+ pub mod bidi;
+ pub mod cast;
++pub mod control_queue;
+ pub mod credentials;
+ #[cfg(any(test, feature = "demo"))]
+ pub mod demo;
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1038,6 +1038,14 @@
+     PlayEpisode {
+         uri: String,
+         resume_ms: Option<u32>,
++    },
++    /// A control client chooses a versioned native queue occurrence. Applied
++    /// after backend events, through the same lane as the other controls.
++    ControlQueuePlay {
++        version: String,
++        index: usize,
++        uri: String,
++        token: String,
+     },
+     PlayUris {
+         uris: Vec<String>,
+diff --git a/src/player.rs b/src/player.rs
+--- a/src/player.rs
++++ b/src/player.rs
+@@ -159,6 +159,18 @@
+     pub fn artist_names(&self) -> String {
+         crate::api::models::join_names(self.artists.iter().map(|artist| artist.name.as_str()))
+     }
++}
++
++/// The local Connect engine's actual following order, independent of the Web
++/// API's eventually consistent queue projection.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct LocalQueue {
++    pub context_uri: String,
++    pub current_uri: Option<String>,
++    pub next_uris: Vec<String>,
++    pub track_sequence: u64,
++    pub shuffle: bool,
++    pub repeat: RepeatMode,
+ }
+ 
+ #[derive(Clone, Debug, Default, PartialEq)]
+@@ -190,6 +202,9 @@
+     /// `Paused` that brings the position counts as a seek for media
+     /// controls, which would otherwise count on past the end (#587).
+     pub replay_pending: bool,
++    pub queue: Option<LocalQueue>,
++    /// Every engine queue observation, including identical duplicate rows.
++    pub queue_sequence: u64,
+ }
+ 
+ /// What local playback was doing when its session ended, so the engine
+@@ -394,6 +409,7 @@
+             initial_volume: config.initial_volume,
+             disable_volume: false,
+             volume_steps: 64,
++            emit_set_queue_events: true,
+             ..ConnectConfig::default()
+         };
+         let (spirc, spirc_task) = Spirc::new(
+@@ -909,10 +925,7 @@
+             // turn the spinner off.
+             let mut changed = set(
+                 &mut state.error,
+-                Some(format!(
+-                    "This item isn't available: {}",
+-                    track_id.to_uri()
+-                )),
++                Some(format!("This item isn't available: {}", track_id.to_uri())),
+             );
+             changed |= set(&mut state.loading, false);
+             changed
+@@ -949,14 +962,34 @@
+             };
+             set(&mut state.repeat, mode)
+         }
++        PlayerEvent::SetQueue {
++            context_uri,
++            current_track,
++            next_tracks,
++            ..
++        } => {
++            state.queue_sequence = state.queue_sequence.wrapping_add(1);
++            state.queue = Some(LocalQueue {
++                context_uri,
++                current_uri: current_track.map(|track| track.uri),
++                track_sequence: state.track_sequence,
++                shuffle: state.shuffle,
++                repeat: state.repeat,
++                next_uris: next_tracks
++                    .into_iter()
++                    .filter(|track| track.uri != "spotify:delimiter")
++                    .take(crate::control_queue::LIMIT)
++                    .map(|track| track.uri)
++                    .collect(),
++            });
++            true
++        }
+         PlayerEvent::Preloading { .. }
+         | PlayerEvent::TimeToPreloadNextTrack { .. }
+         | PlayerEvent::EndOfTrack { .. }
+         | PlayerEvent::PlayRequestIdChanged { .. }
+         | PlayerEvent::AutoPlayChanged { .. }
+-        | PlayerEvent::FilterExplicitContentChanged { .. }
+-        // Only sent when `ConnectConfig::emit_set_queue_events` asks for it.
+-        | PlayerEvent::SetQueue { .. } => false,
++        | PlayerEvent::FilterExplicitContentChanged { .. } => false,
+     }
+ }
+ 
+@@ -1130,6 +1163,42 @@
+ #[cfg(test)]
+ mod tests {
+     #[test]
++    fn control_queue_engine_events_keep_duplicates_but_remove_internal_delimiters() {
++        use librespot_playback::player::QueueTrack;
++        let track = |uri: &str| QueueTrack {
++            uri: uri.into(),
++            provider: "context".into(),
++        };
++        let event = || PlayerEvent::SetQueue {
++            context_uri: "spotify:playlist:source".into(),
++            current_track: Some(track("spotify:track:current")),
++            next_tracks: vec![
++                track("spotify:track:repeat"),
++                track("spotify:delimiter"),
++                track("spotify:track:repeat"),
++            ],
++            prev_tracks: vec![],
++        };
++        let mut state = LocalState {
++            track_sequence: 7,
++            ..Default::default()
++        };
++        assert!(apply_event(&mut state, event()));
++        assert_eq!(state.queue_sequence, 1);
++        let queue = state.queue.as_ref().unwrap();
++        assert_eq!(queue.track_sequence, 7);
++        assert_eq!(
++            queue.next_uris,
++            ["spotify:track:repeat", "spotify:track:repeat"]
++        );
++        assert!(apply_event(&mut state, event()));
++        assert_eq!(
++            state.queue_sequence, 2,
++            "identical rows are still a new engine observation"
++        );
++    }
++
++    #[test]
+     fn loading_another_song_keeps_repeat_with_or_without_shuffle() {
+         for shuffle in [None, Some(false), Some(true)] {
+             for mode in [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track] {
+diff --git a/src/session_reads.rs b/src/session_reads.rs
+--- a/src/session_reads.rs
++++ b/src/session_reads.rs
+@@ -656,6 +656,30 @@
+         is_local: true,
+         ..Default::default()
+     }))
++}
++
++/// Resolve native engine queue labels without spending the Web app's quota.
++/// Explicitly unavailable items remain absent; projection never shifts slots.
++pub async fn queue_metadata(
++    session: &Session,
++    uris: &[String],
++) -> Result<HashMap<String, PlayableItem>, Failure> {
++    if uris.len() > crate::control_queue::LIMIT
++        || uris.iter().any(|uri| !crate::control_queue::queue_uri(uri))
++    {
++        return Err(Failure::Retry(anyhow::anyhow!(
++            "invalid queue metadata request"
++        )));
++    }
++    let parsed = uris
++        .iter()
++        .map(|uri| SpotifyUri::from_uri(uri))
++        .collect::<Result<Vec<_>, _>>()?;
++    let items = metadata(session, parsed.iter()).await?;
++    if !crate::control_queue::valid_metadata(uris, &items) {
++        return Err(Failure::Retry(anyhow::anyhow!("mismatched queue metadata")));
++    }
++    Ok(items)
+ }
+ 
+ /// Track and episode details for the given URIs, in one batched request.
+diff --git a/src/single_instance.rs b/src/single_instance.rs
+--- a/src/single_instance.rs
++++ b/src/single_instance.rs
+@@ -34,6 +34,7 @@
+ const NOW_REPLY: &str = "now ";
+ /// The reply to `devices`, before the snapshot.
+ const DEVICES_REPLY: &str = "devices ";
++const QUEUE_REPLY: &str = "queue ";
+ 
+ pub enum Outcome {
+     /// This process is the only instance. Hold the guard until it exits.
+@@ -88,6 +89,13 @@
+     /// Refresh the device list. Sent by the `devices` read, which answers
+     /// from a snapshot that is only as fresh as the app's last look.
+     RefreshDevices,
++    RefreshQueue,
++    QueuePlay {
++        version: String,
++        index: usize,
++        uri: String,
++        token: String,
++    },
+ }
+ 
+ /// Marks this process as the running instance until dropped.
+@@ -100,6 +108,7 @@
+     now_playing: std::sync::Arc<std::sync::Mutex<String>>,
+     /// Last Spotify Connect device snapshot, as one line of JSON.
+     devices: std::sync::Arc<std::sync::Mutex<String>>,
++    queue: std::sync::Arc<std::sync::Mutex<String>>,
+ }
+ 
+ impl Guard {
+@@ -109,6 +118,9 @@
+             commands: Default::default(),
+             now_playing: std::sync::Arc::new(std::sync::Mutex::new(NOTHING_PLAYING.to_owned())),
+             devices: std::sync::Arc::new(std::sync::Mutex::new(NO_DEVICES.to_owned())),
++            queue: std::sync::Arc::new(std::sync::Mutex::new(
++                crate::control_queue::EMPTY.to_owned(),
++            )),
+         }
+     }
+ 
+@@ -120,6 +132,10 @@
+     /// The slot the app writes the now-playing snapshot into.
+     pub fn now_playing_slot(&self) -> std::sync::Arc<std::sync::Mutex<String>> {
+         std::sync::Arc::clone(&self.now_playing)
++    }
++
++    pub fn queue_slot(&self) -> std::sync::Arc<std::sync::Mutex<String>> {
++        std::sync::Arc::clone(&self.queue)
+     }
+ 
+     /// The slot the app writes the device list into.
+@@ -165,6 +181,7 @@
+     /// `kind`, and `active`, or [`NO_DEVICES`]. JSON safely carries free-text
+     /// device names.
+     Devices(String),
++    Queue(String),
+ }
+ 
+ /// Sends one verb to the running instance and reads its reply.
+@@ -181,6 +198,8 @@
+         Ok(Reply::NowPlaying(snapshot.to_owned()))
+     } else if let Some(snapshot) = line.strip_prefix(DEVICES_REPLY) {
+         Ok(Reply::Devices(snapshot.to_owned()))
++    } else if let Some(snapshot) = line.strip_prefix(QUEUE_REPLY) {
++        Ok(Reply::Queue(snapshot.to_owned()))
+     } else {
+         Err(std::io::Error::new(
+             std::io::ErrorKind::InvalidData,
+@@ -210,6 +229,7 @@
+         std::sync::Arc::clone(&guard.commands),
+         std::sync::Arc::clone(&guard.now_playing),
+         std::sync::Arc::clone(&guard.devices),
++        std::sync::Arc::clone(&guard.queue),
+         waker.clone(),
+     );
+     match slot.claim(&request, handler) {
+@@ -238,6 +258,7 @@
+     commands: std::sync::Arc<std::sync::Mutex<Vec<ControlCommand>>>,
+     now_playing: std::sync::Arc<std::sync::Mutex<String>>,
+     devices: std::sync::Arc<std::sync::Mutex<String>>,
++    queue_snapshot: std::sync::Arc<std::sync::Mutex<String>>,
+     waker: crate::backend::Waker,
+ ) -> impl FnMut(&str) -> Option<String> + Send + 'static {
+     move |request| {
+@@ -260,6 +281,14 @@
+                     .clone();
+                 Some(format!("{NOW_REPLY}{snapshot}"))
+             }
++            Request::Queue => {
++                let snapshot = queue_snapshot
++                    .lock()
++                    .unwrap_or_else(|p| p.into_inner())
++                    .clone();
++                queue(ControlCommand::RefreshQueue);
++                Some(format!("{QUEUE_REPLY}{snapshot}"))
++            }
+             Request::Devices => {
+                 let snapshot = devices.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                 // Return the current snapshot, then request a refresh for the
+@@ -278,6 +307,7 @@
+     Command(ControlCommand),
+     NowPlaying,
+     Devices,
++    Queue,
+ }
+ 
+ /// Reads one request line, the channel having already checked and removed
+@@ -330,6 +360,27 @@
+         ("transfer", Some(id)) => ControlCommand::Transfer(device_id(id)?),
+         ("nowplaying", None) => return Some(Request::NowPlaying),
+         ("devices", None) => return Some(Request::Devices),
++        ("queue", None) => return Some(Request::Queue),
++        ("queue-play", Some(args)) => {
++            let fields: Vec<_> = args.split_ascii_whitespace().collect();
++            if fields.len() != 4
++                || !crate::control_queue::identifier(fields[0])
++                || !crate::control_queue::queue_uri(fields[2])
++                || !crate::control_queue::identifier(fields[3])
++            {
++                return None;
++            }
++            let index: usize = fields[1].parse().ok()?;
++            if !(1..=crate::control_queue::LIMIT).contains(&index) {
++                return None;
++            }
++            ControlCommand::QueuePlay {
++                version: fields[0].to_owned(),
++                index,
++                uri: fields[2].to_owned(),
++                token: fields[3].to_owned(),
++            }
++        }
+         _ => return None,
+     };
+     Some(Request::Command(command))
+@@ -446,6 +497,29 @@
+         );
+         assert!(matches!(parse("nowplaying"), Some(Request::NowPlaying)));
+         assert!(matches!(parse("devices"), Some(Request::Devices)));
++    }
++
++    #[test]
++    fn queue_control_validates_version_occurrence_uri_and_token() {
++        assert!(matches!(parse("queue"), Some(Request::Queue)));
++        assert_eq!(
++            command("queue-play abc123 2 spotify:track:AAAAAAAAAAAAAAAAAAAAAA abc-1"),
++            Some(ControlCommand::QueuePlay {
++                version: "abc123".into(),
++                index: 2,
++                uri: "spotify:track:AAAAAAAAAAAAAAAAAAAAAA".into(),
++                token: "abc-1".into()
++            })
++        );
++        for line in [
++            "queue-play abc 0 spotify:track:AAAAAAAAAAAAAAAAAAAAAA t",
++            "queue-play abc 101 spotify:track:AAAAAAAAAAAAAAAAAAAAAA t",
++            "queue-play abc 1 spotify:playlist:AAAAAAAAAAAAAAAAAAAAAA t",
++            "queue-play abc 1 spotify:track:short t",
++            "queue-play abc 1 spotify:track:AAAAAAAAAAAAAAAAAAAAAA t extra",
++        ] {
++            assert!(command(line).is_none(), "{line}");
++        }
+     }
+ 
+     #[test]
+@@ -558,6 +632,7 @@
+         let liked = send("save-toggle").expect("a reply");
+         let snapshot = send("nowplaying").expect("a reply");
+         let listed = send("devices").expect("a reply");
++        let queue_snapshot = send("queue").expect("a queue reply");
+         let search =
+             crate::link::parse(&format!("spotify:search:{}", "東京の音楽 ".repeat(20))).unwrap();
+         assert!(search.len() > 256, "exercise a long search link");
+@@ -585,6 +660,10 @@
+             Reply::Devices(json) => assert!(json.contains("Kitchen")),
+             _ => panic!("devices answered with something else"),
+         }
++        match queue_snapshot {
++            Reply::Queue(json) => assert_eq!(json, crate::control_queue::EMPTY),
++            _ => panic!("queue answered with something else"),
++        }
+         // An unknown verb gets no reply at all, so the client sees a closed
+         // connection rather than a command it never sent being obeyed.
+         assert!(refused.is_err());
+@@ -597,6 +676,7 @@
+                 ControlCommand::VolumeBy(-5),
+                 ControlCommand::ToggleSaved,
+                 ControlCommand::RefreshDevices,
++                ControlCommand::RefreshQueue,
+                 ControlCommand::OpenLink(search),
+             ]
+         );
+diff --git a/docs/_guide/using-spotifast.md b/docs/_guide/using-spotifast.md
+--- a/docs/_guide/using-spotifast.md
++++ b/docs/_guide/using-spotifast.md
+@@ -292,6 +292,40 @@
+ marked with `*`. `--raw` prints JSON. The command refreshes the device list,
+ so the first call after startup may be empty. Run it again if needed.
+ 
++`queue --raw` prints a bounded JSON snapshot of the live native queue. It
++includes `source`, `version`, `current_uri`, `context_uri`, `rows`, `selectable`, and an
++optional `selection`. Rows contain `uri`, `title`, `artist`, and `duration` in
++seconds. The snapshot contains a contiguous prefix of at most 100 rows, sized
++to fit the private control channel. A read requests the existing native queue
++refresh at most once every five seconds. `source` is `local_engine` for the
++local Connect engine's actual following order, `remote_api` for Spotify's
++remote queue, or `saved_resume` before playback resumes. Local labels join
++metadata by URI; unresolved rows stop the visible prefix without changing
++occurrence positions. Web API rows never determine local skip counts. Local
++queue and audio occurrences must agree, including repeated identical URIs,
++before another selection can proceed. Restored session rows can resume an
++explicit list; they cannot drive live skips against an unrelated queue.
++
++Cold local queue labels use one bounded metadata batch over the matching
++account's authenticated playback session, sharing its existing concurrency
++budget and 30-second timeout. They do not wait behind the shared Web app's
++catalogue cooldown. Only one batch runs at a time; failed reads can retry at
++most every five seconds. Unavailable song details leave an explicit gap and
++retry message while any resolved prefix stays selectable.
++
++`queue-play VERSION INDEX URI TOKEN` selects the one-based occurrence in that
++snapshot. Version and URI must still match the native queue. Use a unique token
++of up to 64 ASCII letters, digits, underscores, or hyphens, then poll `queue
++--raw` for that token's `pending`, `confirmed`, or `error` status. The selection
++advances through the native queue one confirmed occurrence at a time, preserving
++the playing context and following songs. Confirmation uses actual playback,
++never the optimistic player title. A failed confirmation stops further skips
++and reports an error, within 60 seconds. On a remote device, another copy of the
++same song at position zero cannot be proven until Spotify reports a reset;
++when that evidence is absent the selection reports an error. Starting another
++song, switching device, or using transport controls cancels an in-progress
++selection.
++
+ A verb exits non-zero when Spotifast is not running.
+ 
+ `spotifast <link>` opens a Spotify link, a `spotify:` URI or an

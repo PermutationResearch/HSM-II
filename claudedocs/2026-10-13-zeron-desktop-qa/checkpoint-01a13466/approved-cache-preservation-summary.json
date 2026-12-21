@@ -1,0 +1,52 @@
+{
+  "status": "complete",
+  "authorization": "human approved this repair Rust cache on LaCie",
+  "credentials_history_operating_db_source_transferred": false,
+  "all_original_paths_retained_as_links": true,
+  "bytes_owner_mode_mtime_verified": true,
+  "operations": [
+    {
+      "receipt": "approved-native-small-cache-storage.json",
+      "count": 1784,
+      "nominal_physical_bytes": 288813056,
+      "available_before": 3353382912,
+      "available_after": 3638108160
+    },
+    {
+      "receipt": "approved-source-commands-cache-storage.json",
+      "count": 725,
+      "nominal_physical_bytes": 357240832,
+      "available_before": 3639889920,
+      "available_after": 3924463616
+    },
+    {
+      "receipt": "approved-native-executable-cache-storage.json",
+      "count": 302,
+      "nominal_physical_bytes": 380956672,
+      "available_before": 3921264640,
+      "available_after": 4179402752
+    },
+    {
+      "receipt": "approved-source-commands-executable-cache-storage.json",
+      "count": 156,
+      "nominal_physical_bytes": 229572608,
+      "available_before": 4177530880,
+      "available_after": 4197535744
+    },
+    {
+      "receipt": "approved-candidate-small-cache-storage.json",
+      "count": 759,
+      "nominal_physical_bytes": 306520064,
+      "available_before": 5269397504,
+      "available_after": 5565464576
+    },
+    {
+      "receipt": "approved-candidate-executable-cache-storage.json",
+      "count": 160,
+      "nominal_physical_bytes": 650776576,
+      "available_before": 5565550592,
+      "available_after": 5632393216
+    }
+  ],
+  "caution": "nominal physical bytes and free-space changes differ due COW references and concurrent VM allocations"
+}

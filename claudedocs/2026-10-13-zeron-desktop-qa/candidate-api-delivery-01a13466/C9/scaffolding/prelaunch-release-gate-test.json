@@ -1,0 +1,10 @@
+{
+  "status": "passed",
+  "scope": "exact extracted read-only release gate, not Cargo runtime",
+  "positive": true,
+  "revoked_refused": true,
+  "wrong_tree_refused": true,
+  "prior_sha256": "5f0bd0e7d458e023ea1eaaa76e5e648ab51301febd0f72a6aa95cef4997b5bac",
+  "driver_sha256": "5dfa7f2780d5063fbc1c7130b636d45b65d004977c3be2f429b20816164682f3",
+  "Cargo_PG_started": false
+}

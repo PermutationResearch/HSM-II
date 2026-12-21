@@ -1,0 +1,14 @@
+--- a/crates/company-os-run-capability/src/lib.rs
++++ b/crates/company-os-run-capability/src/lib.rs
+@@ -540,10 +540,7 @@
+         return Err("run capability guardrail contract digest is invalid".into());
+     }
+     if request.expires_at_unix <= request.issued_at_unix
+-        || request
+-            .expires_at_unix
+-            .checked_sub(request.issued_at_unix)
+-            .is_none_or(|duration| duration > MAX_LIFETIME_SECONDS)
++        || request.expires_at_unix - request.issued_at_unix > MAX_LIFETIME_SECONDS
+     {
+         return Err("run capability grant lifetime is invalid".into());
+     }

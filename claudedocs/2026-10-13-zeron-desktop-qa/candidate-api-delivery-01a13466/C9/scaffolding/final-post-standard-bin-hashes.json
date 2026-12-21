@@ -1,0 +1,66 @@
+{
+  "schema": "hsm.private_candidate_final_build_pair.v1",
+  "status": "passed",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "main_fixture_sha256": "79cfc0e7b596432caf5ac1c0f9da209e34dc8f08a6037a02197da508eb590297",
+  "standard_verification_sha256": "be9b8ecc24876f0f54e28fd21fcdf467a3ef9ce50af051e86cdce14a2c4f705a",
+  "gates_passed": 27,
+  "started_at": "2026-10-13T19:53:48.187Z",
+  "finished_at": "2026-10-13T19:57:46.506Z",
+  "framework_pid": 14834,
+  "driver_join": 0,
+  "temporary_cluster_cleanup": "passed",
+  "release_allowed": false,
+  "PG_allowed": false,
+  "post_gate_binaries": {
+    "hsm_console": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/hsm_console",
+      "bytes": 363829328,
+      "sha256": "fbba1149bc5b4023f61648d137a3cf45d581097f0606bbecc9285a2903708b79",
+      "matches_actual_prebuild": true,
+      "ordinary_internal": true,
+      "nlink": 1
+    },
+    "company-os-command-runner": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-command-runner",
+      "bytes": 28322016,
+      "sha256": "2a2e1c6bb8d20bbc7bfc69b9cb98dfaafa119fe4caf760a06015c3ea9ea1f0c2",
+      "matches_actual_prebuild": true,
+      "ordinary_internal": true,
+      "nlink": 1
+    },
+    "company-os-provider-broker-cli": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-provider-broker-cli",
+      "bytes": 745792,
+      "sha256": "6f07fb92fe53671a55d5e68ad9059d88b9f977ec12d7fafe14383f32c791a668",
+      "matches_actual_prebuild": true,
+      "ordinary_internal": true,
+      "nlink": 1
+    },
+    "company-os-credentials": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+      "bytes": 3577792,
+      "sha256": "a5689c9d7a2d16485c5970c244e53dac3e5f723c616ead7de62698e25730d61d",
+      "matches_actual_prebuild": true,
+      "ordinary_internal": true,
+      "nlink": 1
+    },
+    "company-os-provider-evidence": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-provider-evidence",
+      "bytes": 14953888,
+      "sha256": "9f4f88807f3125c4d156b1ba42b04f3aa9480a5027ba3fdc29824afc28a5d05f",
+      "matches_actual_prebuild": true,
+      "ordinary_internal": true,
+      "nlink": 1
+    }
+  },
+  "private_fixture_sha256": "fbba1149bc5b4023f61648d137a3cf45d581097f0606bbecc9285a2903708b79",
+  "native_pair_from_root_build_receipt": "cb05da9568d33c9ac274d1e7c7d6fdfec0d6a01627f4606a52b00f5276636a1f",
+  "native_not_rehashed_by_this_helper": true,
+  "scope_limits": [
+    "World/tools positive one-shot HTTP inapplicable to private493\u2192494; unchanged fixture preserved/unimported",
+    "Ledger refusal conformance unverified",
+    "Native live health ToolPart\u2192Papercut not performed by these API gates"
+  ],
+  "operating_database_or_install_action": false
+}

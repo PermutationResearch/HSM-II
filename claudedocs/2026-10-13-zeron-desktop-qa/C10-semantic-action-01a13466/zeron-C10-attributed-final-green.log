@@ -1,0 +1,107 @@
+✖ public Refresh returns semantic JSON and observed readiness without claiming a chat reply (99.019334ms)
+✖ public Refresh waits for the actual HTTP observation before completing (20001.541458ms)
+✖ public Refresh settles a rejected local observation as a semantic failure (81.605959ms)
+✖ public Refresh refuses unsupported flags before any readiness request (66.126917ms)
+
+Interrupted while running:
+
+⚠ scripts/company-os-action-cli.test.mjs (scripts/company-os-action-cli.test.mjs:1:1)
+⚠ scripts/company-os-provider-readiness.test.mjs (scripts/company-os-provider-readiness.test.mjs:1:1)
+⚠ scripts/company-os-readiness.test.mjs (scripts/company-os-readiness.test.mjs:1:1)
+⚠ services/company-os-mcp-server/dist/action-system.test.js (services/company-os-mcp-server/dist/action-system.test.js:1:1)
+✖ scripts/company-os-action-cli.test.mjs (106143.067708ms)
+✔ live identity, selected model and current quota are separate from reply proof (8.409375ms)
+✔ wrong provider account refuses model verification even with a usable catalog (3.892375ms)
+✔ exhausted quota fails model access while keeping account identity verified (3.256417ms)
+✔ unsupported model fails despite a valid account and available quota (3.637916ms)
+✔ provider refusal overrides non-exhausted displayed usage windows (3.81775ms)
+✔ missing quota evidence remains unknown, never inferred from catalog success (3.880166ms)
+✔ selection for a different company refuses to launch a provider probe (3.250958ms)
+✔ provider errors do not expose diagnostics or credentials (2.9765ms)
+✔ live app-server protocol refreshes identity, paginates models and joins its child (475.949541ms)
+✔ desktop refresh authenticates the saved company with transport and owner credentials (11.37625ms)
+✔ rejected saved owner credentials report a failed login without leaking server content (8.552333ms)
+✔ unsafe saved credentials fail visibly without sending them or falling back to another identity (4.337084ms)
+✔ refresh projects current provider/model checks and current worker credential acceptance (6.364292ms)
+✔ refresh completion records observation without claiming runtime or chat readiness (2.327916ms)
+✔ an action handle completes only after its external operation settles (0.213667ms)
+✔ remote adapters cannot start a local workspace (0.19525ms)
+✔ a launcher exit cannot replace a runtime readiness check (0.122ms)
+✔ CLI startup completes a one-shot launch and verifies the labelled status URL (4.422ms)
+✔ CLI startup fails when the status probe refuses readiness (0.6475ms)
+✔ an accepted command without a terminal receipt is not successful (0.190375ms)
+✔ a successful host receipt retains its durable execution identity (0.119791ms)
+✔ a command response cannot borrow another execution's receipt (0.169084ms)
+✔ transport failures settle the owned action handle (0.187083ms)
+ℹ tests 28
+ℹ suites 0
+ℹ pass 23
+ℹ fail 3
+ℹ cancelled 2
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 106151.9925
+
+✖ failing tests:
+
+test at scripts/company-os-action-cli.test.mjs:69:1
+✖ public Refresh returns semantic JSON and observed readiness without claiming a chat reply (99.019334ms)
+  AssertionError [ERR_ASSERTION]: Refresh must succeed through scripts/company-os: file:///private/tmp/company-os-action-public-RD6mDA/observe-owned-fetch.mjs:6
+    appendFileSync("/private/tmp/company-os-action-public-RD6mDA/owned-fetch-events", JSON.stringify({ pid: process.pid, method: args[1]?.method ?? 'GET', path: url.pathname }) + '
+                                                                                                                                                                                   ^
+  
+  SyntaxError: Invalid or unexpected token
+      at compileSourceTextModule (node:internal/modules/esm/utils:319:16)
+      at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:89:18)
+      at #translate (node:internal/modules/esm/loader:438:20)
+      at afterLoad (node:internal/modules/esm/loader:506:29)
+      at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:511:12)
+      at #getOrCreateModuleJobAfterResolve (node:internal/modules/esm/loader:564:36)
+      at afterResolve (node:internal/modules/esm/loader:611:52)
+      at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:617:12)
+      at node:internal/modules/esm/loader:636:32
+      at TracingChannel.tracePromise (node:diagnostics_channel:362:14)
+  
+  Node.js v24.21.0
+  
+  
+  1 !== 0
+  
+      at file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:71:10
+      at async fixture (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:60:9)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at scripts/company-os-action-cli.test.mjs:82:1
+✖ public Refresh waits for the actual HTTP observation before completing (20001.541458ms)
+  'test timed out after 20000ms'
+
+test at scripts/company-os-action-cli.test.mjs:99:1
+✖ public Refresh settles a rejected local observation as a semantic failure (81.605959ms)
+  SyntaxError: Unexpected end of JSON input
+      at JSON.parse (<anonymous>)
+      at file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:101:52
+      at async fixture (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:60:9)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at scripts/company-os-action-cli.test.mjs:107:1
+✖ public Refresh refuses unsupported flags before any readiness request (66.126917ms)
+  SyntaxError: Unexpected token 'i', "file:///pri"... is not valid JSON
+      at JSON.parse (<anonymous>)
+      at requests.push.method (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:112:23)
+      at async fixture (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:60:9)
+      at async TestContext.<anonymous> (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:109:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at scripts/company-os-action-cli.test.mjs:1:1
+✖ scripts/company-os-action-cli.test.mjs (106143.067708ms)
+  'Promise resolution is still pending but the event loop has already resolved'

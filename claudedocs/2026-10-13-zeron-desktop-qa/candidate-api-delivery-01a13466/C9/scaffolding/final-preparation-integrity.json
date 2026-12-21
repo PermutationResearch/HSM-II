@@ -1,0 +1,9 @@
+{
+  "status": "passed",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "baseline": 493,
+  "migrations": 494,
+  "canonical_integrity_after_Node_prep": "passed in scoped escalated call",
+  "earlier_sandbox_probe": "failed Git index.lock permission; not a source/integrity failure; no DB/compiler",
+  "full_API_verification": "not run"
+}

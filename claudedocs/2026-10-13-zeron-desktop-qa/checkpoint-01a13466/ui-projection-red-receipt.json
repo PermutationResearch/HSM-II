@@ -1,0 +1,13 @@
+{
+  "source": "/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/ui/src/transcript.rs",
+  "before_sha256": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "branch": "    if message.contains(\"Company OS run admission returned HTTP 401:\") {\n        return \"Chat authorization could not refresh. Reconnect to Company OS, check that you still have access to this company, then retry your message.\".into();\n    }\n",
+  "preserved_green_binary": "/private/tmp/zeron-ui-green-test-executable-01a13466",
+  "restored_sha256": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "minimum_free_bytes": 1065885696,
+  "floor_stop": false,
+  "exact_source_restore": true,
+  "red_binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "red_binary_sha256": "47333bcf3bc68e66fb6e5853ccf6b0a906d5081d0627608f2904573c00d7ac15",
+  "red_test_exit_code": 101
+}

@@ -1,0 +1,25 @@
+{
+  "company_id": "0af683d6-f3f5-486d-940b-b5836ca795dc",
+  "probe": "auth-first invalid empty-instance heartbeat",
+  "principal_usage_stamp": true,
+  "supervisor_heartbeat_called": false,
+  "claim_close_requested": false,
+  "credential_output": false,
+  "checks": [
+    {
+      "check": "saved_executor",
+      "http_status": 400,
+      "body_validation_after_auth": true,
+      "executor_refused": false
+    },
+    {
+      "check": "invalid_executor_control",
+      "http_status": 401,
+      "body_validation_after_auth": false,
+      "executor_refused": true
+    }
+  ],
+  "binding_unchanged": true,
+  "executor_authentication_admitted": true,
+  "status": "verified-authentication-only"
+}

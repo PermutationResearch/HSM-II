@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+rg --files /private/tmp/company-os-integration-active-01a134ae/migrations | rg '20261013|assignment'; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/verify-legacy493-release.sh; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/build.rs | tail -85; rg -n 'preflight|MigrationProfile|lock\(|AUTO_MIGRATE|assume|SET ROLE|RESET ROLE' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/database.rs

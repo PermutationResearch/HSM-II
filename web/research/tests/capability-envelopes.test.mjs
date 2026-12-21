@@ -2,7 +2,9 @@
 // totals, best rows) and drop what the reader already sees in the card (series rows, trade lists, lending tables).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../core/local-research-agent.mjs';
+import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
+import { withEvidence } from './evidence-fixture.mjs';
+const runAgentTurn = withEvidence(runWithOptions);
 
 const tool=(name,result)=>({name,description:'Fixture',inputSchema:{type:'object',properties:{symbol:{type:'string'}}},handler:()=>result});
 async function seenBy(name,result){

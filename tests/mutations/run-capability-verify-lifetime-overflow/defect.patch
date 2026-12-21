@@ -1,0 +1,15 @@
+--- a/crates/company-os-run-capability/src/lib.rs
++++ b/crates/company-os-run-capability/src/lib.rs
+@@ -810,11 +810,7 @@
+         }
+     };
+     if signed.claims.expires_at_unix <= signed.claims.issued_at_unix
+-        || signed
+-            .claims
+-            .expires_at_unix
+-            .checked_sub(signed.claims.issued_at_unix)
+-            .is_none_or(|duration| duration > MAX_LIFETIME_SECONDS)
++        || signed.claims.expires_at_unix - signed.claims.issued_at_unix > MAX_LIFETIME_SECONDS
+         || signed.claims.delegable
+         || !lineage_complete
+     {

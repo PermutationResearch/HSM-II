@@ -1,0 +1,11 @@
+--- a/crates/company-os-governed-compiler/src/compile.rs
++++ b/crates/company-os-governed-compiler/src/compile.rs
+@@ -194,7 +194,7 @@
+ customer_keys AS (
+     SELECT c.external_id, MAX(c.segment) AS segment, COUNT(*) AS matches
+     FROM public.company_customer_source_records c
+-    WHERE c.company_id = $1::text::uuid AND c.source_id = $2::text::uuid
++    WHERE c.company_id = $1::text::uuid
+       AND c.external_id IS NOT NULL
+     GROUP BY c.external_id
+ )"#

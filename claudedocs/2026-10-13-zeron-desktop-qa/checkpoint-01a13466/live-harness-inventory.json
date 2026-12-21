@@ -1,0 +1,519 @@
+{
+  "observed_at_utc": "2026-10-13T13:13:32.439622+00:00",
+  "installed_app_version": "0.2.100",
+  "scope": "read-only installed desktop RPC inventory; no generation or rendering tested",
+  "harnesses": [
+    {
+      "harness": "company-os",
+      "installed": true,
+      "enabled": true,
+      "models": [
+        {
+          "id": "openrouter/openrouter/free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/openai/gpt-4.1-mini",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/apodex/apodex-1.1-mini:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/cohere/north-mini-code:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/dots-studio/dots-3-note-preview:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/gemma-4-26b-a4b-it:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/gemma-4-31b-it:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/lyria-3-clip-preview",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/lyria-3-pro-preview",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/inclusionai/ling-3.1-flash",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/liquid/lfm-2.5-2.6b:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-content-safety:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/poolside/laguna-s-2.1:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/poolside/laguna-xs-2.1:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/thinkingmachines/inkling:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/thinkingmachines/inkling-small:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.5",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-luna",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-sol",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-terra",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-3-5-sonnet-20240620",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-3-5-sonnet-20241022",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-3-haiku-20240307",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-fable-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-fable-5-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-haiku-4-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-haiku-5-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-mythos-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-mythos-5-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-0",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-20250514",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-6",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-7",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-8",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-5-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-0",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-20250514",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-6",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "ollama/qwen2.5:1.5b",
+          "readiness": "ready"
+        },
+        {
+          "id": "ollama/qwen2.5:7b",
+          "readiness": "ready"
+        }
+      ]
+    },
+    {
+      "harness": "claude-code",
+      "installed": true,
+      "enabled": true,
+      "models": [
+        {
+          "id": "claude-fable-5-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "claude-fable-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "claude-opus-5-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "claude-opus-4-8",
+          "readiness": "ready"
+        },
+        {
+          "id": "claude-opus-4-7",
+          "readiness": "ready"
+        },
+        {
+          "id": "claude-sonnet-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "claude-haiku-4-5",
+          "readiness": "ready"
+        }
+      ]
+    },
+    {
+      "harness": "codex",
+      "installed": true,
+      "enabled": true,
+      "models": [
+        {
+          "id": "gpt-6-astra",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.6-sol",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.6-terra",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.6-luna",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-daybreak-blue-latest",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.5",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.4",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.4-mini",
+          "readiness": "ready"
+        },
+        {
+          "id": "gpt-5.3-codex-spark",
+          "readiness": "ready"
+        }
+      ]
+    },
+    {
+      "harness": "cursor",
+      "installed": true,
+      "enabled": true,
+      "models": []
+    },
+    {
+      "harness": "pi",
+      "installed": true,
+      "enabled": true,
+      "models": [
+        {
+          "id": "default",
+          "readiness": "ready"
+        }
+      ]
+    },
+    {
+      "harness": "omp",
+      "installed": true,
+      "enabled": true,
+      "models": [
+        {
+          "id": "openrouter/openrouter/free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/apodex/apodex-1.1-mini:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/cohere/north-mini-code:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/dots-studio/dots-3-note-preview:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/gemma-4-26b-a4b-it:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/gemma-4-31b-it:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/lyria-3-clip-preview",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/google/lyria-3-pro-preview",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/inclusionai/ling-3.0-flash-sante:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/inclusionai/ling-3.1-flash",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/liquid/lfm-2.5-2.6b:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-content-safety:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/poolside/laguna-s-2.1:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/poolside/laguna-xs-2.1:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/thinkingmachines/inkling:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openrouter/thinkingmachines/inkling-small:free",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.5",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-luna",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-sol",
+          "readiness": "ready"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-terra",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-3-5-sonnet-20240620",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-3-5-sonnet-20241022",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-3-haiku-20240307",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-fable-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-fable-5-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-haiku-4-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-mythos-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-mythos-5-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-0",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-1",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-20250514",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-6",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-7",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-4-8",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-opus-5-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-0",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-20250514",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4-6",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5-5",
+          "readiness": "ready"
+        },
+        {
+          "id": "ollama/qwen2.5:1.5b",
+          "readiness": "ready"
+        }
+      ]
+    },
+    {
+      "harness": "open-router",
+      "installed": true,
+      "enabled": true,
+      "models": [
+        {
+          "id": "openrouter/free",
+          "readiness": "ready"
+        }
+      ]
+    }
+  ]
+}

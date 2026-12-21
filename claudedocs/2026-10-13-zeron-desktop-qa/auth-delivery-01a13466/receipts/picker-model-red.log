@@ -1,0 +1,20 @@
+
+running 3 tests
+test governed_picker_treats_temporary_company_os_transport_failure_as_retryable ... ok
+test governed_picker_shows_verified_tenant_and_blocks_missing_authority ... ok
+test governed_picker_requires_authorization_for_a_revoked_device ... FAILED
+
+failures:
+
+---- governed_picker_requires_authorization_for_a_revoked_device stdout ----
+
+thread 'governed_picker_requires_authorization_for_a_revoked_device' (14288505) panicked at /private/tmp/zeron-auth-renewal-check/picker-model-red.rs:263:9:
+a revoked device needs authorization rather than a temporary retry
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    governed_picker_requires_authorization_for_a_revoked_device
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

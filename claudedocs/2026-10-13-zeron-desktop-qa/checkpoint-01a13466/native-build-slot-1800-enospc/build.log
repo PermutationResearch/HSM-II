@@ -1,0 +1,159 @@
+   Compiling gpui v0.2.2 (https://github.com/zeronsh/zui?rev=361ff20b919fdfb80199ee6d9aed725300cb7d54#361ff20b)
+   Compiling zeron-orb v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/orb)
+   Compiling zeron-voice-session v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/voice-session)
+   Compiling zeron-voice-media v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/voice-media)
+   Compiling company-os-viewport v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/company-os-viewport)
+   Compiling zeron-harness v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness)
+warning: variable does not need to be mutable
+    --> crates/harness/src/acp/mod.rs:7069:26
+     |
+7069 |         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
+     |                          ----^^^^^^^^^^^^^^^^
+     |                          |
+     |                          help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/harness/src/acp/mod.rs:7007:9
+     |
+7007 |         mut request,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `executable`
+    --> crates/harness/src/codex/mod.rs:1064:9
+     |
+1064 |         executable,
+     |         ^^^^^^^^^^ help: try ignoring the field: `executable: _`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `voice_context`
+    --> crates/harness/src/codex/mod.rs:1240:35
+     |
+1240 |     let (thread_id, mut children, voice_context) = tokio::select! {
+     |                                   ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_voice_context`
+
+warning: function `wait_for_model` is never used
+  --> crates/harness/src/acp/devin_models.rs:30:21
+   |
+30 | pub(super) async fn wait_for_model(
+   |                     ^^^^^^^^^^^^^^
+
+warning: fields `cwd` and `model_provider` are never read
+  --> crates/harness/src/codex/realtime.rs:21:9
+   |
+20 | pub(super) struct ThreadContext {
+   |                   ------------- fields in this struct
+21 |     pub cwd: String,
+   |         ^^^
+22 |     pub model_provider: Option<String>,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `ThreadContext` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `audio_abort` and `invalidated` are never read
+  --> crates/harness/src/codex/realtime.rs:56:5
+   |
+55 | pub struct RealtimeControls {
+   |            ---------------- fields in this struct
+56 |     audio_abort: AudioAbort,
+   |     ^^^^^^^^^^^
+57 |     invalidated: Arc<std::sync::atomic::AtomicBool>,
+   |     ^^^^^^^^^^^
+
+warning: struct `BridgeTask` is never constructed
+   --> crates/harness/src/codex/realtime.rs:150:19
+    |
+150 | pub(crate) struct BridgeTask(tokio::task::JoinHandle<()>);
+    |                   ^^^^^^^^^^
+
+warning: struct `VoiceSubscription` is never constructed
+   --> crates/harness/src/codex/realtime.rs:159:8
+    |
+159 | struct VoiceSubscription {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `attach` is never used
+   --> crates/harness/src/codex/realtime.rs:169:15
+    |
+169 | pub(super) fn attach(
+    |               ^^^^^^
+
+warning: enum `Started` is never used
+   --> crates/harness/src/codex/realtime.rs:337:6
+    |
+337 | enum Started {
+    |      ^^^^^^^
+
+warning: function `probe` is never used
+   --> crates/harness/src/codex/realtime.rs:342:10
+    |
+342 | async fn probe(
+    |          ^^^^^
+
+warning: function `probe_mode` is never used
+   --> crates/harness/src/codex/realtime.rs:349:10
+    |
+349 | async fn probe_mode(
+    |          ^^^^^^^^^^
+
+warning: function `probe_details` is never used
+   --> crates/harness/src/codex/realtime.rs:362:10
+    |
+362 | async fn probe_details(
+    |          ^^^^^^^^^^^^^
+
+warning: function `start` is never used
+   --> crates/harness/src/codex/realtime.rs:424:10
+    |
+424 | async fn start(
+    |          ^^^^^
+
+warning: function `start_external` is never used
+   --> crates/harness/src/codex/realtime.rs:483:10
+    |
+483 | async fn start_external(
+    |          ^^^^^^^^^^^^^^
+
+warning: function `stop` is never used
+   --> crates/harness/src/codex/realtime.rs:518:10
+    |
+518 | async fn stop(client: &RpcClient, thread: &str) -> Result<(), VoiceRejection> {
+    |          ^^^^
+
+warning: function `normalize` is never used
+   --> crates/harness/src/codex/realtime.rs:531:15
+    |
+531 | pub(crate) fn normalize(
+    |               ^^^^^^^^^
+
+warning: field `voice_router` is never read
+  --> crates/harness/src/jsonrpc.rs:70:5
+   |
+65 | pub(crate) struct RpcClient {
+   |                   --------- field in this struct
+...
+70 |     voice_router: Arc<Mutex<Option<VoiceRouter>>>,
+   |     ^^^^^^^^^^^^
+   |
+   = note: `RpcClient` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `subscribe_voice` and `unsubscribe_voice` are never used
+   --> crates/harness/src/jsonrpc.rs:114:12
+    |
+ 73 | impl RpcClient {
+    | -------------- methods in this implementation
+...
+114 |     pub fn subscribe_voice(
+    |            ^^^^^^^^^^^^^^^
+...
+130 |     pub fn unsubscribe_voice(&self, overflow: &Arc<AtomicBool>) {
+    |            ^^^^^^^^^^^^^^^^^
+
+error: couldn't create a temp dir: No space left on device (os error 28) at path "/private/tmp/zeron-repair-01a13466-app/debug/deps/rmetaijxwLc"
+
+warning: `zeron-harness` (lib) generated 20 warnings
+error: could not compile `zeron-harness` (lib) due to 1 previous error; 21 warnings emitted

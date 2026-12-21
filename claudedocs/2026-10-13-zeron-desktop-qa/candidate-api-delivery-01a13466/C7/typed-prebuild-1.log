@@ -1,0 +1,37 @@
+   Compiling futures-util v0.3.32
+   Compiling icu_normalizer v2.1.1
+   Compiling uuid v1.21.0
+   Compiling idna_adapter v1.2.1
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling chrono v0.4.43
+   Compiling atoi v2.0.0
+   Compiling parking_lot_core v0.9.12
+   Compiling sqlx-core v0.8.6
+   Compiling parking_lot v0.12.5
+   Compiling sqlx-postgres v0.8.6
+   Compiling futures-intrusive v0.5.0
+   Compiling tokio-util v0.7.18
+   Compiling h2 v0.4.13
+   Compiling sqlx-macros-core v0.8.6
+   Compiling system-configuration-sys v0.6.0
+   Compiling core-foundation v0.9.4
+   Compiling hyper v1.8.1
+   Compiling system-configuration v0.7.0
+   Compiling sqlx-macros v0.8.6
+   Compiling hsm-core v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/hsm-core)
+   Compiling tower v0.5.3
+   Compiling hyper-util v0.1.20
+   Compiling hsm-api-contract v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/hsm-api-contract)
+   Compiling sqlx v0.8.6
+   Compiling company-os-decision-engine v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-decision-engine)
+   Compiling tokio-native-tls v0.3.1
+   Compiling tower-http v0.6.8
+   Compiling hyper-tls v0.6.0
+   Compiling company-os-core v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-core)
+   Compiling company-os-credentials v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-credentials)
+   Compiling reqwest v0.12.28
+   Compiling company-os-command-runner v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-command-runner)
+   Compiling company-os-provider-evidence-cli v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-provider-evidence-cli)
+   Compiling company-os-provider-broker-cli v0.1.0 (/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/crates/company-os-provider-broker-cli)
+    Finished `dev` profile [unoptimized] target(s) in 37.92s

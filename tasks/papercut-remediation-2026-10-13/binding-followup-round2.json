@@ -1,0 +1,92 @@
+{
+  "schema": "papercut.binding_followup.v1",
+  "scope": "Local binding diagnostic and maintenance only; no live credential, grant, company rebind, executor mutation or synchronization invoked.",
+  "entries": [
+    {
+      "id": "global-181",
+      "disposition": "needs-investigation",
+      "evidence": "Added --check-binding diagnostic separating authenticated transport health, exact company principal-session and exact workspace validation. Fixture proves rejected transport stops before principal validation; accepted transport plus principal401 refuses local refresh without exposing remote body. Parent reports current same cfg bearer health200 and selected principal-session401; this subagent made no live requests. Historical Console credential alignment and disk/runtime causality are not inferred from a healthy API.",
+      "next_action": "Use read-only binding diagnostic with the intended selected credential. Parent current evidence requires an authorized owner/admin renewal path; verify Console uses the intended cfg credentials separately.",
+      "verification_status": "local-fixtures-passed-live-console-alignment-unverified"
+    },
+    {
+      "id": "global-660",
+      "disposition": "needs-investigation",
+      "evidence": "Added --refresh-binding local-only maintenance that reuses an already valid selected credential, performs health/principal-session/company GETs, preserves raw unknown keys/comments/CRLF/company/executor/private mode, shares synchronization lock, compares content/inode/device/mode before atomic rename and rejects unsafe files or concurrent changes. Rejected principal401 stops without a write. Supported owner/admin issuance path documented; helper never issues tokens or grants. Diagnostic explicitly establishes identity/workspace only, not executor heartbeat/claim/close/scopes. Actual saved rejected principal was not renewed.",
+      "next_action": "An authorized owner/admin must obtain a suitable credential through existing Governance/principal-token issuance, then privately select it and run check/refresh. Protected worker endpoint admission still requires separate verification.",
+      "verification_status": "local-refresh-fixtures-passed-owner-admin-renewal-still-required"
+    }
+  ],
+  "files_changed": [
+    "scripts/sync-br-bv-company-os.mjs",
+    "scripts/sync-br-bv-binding.test.mjs",
+    "docs/company-os/GOVERNED_BEADS_OPERATIONS.md"
+  ],
+  "tests": {
+    "red": "Before implementation, actual --check-binding CLI against tiny HTTP fixture failed: unknown argument --check-binding (exit1).",
+    "green": {
+      "command": "node --test --test-concurrency=1 scripts/sync-br-bv-binding.test.mjs scripts/sync-br-bv-company-os.test.mjs",
+      "passed": 33,
+      "failed": 0,
+      "binding_fixtures": 9,
+      "existing_sync_tests": 24
+    },
+    "behaviors": [
+      "Actual CLI diagnostic performs3GETs and leaves binding bytes unchanged",
+      "Local refresh preserves arbitrary keys/company/executor/CRLF/comments/mode600",
+      "HTTP principal401 and transport401 produce separate secret-free outcomes and no writes",
+      "Actual fetch redirect refusal prevents forwarding to target",
+      "Wrong selected company/session/company/workspace refuses write",
+      "Concurrent edits survive unchanged",
+      "Symlink/public/quoted/duplicate authority file refusal before fetch",
+      "Existing live synchronization lock prevents refresh"
+    ],
+    "syntax": "Final owned .mjs node --check passed after disk alert",
+    "diff": "Final scoped git diff --check passed",
+    "hooks_passed": [
+      "merge-conflict",
+      "case-conflict",
+      "large-files",
+      "gitleaks"
+    ],
+    "hooks_skipped": [
+      "yaml",
+      "toml",
+      "json",
+      "ruff",
+      "shellcheck",
+      "rustfmt",
+      "oxlint"
+    ]
+  },
+  "limitations": [
+    "No live check/refresh or token/grant issuance by this subagent",
+    "Saved credential renewal still requires authorized existing owner/admin issuance",
+    "Identity/workspace validation does not establish protected outbox executor rights",
+    "Other builds triggered disk pressure; files remained intact and free space measured889MiB at final integrity check",
+    "Final claim-boundary string addition was syntax/diff checked after the33test run; no further fixture run under disk alert"
+  ],
+  "disk_free_bytes_at_report": 915677184,
+  "health_header_correction": {
+    "cause": "Original diagnostic included rejected principal on health, masking accepted transport. Parent sameworkerconfig pairedlive requests report transport-only200 and transport-plus-principal401.",
+    "fix": "Health sends only accept+transportBearer; company principal-session/workspace reads retain principal+company headers.",
+    "red": "New transport-only health regression failed before fix: transport was unverified instead of verified.",
+    "green": {
+      "passed": 8,
+      "failed": 0,
+      "details": "New isolation regression,principal401,transport401,refreshfieldpreservation,wrongidentity/workspace,concurrentedits,unsafe files,existinglock all passed.",
+      "argv": [
+        "node",
+        "--test",
+        "--test-concurrency=1",
+        "--test-name-pattern=transport-only health|rejected principal|rejected transport|local refresh|wrong selected|concurrent|unsafe|synchronization owner",
+        "scripts/sync-br-bv-binding.test.mjs"
+      ]
+    },
+    "checks": [
+      "node --check passed",
+      "scoped git diff --check passed"
+    ],
+    "limits": "Tiny targeted fixtures only; no installs, live check/refresh, issuance, grants or large suite. Parent owns live readonly CLI repetition."
+  }
+}

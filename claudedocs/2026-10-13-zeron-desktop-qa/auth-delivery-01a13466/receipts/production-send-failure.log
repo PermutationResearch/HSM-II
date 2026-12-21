@@ -1,0 +1,88 @@
+   Compiling tree-sitter-bash v0.25.1
+   Compiling tree-sitter v0.26.11
+   Compiling url v2.5.8
+   Compiling curve25519-dalek v4.1.3
+   Compiling regex v1.13.1
+   Compiling zeron-orb v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/orb)
+   Compiling zeron-voice-session v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/voice-session)
+   Compiling flate2 v1.1.9
+   Compiling ed25519-dalek v2.2.0
+   Compiling tower-http v0.6.11
+   Compiling hyper-rustls v0.27.9
+   Compiling zip v7.2.0
+   Compiling serde_yaml_ng v0.10.0
+   Compiling zeron-voice-media v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/voice-media)
+   Compiling company-os-run-capability v0.1.0 (/Users/cno/hyper-stigmergic-morphogenesisII/crates/company-os-run-capability)
+   Compiling reqwest v0.12.28
+   Compiling rustix v1.1.4
+   Compiling company-os-viewport v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/company-os-viewport)
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.27.0
+   Compiling zeron-harness v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness)
+warning: variable does not need to be mutable
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:7057:26
+     |
+7057 |         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
+     |                          ----^^^^^^^^^^^^^^^^
+     |                          |
+     |                          help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:6995:9
+     |
+6995 |         mut request,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+error: future cannot be sent between threads safely
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:3975:22
+     |
+3975 |           tokio::spawn(run_session(Session {
+     |  ______________________^
+3976 | |             child,
+3977 | |             scratch,
+3978 | |             client,
+...    |
+4002 | |             sign_in_prompted,
+4003 | |         }));
+     | |__________^ future returned by `run_session` is not `Send`
+     |
+     = help: the trait `Sync` is not implemented for `dyn Future<Output = Result<(CompanyOsBinding, ...), ...>> + Send`
+note: future is not `Send` as this value is used across an await
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/acp/mod.rs:6028:14
+     |
+5973 |     let Some(runtime) = runtime else {
+     |              ------- has type `&acp::GovernedRuntime` which is not `Send`
+...
+6028 |             .await?;
+     |              ^^^^^ await occurs here, with `runtime` maybe used later
+note: required by a bound in `tokio::spawn`
+    --> /Users/cno/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.1/src/task/spawn.rs:176:21
+     |
+ 174 |     pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+     |            ----- required by a bound in this function
+ 175 |     where
+ 176 |         F: Future + Send + 'static,
+     |                     ^^^^ required by this bound in `spawn`
+     = note: the full name for the type has been written to '/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_harness-a7dfa44a15e76188.long-type-3359858352889517625.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
+warning: unused variable: `executable`
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/mod.rs:1064:9
+     |
+1064 |         executable,
+     |         ^^^^^^^^^^ help: try ignoring the field: `executable: _`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `voice_context`
+    --> /Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/harness/src/codex/mod.rs:1240:35
+     |
+1240 |     let (thread_id, mut children, voice_context) = tokio::select! {
+     |                                   ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_voice_context`
+
+warning: `zeron-harness` (lib) generated 4 warnings
+error: could not compile `zeron-harness` (lib) due to 1 previous error; 4 warnings emitted

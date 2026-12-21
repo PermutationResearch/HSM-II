@@ -1,0 +1,45 @@
+{
+  "schema": "hsm.private_candidate_build_progress.v1",
+  "status": "failed",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "target": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands",
+  "owned_cargo_pid": null,
+  "stage": null,
+  "abort": "disk floor",
+  "stages": [
+    {
+      "argv": [
+        "cargo",
+        "+1.97.0",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "hyper-stigmergy",
+        "--bin",
+        "hsm_console",
+        "-p",
+        "company-os-command-runner",
+        "--bin",
+        "company-os-command-runner",
+        "-p",
+        "company-os-provider-broker-cli",
+        "--bin",
+        "company-os-provider-broker-cli",
+        "-p",
+        "company-os-credentials",
+        "--bin",
+        "company-os-credentials",
+        "-p",
+        "company-os-provider-evidence-cli",
+        "--bin",
+        "company-os-provider-evidence"
+      ],
+      "exit_code": -15,
+      "log": "/private/tmp/zeron-candidate-api-acceptance-01a13466/prebuild-1.log"
+    }
+  ],
+  "elapsed_seconds": 283.11,
+  "available_bytes": 383365120
+}

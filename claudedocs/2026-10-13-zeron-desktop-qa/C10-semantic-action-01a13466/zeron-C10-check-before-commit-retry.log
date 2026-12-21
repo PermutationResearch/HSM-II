@@ -1,0 +1,17 @@
+check for merge conflicts................................................Passed
+check for case conflicts.................................................Passed
+check for added large files..............................................Passed
+check yaml...........................................(no files to check)Skipped
+check toml...........................................(no files to check)Skipped
+check json...........................................(no files to check)Skipped
+ruff check...........................................(no files to check)Skipped
+shellcheck...............................................................Passed
+gitleaks (staged diff)...................................................Passed
+rustfmt (staged files only)..........................(no files to check)Skipped
+oxlint (web/company-console).............................................Failed
+- hook id: console-oxlint
+- exit code: 1
+
+console-oxlint: web/company-console/node_modules is missing.
+  Install it: npm --prefix web/company-console ci
+

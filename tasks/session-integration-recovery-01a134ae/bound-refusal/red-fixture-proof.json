@@ -1,0 +1,74 @@
+{
+  "schema": "company_os.bound_refusal_http_fixture.v1",
+  "integration_verified": false,
+  "started_at": "2026-10-13T18:53:09.972Z",
+  "probe": "old_binary_regression",
+  "binary": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/artifacts/hsm_console-189918",
+  "binary_sha256": "1b6106b6ff43b7df55630d2e4bbae5a100c3e38457ededaede1a0b2bbd8dec02",
+  "binary_bytes": 383977616,
+  "manifest": "/Users/cno/hyper-stigmergic-morphogenesisII/.codex/session-integration-01a134ae/candidate.json",
+  "manifest_sha256": "38392826e699b0c915f07c12c321e44ed6d03668ffa05801a7f39b5a559f49bd",
+  "tree": "12d8121078becb24ecff92632f782b558e871ed6",
+  "migrations": 541,
+  "fixture_artifact_sha256": {
+    "probe.mjs": "5101a20ff5f3bed2aef03ab9a995b29758d6ae46ad4dcd218eb15970c81ce623",
+    "run-fixture.mjs": "fbadd299511c719f770411df645660b0e264aa7c98bf7df7ad2805f6f1158ed6",
+    "verify-bound-refusals.mjs": "0987e83a26ee5dce6d37f1c588080883e3067fe65c273a6885ebeb94d2494fc6"
+  },
+  "build_executed": false,
+  "gates": [
+    {
+      "name": "initialize temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/01.log",
+      "exit_code": 0
+    },
+    {
+      "name": "start temporary cluster",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/02.log",
+      "exit_code": 0
+    },
+    {
+      "name": "create integration_fresh",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/03.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh role bootstrap",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/04.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh ownership",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/05.log",
+      "exit_code": 0
+    },
+    {
+      "name": "fresh migrations",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/06.log",
+      "exit_code": 0
+    },
+    {
+      "name": "integration_fresh runtime: public bound-refusal HTTP compatibility",
+      "status": "failed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/07.log",
+      "exit_code": 1
+    },
+    {
+      "name": "temporary cluster cleanup",
+      "status": "passed",
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/08.log",
+      "exit_code": 0
+    }
+  ],
+  "frozen_preflight": true,
+  "exit_code": 1,
+  "error": "integration_fresh runtime: public bound-refusal HTTP compatibility failed: {\"schema\":\"company_os.private_runtime_acceptance.v1\",\"passed\":false,\"database\":\"fresh\"}\nPUBLIC_BOUND_REFUSAL_RED: 7 missing ledger receipts\n\u001b[2m2026-10-13T18:53:19.215772Z\u001b[0m \u001b[33m WARN\u001b[0m \u001b[2mhsm_ttsr\u001b[0m\u001b[2m:\u001b[0m governed TTSR worker is in recovery-only mode: no valid trainer allowlist; new execution claims are disabled\n▲ Next.js 16.4.0\n- Local:         http://127.0.0.1:37328\n- Network:       http://127.0.0.1:37328\n✓ Ready in 249ms\n✓ Running next.config.mjs took 32ms\n⚠ \"next start\" does not work with \"output: standalone\" configuration. Use \"node .next/standalone/server.js\" instead.\n\n\nLog: /Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/bound-refusal/red/logs-1791917591120-9f88a7d4/07.log",
+  "finished_at": "2026-10-13T18:53:51.219Z",
+  "temporary_cluster_cleanup": "passed"
+}

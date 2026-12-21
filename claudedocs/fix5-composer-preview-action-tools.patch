@@ -1,0 +1,70 @@
+Fix 5: a composer Preview never runs a tool that takes an `action`.
+main's markReads labels watch_feed read-only, so Preview with execute:true could
+open a live Hyperliquid websocket; this applies the launcher's takesAction rule.
+It applies to the uncommitted composer work (not to HEAD) and is already applied
+in the shared working tree. On a tree without it:
+  git apply claudedocs/fix5-composer-preview-action-tools.patch
+Test: node --test web/market-desk/tests/composer-references.test.mjs (14/14 with
+the fix, 13/14 without it).
+
+--- a/web/market-desk/research/composer-references.mjs
++++ b/web/market-desk/research/composer-references.mjs
+@@ -10,6 +10,11 @@
+ const scalar = value => value === null || ['string', 'number', 'boolean'].includes(typeof value);
+ const canonicalRef = item => ({ kind: item.kind, id: item.id });
+ const sameRef = (left, right) => left?.kind === right?.kind && left?.id === right?.id;
++// A read-only label is not enough to run a tool from a preview. research-mcp's markReads labels
++// every manifest tool a read, including watch_feed, whose action=start opens a live websocket.
++// A tool that requires an `action` does several things by argument, so it is never a preview
++// read: the same rule instant-lookup applies to the launcher.
++const takesAction = tool => (tool?.inputSchema?.required ?? []).includes('action');
+ 
+ /** Validate the existing tool-schema subset recursively, including nested object fields. */
+ export function validateComposerArguments(schema = {}, args = {}) {
+@@ -82,6 +87,7 @@
+   if (typeof catalog?.resolve !== 'function' || !evidenceStore?.get || !evidenceStore?.put) throw Error('A composer catalog and retained evidence store are required');
+   const toolList = () => typeof tools === 'function' ? tools() : tools;
+   const readNames = () => new Set(typeof readOnlyTools === 'function' ? readOnlyTools() : readOnlyTools);
++  const isRead = tool => Boolean(tool) && !takesAction(tool) && (tool.annotations?.readOnlyHint === true || readNames().has(tool.name));
+ 
+   async function resolve(reference) {
+     if (!object(reference) || typeof reference.kind !== 'string' || typeof reference.id !== 'string' || !reference.id) throw Error('Choose a canonical research reference');
+@@ -110,7 +116,7 @@
+     const error = validateComposerArguments(schema, args);
+     if (error) throw Error(error);
+     const missing = missingFields(schema, args);
+-    const readOnly = Boolean(tool && (tool.annotations?.readOnlyHint === true || readNames().has(tool.name)));
++    const readOnly = isRead(tool);
+     return { item, action, tool, args, schema, missing, readOnly };
+   }
+ 
+@@ -139,7 +145,7 @@
+     if (!polymarket && !kalshi) return null;
+     const name = polymarket ? 'get_polymarket_price_history' : 'get_kalshi_history';
+     const tool = toolList().find(candidate => candidate.name === name && typeof candidate.handler === 'function');
+-    if (!tool || (kalshi && tool.annotations?.readOnlyHint !== true && !readNames().has(name))) return null;
++    if (!tool || (kalshi && !isRead(tool))) return null;
+     const args = polymarket ? { token_id: market.token_id, interval: '1w' } : { ticker: market.ticker, interval: '1h', days: 7 };
+     if (validateComposerArguments(tool.inputSchema || {}, args)) return null;
+     return { tool, args, key: polymarket ? 'token_id' : 'ticker', polymarket };
+--- a/web/market-desk/tests/composer-references.test.mjs
++++ b/web/market-desk/tests/composer-references.test.mjs
+@@ -56,6 +56,18 @@
+   assert.equal(mutations, 0, 'a launcher action must not silently grade, save or change state');
+ });
+ 
++test('a read-labelled tool that takes an action is never run by Preview', async t => {
++  // markReads labels watch_feed read-only; its action=start opens a live websocket.
++  let started = 0;
++  const watchFeed = { name: 'watch_feed', annotations: { readOnlyHint: true },
++    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'read', 'stop'] }, symbol: { type: 'string', maxLength: 32 } }, required: ['action', 'symbol'], additionalProperties: false },
++    handler: () => { started++; return { started: true }; } };
++  const { api } = setup(t, { tools: [watchFeed], readOnlyTools: ['watch_feed'] });
++  const card = await api.preview({ reference: reference('watch_feed'), arguments: { action: 'start', symbol: 'BTC' }, execute: true });
++  assert.equal(card.status, 'metadata'); assert.equal(card.read_only, false);
++  assert.equal(started, 0, 'a preview must not open a live feed');
++});
++
+ test('explicit read preview retains the exact observed result and shapes a large payload', async t => {
+   const payload = { source: 'Price source', observed_at: time / 1000 - 60, price: 0, open: false, rows: Array.from({ length: 1000 }, (_, i) => ({ time: i, value: i })) };
+   const { api, evidenceStore } = setup(t, { tools: [{ name: 'read_prices', annotations: { readOnlyHint: true }, inputSchema: querySchema, handler: () => payload }] });

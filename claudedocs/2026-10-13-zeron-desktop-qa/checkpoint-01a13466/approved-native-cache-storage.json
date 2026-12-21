@@ -1,0 +1,767 @@
+{
+  "status": "complete",
+  "explicit_user_authorization": "Allow this repair build cache on LaCie",
+  "project_code_transferred": true,
+  "credentials_or_history_transferred": false,
+  "available_before": 4001628160,
+  "entries": [
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_engine-d339bf8ad25303d2.rlib",
+      "logical": 114770864,
+      "physical": 25894912,
+      "approved_project_cache": true,
+      "sha256": "583f907caa375b130f445b29106b1c0c6cefa2d7bb4773b6d2ec57772eaf1c35",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_engine-d339bf8ad25303d2.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_harness-5c093353dbbe7b8d.rlib",
+      "logical": 48353392,
+      "physical": 11104256,
+      "approved_project_cache": true,
+      "sha256": "eb172f05908d964c2a191969b775e6a3c341fac34eb9829512f2f05b9c083440",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-5c093353dbbe7b8d.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_harness-a7dfa44a15e76188.rlib",
+      "logical": 48266928,
+      "physical": 11046912,
+      "approved_project_cache": true,
+      "sha256": "4648db183b6bf40cada7f0301afd6546f1f26a845d1513f6c4e779aec6b75303",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-a7dfa44a15e76188.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_harness-8eb60c032c4f5dd3.rlib",
+      "logical": 48240768,
+      "physical": 11042816,
+      "approved_project_cache": true,
+      "sha256": "ef5f460ea88ee7981571a7293167f2c890686aa7b25d643fbeb800789a91575b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-8eb60c032c4f5dd3.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui-b29c6147bacf3610.rlib",
+      "logical": 35559040,
+      "physical": 10178560,
+      "approved_project_cache": true,
+      "sha256": "f2987d433b7179475894456a768a88dddec7ffc145eff75d1c066751fe2da61b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui-b29c6147bacf3610.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui-f32e5cd64d5f63d2.rlib",
+      "logical": 34166472,
+      "physical": 9605120,
+      "approved_project_cache": true,
+      "sha256": "c3c7705081e313736868ac39446c7b1e2a805448dc28d881e65a420ec60a1cb1",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui-f32e5cd64d5f63d2.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui-9550e22a580be03d.rlib",
+      "logical": 34096056,
+      "physical": 9580544,
+      "approved_project_cache": true,
+      "sha256": "93f87b03817297de949da46132eddc8201bf4ee58004b83f37b11508b1654955",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui-9550e22a580be03d.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_engine-d339bf8ad25303d2.rmeta",
+      "logical": 21340225,
+      "physical": 9469952,
+      "approved_project_cache": true,
+      "sha256": "dccb621a33cf52c8285b667039f7b74517589d671385b838e9a5e6ed1a9cc3b2",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_engine-d339bf8ad25303d2.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui-b29c6147bacf3610.rmeta",
+      "logical": 24346378,
+      "physical": 7004160,
+      "approved_project_cache": true,
+      "sha256": "920019e16d07809e9e7a9f2961b9b5a6e2f6c04be5e63534c6894f28a937f408",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui-b29c6147bacf3610.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui-9550e22a580be03d.rmeta",
+      "logical": 23547438,
+      "physical": 6615040,
+      "approved_project_cache": true,
+      "sha256": "e6938a8effe6ec5ce8c251890d510603655fe3619cb36bdcbead07045eb6e2d6",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui-9550e22a580be03d.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui-f32e5cd64d5f63d2.rmeta",
+      "logical": 23543169,
+      "physical": 6610944,
+      "approved_project_cache": true,
+      "sha256": "4af9994b2e0a77d2c750c3b67b9b2d20efc9e8c8af6820ec24b061b78cc0701b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui-f32e5cd64d5f63d2.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-7fb88f2b86af10b6.rlib",
+      "logical": 12611840,
+      "physical": 5402624,
+      "approved_project_cache": true,
+      "sha256": "1fca7f3a0d43acd5705ca5caa1c1859bce893aed871864f5ae875096456b10f4",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7fb88f2b86af10b6.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-7fb88f2b86af10b6.rmeta",
+      "logical": 11381951,
+      "physical": 5021696,
+      "approved_project_cache": true,
+      "sha256": "b2b31ac31d8593134b88b3a969639fa31ae47eac9feab368656bfa5ff9e4fc7d",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7fb88f2b86af10b6.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_base-cb0828c3eb8c3a8b.rlib",
+      "logical": 13320272,
+      "physical": 4468736,
+      "approved_project_cache": true,
+      "sha256": "82f5ad65fdb6b829cb34da0deca131c1a3fd97858361bdcfe43b3a0d5f56049c",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_base-cb0828c3eb8c3a8b.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_base-6c89caf7d8cfa6c5.rlib",
+      "logical": 13297024,
+      "physical": 4456448,
+      "approved_project_cache": true,
+      "sha256": "23fe5141d31fe56106338b9654f15e4565481a62633ce51b8aaad32654548a9e",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_base-6c89caf7d8cfa6c5.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_harness-5c093353dbbe7b8d.rmeta",
+      "logical": 9516112,
+      "physical": 4407296,
+      "approved_project_cache": true,
+      "sha256": "1bac08aebc70ef3719d55d25d3eefae593cbb32b9853838ff01372d7be1a6bc0",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-5c093353dbbe7b8d.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_harness-a7dfa44a15e76188.rmeta",
+      "logical": 9523372,
+      "physical": 4403200,
+      "approved_project_cache": true,
+      "sha256": "a9df47b031bdb4decc4e5e5e218e0552d7b0027ca8f8e10d3a9fabec333cc0a3",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-a7dfa44a15e76188.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_harness-8eb60c032c4f5dd3.rmeta",
+      "logical": 9523701,
+      "physical": 4403200,
+      "approved_project_cache": true,
+      "sha256": "929279f1b8afee0d5bbd02212decad6c155b9663a333514bffa692142a7e8b5b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_harness-8eb60c032c4f5dd3.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-fe154907b82a9582.rlib",
+      "logical": 10930120,
+      "physical": 4272128,
+      "approved_project_cache": true,
+      "sha256": "33a26767ae538826a12b415284376b7a422cef34c9702d987e266e800c5b9916",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-fe154907b82a9582.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-7e2cf9288ef1c9cc.rlib",
+      "logical": 10890072,
+      "physical": 4259840,
+      "approved_project_cache": true,
+      "sha256": "d1ee33d9c4bc3858967c6bfeb6bd6e58df2f7807ece8b3776bc86f9e3a3d1c5e",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7e2cf9288ef1c9cc.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_preview-85503a2423eae078.rlib",
+      "logical": 18382032,
+      "physical": 3989504,
+      "approved_project_cache": true,
+      "sha256": "0d4dfdf759836307f180c71319a3dbd0f1294cbb73b21ae3fa8f5362d05fbe63",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_preview-85503a2423eae078.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-7e2cf9288ef1c9cc.rmeta",
+      "logical": 8151405,
+      "physical": 3637248,
+      "approved_project_cache": true,
+      "sha256": "a334b87e12cf1eb08d1f3f5321945e06ee5ccf6bab7bd0fcb610027a642aac41",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-7e2cf9288ef1c9cc.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_proto-fe154907b82a9582.rmeta",
+      "logical": 8150763,
+      "physical": 3637248,
+      "approved_project_cache": true,
+      "sha256": "397883d9ec6d61b98e140f776b4e4a45fba69fe4102c1fd99ed0fd2448e30808",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_proto-fe154907b82a9582.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libmetal-7f0af75d6056ce39.rlib",
+      "logical": 7604584,
+      "physical": 2793472,
+      "approved_project_cache": true,
+      "sha256": "4d517aee305347bda54fd77d1f9ec5290fc82e944380baf5c078305eda6bfc70",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libmetal-7f0af75d6056ce39.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libmetal-5afa0573945f7b8f.rlib",
+      "logical": 7564720,
+      "physical": 2772992,
+      "approved_project_cache": true,
+      "sha256": "956b2299104a2c193afb02d3fa743104c2a6c6a62d0e0c115ade0a87d50ec877",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libmetal-5afa0573945f7b8f.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_doc-3ed53f21b0b3362a.rlib",
+      "logical": 11960832,
+      "physical": 2744320,
+      "approved_project_cache": true,
+      "sha256": "683a0c1bcfc7c6e07d1b6e9111c5a704c864796d6a95e3abe7bdf30480cdfa84",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_doc-3ed53f21b0b3362a.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_doc-fee0ece9a025f95a.rlib",
+      "logical": 11677760,
+      "physical": 2691072,
+      "approved_project_cache": true,
+      "sha256": "0ecdf4c53ac5740c4f2c661fa23fb3cfdaf3b31ce9cc10105f80d0f9e94b4771",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_doc-fee0ece9a025f95a.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_sync-ff8d209d592e2f8a.rlib",
+      "logical": 14921792,
+      "physical": 2666496,
+      "approved_project_cache": true,
+      "sha256": "efab8bd70f497a9e4a39205d6b9f8b403498f2c674dc54581fd7703e217addb0",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-ff8d209d592e2f8a.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_sync-ed628cbaeef7e4a8.rlib",
+      "logical": 14935816,
+      "physical": 2662400,
+      "approved_project_cache": true,
+      "sha256": "7d88a72bce924fdb95c986afe7211b9df0724877f45d9d971bdb53e06f2de98f",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-ed628cbaeef7e4a8.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_sync-5c1d2d6323aea19a.rlib",
+      "logical": 14942928,
+      "physical": 2658304,
+      "approved_project_cache": true,
+      "sha256": "0b1b56fa3096aa134ad70092689dec568e6ff1e94a33b8e96d6460123d56f48d",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-5c1d2d6323aea19a.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_base-6c89caf7d8cfa6c5.rmeta",
+      "logical": 6458728,
+      "physical": 2641920,
+      "approved_project_cache": true,
+      "sha256": "7aa59dde9425f60339bd3ba36e549ccf3f60f50a508bbc6f45327da42ebaae3c",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_base-6c89caf7d8cfa6c5.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_base-cb0828c3eb8c3a8b.rmeta",
+      "logical": 6460054,
+      "physical": 2641920,
+      "approved_project_cache": true,
+      "sha256": "1272e60a24f3799490165e3b1ce9a9a6d5c53a2a1aaecaae24bb0dad6a0a476d",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_base-cb0828c3eb8c3a8b.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libproptest-89228cf1fee0155d.rlib",
+      "logical": 6654016,
+      "physical": 2600960,
+      "approved_project_cache": true,
+      "sha256": "189e4c25d1b17660a8a24cfbcdccf3dfc07c6e4128a1a82309554459f6d8dc63",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libproptest-89228cf1fee0155d.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libmetal-7f0af75d6056ce39.rmeta",
+      "logical": 6358925,
+      "physical": 2514944,
+      "approved_project_cache": true,
+      "sha256": "342695d9df62551ffba1d8ed10246173114db250f277a3d0161cb204008bcaac",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libmetal-7f0af75d6056ce39.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libmetal-5afa0573945f7b8f.rmeta",
+      "logical": 6319106,
+      "physical": 2498560,
+      "approved_project_cache": true,
+      "sha256": "489e7da29bb4eb72802b4af849efa955a0aed81cfcd129f43bea05fd740f198c",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libmetal-5afa0573945f7b8f.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcompany_os_viewport-82a629e37ae277b2.rlib",
+      "logical": 8131576,
+      "physical": 2170880,
+      "approved_project_cache": true,
+      "sha256": "b2ebe0417e8a33ce6af17e898fc69c1751b4c30e0e2784c133b7796438f491fe",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcompany_os_viewport-82a629e37ae277b2.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcompany_os_viewport-5ce09ab834590528.rlib",
+      "logical": 8052912,
+      "physical": 2162688,
+      "approved_project_cache": true,
+      "sha256": "c5373dd7d68845954fc80a2166629843a669b516e98d10ca00790912312eba25",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcompany_os_viewport-5ce09ab834590528.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libproptest-89228cf1fee0155d.rmeta",
+      "logical": 5067364,
+      "physical": 2146304,
+      "approved_project_cache": true,
+      "sha256": "4f46309d87aa900de6f6134e685414702bc444d4d4137d7bb6beef73ab935ee5",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libproptest-89228cf1fee0155d.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_rpc-0e0c3a0eba4db7f6.rlib",
+      "logical": 7842800,
+      "physical": 2019328,
+      "approved_project_cache": true,
+      "sha256": "7ab16f56f8dd8e3c62741f2e75a97abd8a385f7eee0f36b88007658551dc3da6",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-0e0c3a0eba4db7f6.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_rpc-a035b30fb936ab92.rlib",
+      "logical": 7822624,
+      "physical": 2015232,
+      "approved_project_cache": true,
+      "sha256": "2d64cf62942beec9a3a1160862e83c8d22526838f644bb12e36e81d01826feab",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-a035b30fb936ab92.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_rpc-b633afb79644d2fb.rlib",
+      "logical": 7823728,
+      "physical": 2015232,
+      "approved_project_cache": true,
+      "sha256": "4a01fd4c8e394a061d6bb23a4d1c3de4e645b514b9380aec62f5049f34daa26c",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-b633afb79644d2fb.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa-8fc777ef34c99000.rlib",
+      "logical": 5589664,
+      "physical": 1982464,
+      "approved_project_cache": true,
+      "sha256": "fcd7a1e36e35d681df168fd9695897464eadba04f33a452fda7c3f65ee61939b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa-8fc777ef34c99000.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa-ca91d570ec7f2e4c.rlib",
+      "logical": 5539752,
+      "physical": 1949696,
+      "approved_project_cache": true,
+      "sha256": "89984979ac3a7c0c53284706f7d5d7172ec1e0a816fd8fcd8879558aebd56005",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa-ca91d570ec7f2e4c.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_mcp-2facbda3825f338b.rlib",
+      "logical": 7529360,
+      "physical": 1921024,
+      "approved_project_cache": true,
+      "sha256": "f5e0bb2d33956935328ffb86ef3b0efe8cf7fc6aaaabe22fa40407892a7ed6eb",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_mcp-2facbda3825f338b.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa-8fc777ef34c99000.rmeta",
+      "logical": 4553448,
+      "physical": 1785856,
+      "approved_project_cache": true,
+      "sha256": "48eaec00731250e5db163399acbf10c74a5f29b96e4b7ee7b8762958b0289865",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa-8fc777ef34c99000.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa-ca91d570ec7f2e4c.rmeta",
+      "logical": 4503533,
+      "physical": 1757184,
+      "approved_project_cache": true,
+      "sha256": "d2002bf7016358c6b14ef2e38cdf2e6fb58a167bf2f1abf69676104b4afe61bd",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa-ca91d570ec7f2e4c.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_theme-1e9a9c7b609bdae1.rlib",
+      "logical": 6683704,
+      "physical": 1708032,
+      "approved_project_cache": true,
+      "sha256": "b798a8ff5e99e536a6e2bf4b00ded5771e23cbe8f6e66f6781b1827696afe3bf",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_theme-1e9a9c7b609bdae1.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcompany_os_viewport-5ce09ab834590528.rmeta",
+      "logical": 3170187,
+      "physical": 1437696,
+      "approved_project_cache": true,
+      "sha256": "25a0276a97e950a1071d271ac60726929923995e7e7c56f0ccc6152ddf440cbb",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcompany_os_viewport-5ce09ab834590528.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcompany_os_viewport-82a629e37ae277b2.rmeta",
+      "logical": 3173404,
+      "physical": 1437696,
+      "approved_project_cache": true,
+      "sha256": "fa957d3cfed6d1beb6c42b26e45ae78c133e0da23ec7f5b59d7980d175d54e00",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcompany_os_viewport-82a629e37ae277b2.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_update-8f62d1feca377a0d.rlib",
+      "logical": 4919176,
+      "physical": 1294336,
+      "approved_project_cache": true,
+      "sha256": "2a5acd72faac1954850fa9608e976739fd82733d1ffa35bc6116c43286f55bd0",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_update-8f62d1feca377a0d.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_macos-2630c9fd692c5a06.rlib",
+      "logical": 3594200,
+      "physical": 1220608,
+      "approved_project_cache": true,
+      "sha256": "f7d1bd0a7e254d640ba68ba450be261088c6749896b3d06cf88f5630492a8949",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_macos-2630c9fd692c5a06.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_macos-c5b387a6b755f0a0.rlib",
+      "logical": 3586904,
+      "physical": 1220608,
+      "approved_project_cache": true,
+      "sha256": "5d36b04316e0d8216422aad4cb18052f836140968e66b6558f2fb6c8fa2478e5",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_macos-c5b387a6b755f0a0.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_rpc-a035b30fb936ab92.rmeta",
+      "logical": 2515868,
+      "physical": 1134592,
+      "approved_project_cache": true,
+      "sha256": "65ec13aed04025be96d27edbe3671dd25b7f8c7fea1040f3aec3eb9a79166333",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-a035b30fb936ab92.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_rpc-b633afb79644d2fb.rmeta",
+      "logical": 2515868,
+      "physical": 1134592,
+      "approved_project_cache": true,
+      "sha256": "7907c5d81558365521e80b6309f6914a6755bafca372c285ca9843c2934cae1c",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-b633afb79644d2fb.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_rpc-0e0c3a0eba4db7f6.rmeta",
+      "logical": 2513860,
+      "physical": 1134592,
+      "approved_project_cache": true,
+      "sha256": "daa8406162a893d4f3dc7281af12d0f3063f9d5aa37e7163e8579b2b78b33dd9",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_rpc-0e0c3a0eba4db7f6.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_doc-3ed53f21b0b3362a.rmeta",
+      "logical": 2318032,
+      "physical": 1011712,
+      "approved_project_cache": true,
+      "sha256": "17a08200519be2f599828910146fce8f460e39c8d1f0eb0bc36f977d20b13d7d",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_doc-3ed53f21b0b3362a.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_doc-fee0ece9a025f95a.rmeta",
+      "logical": 2312241,
+      "physical": 1011712,
+      "approved_project_cache": true,
+      "sha256": "b442f59e8b7e671638f9d21b77973571865db6ce572a7ee07d5bee76d42aa1d5",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_doc-fee0ece9a025f95a.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_sync-5c1d2d6323aea19a.rmeta",
+      "logical": 1949241,
+      "physical": 905216,
+      "approved_project_cache": true,
+      "sha256": "cb14c44c7585a9d345754b053f16fe92285d54ad4ba3bbd2d81e52c70f818253",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-5c1d2d6323aea19a.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_sync-ed628cbaeef7e4a8.rmeta",
+      "logical": 1949241,
+      "physical": 905216,
+      "approved_project_cache": true,
+      "sha256": "793c7e6fc0ec254b8a9232bf44d012095bb9f12b9289d47a8213ba6447945aaa",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-ed628cbaeef7e4a8.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_sync-ff8d209d592e2f8a.rmeta",
+      "logical": 1944462,
+      "physical": 905216,
+      "approved_project_cache": true,
+      "sha256": "2dcf10491afb4f79d676b6ebd0c283ad1771d93a1a11459195e885bea2e31577",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_sync-ff8d209d592e2f8a.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_preview-85503a2423eae078.rmeta",
+      "logical": 1948490,
+      "physical": 880640,
+      "approved_project_cache": true,
+      "sha256": "3cbd993293dcc88b8677340238e0fa77174f5f25e0451c76f8c2b32b711d68d9",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_preview-85503a2423eae078.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_mcp-2facbda3825f338b.rmeta",
+      "logical": 1632233,
+      "physical": 782336,
+      "approved_project_cache": true,
+      "sha256": "27fda969ec45696e417a1febd0babc095a13022b29a86f7e4f0a9f5f4d0c8258",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_mcp-2facbda3825f338b.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcore_graphics2-592f4544683f798e.rlib",
+      "logical": 1866088,
+      "physical": 753664,
+      "approved_project_cache": true,
+      "sha256": "3340a87357ca5bf44d20c73565a8761955ebac142de4be2152af4de4d09bac3b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcore_graphics2-592f4544683f798e.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcore_graphics2-748d0b47dcfbc102.rlib",
+      "logical": 1848640,
+      "physical": 741376,
+      "approved_project_cache": true,
+      "sha256": "f1fc2cd50265e325045df5f779d6912db876360e138a7de6f5ed0cd7ed53e4f5",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcore_graphics2-748d0b47dcfbc102.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_acp_production_renewal-1194e40d2a7b24e9.rlib",
+      "logical": 1909872,
+      "physical": 724992,
+      "approved_project_cache": true,
+      "sha256": "850ccee06fc80e51ddfe8aa8efa13e7a9938a308212eb52b7bf46e52b9c0d0ac",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_acp_production_renewal-1194e40d2a7b24e9.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcore_graphics2-592f4544683f798e.rmeta",
+      "logical": 1592676,
+      "physical": 684032,
+      "approved_project_cache": true,
+      "sha256": "b96201ad53515090cb3ab64a50bb12f82afd05e5cc45a0f4ac29d1a385a31964",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcore_graphics2-592f4544683f798e.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcore_graphics2-748d0b47dcfbc102.rmeta",
+      "logical": 1575049,
+      "physical": 671744,
+      "approved_project_cache": true,
+      "sha256": "45b00c480e475a570f6eae3236ddd023edcaebe93761f3d70b86e73947d16609",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcore_graphics2-748d0b47dcfbc102.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa_foundation-2c95f8b38203c822.rlib",
+      "logical": 1739328,
+      "physical": 647168,
+      "approved_project_cache": true,
+      "sha256": "d71d86751c61220e248c213bb3e853ccb224a24980fc68a653905a3667450bb8",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa_foundation-2c95f8b38203c822.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_theme-1e9a9c7b609bdae1.rmeta",
+      "logical": 1426101,
+      "physical": 626688,
+      "approved_project_cache": true,
+      "sha256": "22306ab034f5c19b2f68dbefe48f264d235529c3d93d3548492f61c4743737af",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_theme-1e9a9c7b609bdae1.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa_foundation-e7a603a57eb4d027.rlib",
+      "logical": 1711376,
+      "physical": 626688,
+      "approved_project_cache": true,
+      "sha256": "463ac3d05c8f5243439133c34b4774cc30f8d985a07af563cbe6b52775705933",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa_foundation-e7a603a57eb4d027.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_voice_session-5b4554cc347c2667.rlib",
+      "logical": 3194704,
+      "physical": 622592,
+      "approved_project_cache": true,
+      "sha256": "04d5ced8686f8aaf06f45d4810efd38ba47c0eec6510915c0b0e0fbfae7428ab",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_session-5b4554cc347c2667.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_voice_session-aef7ca656c9e6682.rlib",
+      "logical": 3187768,
+      "physical": 618496,
+      "approved_project_cache": true,
+      "sha256": "448b0d5b3c9aa22a7daff1e8bff50ee9b9b3c42a40c25b12330d736eb1d8638e",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_session-aef7ca656c9e6682.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_voice_session-5668a0ed7fb54f4b.rlib",
+      "logical": 3186080,
+      "physical": 618496,
+      "approved_project_cache": true,
+      "sha256": "41953aabc441d6f187e288663c2878da26ee70b89ec7f0a05ffe49a96f286f17",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_session-5668a0ed7fb54f4b.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa_foundation-2c95f8b38203c822.rmeta",
+      "logical": 1389411,
+      "physical": 573440,
+      "approved_project_cache": true,
+      "sha256": "4d1e847aecc862525781ff9f5922891b663160f1c568697c4968fb004859f018",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa_foundation-2c95f8b38203c822.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libcocoa_foundation-e7a603a57eb4d027.rmeta",
+      "logical": 1361297,
+      "physical": 557056,
+      "approved_project_cache": true,
+      "sha256": "84dcb7d02c3f139368cf2f9785f53596cc5a2e40236366df4232ccd0938c8c96",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libcocoa_foundation-e7a603a57eb4d027.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_macos-c5b387a6b755f0a0.rmeta",
+      "logical": 1330653,
+      "physical": 528384,
+      "approved_project_cache": true,
+      "sha256": "241b0173207b4ee6fc1c0f9fa210207f1601ecb7de6f93929f595bc509a2e92b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_macos-c5b387a6b755f0a0.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libgpui_macos-2630c9fd692c5a06.rmeta",
+      "logical": 1329632,
+      "physical": 524288,
+      "approved_project_cache": true,
+      "sha256": "e6a971396df926bb067e1ddc9fd01db08e01f621f0e6df4e06dba5b0766da46b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libgpui_macos-2630c9fd692c5a06.rmeta",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_markdown-2a5cfa823f293d89.rlib",
+      "logical": 1855984,
+      "physical": 516096,
+      "approved_project_cache": true,
+      "sha256": "26ff042bd890f9601e375f81537e0702c3299f985e359ac415439b7cd260a3a0",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_markdown-2a5cfa823f293d89.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_syntax-32074aab0a3707cf.rlib",
+      "logical": 1552080,
+      "physical": 389120,
+      "approved_project_cache": true,
+      "sha256": "26d3e17ea01f9520de0d3609c80e0dfde32414e9936aec487142bf05b2b5db64",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_syntax-32074aab0a3707cf.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_voice_media-917449ec1d2c17e1.rlib",
+      "logical": 1082912,
+      "physical": 307200,
+      "approved_project_cache": true,
+      "sha256": "92104dd5f8c3b2e7f6b18cb6dfd79064cb74026caeda1b48448a3309f730e2da",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_media-917449ec1d2c17e1.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_voice_media-c5b5105bbbaf17f9.rlib",
+      "logical": 1073064,
+      "physical": 303104,
+      "approved_project_cache": true,
+      "sha256": "8352a451f2795d381427903012f2155bc694545477a6c36ac43da8a0a2ea728d",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_media-c5b5105bbbaf17f9.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_voice_media-109d5d0bcce46e4b.rlib",
+      "logical": 1074344,
+      "physical": 303104,
+      "approved_project_cache": true,
+      "sha256": "0339a2e9b1e6f06d0ff4413c2a032c1475366e9cf6b1598be675201bc251f3df",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_voice_media-109d5d0bcce46e4b.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_orb-87b8f366515b2a56.rlib",
+      "logical": 1104360,
+      "physical": 266240,
+      "approved_project_cache": true,
+      "sha256": "f1089bab77a75fb3da0538be3cbfa1422132672fcd69bfd9a792fb93ff5adc2b",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_orb-87b8f366515b2a56.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    },
+    {
+      "path": "/private/tmp/zeron-repair-01a13466-app/debug/deps/libzeron_orb-e1830b09a35bb44e.rlib",
+      "logical": 1102680,
+      "physical": 266240,
+      "approved_project_cache": true,
+      "sha256": "8701f2741fb9adae24a3e08e54ea7bd086f3006da54f854409e1500c154351d6",
+      "destination": "/Volumes/HSMAuditBuildCache/zeron-approved-native-cache-01a13466/libzeron_orb-e1830b09a35bb44e.rlib",
+      "bytes_owner_mode_mtime_preserved": true
+    }
+  ],
+  "available_latest": 4255244288,
+  "available_after": 4255244288
+}

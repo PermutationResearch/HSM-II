@@ -1,0 +1,18 @@
+
+running 4 tests
+
+thread 'company_os::human_access::desktop_agent::tests::desktop_agent_exchange_refuses_revoked_devices_and_non_admins' (12600201) panicked at /Users/cno/hyper-stigmergic-morphogenesisII/src/company_os/human_access/desktop_agent.rs:414:14:
+called `Result::unwrap()` on an `Err` value: Database(PgDatabaseError { severity: Error, code: "23514", message: "new row for relation \"company_device_authorizations\" violates check constraint \"company_device_authorizations_check\"", detail: Some("Failing row contains (6a95c19c-913c-4e47-9ede-599dbbbf6a62, 1800c8cb-52b1-4574-a86d-efe12ba0a6e8, 384fc1b6-2d41-471b-b37c-f03bd717674f, 3d9ae65e-adee-4817-835f-42ccb27b9b88, revoked, 1, company_agent, f3a55566-0dec-494e-bb26-2353c65b2965, owner_approval, 2026-10-13 06:22:31.530417+00, null, null, null, 2026-10-13 06:22:31.530417+00)."), hint: None, position: None, where: None, schema: Some("public"), table: Some("company_device_authorizations"), column: None, data_type: None, constraint: Some("company_device_authorizations_check"), file: Some("execMain.c"), line: Some(2114), routine: Some("ExecConstraints") })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_refuses_revoked_devices_and_non_admins ... FAILED
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_binds_empty_body_proof_to_exact_path ... ok
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_rejects_replayed_device_proof ... ok
+test company_os::human_access::desktop_agent::tests::desktop_agent_exchange_issues_task_worker_without_replacing_cli ... ok
+
+failures:
+
+failures:
+    company_os::human_access::desktop_agent::tests::desktop_agent_exchange_refuses_revoked_devices_and_non_admins
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.71s
+

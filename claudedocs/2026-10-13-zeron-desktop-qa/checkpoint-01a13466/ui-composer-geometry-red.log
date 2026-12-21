@@ -1,0 +1,15 @@
+
+running 1 test
+test composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous ... 
+thread 'composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous' (17382279) panicked at crates/ui/src/composer.rs:11091:21:
+model selector jumped on the compact/expanded commit: before=447px, after=Bounds { origin: Point { x: 476.5px, y: 30px }, size: Size { 79px × 32px } }, surface=Bounds { origin: Point { x: 16px, y: 0px }, size: Size { 560px × 70.5px } }, handoff=0.7, height=70.3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::dock_reflow_keeps_text_growth_and_model_controls_continuous
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1529 filtered out; finished in 0.05s
+

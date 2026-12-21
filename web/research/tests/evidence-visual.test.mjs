@@ -2,7 +2,9 @@
 // (which shows only loaded groups) is off here; tests/tool-map.test.mjs checks permission with the map on.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../core/local-research-agent.mjs';
+import { runAgentTurn as runWithOptions } from '../core/local-research-agent.mjs';
+import { withEvidence } from './evidence-fixture.mjs';
+const runAgentTurn = withEvidence(runWithOptions);
 
 test('agent renders an exact validated visual from a current-turn evidence reference',async()=>{
  const payload={schema:'research-sensitivity/v1',product:'fixture',axes:[{id:'spread',op:'<=',thresholds:[1,2]}],cells:[[{samples:3,mean:.2},{samples:0,mean:null}]],outcome:{unit:'pct'},provenance:{source:'fixture'}};

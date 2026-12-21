@@ -2,6 +2,16 @@
 
 A lesson is a mistake that happened plus the check that now stops it. When no check exists yet, the lesson names the check that would, and it is open work, not a rule to remember. A fix that lives in code with its own test does not need an entry here, and a lesson no check could ever catch is left out. Git history keeps the entries removed on 2026-10-17; `claudedocs/2026-10-17-rule-audit-hook-or-delete.md` lists them and the reasons.
 
+## 2026-11-29: Verify the referenced composer states
+
+- The Research composer first used colored backplates behind textarea text. The owner then supplied screenshots showing logo-bearing atomic tokens, yellow topic highlights, a company context panel and a comparison table; the earlier implementation did not cover those states.
+- For this composer, verify company, topic and comparison states against the supplied references before calling the visual work complete. Keep the existing chat transport, but use the isolated Token Input editor for actual inline pills. Missing events, consensus and slides stay explicitly unavailable rather than borrowing sample figures.
+- The owner then required coverage of every Research capability. Derive composer capabilities from the live tool registry, source manifests and public saved-object catalogs; branding examples must never become a supported-capability allowlist. Verify a newly registered tool/source, a company outside the examples, exact markets, saved objects and current-thread documents, and carry canonical selected references to the harness without changing the original authorization question.
+- The universal preview then exposed tool forms, identifiers and raw fields as its main view; the owner asked for easy-to-understand visuals. Keep broad capability support behind a simple preview: useful figures, visual comparisons and short excerpts first. Parameters and evidence details are optional, and missing data must not produce grids of empty cards. Verify the collapsed default as well as the advanced controls at desktop and mobile widths with `node web/market-desk/tests/composer-universal-browser.test.mjs`.
+- The owner then rejected static sample galleries and basic sparklines. Verify real retained source histories with labelled time/value axes, precise hover and keyboard values, and useful period/scale controls. Plot full bounded UI projections rather than model digests. A live Polymarket receipt omitted `kind`; identifying its exact history tool prevented showing `0.086` without its correct `8.6¢` unit. Keep that source-shape regression in `composer-visual.test.mjs` and verify price, funding interval and cents semantics separately.
+- The owner clarified that the same treatment must cover all Research features, including sent answers. Inventory the actual registered capabilities, reuse the shared graph for timestamped answer results, and give every retained payload a structured table/record/document/status fallback. Share the projection between the host and client rather than maintaining separate inference rules. Representative family tests do not prove every provider payload was exercised; report them separately from the complete catalog inventory. Keep incompatible units in separate views and retain existing action controls.
+- Verification: `npm --prefix web/research/ui run build:composer`, `node web/market-desk/tests/token-composer-browser.test.mjs`, and `node --test web/market-desk/tests/composer-context.test.mjs`. Browser fixtures identify their figures as test data; the host tests retain price evidence and reject missing or zero prices.
+
 ## Entry Template
 
 - **Date:**
@@ -56,12 +66,42 @@ A lesson is a mistake that happened plus the check that now stops it. When no ch
 - What happened: three times (companies, runs, memory entries) a column change made every ledger snapshot drift from its row, so UPDATE and DELETE failed with "projection drift". It was fixed each time by a later rebase migration.
 - Check: the pre-commit hook `ledger-column-guard` (`scripts/ledger-column-guard.mjs`) fails a migration that adds, drops, renames or retypes a column on a whole-row ledger table without rebase events in the same file. It derives the ledgers from the migrations; `--list` prints them. A provable exception says `-- ledger-rebase: not needed: <reason>`. Tests: `node --test scripts/ledger-column-guard.test.mjs`, which flag exactly the three incidents across every existing migration. Probe live drift as `hsm_company_migration_owner` with `TimeZone=UTC`, because psql renders `to_jsonb(timestamptz)` in the session zone.
 
+### 2026-10-18 — An embedded picker selects by the owning app's live queue, not a saved index
+
+- What happened: in the Tern Spotifast pane, `play-uri` replaced the playlist with one track, a two-minute stale-file guard disabled every saved row, and Spotify's Web API queue order differed from librespot's, so clicks reached the wrong song or none.
+- Check: `python3 -B integrations/tern-spotifast/test_player.py` (selection then reselection, unchanged playlist context, expired saved queue, a different live queue, in-pane playlist picking). Run helpers with `-B` so bytecode does not hot-reload the plugin.
+
+### 2026-11-30 — A new mutation route keeps its lock and revalidation where the auth inventory sees them
+
+- What happened: the first web search gateway handler delegated to a `&PgPool` helper. The auth inventory follows delegates only through `Transaction<…>` or `ConsoleState` parameters, so it reported no authority lock and no revalidation, and flagged an unreviewed locking helper.
+- Check: `node scripts/company-os-mutation-auth-inventory.mjs` (no new `classification_errors` or `undiscovered_locking_helpers` entry) and `node scripts/company-os-mutation-receipt-coverage.mjs` (the route names its receipt path). Keep `lock_mutation_authority_tx` and `revalidate_mutation_admission_tx` in the handler, or register a reviewed helper.
+
 ## Open: needs a check
 
 ### 2026-08-27 — A harness plugin can register tools named like the built-ins
 
 - What happened: an omp plugin enabled by default registered `grep` and `read`, replacing the built-ins that governance was written against. An absent feature file turned every feature on.
 - None yet: a check that fails when an installed harness plugin registers a tool name that is also a built-in. Disable overrides in `~/.omp/agent/extensions/pi-fff.json`; plugin inventory is in `tools/omp-extensions/README.md`.
+
+### 2026-10-18 — Match the selected skin before recreating an app's look
+
+- What happened: a generic charcoal Winamp treatment replaced the user's selected `chobits-chiii.wsz` skin, and a fixed size cap left most of the sidebar empty.
+- Check: None yet: compare the rendered pane with the selected skin and the supplied layout. `python3 integrations/tern-spotifast/sync_skin.py` only imports the archive.
+
+### 2026-11-01 — Message actions belong below the message
+
+- What happened: copy and revert controls were placed beside the prompt and above the reply instead of under each message.
+- Check: None yet: a built-console browser fixture asserting action positions and visibility (the earlier `web/console/e2e/message-actions-fixture.mjs` is not in this tree).
+
+### 2026-11-04 — Email drafts use the real signature and attach what they promise
+
+- What happened: a Gestion Velora draft lost its paragraph formatting and real signature, and a proposal promised a contract it did not attach.
+- Check: None yet: a pre-send draft check for the configured signature and promised attachments.
+
+### 2026-11-06 — An agent interface runs an agent, and builds the product asked for
+
+- What happened: a keyword-routed demo and later dashboards and diagrams were presented in place of the requested chat-first, tool-using research agent, and a model invented a number in its summary.
+- Check: None yet: a browser check of one live question through model, tool and result in the requested interface. `node web/market-desk/tests/local-research-workspace.test.mjs` covers the workspace server only.
 
 ### Contract tests that exist but no gate runs
 

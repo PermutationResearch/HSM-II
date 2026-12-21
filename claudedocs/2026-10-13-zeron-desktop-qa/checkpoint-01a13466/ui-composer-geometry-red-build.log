@@ -1,0 +1,428 @@
+warning: variable does not need to be mutable
+    --> crates/harness/src/acp/mod.rs:7069:26
+     |
+7069 |         let (session_id, mut session_response) = if let Some(resume) = &request.resume {
+     |                          ----^^^^^^^^^^^^^^^^
+     |                          |
+     |                          help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/harness/src/acp/mod.rs:7007:9
+     |
+7007 |         mut request,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `executable`
+    --> crates/harness/src/codex/mod.rs:1064:9
+     |
+1064 |         executable,
+     |         ^^^^^^^^^^ help: try ignoring the field: `executable: _`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `voice_context`
+    --> crates/harness/src/codex/mod.rs:1240:35
+     |
+1240 |     let (thread_id, mut children, voice_context) = tokio::select! {
+     |                                   ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_voice_context`
+
+warning: fields `devin_selection` and `devin_catalog` are never read
+    --> crates/harness/src/acp/mod.rs:4047:5
+     |
+4033 | struct Session {
+     |        ------- fields in this struct
+...
+4047 |     devin_selection: Option<devin_models::Selection>,
+     |     ^^^^^^^^^^^^^^^
+4048 |     /// Devin: the catalog a later model switch selects its group from.
+4049 |     devin_catalog: Option<DevinCatalog>,
+     |     ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `wait_for_model` is never used
+  --> crates/harness/src/acp/devin_models.rs:30:21
+   |
+30 | pub(super) async fn wait_for_model(
+   |                     ^^^^^^^^^^^^^^
+
+warning: fields `cwd` and `model_provider` are never read
+  --> crates/harness/src/codex/realtime.rs:21:9
+   |
+20 | pub(super) struct ThreadContext {
+   |                   ------------- fields in this struct
+21 |     pub cwd: String,
+   |         ^^^
+22 |     pub model_provider: Option<String>,
+   |         ^^^^^^^^^^^^^^
+   |
+   = note: `ThreadContext` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `audio_abort` and `invalidated` are never read
+  --> crates/harness/src/codex/realtime.rs:56:5
+   |
+55 | pub struct RealtimeControls {
+   |            ---------------- fields in this struct
+56 |     audio_abort: AudioAbort,
+   |     ^^^^^^^^^^^
+57 |     invalidated: Arc<std::sync::atomic::AtomicBool>,
+   |     ^^^^^^^^^^^
+
+warning: struct `BridgeTask` is never constructed
+   --> crates/harness/src/codex/realtime.rs:150:19
+    |
+150 | pub(crate) struct BridgeTask(tokio::task::JoinHandle<()>);
+    |                   ^^^^^^^^^^
+
+warning: struct `VoiceSubscription` is never constructed
+   --> crates/harness/src/codex/realtime.rs:159:8
+    |
+159 | struct VoiceSubscription {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `attach` is never used
+   --> crates/harness/src/codex/realtime.rs:169:15
+    |
+169 | pub(super) fn attach(
+    |               ^^^^^^
+
+warning: enum `Started` is never used
+   --> crates/harness/src/codex/realtime.rs:337:6
+    |
+337 | enum Started {
+    |      ^^^^^^^
+
+warning: function `probe` is never used
+   --> crates/harness/src/codex/realtime.rs:342:10
+    |
+342 | async fn probe(
+    |          ^^^^^
+
+warning: function `probe_mode` is never used
+   --> crates/harness/src/codex/realtime.rs:349:10
+    |
+349 | async fn probe_mode(
+    |          ^^^^^^^^^^
+
+warning: function `probe_details` is never used
+   --> crates/harness/src/codex/realtime.rs:362:10
+    |
+362 | async fn probe_details(
+    |          ^^^^^^^^^^^^^
+
+warning: function `start` is never used
+   --> crates/harness/src/codex/realtime.rs:424:10
+    |
+424 | async fn start(
+    |          ^^^^^
+
+warning: function `start_external` is never used
+   --> crates/harness/src/codex/realtime.rs:483:10
+    |
+483 | async fn start_external(
+    |          ^^^^^^^^^^^^^^
+
+warning: function `stop` is never used
+   --> crates/harness/src/codex/realtime.rs:518:10
+    |
+518 | async fn stop(client: &RpcClient, thread: &str) -> Result<(), VoiceRejection> {
+    |          ^^^^
+
+warning: function `normalize` is never used
+   --> crates/harness/src/codex/realtime.rs:531:15
+    |
+531 | pub(crate) fn normalize(
+    |               ^^^^^^^^^
+
+warning: field `voice_router` is never read
+  --> crates/harness/src/jsonrpc.rs:70:5
+   |
+65 | pub(crate) struct RpcClient {
+   |                   --------- field in this struct
+...
+70 |     voice_router: Arc<Mutex<Option<VoiceRouter>>>,
+   |     ^^^^^^^^^^^^
+   |
+   = note: `RpcClient` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `subscribe_voice` and `unsubscribe_voice` are never used
+   --> crates/harness/src/jsonrpc.rs:114:12
+    |
+ 73 | impl RpcClient {
+    | -------------- methods in this implementation
+...
+114 |     pub fn subscribe_voice(
+    |            ^^^^^^^^^^^^^^^
+...
+130 |     pub fn unsubscribe_voice(&self, overflow: &Arc<AtomicBool>) {
+    |            ^^^^^^^^^^^^^^^^^
+
+warning: `zeron-harness` (lib) generated 21 warnings (run `cargo fix --lib -p zeron-harness` to apply 4 suggestions)
+warning: unused variable: `authoritative_prompt_end`
+    --> crates/engine/src/sessions.rs:2669:9
+     |
+2669 |     let authoritative_prompt_end = harness.authoritative_prompt_end();
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_authoritative_prompt_end`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `after_stop` is never read
+   --> crates/engine/src/sessions.rs:205:5
+    |
+196 | struct RoutedSteer {
+    |        ----------- field in this struct
+...
+205 |     after_stop: bool,
+    |     ^^^^^^^^^^
+    |
+    = note: `RoutedSteer` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `zeron-engine` (lib) generated 2 warnings (run `cargo fix --lib -p zeron-engine` to apply 1 suggestion)
+   Compiling zeron-ui v0.2.112 (/Users/cno/hyper-stigmergic-morphogenesisII/external/company-os-desktop/crates/ui)
+warning: unused import: `SharedString`
+  --> crates/ui/src/company/agent_chat.rs:12:48
+   |
+12 | use gpui::{Context, Entity, Focusable, Render, SharedString, Subscription, Window, div, px};
+   |                                                ^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `chrono::Utc`
+  --> crates/ui/src/pickers.rs:18:5
+   |
+18 | use chrono::Utc;
+   |     ^^^^^^^^^^^
+
+warning: unused import: `crate::attachments`
+   --> crates/ui/src/queue.rs:845:13
+    |
+845 |         use crate::attachments;
+    |             ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `OpenTerminalPopout`
+  --> crates/ui/src/shell.rs:66:5
+   |
+66 |     OpenTerminalPopout, TerminalPanel, ToggleTerminal, clamp_terminal_height,
+   |     ^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated function `zeron_update::fetch_latest`: use fetch_manifest(edge_url, &UpdatePolicy) — it carries the signature verdict
+   --> crates/ui/src/app_update.rs:222:42
+    |
+222 |             let manifest = zeron_update::fetch_latest(&edge_url).await?;
+    |                                          ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: unused import: `AppContext`
+    --> crates/ui/src/queue.rs:2066:16
+     |
+2066 |     use gpui::{AppContext, ScrollHandle, TestAppContext, point};
+     |                ^^^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates/ui/src/app_menus.rs:461:21
+    |
+461 |                 let mut app = app.clone();
+    |                     ----^^^
+    |                     |
+    |                     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `content` is never read
+    --> crates/ui/src/composer.rs:8377:35
+     |
+8377 |                 let mut content = text.clone();
+     |                                   ^^^^^^^^^^^^ this value is reassigned later and never used
+...
+8416 |                     content = echo_text.clone();
+     |                     ------- `content` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `content` is never read
+    --> crates/ui/src/composer.rs:8416:21
+     |
+8416 |                     content = echo_text.clone();
+     |                     ^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+
+warning: unused variable: `appshot`
+     --> crates/ui/src/composer.rs:10298:13
+      |
+10298 |         let appshot = div()
+      |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_appshot`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `title`
+    --> crates/ui/src/markdown/render.rs:2954:5
+     |
+2954 |     title: Option<&str>,
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_title`
+
+warning: variable does not need to be mutable
+    --> crates/ui/src/shell/spaces.rs:1035:21
+     |
+1035 |                 let mut shell = Shell::new(
+     |                     ----^^^^^
+     |                     |
+     |                     help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/ui/src/shell.rs:2375:13
+     |
+2375 |         let mut settings = settings::current(cx);
+     |             ----^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: unused variable: `part_id`
+    --> crates/ui/src/transcript.rs:1552:21
+     |
+1552 |                 id: part_id,
+     |                     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_part_id`
+
+warning: function `should_terminate` is never used
+   --> crates/ui/src/app_menus.rs:440:19
+    |
+440 |     extern "C" fn should_terminate(_: &Object, _: Sel, _: *mut Object) -> usize {
+    |                   ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `init` is never used
+   --> crates/ui/src/app_menus.rs:456:19
+    |
+456 |     pub(super) fn init(cx: &mut App) {
+    |                   ^^^^
+
+warning: struct `SendDraftRecovery` is never constructed
+  --> crates/ui/src/composer.rs:65:19
+   |
+65 | pub(crate) struct SendDraftRecovery {
+   |                   ^^^^^^^^^^^^^^^^^
+
+warning: function `recover_send_draft` is never used
+   --> crates/ui/src/composer.rs:104:15
+    |
+104 | pub(crate) fn recover_send_draft(
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: field `company_options_open` is never read
+    --> crates/ui/src/composer.rs:5437:5
+     |
+5429 | pub struct Composer {
+     |            -------- field in this struct
+...
+5437 |     company_options_open: bool,
+     |     ^^^^^^^^^^^^^^^^^^^^
+
+warning: method `prepare_bot_chat` is never used
+    --> crates/ui/src/composer.rs:5641:19
+     |
+5607 | impl Composer {
+     | ------------- method in this implementation
+...
+5641 |     pub(crate) fn prepare_bot_chat(
+     |                   ^^^^^^^^^^^^^^^^
+
+warning: methods `test_git_source` and `test_git_color` are never used
+   --> crates/ui/src/files/git_status.rs:268:19
+    |
+266 | impl FilesSurface {
+    | ----------------- methods in this implementation
+267 |     #[cfg(test)]
+268 |     pub(crate) fn test_git_source(&self) -> Option<gpui::EntityId> {
+    |                   ^^^^^^^^^^^^^^^
+...
+276 |     pub(crate) fn test_git_color(
+    |                   ^^^^^^^^^^^^^^
+
+warning: method `test_block_bounds` is never used
+    --> crates/ui/src/files/markdown_preview.rs:1021:19
+     |
+ 222 | impl MarkdownPreview {
+     | -------------------- method in this implementation
+...
+1021 |     pub(super) fn test_block_bounds(&self, ix: usize) -> gpui::Bounds<gpui::Pixels> {
+     |                   ^^^^^^^^^^^^^^^^^
+
+warning: methods `test_document_text` and `test_document_phase` are never used
+    --> crates/ui/src/files/preview.rs:3787:19
+     |
+3786 | impl FilesSurface {
+     | ----------------- methods in this implementation
+3787 |     pub(crate) fn test_document_text(&self, path: &str) -> Option<String> {
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+3797 |     pub(crate) fn test_document_phase(&self, path: &str) -> Option<String> {
+     |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: method `test_scale` is never used
+   --> crates/ui/src/image_viewer.rs:193:12
+    |
+185 | impl ImageView {
+    | -------------- method in this implementation
+...
+193 |     pub fn test_scale(&self) -> f32 {
+    |            ^^^^^^^^^^
+
+warning: function `selection_test_snapshot` is never used
+    --> crates/ui/src/markdown/render.rs:2402:15
+     |
+2402 | pub(super) fn selection_test_snapshot(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `skill_completion_defaults_overrides_and_persistence_are_per_harness` is never used
+    --> crates/ui/src/settings.rs:1812:8
+     |
+1812 |     fn skill_completion_defaults_overrides_and_persistence_are_per_harness() {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `open_terminal_popout`, `company_return_destination`, `return_to_company_work`, and `cycle_session_preview` are never used
+    --> crates/ui/src/shell.rs:4512:8
+     |
+2266 | impl Shell {
+     | ---------- methods in this implementation
+...
+4512 |     fn open_terminal_popout(&mut self, cx: &mut Context<Self>) {
+     |        ^^^^^^^^^^^^^^^^^^^^
+...
+5067 |     fn company_return_destination(&self) -> Option<(usize, NavEntry)> {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+5079 |     fn return_to_company_work(&mut self, cx: &mut Context<Self>) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^
+...
+5162 |     fn cycle_session_preview(&mut self, cx: &mut Context<Self>) {
+     |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `render` is never used
+  --> crates/ui/src/shell/chat_background.rs:10:15
+   |
+10 | pub(super) fn render(theme: &Theme, cx: &App) -> Div {
+   |               ^^^^^^
+
+warning: method `toggle_tool_detail` is never used
+    --> crates/ui/src/transcript.rs:8395:8
+     |
+3654 | impl Transcript {
+     | --------------- method in this implementation
+...
+8395 |     fn toggle_tool_detail(
+     |        ^^^^^^^^^^^^^^^^^^
+
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `zeron-ui` (lib test) generated 30 warnings (run `cargo fix --lib -p zeron-ui --tests` to apply 10 suggestions)
+    Finished `test` profile [unoptimized] target(s) in 1m 17s
+  Executable unittests src/lib.rs (/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4)

@@ -1,0 +1,38 @@
+{
+  "binary": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "5022b5c69fe574c54c620a897bdaa651fc503c361e872a2e151ae95b49cb0954",
+  "binary_bytes": 347623264,
+  "transcript_source_sha256": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "checks": [
+    {
+      "filter": "svg_fence::",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-renderer-svg_fence-.log"
+    },
+    {
+      "filter": "openui_visualization::",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-renderer-openui_visualization-.log"
+    },
+    {
+      "filter": "html_visualization::",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-renderer-html_visualization-.log"
+    },
+    {
+      "filter": "image_media::",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-renderer-image_media-.log"
+    },
+    {
+      "filter": "transcript::tests::",
+      "exit_code": 0,
+      "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-renderer-transcript-tests-.log"
+    }
+  ],
+  "full_suite": {
+    "exit_code": 101,
+    "seconds": 15.79356091702357,
+    "log": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/ui-full-library.log"
+  }
+}

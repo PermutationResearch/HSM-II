@@ -1,0 +1,8 @@
+/bin/zsh
+-lc
+rg -n 'ensure_migrations_table|CREATE TABLE IF NOT EXISTS _sqlx_migrations|advisory' /Users/cno/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-postgres-0.8.6/src/migrate.rs | head -12; /usr/bin/python3 -c 'from pathlib import Path; import difflib; base=Path("/private/tmp/company-os-legacy-profile-proposal-01a134ae"); before=base/"original"; after=base/"proposed"; paths=sorted({str(p.relative_to(root)) for root in (before,after) for p in root.rglob("*") if p.is_file()}); changes=[]; patch=[]
+for name in paths:
+ a=before/name; b=after/name; old=a.read_text().splitlines(keepends=True) if a.exists() else []; new=b.read_text().splitlines(keepends=True) if b.exists() else []
+ if old==new: continue
+ changes.append(name); patch.extend(difflib.unified_diff(old,new,fromfile="a/"+name if a.exists() else "/dev/null",tofile="b/"+name if b.exists() else "/dev/null"))
+(base/"legacy493-proposal.patch").write_text("".join(patch)); print("changed paths",len(changes)); print("\n".join(changes)); print("patch bytes",(base/"legacy493-proposal.patch").stat().st_size)'

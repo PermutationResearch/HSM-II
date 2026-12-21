@@ -1,0 +1,12 @@
+diff --git a/crates/company-os-core/src/workspace_security/admission.rs b/crates/company-os-core/src/workspace_security/admission.rs
+--- a/crates/company-os-core/src/workspace_security/admission.rs
++++ b/crates/company-os-core/src/workspace_security/admission.rs
+@@ -195,7 +195,7 @@
+     {
+         return Err(R::AppliedStateMismatch);
+     }
+-    if !matches!(now_ms.checked_sub(applied.reported_at_ms), Some(0..=14_999)) {
++    if !matches!(now_ms.checked_sub(applied.reported_at_ms), Some(0..=15_000)) {
+         return Err(R::AppliedStateStale);
+     }
+     if !(applied.firewall_ready

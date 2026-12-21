@@ -1,0 +1,44 @@
+{
+  "schema": "hsm.private_candidate_post_attempt_binary_identity.v1",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "verification_attempt": "C7_attempt3_failed_OpenUI_publish",
+  "all_full_integration_gates_passed": false,
+  "binaries": {
+    "hsm_console": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/hsm_console",
+      "sha256": "15e7ee7b51beaf8f944f67197a4179eabba512d8eee8b14187a569012a659217",
+      "bytes": 363791920,
+      "matches_cached": true,
+      "matches_prebuild": true
+    },
+    "company-os-command-runner": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-command-runner",
+      "sha256": "2a2e1c6bb8d20bbc7bfc69b9cb98dfaafa119fe4caf760a06015c3ea9ea1f0c2",
+      "bytes": 28322016,
+      "matches_cached": true,
+      "matches_prebuild": true
+    },
+    "company-os-provider-broker-cli": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-provider-broker-cli",
+      "sha256": "6f07fb92fe53671a55d5e68ad9059d88b9f977ec12d7fafe14383f32c791a668",
+      "bytes": 745792,
+      "matches_cached": true,
+      "matches_prebuild": true
+    },
+    "company-os-credentials": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-credentials",
+      "sha256": "a5689c9d7a2d16485c5970c244e53dac3e5f723c616ead7de62698e25730d61d",
+      "bytes": 3577792,
+      "matches_cached": true,
+      "matches_prebuild": true
+    },
+    "company-os-provider-evidence": {
+      "path": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout/target/company-os-commands/debug/company-os-provider-evidence",
+      "sha256": "9f4f88807f3125c4d156b1ba42b04f3aa9480a5027ba3fdc29824afc28a5d05f",
+      "bytes": 14953888,
+      "matches_cached": true,
+      "matches_prebuild": true
+    }
+  },
+  "all_match": true
+}

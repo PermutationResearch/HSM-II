@@ -1,0 +1,15 @@
+{
+  "complete": true,
+  "original_path": "/private/tmp/zeron-repair-01a13466-app",
+  "external_target": "/Volumes/HSMAuditBuildCache/zeron-native-target-01a13466",
+  "original_is_symlink": true,
+  "manifest_sha256": "830b5e2cf49b49404732c0c6aba8a77d6616fec27c3d11dfd5655d167b4a41bb",
+  "regular_files": 6778,
+  "regular_bytes": 282660063,
+  "internal_free_bytes": 1900724224,
+  "external_free_bytes": 106674950144,
+  "source_after_link_verified": true,
+  "group_metadata_changes": 10811,
+  "external_root_mode": "0700",
+  "owner_mode_time_hash_links_unchanged": true
+}

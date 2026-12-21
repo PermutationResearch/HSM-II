@@ -7,6 +7,12 @@ trace -> inert proposal -> verification -> separate review -> explicit activatio
       -> signature trust -> worker retrieval -> observed rollout -> manual rollback
 ```
 
+[Decision-trace curation](DECISION_TRACE_CURATION.md) precedes promotion when an
+operator interprets a canonical decision episode. Exceptions stay context;
+reusable decisions become evaluation cases; system-change curations require
+separate human review before an explicit handoff to proposed learning. That
+handoff does not satisfy or replace the verification and activation gates below.
+
 ## Runtime path and authority
 
 The existing proposal and exact rerun routes remain unchanged. `POST

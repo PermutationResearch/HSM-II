@@ -1,0 +1,34 @@
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+root=Path('/private/tmp/company-os-integration-active-01a134ae')
+source=root/'scripts/company-os-integration-runtime.mjs'
+runner=root/'.git/integration-artifacts/one-shot-http-test/run-fixture.mjs'
+s=source.read_text(); t=runner.read_text()
+start=s.index('async function stop(child) {'); end=s.index('async function ready(', start)
+a=t.index('async function stop(child) {'); b=t.index('async function ready(',a)
+t=t[:a]+s[start:end]+t[b:]
+t=t.replace("let log = '';\n", "let log = '';\nconst cleanupFailures = [];\nconst cleanupOutcomes = [];\n",1)
+anchor='try { await main(); } catch (error) {'
+sf=s.index('} finally {',s.index(anchor)); se=s.index('\nif (evidence) {',sf)
+tf=t.index('} finally {',t.index(anchor)); te=t.index('\nif (evidence) {',tf)
+t=t[:tf]+s[sf:se]+t[te:]
+a=s.index('\nif (evidence) {',sf)+len('\nif (evidence) {'); b=s.index('  const result = ',a)
+a2=t.index('\nif (evidence) {',tf)+len('\nif (evidence) {'); b2=t.index('  const result = ',a2)
+t=t[:a2]+s[a:b]+t[b2:]
+runner.write_text(t)
+p=runner.parent/'source-manifest.json'; m=json.loads(p.read_text())
+m['cleanup_patch_from']=str(source)
+m['cleanup_source_sha256']=hashlib.sha256(source.read_bytes()).hexdigest()
+m['cleanup_contract']='Accept zero, or confirmed requested SIGTERM with signal SIGTERM/code143; reject SIGKILL or unexpected code143. Record cleanup and separate application assertion receipts.'
+m['runner_sha256']=hashlib.sha256(runner.read_bytes()).hexdigest()
+for f in m['files']:
+ q=Path(f['path']);f['sha256']=hashlib.sha256(q.read_bytes()).hexdigest();f['lines']=len(q.read_text().splitlines())
+m['actual_runtime_status']='not started; main Root session84706 must join and parent must explicitly release'
+m['runtime_execution']='not yet run; parent explicit runtime release awaited'
+p.write_text(json.dumps(m,indent=2)+'\n')
+print(json.dumps({'runner_sha256':m['runner_sha256'],'canonical_sha256':m['cleanup_source_sha256'],'runtime_started':False},indent=2))
+PY
+node --check .git/integration-artifacts/one-shot-http-test/probe.mjs
+node --check .git/integration-artifacts/one-shot-http-test/run-fixture.mjs
+node --check .git/integration-artifacts/one-shot-http-test/verify-one-shot.mjs

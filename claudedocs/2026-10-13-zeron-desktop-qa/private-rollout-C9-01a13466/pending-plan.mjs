@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+assert.deepEqual(process.argv.slice(2),['--plan']);
+const plan=JSON.parse(readFileSync(new URL('./pending-inputs.json',import.meta.url)));
+const source='/private/tmp/zeron-private-integration-source-01a13466';
+assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:source,encoding:'utf8'}).trim(),plan.sourceCommit);
+assert.equal(execFileSync('git',['rev-parse','HEAD^{tree}'],{cwd:source,encoding:'utf8'}).trim(),plan.expectedTree);
+execFileSync('git',['diff','--quiet'],{cwd:source});execFileSync('git',['diff','--cached','--quiet'],{cwd:source});
+assert.equal(execFileSync('git',['diff','--name-only','HEAD^','HEAD','--','migrations'],{cwd:source,encoding:'utf8'}).trim(),'');
+const current=JSON.parse(readFileSync('/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/candidate.json'));
+console.log(JSON.stringify({...plan,actualCandidateTree:current.tree,officialC9Prepared:current.tree===plan.expectedTree,status:'syntax_valid_source_SQL_draft_only_fixture_contract_pending',operatingStateTouched:false},null,2));

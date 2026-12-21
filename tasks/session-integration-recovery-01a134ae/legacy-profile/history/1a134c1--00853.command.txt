@@ -1,0 +1,31 @@
+/bin/zsh
+-lc
+python3 - <<'PY'
+from pathlib import Path
+p=Path('/private/tmp/company-os-legacy-profile-review-01a134ae.md')
+p.write_text(p.read_text()+'''
+## Bounded profile-only copy solution (reviewed, unapplied)
+
+Known not-applied versions71500 and80300 are in canonical-backfills.tsv, absent from both exact493 baseline shards. A compatible named profile may replace their migration entries with separately pinned profile-only SQL, while preserving canonical source files and all493 applied checksums. The replacement copies must preserve every table, issuer, refresh-purpose, lapse trigger, privilege and runtime capability effect outside the narrow desktop compatibility hunks. Do not wholesale skip these backfills.
+
+Exact locations in frozen canonical source:
+
+- `migrations/20261007150000__agent_app_sessions.sql:28` drops/re-adds the shared identity CHECK; lines64–65 require human_desktop_agent scope tasks only. The profile copy should admit tasks+assignments for this desktop grant_source, keeping CLI and agent-app branches unchanged.
+- `migrations/20261008030000__human_crm_capture_agent_exchange.sql:31` drops/re-adds the CHECK; lines67–68 repeat desktop tasks-only. Lines71–72 keep CRM tasks-only.
+- The same80300 file line86 replaces company_human_desktop_delegation_root_is_live; lines102–107 already distinguish worker adapters/names/grant sources; line134 limits every family to tasks. A compatible copy must retain owner/admin/live identity/device/device-authorization/tenant/worker checks and admit assignments only for the desktop source+zeron-desktop family; CRM remains tasks-only. Fixing CHECK alone otherwise silently loses assignment liveness between prefixes. Its lapse routine at142 already applies to both family IDs without narrowing action_scope; preserve that behavior.
+- Preserved profile desktop10000 common root line110 accepts tasks+assignments; original profile CHECK line59 has the same desktop scope set, and the issuer desktop_scopes constant creates both grants. Canonical desktop forward20100 supplies the final common family-aware contract.
+
+Publication/composition adjustments required for such copies: add an explicit version->canonical-original checksum->profile override path/checksum descriptor, reject duplicates/unlisted replacements, embed its pin, and include both exact inputs and descriptor in development/production attestation. resolve() must continue proving immutable canonical inputs against their existing descriptors, then replace only those two not-applied profile migration entries and validate resulting ledger checksums against profile-specific bytes. A default canonical build/ledger must remain incompatible with those overridden version rows; profile selection is explicit, never a checksum allowlist. Update pure prefix/profile tests and public SQLx tests to include override byte/descriptor changes. No applied-version renumber or ordinary integration migrationDelta exception is justified.
+
+## Exact493 schema-effect inventory
+
+Read all493 descriptor-selected SQL files (using the preserved desktop source for10000) and indexed CREATE TABLE/FUNCTION definitions. This is source evidence; no live schema was read.
+
+Absent from exact493: host_agent_app_auth_exchanges; company_human_agent_app_session_issue; company_human_agent_app_sessions_lapse; company_agent_app_code_replay_revoke; company_human_crm_capture_agent_token_issue. These are introduced by71500/80300, so skipping their historical effects breaks canonical OAuth/CRM callers.
+
+Latest baseline definitions: company_cli_bind_refresh_actor and company_cli_authenticate_refresh_token are still020100; company_human_desktop_delegation_root_is_live and company_human_desktop_agent_token_issue are preserved130100; company_human_desktop_agents_lapse remains062100. Other textual agent_app matches in August files are company_agent_append_transition, not OAuth equivalents. The later runtime methods are not already supplied by the recorded493 SQL history.
+
+Required public compatibility test sequence: seed valid baseline desktop task+assignment roots and CLI roots; checkpoint source-specific liveness before/after71500 override and80300 override; issue new OAuth and CRM grants afterward; prove other-company/refreshed/revoked/expired/member roots remain refused; finish all migrations and compare final effective definitions/privileges to canonical541 with desktop semantics preserved. Resume each of those real committed prefixes, not only the first3 pending SQL files. Immutable ledger byte preservation and retained authority/data/receipt IDs are separate assertions.
+''')
+print(p)
+PY

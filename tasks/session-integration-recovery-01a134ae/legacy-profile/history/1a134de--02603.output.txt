@@ -1,0 +1,22 @@
+114:    fn ensure_migrations_table(&mut self) -> BoxFuture<'_, Result<(), MigrateError>> {
+119:CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+182:            let _ = query("SELECT pg_advisory_lock($1)")
+197:            let _ = query("SELECT pg_advisory_unlock($1)")
+changed paths 16
+crates/company-os-core/build.rs
+crates/company-os-core/src/database.rs
+crates/company-os-core/src/lib.rs
+crates/company-os-core/src/migration_history.rs
+crates/company-os-core/src/migration_history/tests.rs
+crates/company-os-core/src/migration_profile.rs
+crates/company-os-core/src/migration_profile_provenance.rs
+crates/company-os-core/src/migration_provenance.rs
+infrastructure/docker/Dockerfile
+infrastructure/docker/verify-legacy493-release.sh
+infrastructure/docker/verify-legacy493-release.test.mjs
+migration_profiles/legacy493/20261013010000__desktop_agent_assignment_scope.sql
+migration_profiles/legacy493/20261013020200__company_erasure_outbox.sql
+migration_profiles/legacy493/baseline-0001-0250.tsv
+migration_profiles/legacy493/baseline-0251-0493.tsv
+migration_profiles/legacy493/canonical-backfills.tsv
+patch bytes 154428

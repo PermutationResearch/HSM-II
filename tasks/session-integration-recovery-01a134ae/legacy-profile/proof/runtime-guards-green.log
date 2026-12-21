@@ -1,0 +1,16 @@
+✔ refuses a shared database name even on the local host and migration principal (63.761041ms)
+✔ refuses a lane pointed at another cluster (67.073ms)
+✔ refuses an executor credential substituted into the migration lane (59.685792ms)
+✔ refuses dotenv loading and automatic migrations before launching anything (122.409833ms)
+✔ private database routing alone cannot substitute for a built app (64.861209ms)
+✔ legacy profile refuses an absent or false generated-cluster proof (159.849291ms)
+✔ legacy profile refuses the canonical fixture socket namespace (62.592625ms)
+✔ owned legacy fixture routing still requires actual built app inputs (75.215292ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 745.648417

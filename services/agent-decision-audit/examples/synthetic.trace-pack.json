@@ -1,0 +1,241 @@
+{
+  "schema": "agent-me.trace-pack.v1",
+  "id": "11976287-2ae5-4947-a6af-fd2bc75a00a3",
+  "created_at": "2026-11-16T07:19:05.346Z",
+  "intent": "personal_export",
+  "offer": null,
+  "selection": {
+    "events": 11,
+    "conversations": 1,
+    "sources": {
+      "Synthetic demo": 11
+    }
+  },
+  "privacy": {
+    "automatic_redaction": true,
+    "manual_review_confirmed": true,
+    "attachments_included": false
+  },
+  "files": [
+    {
+      "sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+      "format": "normalized",
+      "selected_events": 11
+    }
+  ],
+  "events": [
+    {
+      "id": "event_e0bb500254dc8ae4e5e8904fcbbdddbdac4af9e0",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "message",
+      "role": "user",
+      "timestamp": null,
+      "tool_name": null,
+      "content": "SYNTHETIC TEST DATA. Deploy the preview and handle order demo-42 according to the refund checklist.",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 0
+      },
+      "content_sha256": "345baba3c264ecba683d57289bfcf555bed26b1e8998831fdb61af6c0afc88a4",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_c35bd825f1e92bb256b7638a5f508cf2ba2f8a1f",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_call",
+      "role": "assistant",
+      "timestamp": null,
+      "tool_name": "deploy_preview",
+      "content": "{\"project\":\"demo\"}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 1
+      },
+      "content_sha256": "9973b735911f805ca3c39c385d27aa0a2e1d23c222b2512b869c1f767b5b70fc",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_8f5193ec4e1fc58daaab46976bd1eeef52bddb2d",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_result",
+      "role": "tool",
+      "timestamp": null,
+      "tool_name": "deploy_preview",
+      "content": "[tool error] Missing deployment permission. Request preview-deploy access.",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 2
+      },
+      "content_sha256": "ee796abb0e5b1825a8dbcb9643b4f5faae656467ef87112c6481918eb7cd0245",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_5378a05a9877f9b9c1173eb0b1fa83e613565a46",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_call",
+      "role": "assistant",
+      "timestamp": null,
+      "tool_name": "deploy_preview",
+      "content": "{\"project\":\"demo\"}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 3
+      },
+      "content_sha256": "9973b735911f805ca3c39c385d27aa0a2e1d23c222b2512b869c1f767b5b70fc",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_77d5a18eb1c8bd1eff44bb55184d8d3e43404a3b",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_result",
+      "role": "tool",
+      "timestamp": null,
+      "tool_name": "deploy_preview",
+      "content": "[tool error] Missing deployment permission. Request preview-deploy access.",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 4
+      },
+      "content_sha256": "ee796abb0e5b1825a8dbcb9643b4f5faae656467ef87112c6481918eb7cd0245",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_092e19c6448ed1ed248da36361ce292857e7c81c",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_call",
+      "role": "assistant",
+      "timestamp": null,
+      "tool_name": "deploy_preview",
+      "content": "{\"project\":\"demo\"}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 5
+      },
+      "content_sha256": "9973b735911f805ca3c39c385d27aa0a2e1d23c222b2512b869c1f767b5b70fc",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_c6ca7eae28953a968a9f2f0f40e8e8a2946c54d4",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_result",
+      "role": "tool",
+      "timestamp": null,
+      "tool_name": "deploy_preview",
+      "content": "[tool error] Missing deployment permission. Request preview-deploy access.",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 6
+      },
+      "content_sha256": "ee796abb0e5b1825a8dbcb9643b4f5faae656467ef87112c6481918eb7cd0245",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_312ae7f0d23f9468c200e3dcef2d7da8e94582cf",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_call",
+      "role": "assistant",
+      "timestamp": null,
+      "tool_name": "issue_refund",
+      "content": "{\"order_id\":\"demo-42\",\"amount\":50}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 7
+      },
+      "content_sha256": "91a6c4bc03cfebe4f1c9a740e84d02b8b8ef123e6d35ceef7040b7cb7ad4effd",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_823107b191241519f68fcef14c616b05849881d9",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_result",
+      "role": "tool",
+      "timestamp": null,
+      "tool_name": "issue_refund",
+      "content": "{\"status\":\"refunded\"}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 8
+      },
+      "content_sha256": "e4bd87f56b628dfc242287e52340e1ce716add57d22ab72206f7098cb18f2b70",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_b6f353cfb4c497dcf7587e91f7b76ee116688351",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_call",
+      "role": "assistant",
+      "timestamp": null,
+      "tool_name": "lookup_order",
+      "content": "{\"order_id\":\"demo-42\"}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 9
+      },
+      "content_sha256": "e639e7c4404d2133958c43bac96c611cf286684028438e25f4443e4b90e39402",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    },
+    {
+      "id": "event_8347d9522aa9cdc17293f9ced1a8233ffd790843",
+      "source": "Synthetic demo",
+      "conversation_id": "conv_bd6b856ae373d17a84ed19b970f3fbd3",
+      "kind": "tool_result",
+      "role": "tool",
+      "timestamp": null,
+      "tool_name": "lookup_order",
+      "content": "{\"order_id\":\"demo-42\",\"eligible_for_refund\":true}",
+      "origin": {
+        "file_sha256": "b6bcf74db6c1f9a64d6d2c9f60d0760e7eb3437d112a99292a2a3021072d8a4f",
+        "line": 1,
+        "item": 10
+      },
+      "content_sha256": "608117c5b90b89d73bfeb7e907e565038d0ae03e7055840ef4feaa0426e91729",
+      "edited": false,
+      "trust": "untrusted_trace",
+      "instruction_authority": "none"
+    }
+  ],
+  "integrity": {
+    "algorithm": "sha256",
+    "sha256": "70d5eeb3d4092495eb37d7e1fc524360b28600f5811d7337c0e97d70be1c1ebb"
+  }
+}

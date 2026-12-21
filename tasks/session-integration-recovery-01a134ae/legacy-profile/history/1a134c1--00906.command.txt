@@ -1,0 +1,9 @@
+/bin/zsh
+-lc
+cat /private/tmp/company-os-round3-inventory-correction-green-01a134ae.log; cat /private/tmp/company-os-round3-inventory-latest-fixture-proposal-01a134ae.patch; python3 - <<'PY'
+from pathlib import Path
+import json,hashlib,re
+p=Path('/private/tmp/company-os-round3-inventory-proof-01a134ae.json');d=json.loads(p.read_text());s=Path('/private/tmp/company-os-round3-inventory-correction-green-01a134ae.log').read_text();stats={k:int(re.search(r'^ℹ '+k+r' (\d+)',s,re.M).group(1)) for k in ['tests','pass','fail','skipped']}
+d['status']='production_gates_passed_test_fixture_correction_verified_unapplied';d['verification']['corrected_latest_lock_fixture']={'exit_code':0,'log':'/private/tmp/company-os-round3-inventory-correction-green-01a134ae.log','case':'gate fails closed when the agent-principal lock routine stops taking its share lock','baseline_inventory_exit':0,'weakened_latest_definition_exit':1,'expected_diagnostic':'revalidation class agent-principal no longer holds','method':'public CLI assertions in owned copied fixture','run_stats':stats,'note':'This isolated run also included a redundant historical-acceptance case; final proposed patch excludes that extra case as parent requested.'}
+d['correction_proposal']['applied_to_frozen_candidate']=False;d['verification']['frozen_owned_files_unchanged']=all(hashlib.sha256((Path(d['candidate'])/f).read_bytes()).hexdigest()==h for f,h in d['source_sha256'].items());d['legacy_review']='/private/tmp/company-os-legacy-profile-review-01a134ae.md';p.write_text(json.dumps(d,indent=2)+'\n');print(p);print('frozen owned hashes unchanged',d['verification']['frozen_owned_files_unchanged'])
+PY

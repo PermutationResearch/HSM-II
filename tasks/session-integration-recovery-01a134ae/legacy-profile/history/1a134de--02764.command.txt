@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+find /private/tmp/company-os-legacy-profile-proposal-01a134ae -maxdepth 2 -type f; sed -n '1,45p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/legacy493-proposal.patch; rg -n '^diff --git|^new file|^index ' /private/tmp/company-os-legacy-profile-proposal-01a134ae/legacy493-proposal.patch | head -35; sed -n '102,195p' /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile.rs

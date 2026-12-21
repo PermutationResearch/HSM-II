@@ -1,0 +1,13 @@
+{
+  "schema": "zeron.sole_forward_launch.v1",
+  "tree": "b108ff48856cdc253a8b63774a7cf7fbe08f905b",
+  "status": "passed",
+  "supervisorPid": 58292,
+  "resourceFloorGiB": 2.5,
+  "operatingStateTouched": false,
+  "runnerPid": 58294,
+  "startedAt": "2026-10-13T20:03:37Z",
+  "exitCode": 0,
+  "finishedAt": "2026-10-13T20:07:23Z",
+  "mainReleaseRestoredHeld": true
+}

@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+rg '^diff --git' /private/tmp/company-os-legacy-profile-proposal-01a134ae/legacy493-proposal.patch; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proof/required-data-gates.json; rg --files /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed | head -20

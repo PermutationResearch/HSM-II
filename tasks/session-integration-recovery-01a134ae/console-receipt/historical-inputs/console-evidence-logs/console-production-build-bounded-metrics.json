@@ -1,0 +1,12 @@
+{
+  "pid": 18277,
+  "free_before": 3507216384,
+  "limit_bytes": 1073741824,
+  "minimum_free_bytes": 1610612736,
+  "output": "/private/tmp/company-os-integration-active-01a134ae/web/company-console/.next-candidate-frozen",
+  "exit_code": 0,
+  "duration_seconds": 116.22,
+  "max_output_bytes": 52379516,
+  "min_free_bytes": 3153391616,
+  "abort_reason": null
+}

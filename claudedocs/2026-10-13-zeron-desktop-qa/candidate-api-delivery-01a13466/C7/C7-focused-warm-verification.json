@@ -1,0 +1,47 @@
+{
+  "schema": "hsm.private_candidate_focused_warm_verification.v1",
+  "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e",
+  "source_root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout",
+  "status": "passed",
+  "actual_typed_wrappers_build": "passed",
+  "credentials_public_tests": {
+    "passed": 3,
+    "failed": 0,
+    "compiler_used_during_execution": false
+  },
+  "public_node_tests": {
+    "passed": 24,
+    "failed": 0,
+    "elapsed_ms": 11558.43625,
+    "operating_environment_cleared": true,
+    "groups": [
+      "desktop_task_binding",
+      "provider_config_reference",
+      "state_home"
+    ]
+  },
+  "five_provider_history": {
+    "passed": true,
+    "lanes": [
+      "pi:acp",
+      "omp:acp",
+      "omp:tui",
+      "codex:acp",
+      "claude-code:acp"
+    ],
+    "providers": "synthetic process doubles"
+  },
+  "setup_failures": [
+    {
+      "log": "C7-typed-public-node-tests.log",
+      "exit_code": 127,
+      "reason": "cleared PATH lacked Node executable",
+      "repaired_by": "observed absolute NVM Node path in corrected invocation"
+    }
+  ],
+  "operating_database_used": false,
+  "actual_provider_spend": false,
+  "full_API_build_complete": false,
+  "full_fresh_upgrade_integration_verified": false,
+  "production_promoted": false
+}

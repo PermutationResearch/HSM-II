@@ -1,0 +1,8 @@
+[2m2026-10-13T18:55:16.547342Z[0m [33m WARN[0m [2mhsm_ttsr[0m[2m:[0m governed TTSR worker is in recovery-only mode: no valid trainer allowlist; new execution claims are disabled
+▲ Next.js 16.4.0
+- Local:         http://127.0.0.1:33228
+- Network:       http://127.0.0.1:33228
+✓ Ready in 346ms
+✓ Running next.config.mjs took 20ms
+⚠ "next start" does not work with "output: standalone" configuration. Use "node .next/standalone/server.js" instead.
+[2m2026-10-13T18:55:21.917661Z[0m [31mERROR[0m [2mhsm.company_os[0m[2m:[0m database error [3mcontext[0m[2m=[0m"human approval mutation admission" [3merror[0m[2m=[0merror returned from database: permission denied for table company_principal_tokens

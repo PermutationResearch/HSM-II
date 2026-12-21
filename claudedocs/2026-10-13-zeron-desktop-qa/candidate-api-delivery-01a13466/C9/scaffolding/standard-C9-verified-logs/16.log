@@ -1,0 +1,25 @@
+REVOKE
+DO
+GRANT ROLE
+GRANT ROLE
+GRANT ROLE
+GRANT ROLE
+GRANT ROLE
+GRANT
+DO
+GRANT ROLE
+GRANT
+GRANT
+GRANT ROLE
+CREATE EXTENSION
+company-os-roles: five Company OS lanes, VCS ledger roles, and pgvector provisioned
+NOTICE:  role "company_migration_login" has already been granted membership in role "hsm_company_migration_owner" by role "integration_admin"
+NOTICE:  role "company_runtime_login" has already been granted membership in role "hsm_company_runtime" by role "integration_admin"
+NOTICE:  role "company_executor_login" has already been granted membership in role "hsm_company_executor" by role "integration_admin"
+NOTICE:  role "company_reconciler_login" has already been granted membership in role "hsm_company_reconciler" by role "integration_admin"
+NOTICE:  role "company_readonly_login" has already been granted membership in role "hsm_company_readonly" by role "integration_admin"
+NOTICE:  role "hsm_company_migration_owner" has already been granted membership in role "hsm_vcs_ledger_owner" by role "integration_admin"
+NOTICE:  role "hsm_company_migration_owner" has already been granted membership in role "hsm_vcs_ledger_client" by role "integration_admin"
+NOTICE:  role "hsm_company_migration_owner" has already been granted membership in role "hsm_vcs_broker" by role "integration_admin"
+NOTICE:  role "hsm_company_migration_owner" has already been granted membership in role "hsm_review_ledger_owner" by role "integration_admin"
+NOTICE:  role "hsm_vcs_broker_login" has already been granted membership in role "hsm_vcs_broker" by role "integration_admin"

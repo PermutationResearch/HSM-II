@@ -138,6 +138,69 @@ checks, every executed gate, and one of `failed`, `schema_verified`, or
 promote. Keep the candidate and receipt until the same tree is published and
 the existing release gates pass.
 
+## Optional release fingerprint
+
+Use [Git Bolt](https://github.com/servil-software-factory/git-bolt) on a full
+clone to pin the committed source and its history. No Bolt hooks are needed.
+Install once per trusted checkout and add the binary to the current shell.
+
+```bash
+cargo install git-bolt --version '=1.2.1' --locked --root "$PWD/.cache/git-bolt"
+export PATH="$PWD/.cache/git-bolt/bin:$PATH"
+```
+
+After full verification, commit the staged picks together in the candidate
+checkout through the normal hooks. For an already-combined base without picks,
+leave HEAD at the base. From the source repository, run the following command
+with the trusted candidate directory.
+
+```bash
+candidate="$HOME/CompanyOS/integration-candidates/reviewed-session"
+node scripts/company-os-integrate.mjs release-pin --candidate "$candidate" > "$candidate/release-pin.json"
+```
+
+The command requires a matching `integration_verified` receipt. It checks the
+committed tree and baseline, then prints a separate JSON receipt. It leaves
+`verification.json` intact. Review the commit and `blake3` digest. A header
+status of `absent` is normal for plain Git commits. Check `submodules` for
+legacy Git links. Their recorded Git IDs are covered, but their contents
+require separate verification. Verify build artifacts separately too.
+
+For an approved release with a configured signing key, include the fingerprint
+in a signed tag. The example uses `jq` and creates only a local tag. Choose
+the actual release version and follow the normal publication gates.
+
+```bash
+(
+  set -eu
+  pin=$(jq -er .blake3 "$candidate/release-pin.json")
+  commit=$(jq -er .commit "$candidate/release-pin.json")
+  tag="v1.2.3+blake3-$pin"
+  git -C "$candidate/checkout" tag -s "$tag" "$commit" -m "Release $tag"
+)
+```
+
+Before deploying or restoring, obtain the exact tag name and digest from
+the approved release record through a trusted channel. In a full clone with
+Git Bolt on PATH, set `RELEASE_TAG` and `RELEASE_BLAKE3` from that record.
+Verify the signature against the authorized release signer and check the
+actual commit being deployed. Stop on any failure or unexpected signer.
+
+```bash
+(
+  set -eu
+  ref="refs/tags/${RELEASE_TAG:?}"
+  git verify-tag "$ref"
+  commit=$(git rev-parse --verify "$ref^{commit}")
+  test "$(git rev-parse HEAD)" = "$commit"
+  git bolt check "$commit" --no-shallow --expect "${RELEASE_BLAKE3:?}" --json
+)
+```
+
+Use the checked commit as the build input in a clean checkout. Computing a
+fresh digest from an untrusted checkout and comparing it to itself provides
+no evidence of approval.
+
 ## Workflow tests
 
 ```bash

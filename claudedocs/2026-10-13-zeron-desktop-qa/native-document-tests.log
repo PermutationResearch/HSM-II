@@ -1,0 +1,22 @@
+     Locking 11 packages to latest Rust 1.97.0 compatible versions
+   Compiling zmij v1.0.23
+   Compiling serde_core v1.0.229
+   Compiling serde_json v1.0.151
+   Compiling itoa v1.0.18
+   Compiling memchr v2.8.3
+   Compiling zeron-openui-document-verification v0.1.0 (/private/tmp/zeron-openui-document.7RkvGk)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.73s
+     Running unittests src/main.rs (/private/tmp/zeron-openui-document.7RkvGk/target/debug/deps/zeron_openui_document_verification-ee039a9bfc4a5d94)
+
+running 3 tests
+test openui_visualization::tests::openui_model_source_limit_excludes_the_packaged_runtime ... ok
+test openui_visualization::tests::openui_source_remains_data_in_the_opaque_sandbox ... ok
+test openui_visualization::tests::compiled_visual_uses_opaque_runtime_and_acknowledged_host_events ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+   Compiling zeron-openui-document-verification v0.1.0 (/private/tmp/zeron-openui-document.7RkvGk)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running `/private/tmp/zeron-openui-document.7RkvGk/target/debug/zeron-openui-document-verification /Users/cno/hyper-stigmergic-morphogenesisII/integrations/company-os-openui/fixtures/interactive.openui /tmp/zeron-qa-native-current.html`
+Native document: 615000 bytes; encoded command: 672670 bytes
+Native browser fixture: /tmp/zeron-qa-native-current.html

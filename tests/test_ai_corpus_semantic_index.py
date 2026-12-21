@@ -161,6 +161,63 @@ class SemanticCorpusIndexTests(unittest.TestCase):
         path.chmod(0o600)
         return path
 
+    def test_lexical_search_ranks_repeated_relevant_terms_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.make_normalized_corpus(root)
+            record = json.loads(source.read_text(encoding="utf-8"))
+            weak = json.loads(json.dumps(record))
+            weak["conversation_id"] = "weak"
+            weak["events"] = [dict(record["events"][0], content="needle haystack")]
+            strong = json.loads(json.dumps(record))
+            strong["conversation_id"] = "strong"
+            strong["events"] = [dict(record["events"][0], content="needle needle needle")]
+            other = json.loads(json.dumps(record))
+            other["conversation_id"] = "other"
+            other["events"] = [dict(record["events"][0], content="unrelated content")]
+            source.write_text("".join(json.dumps(row) + "\n" for row in (weak, strong, other)))
+            index = root / "semantic.sqlite3"
+            self.module.build(index, normalized_sources=[source], embedding_backend="none")
+            results = self.module.search(index, "needle", mode="lexical")["results"]
+            self.assertEqual(len(results), 2)
+            self.assertIn("needle needle needle", results[0]["excerpt"])
+            self.assertIn("needle haystack", results[1]["excerpt"])
+
+    def test_normalized_build_retains_distinct_source_versions_and_skips_repeats(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.make_normalized_corpus(root)
+            original = json.loads(source.read_text(encoding="utf-8"))
+            first = json.loads(json.dumps(original))
+            first["events"] = [dict(original["events"][0], content="alpha version")]
+            second = json.loads(json.dumps(first))
+            second["provenance"]["input_sha256"] = "b" * 64
+            second["events"][0]["content"] = "beta version"
+            source.write_text("".join(json.dumps(row) + "\n" for row in (first, second, first)))
+
+            index = root / "semantic.sqlite3"
+            result = self.module.build(index, normalized_sources=[source], embedding_backend="none")
+
+            self.assertEqual(result["counts"]["records"], 2)
+            self.assertEqual(result["counts"]["duplicate_records_skipped"], 1)
+            for term in ("alpha", "beta"):
+                self.assertTrue(self.module.search(index, term, mode="lexical")["results"], term)
+
+    def test_raw_build_skips_repeated_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, _ = self.make_claude_sessions(root)
+            index = root / "semantic.sqlite3"
+            result = self.module.build(
+                index,
+                sources=[("claude-code", source), ("claude-code", source)],
+                embedding_backend="none",
+            )
+
+            self.assertEqual(result["counts"]["records"], 3)
+            self.assertEqual(result["counts"]["duplicate_records_skipped"], 3)
+            self.assertEqual(len(self.module.search(index, "rollback", mode="lexical")["results"]), 3)
+
     def test_build_accepts_verified_normalized_jsonl_without_mutating_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -408,6 +408,16 @@ pub(crate) async fn require_company_decision_read_principal_tx(
     require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
 }
 
+/// Read the sanitized approval list on the same tenant snapshot as the
+/// role check. Individual decisions still need their own authority and envelope.
+pub(crate) async fn require_workflow_inbox_reader_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    require_company_read_principal_kind_tx(tx, company_id, headers, HumanRead::OwnerOrAdmin).await
+}
+
 /// The Console CRM is shared with the company's owners and admins signed in on
 /// an authorized device: deal records and the order, invoice and ticket
 /// activity lists. Members and viewers are refused, and only those reads use
@@ -1111,6 +1121,8 @@ fn company_root_erasure_admission(
 
 #[cfg(test)]
 mod company_root_admission_tests;
+#[cfg(test)]
+mod governed_analytics_admission_tests;
 mod world_repair_admission;
 use world_repair_admission::world_repair_executor_route;
 
@@ -1274,6 +1286,9 @@ const HUMAN_APPROVAL_ROUTES: &[&str] = &[
     "api/company/companies/*/model-training/datasets/*/review",
     "api/company/companies/*/model-training/releases/*/activate",
     "api/company/companies/*/model-training/releases/*/rollback",
+    "api/company/companies/*/governed-analytics/queries/*/versions/*/review",
+    "api/company/companies/*/governed-analytics/certifications",
+    "api/company/companies/*/governed-analytics/certifications/*/deprecate",
     "api/company/companies/*/tool-call-approvals/decision",
     "api/company/companies/*/native-action-approvals/*/decision",
     "api/company/companies/*/approval-requests/*/decision",
@@ -1435,6 +1450,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/openapi/", SCOPE_TOOLS),
     MutationScopeRule::contains("/tool-sources", SCOPE_TOOLS),
     MutationScopeRule::contains("/web-run", SCOPE_TOOLS),
+    MutationScopeRule::contains("/web-search", SCOPE_TOOLS),
     MutationScopeRule::contains("/dialogue/", SCOPE_TOOLS),
     MutationScopeRule::contains("/hitl", SCOPE_POLICY),
     MutationScopeRule::contains("/policies", SCOPE_POLICY),
@@ -1750,6 +1766,13 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/capability-actions/conversation",
     ),
+    // The broker's provider evidence is authorised by its signed run grant:
+    // record_grant_evidence takes the canonical task lock and validates the
+    // live grant in its own transaction before appending the observation, so
+    // the central guard must release first or the two locks deadlock.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/agent-runs/*/capability-actions/provider-evidence",
+    ),
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.
@@ -1819,6 +1842,22 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::method_template(
         "POST",
         "/api/company/companies/*/governed-analytics/query",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/compile",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/queries/*/versions/*/review",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/certifications",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/governed-analytics/certifications/*/deprecate",
     ),
     MutationRoutePattern::method_template("PATCH", "/api/company/companies/*/connectors/*"),
     MutationRoutePattern::template("/api/company/companies/*/credentials/rewrap"),
@@ -2162,6 +2201,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // transaction-owned promotion guard. The rerun route is intentionally absent:
     // it crosses an external worker dispatch and later reconciliation transactions.
     MutationRoutePattern::template("/api/company/companies/*/traces/*/skill-proposals"),
+    // Curation owns admission, source-head fencing, publication and receipts
+    // in one transaction. Review and promotion require a device-backed human.
     MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/curations"),
     MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/review"),
     MutationRoutePattern::template("/api/company/companies/*/decision-curations/*/promote"),
@@ -2194,6 +2235,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/governance/events"),
     MutationRoutePattern::template("/api/company/companies/*/policies/rules"),
     MutationRoutePattern::template("/api/company/companies/*/web-run/egress-policy"),
+    // The web search gateway revalidates SCOPE_TOOLS in its own transaction,
+    // releases it across the provider call, and writes evidence, cache and
+    // its receipt after a second revalidation.
+    MutationRoutePattern::template("/api/company/companies/*/web-search"),
     MutationRoutePattern::template("/api/company/companies/*/review-annotations/*/ack"),
     MutationRoutePattern::template("/api/company/companies/*/tasks/*/dispatch"),
     // zwzy: run telemetry now takes the SCOPE_TASKS authority lock and
@@ -2232,6 +2277,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agent-chat"),
     MutationRoutePattern::template("/api/company/companies/*/companion-history"),
     MutationRoutePattern::template("/api/company/tasks/*/execute-worker"),
+    // The fixed operator-only Mac baseline owns short admission/settlement
+    // transactions and revalidates task authority before any subprocess starts.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/workspace-baseline-selftest",
+    ),
     // Prepared run-fork branch execution performs the task admission lock and
     // revalidation before claiming the branch intent; release the central guard
     // before the handler opens those own transactions.
@@ -3441,6 +3491,13 @@ pub(crate) async fn require_company_mutation_admission(
             let body = json!({ "error": "valid Company OS transport bearer required" });
             #[cfg(feature = "self-improvement")]
             record_learning_admission_refusal(&state, request.uri().path(), status, &body).await;
+            super::governed_analytics::record_admission_refusal(
+                &state,
+                request.uri().path(),
+                status,
+                &body,
+            )
+            .await;
             return Err((status, Json(body)));
         }
     }
@@ -3462,6 +3519,13 @@ pub(crate) async fn require_company_mutation_admission(
         Err(refusal) => {
             #[cfg(feature = "self-improvement")]
             record_learning_admission_refusal(
+                &state,
+                request.uri().path(),
+                refusal.0,
+                &refusal.1 .0,
+            )
+            .await;
+            super::governed_analytics::record_admission_refusal(
                 &state,
                 request.uri().path(),
                 refusal.0,

@@ -1,0 +1,16 @@
+Company OS pi history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/pi/launch-zw4s8671
+Company OS pi history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/pi/launch-yr4ln3k_
+provider history survives cleanup and retry: pi:acp
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-pkm9aswa
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-teftx0hd
+provider history survives cleanup and retry: omp:acp
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-s084edwf
+Company OS omp history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/omp/launch-kuwczb0d
+provider history survives cleanup and retry: omp:tui
+Company OS codex history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/codex/launch-bptho5wc
+Company OS codex history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/codex/launch-43htmz6i
+provider history survives cleanup and retry: codex:acp
+Company OS claude-code history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/claude-code/launch-jxb7rmqd
+Company OS claude-code history: /private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp.E7XppXTabB/home/.hsmii/company-os/runs/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/claude-code/launch-8tpnwq3s
+provider history survives cleanup and retry: claude-code:acp
+company-os-provider-history tests passed

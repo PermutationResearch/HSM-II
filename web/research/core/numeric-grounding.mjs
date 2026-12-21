@@ -152,6 +152,30 @@ export function numeralsIn(text) {
 const MAX_MEASURED = 200_000;
 const DECIMAL_STRING = /^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/;
 
+/** The measure a field path or a phrase names (price, change, return, spread, profit...), or null. */
+export function measureKind(text) {
+  const value=String(text??'').replaceAll('_',' ');
+  if (/\bmarket\s*(?:capitalization|cap)\b/i.test(value)) return 'market_cap';
+  if (/\b(?:profits?|pnl|earnings)\b/i.test(value)) return 'profit';
+  if (/\b(?:revenue|sales)\b/i.test(value)) return 'revenue';
+  if (/\bdividends?\b/i.test(value)) return 'dividend';
+  if (/\b(?:loss(?:es)?|lost|drawdown)\b/i.test(value)) return 'loss';
+  if (/\b(?:returns?|returned|ret)\b/i.test(value)) return 'return';
+  if (/\b(?:chang(?:e|ed)|declin(?:e|ed)|gain(?:ed|s)?|fell|fall|rose|ris(?:e|en)|decreas(?:e|ed)|increas(?:e|ed)|drop(?:ped)?|plung(?:e|ed)|plummet(?:ed)?|surg(?:e|ed)|ralli(?:ed|es)|jump(?:ed)?|slid|slip(?:ped)?|shed|sank|slump(?:ed)?|tumbl(?:e|ed)|climb(?:ed)?)\b/i.test(value)) return 'change';
+  if (/\bspread\b/i.test(value)) return 'spread';
+  if (/\b(?:price|priceusd|quote|bid|ask|mid|close|open|mark)\b/i.test(value)) return 'price';
+  return null;
+}
+
+/** Asset tickers a text names (BTC, ETH, SOL by name or ticker, plus other upper-case tickers). */
+export function assetNames(value) {
+  const names = { bitcoin: 'BTC', btc: 'BTC', ethereum: 'ETH', eth: 'ETH', solana: 'SOL', sol: 'SOL' };
+  const text = String(value ?? '').replaceAll('_', ' ');
+  const known = [...text.matchAll(/\b(BTC|Bitcoin|ETH|Ethereum|SOL|Solana)\b/gi)].map(m => names[m[1].toLowerCase()]);
+  const excluded = new Set(['USD','USDC','USDT','EUR','GBP','CAD','JPY','BTC','ETH','SOL','API','ETF','APR','APY','BPS','ROI','PnL','THE','AND','FOR','FROM','DATA','PRICE']);
+  return [...new Set([...known,...[...text.matchAll(/\b[A-Z]{2,8}\b/g)].map(m=>m[0]).filter(word=>!excluded.has(word))])];
+}
+
 // Spelled-out phrases a visual may use when the field was measured this turn; the verbatim
 // phrase keeps an unrelated "half" (price = 0.5) out. Add a row, don't change the check.
 const SPELLED_ALLOWED = Object.freeze([

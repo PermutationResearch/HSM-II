@@ -1,0 +1,8 @@
+{
+  "reason": "external reserve1259676KiB below1572864KiB; check wrapper lacks test-only watchdog",
+  "cargo_pid": 20062,
+  "owned_child_pids": [
+    26897
+  ],
+  "result": "manual disk-floor stop; no typecheck pass claimed"
+}

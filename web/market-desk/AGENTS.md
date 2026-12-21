@@ -1,3 +1,7 @@
+# Market Desk context
+
+Market Desk is the Company OS market-data and research workspace. Start with `PRODUCT.md` for product context and `CONNECT_FLOW.md` for the separate broker connection, then use the relevant instructions below and the current implementation for the work at hand. The paper harness and broker connection have different boundaries; preserve the order-approval requirements below.
+
 # Financial output evidence
 
 - Do not silently substitute manual assumptions for unavailable measurements in a stock-specific sizing column. Measured sizing must remain unavailable until its data requirements are met; manual what-if calculations require an explicit method choice and label.

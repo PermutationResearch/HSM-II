@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'company_auth::tests::renewal_keeps_the_existing_run_and_immutable_model_before_next_turn' (14908863) panicked at /private/tmp/zeron-auth-renewal-check/company-auth-renewal-red.rs:1883:31:
+the next turn needs fresh authority for the existing run: "the old desktop cannot renew an existing run"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test company_auth::tests::renewal_keeps_the_existing_run_and_immutable_model_before_next_turn ... FAILED
+
+failures:
+
+failures:
+    company_auth::tests::renewal_keeps_the_existing_run_and_immutable_model_before_next_turn
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 38 filtered out; finished in 2.02s
+

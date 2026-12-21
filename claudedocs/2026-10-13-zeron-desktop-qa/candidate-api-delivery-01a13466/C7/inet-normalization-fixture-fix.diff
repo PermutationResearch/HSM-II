@@ -1,0 +1,15 @@
+--- fixture3239a6eaec63
++++ fixtureb8e307e9fafe
+@@ -81,10 +81,10 @@
+   return result.stdout.trim();
+ }
+ const quote = text => `'${String(text).replaceAll("'", "''")}'`;
+-const identity = JSON.parse(sql("SELECT json_build_object('database',current_database(),'login',current_user,'server',inet_server_addr()::text,'port',inet_server_port());"));
++const identity = JSON.parse(sql("SELECT json_build_object('database',current_database(),'login',current_user,'server',host(inet_server_addr()),'port',inet_server_port());"));
+ assert.deepEqual(identity, { database, login: 'company_migration_login', server: '127.0.0.1', port: Number(runtimeUrl.port) });
+ assert.equal(sql('SET ROLE hsm_company_migration_owner; SELECT current_user;'), 'hsm_company_migration_owner');
+-const runtimeIdentity = JSON.parse(sql("SELECT json_build_object('database',current_database(),'login',current_user,'server',inet_server_addr()::text,'port',inet_server_port());", 'HSM_COMPANY_OS_DATABASE_URL'));
++const runtimeIdentity = JSON.parse(sql("SELECT json_build_object('database',current_database(),'login',current_user,'server',host(inet_server_addr()),'port',inet_server_port());", 'HSM_COMPANY_OS_DATABASE_URL'));
+ assert.deepEqual(runtimeIdentity, { ...identity, login: 'company_runtime_login' });
+ const companyId = randomUUID(), humanId = randomUUID(), deviceId = randomUUID(), membershipId = randomUUID(), authorizationId = randomUUID();
+ const device = generateKeyPairSync('ed25519');

@@ -1,0 +1,12 @@
+{
+  "removed_owned_completed_diagnostic_executable": "/private/tmp/zeron-repair-01a13466-app/debug/deps/zeron_ui-b43c52bb48cc5ea4",
+  "binary_sha256": "915d4404bd170f5a0d6f7d1db3a02ca6f679d225771637c2c29fc5de960b401f",
+  "binary_bytes": 347633296,
+  "diagnostic_composer_source_sha256": "ce5417bd03ed1b33d8d1d7b7dfeb6e014e6442faafb11df526c72ed9bd12d953",
+  "source_provenance": "exact inverse of only five approved subsequent layout/fixture edits, in memory; diagnostic messages and other sessions compatibility hunks preserved",
+  "diagnostic_source_snapshot": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/composer-diagnostic-source.rs",
+  "transcript_source_sha256": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "before_free_bytes": 483790848,
+  "after_free_bytes": 827842560,
+  "immediate_free_delta_bytes": 344051712
+}

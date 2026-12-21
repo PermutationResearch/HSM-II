@@ -1,0 +1,137 @@
+{
+  "schema": "company_os.bound_mcp_public_refusal.v1",
+  "passed": false,
+  "database": "fresh",
+  "operator_form": true,
+  "device_signed_worker": true,
+  "binary_sha256": "1b6106b6ff43b7df55630d2e4bbae5a100c3e38457ededaede1a0b2bbd8dec02",
+  "cases": 7,
+  "matched_receipts": 0,
+  "missing_receipts": 7,
+  "forged_and_unissued_no_attribution": true,
+  "wrong_uri_tenant_no_attribution": true,
+  "outcomes": [
+    {
+      "name": "wrong_method",
+      "kind": "governance",
+      "status": 403,
+      "reason": "run_capability_http_scope",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+        "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+        "action_id": "8cdaceeb-23ad-4d7c-81be-e7916a1348a6",
+        "method": "GET",
+        "route_digest": "sha256:4e12dddb1fd573a68434e12a135a7d07d71996e7d4a376f8d8a3fd0aa68fd3e4",
+        "tool_digest": "sha256:9cea81940363dcc6d4495759850f19889e4a160602584e58fff70acac75bbe0c",
+        "code": "run_capability_http_scope"
+      }
+    },
+    {
+      "name": "wrong_route",
+      "kind": "governance",
+      "status": 403,
+      "reason": "run_capability_http_scope",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+        "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+        "action_id": "8cdaceeb-23ad-4d7c-81be-e7916a1348a6",
+        "method": "POST",
+        "route_digest": "sha256:51d3c2122a715015ed1bf575bfaa83efe8de01fb91d5dc7b86b2ef07d7bcf1fe",
+        "tool_digest": "sha256:9cea81940363dcc6d4495759850f19889e4a160602584e58fff70acac75bbe0c",
+        "code": "run_capability_http_scope"
+      }
+    },
+    {
+      "name": "wrong_operation",
+      "kind": "governance",
+      "status": 403,
+      "reason": "run_capability_http_scope",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+        "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+        "action_id": "8cdaceeb-23ad-4d7c-81be-e7916a1348a6",
+        "method": "POST",
+        "route_digest": "sha256:39e4b8393551ff45c1da311da449ea5af38fb1eaa55324e03dba3ca03d9e0524",
+        "tool_digest": "sha256:9cea81940363dcc6d4495759850f19889e4a160602584e58fff70acac75bbe0c",
+        "code": "run_capability_http_scope"
+      }
+    },
+    {
+      "name": "wrong_tool",
+      "kind": "governance",
+      "status": 403,
+      "reason": "run_capability_http_action",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+        "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+        "action_id": "8cdaceeb-23ad-4d7c-81be-e7916a1348a6",
+        "method": "POST",
+        "route_digest": "sha256:4e12dddb1fd573a68434e12a135a7d07d71996e7d4a376f8d8a3fd0aa68fd3e4",
+        "tool_digest": "sha256:adad6ed838e471e1a360ed11fc42b27ca086b10ef3ad63a8070f83ac309ab2d1",
+        "code": "run_capability_http_action"
+      }
+    },
+    {
+      "name": "wrong_tenant",
+      "kind": "governance",
+      "status": 403,
+      "reason": "run_capability_http_company",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+        "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+        "action_id": "8cdaceeb-23ad-4d7c-81be-e7916a1348a6",
+        "method": "POST",
+        "route_digest": "sha256:12d57bff8b3f4eccea8c83af5fe4925e0746d58b8a7ef0a06c26083b4284d71b",
+        "tool_digest": "sha256:9cea81940363dcc6d4495759850f19889e4a160602584e58fff70acac75bbe0c",
+        "code": "run_capability_http_company"
+      }
+    },
+    {
+      "name": "settled_reuse",
+      "kind": "governance",
+      "status": 403,
+      "reason": "run_capability_http_action",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "9773b305-f698-4bdc-b147-881ce9866d0f",
+        "grant_id": "c00baa16-b91b-4c51-94f5-57c3108e00a7",
+        "action_id": "8cdaceeb-23ad-4d7c-81be-e7916a1348a6",
+        "method": "POST",
+        "route_digest": "sha256:4e12dddb1fd573a68434e12a135a7d07d71996e7d4a376f8d8a3fd0aa68fd3e4",
+        "tool_digest": "sha256:9cea81940363dcc6d4495759850f19889e4a160602584e58fff70acac75bbe0c",
+        "code": "run_capability_http_action"
+      }
+    },
+    {
+      "name": "task_anchored",
+      "kind": "task",
+      "task_id": "a57d815e-9e8f-44aa-becc-937f72034b9c",
+      "status": 403,
+      "reason": "run_capability_http_scope",
+      "receipt_found": false,
+      "receipt_id": null,
+      "correlation": {
+        "run_id": "496afcaf-c807-4d79-898b-5e1440a71ccb",
+        "grant_id": "e6c85aa7-4d4d-49e6-95fa-96911f551b60",
+        "action_id": "92ce4195-511f-4cdc-b357-489a726ea366",
+        "method": "GET",
+        "route_digest": "sha256:4e12dddb1fd573a68434e12a135a7d07d71996e7d4a376f8d8a3fd0aa68fd3e4",
+        "tool_digest": "sha256:9cea81940363dcc6d4495759850f19889e4a160602584e58fff70acac75bbe0c",
+        "code": "run_capability_http_scope"
+      }
+    }
+  ],
+  "provider_execution": false,
+  "production_promoted": false
+}

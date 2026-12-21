@@ -1,0 +1,8 @@
+
+running 3 tests
+test governed_picker_requires_authorization_for_a_revoked_device ... ok
+test governed_picker_treats_temporary_company_os_transport_failure_as_retryable ... ok
+test governed_picker_shows_verified_tenant_and_blocks_missing_authority ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

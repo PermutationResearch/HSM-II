@@ -78,7 +78,10 @@ fn run() -> Result<()> {
         let endpoint = company_endpoint(
             &api_base,
             cli.company_id,
-            &format!("agent-runs/{}/capability-actions/provider-evidence", cli.run_id),
+            &format!(
+                "agent-runs/{}/capability-actions/provider-evidence",
+                cli.run_id
+            ),
         )?;
         let payload = json!({
             "runId": cli.run_id,
@@ -86,6 +89,13 @@ fn run() -> Result<()> {
             "report": report,
         });
         let timeout = configured_timeout()?;
+        #[cfg(unix)]
+        if let Some(file) = env::var_os("COMPANY_OS_BROKER_RUN_GRANT_FILE") {
+            let socket = PathBuf::from(file).with_file_name("evidence.sock");
+            if socket.try_exists()? {
+                return desktop_observation(&socket, &payload, timeout);
+            }
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -155,6 +165,31 @@ fn run() -> Result<()> {
     ))
 }
 
+// Older servers accept observations from the admitting desktop. Its one-shot
+// socket lives beside the private run file. No credentials cross this channel.
+#[cfg(unix)]
+fn desktop_observation(path: &Path, payload: &Value, timeout: Duration) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(path).context("desktop evidence channel unavailable")?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(&serde_json::to_vec(payload)?)?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut response = Vec::new();
+    stream
+        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut response)?;
+    if response.len() > MAX_RESPONSE_BYTES {
+        bail!("desktop evidence receipt too large");
+    }
+    let result: Value = serde_json::from_slice(&response)?;
+    if let Some(status) = result["refused"].as_u64() {
+        bail!("Company OS refused desktop provider evidence with HTTP {status}");
+    }
+    validate_receipt(&result, payload)
+}
+
 fn validate_identity(label: &str, value: &str) -> Result<()> {
     if value.is_empty() || value.len() > 256 || value.contains(['\r', '\n']) {
         bail!("{label} is missing or malformed");
@@ -199,7 +234,11 @@ fn validate_report(report: &ReadinessReport, provider: &str, model: &str) -> Res
 }
 
 fn observation_endpoint(base: &str, company_id: Uuid) -> Result<Url> {
-    company_endpoint(base, company_id, "intelligence/resilience/provider-observations")
+    company_endpoint(
+        base,
+        company_id,
+        "intelligence/resilience/provider-observations",
+    )
 }
 
 /// The broker's signed run grant, when both halves are present. One half
@@ -326,6 +365,10 @@ async fn submit_observation(request: reqwest::RequestBuilder, payload: Value) ->
     let body = read_bounded(response).await?;
     let result: Value =
         serde_json::from_slice(&body).context("Company OS evidence response is invalid JSON")?;
+    validate_receipt(&result, &payload)
+}
+
+fn validate_receipt(result: &Value, payload: &Value) -> Result<()> {
     if result.get("ok") != Some(&Value::Bool(true))
         || result.get("executionAuthorityCreated") != Some(&Value::Bool(false))
         || result

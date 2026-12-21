@@ -1,0 +1,487 @@
+{
+  "crates/company-os-core/src/database.rs": "7881210d6bec3a85849d3d24c65283beefb58b909b3b444af589dcbabe6323cd",
+  "crates/company-os-core/src/migration_provenance.rs": "b9a0ba155590b3f702d9c63cfd8363aac4ba9242cedc5a6d11ff628e896a0f17",
+  "crates/company-os-core/src/lib.rs": "64d76e05fe45fdf994d205df2676d38d39712ec80cb4e31b866779179c58f4dd",
+  "crates/company-os-core/build.rs": "57482d7f1aafb127643f37b0518a5a8c520e5a2dc002d033d68b99479e15d26f",
+  "infrastructure/docker/Dockerfile": "273c61d017fca8774ce2c8afd0e10d311fccce6830a243d5ee354c0ce8e8b4cd"
+}
+//! Refuse to apply a migration the rest of the world cannot see.
+//!
+//! Why this exists (bead hsm-vmuz). Auto-migration is a WRITE to shared state
+//! performed from unshared source. Any lane can start a console with
+//! `HSM_COMPANY_OS_AUTO_MIGRATE=1` from its own working tree and apply a
+//! migration that exists only on that disk. The database is a one-way ratchet:
+//! once a migration is applied, `sqlx` refuses to start any binary whose
+//! embedded set lacks it, so the blast radius is every other lane plus main.
+//!
+//! Observed 2026-08-06, fifteen minutes after hsm-q9sc was fixed and verified:
+//! one lane applied `20260806150000` (untracked, on disk only) and
+//! `20260806160000` (committed but unpushed) to the shared live database, and
+//! a binary built from main stopped starting again.
+//!
+//! What does NOT fix it: telling people to commit before migrating. That is the
+//! same discipline assumption that produced hsm-nc6j, hsm-q9sc and hsm-i75c,
+//! and it has failed every time.
+//!
+//! So the binary checks every migration it serves or is about to apply against
+//! `origin/main`. A clean binary must be able to reproduce every applied row;
+//! otherwise it cannot safely serve the database even when auto-migration is
+//! disabled.
+//!
+//! Release images prove their migration set against a fetched canonical
+//! origin/main and release commit during Docker build. The resulting manifest
+//! is embedded in the binary and matched against SQLx's embedded checksums at
+//! runtime, so production needs neither a checkout nor an unpublished override.
+//! Development binaries continue checking the compile-time source tree.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::runtime_policy::is_production_app_env;
+
+/// The migration directory `sqlx::migrate!` embedded, resolved at compile time.
+const RELEASE_MANIFEST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/migration-release-manifest"));
+
+const SOURCE_MIGRATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations");
+
+/// Names the specific versions an operator has authorized to apply unpublished.
+///
+/// Deliberately a version list and not a boolean: a blanket "off" switch is the
+/// thing that gets exported once in a shell profile and disables the guard
+/// forever. Naming each version keeps the escape hatch auditable and greppable.
+const ALLOWLIST_ENV: &str = "HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS";
+
+/// Why a pending migration is not safe to apply to shared state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnpublishedReason {
+    /// No blob for this file exists in `origin/main`.
+    NotCommitted,
+    /// A blob exists in `origin/main` but the local file differs from it.
+    ModifiedLocally,
+    /// The repository has an `origin` remote whose `main` is not known here.
+    OriginMainUnknown,
+    /// The compile-time source directory is unavailable at runtime.
+    SourceDirectoryUnavailable,
+    /// A pending embedded migration no longer has a readable source file.
+    SourceMigrationUnavailable,
+    /// The source directory is present but is not inside a Git repository.
+    SourceNotInRepository,
+    /// The repository has no `origin` remote to prove publication against.
+    OriginRemoteMissing,
+    /// The image manifest does not match this binary's embedded migration set.
+    ReleaseManifestInvalid,
+}
+
+impl UnpublishedReason {
+    fn explain(self) -> &'static str {
+        match self {
+            Self::NotCommitted => "is not committed and pushed to origin/main",
+            Self::ModifiedLocally => "differs from the copy on origin/main",
+            Self::OriginMainUnknown => {
+                "cannot be checked because origin/main is unknown here (run `git fetch origin`)"
+            }
+            Self::SourceDirectoryUnavailable => {
+                "cannot be checked because the compile-time migrations directory is unavailable"
+            }
+            Self::SourceMigrationUnavailable => {
+                "cannot be checked because its compile-time source file is unavailable"
+            }
+            Self::SourceNotInRepository => {
+                "cannot be checked because the migrations directory is not in a Git repository"
+            }
+            Self::ReleaseManifestInvalid => {
+                "does not match the verified release manifest embedded in this binary"
+            }
+            Self::OriginRemoteMissing => {
+                "cannot be checked because the source repository has no origin remote"
+            }
+        }
+    }
+}
+
+/// A migration that is pending against this database and not published.
+#[derive(Debug, Clone)]
+pub struct UnpublishedMigration {
+    pub version: i64,
+    pub file: String,
+    pub reason: UnpublishedReason,
+}
+
+/// Publication for the selected immutable profile; canonical rules are unchanged.
+pub(crate) fn verify_selected_profile(
+    profile: &crate::migration_profile::ResolvedMigrationProfile,
+) -> anyhow::Result<()> {
+    if profile.kind == crate::migration_profile::MigrationProfile::Legacy493 {
+        return crate::migration_profile_provenance::verify(profile);
+    }
+    let versions = profile.migrations().map(|m| m.version).collect();
+    let blocked = classify_runtime(&versions);
+    anyhow::ensure!(blocked.is_empty(), "{}", refusal_message(&blocked));
+    Ok(())
+}
+
+/// Classify pending migrations against the compile-time source tree.
+///
+/// Returns the pending versions that must not be applied. An empty vector means
+/// everything pending is published or every pending version was explicitly
+/// allowlisted. Uncheckable provenance is a refusal, not a success.
+pub fn unpublished_pending(pending: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+    classify_runtime(pending)
+}
+
+/// Classify migrations already present in the database against the exact
+/// source tree embedded in this binary. A binary that cannot name and verify
+/// every applied migration is not allowed to serve that database: SQLx's
+/// one-way migration ledger makes the resulting split-brain effectively
+/// irreversible without the original artifact.
+pub fn unpublished_applied(applied: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+    classify_runtime(applied)
+}
+
+fn classify_runtime(versions: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+    if !RELEASE_MANIFEST.is_empty() {
+        let migrator = sqlx::migrate!("../../migrations");
+        let embedded = migrator.iter().map(|m| (m.version, m.checksum.as_ref()));
+        return classify_release_manifest(RELEASE_MANIFEST, versions, embedded);
+    }
+    let allowed = allowlist_from_env(std::env::var(ALLOWLIST_ENV).ok().as_deref());
+    classify_in(Path::new(SOURCE_MIGRATIONS_DIR), versions, &allowed)
+}
+
+/// A release manifest is trusted only because the image build verified it and
+/// embedded it into this executable. Never load an operator-supplied runtime
+/// manifest: that would turn a publication claim into its own authorization.
+fn classify_release_manifest<'a>(
+    manifest: &[u8],
+    versions: &BTreeSet<i64>,
+    embedded: impl Iterator<Item = (i64, &'a [u8])>,
+) -> Vec<UnpublishedMigration> {
+    use std::collections::BTreeMap;
+    let valid = (|| -> Option<()> {
+        let mut lines = std::str::from_utf8(manifest).ok()?.lines();
+        if lines.next()? != "hsm.company_os.migration_release.v1" {
+            return None;
+        }
+        for label in ["release_commit", "published_main"] {
+            let (key, commit) = lines.next()?.split_once('\t')?;
+            if key != label
+                || commit.len() != 40
+                || !commit
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return None;
+            }
+        }
+        let mut declared = BTreeMap::new();
+        for line in lines {
+            let fields: Vec<_> = line.split('\t').collect();
+            if fields.len() != 4 || fields[0] != "migration" {
+                return None;
+            }
+            let version: i64 = fields[1].parse().ok()?;
+            if version_of(fields[2]) != Some(version)
+                || !fields[2].ends_with(".sql")
+                || fields[2].contains('/')
+            {
+                return None;
+            }
+            if declared.insert(version, fields[3]).is_some() {
+                return None;
+            }
+        }
+        let actual: BTreeMap<_, _> = embedded
+            .map(|(version, checksum)| {
+                (
+# Company OS runtime image: the API binary and the operator console, prebuilt.
+#
+# This image exists so installing Company OS is a pull, not a build. Nothing here
+# should be compiled on an operator's machine — `install.sh` pulls a published
+# tag and starts it.
+#
+# Stages:
+#   console-builder — Next standalone bundle (no npm at install time)
+#   rust-builder    — hsm_console, with migrations embedded by `sqlx::migrate!`
+#   runtime         — both, on a Node base so the console's API route handlers run
+#
+# RTK output projection is not shipped here: model-authored shell in this image
+# runs only through the Docker bash wrapper, which never offers RTK a rewrite
+# (docs/company-os/RTK_OUTPUT_PROJECTION.md).
+
+# ---------------------------------------------------------------------------
+# Console
+# ---------------------------------------------------------------------------
+FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS console-builder
+
+ARG SOURCE_DATE_EPOCH=0
+ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+
+WORKDIR /console
+
+# Lockfile-only layer so dependency installs cache across source edits.
+COPY web/company-console/package.json web/company-console/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY web/company-console/ ./
+
+# `next build` (output: "standalone") plus the asset copy that Next omits —
+# without it the bundle serves HTML with 404s on /_next/static/*.
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+# ---------------------------------------------------------------------------
+# API binary
+# ---------------------------------------------------------------------------
+FROM rust:1.93-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea AS rust-builder
+
+ARG SOURCE_DATE_EPOCH=0
+ARG DEBIAN_SNAPSHOT=20260902T000000Z
+ARG VCS_REF
+ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+
+# The snapshot must not predate the pinned base images (node 2026-08-25,
+# rust 2026-02-25, pinned 2026-09-02): an older snapshot cannot satisfy the
+# dependencies of packages the base already carries at newer versions.
+# The slim base images ship no ca-certificates, so the snapshot mirror is
+# reached over plain http; apt still verifies every Release file against the
+# Debian archive keyring, and the snapshot timestamp keeps the build
+# reproducible. ca-certificates is installed below for everything else.
+RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\n\
+deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
+deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+      "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
+    && rm -f /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Check-Valid-Until=false update \
+    && apt-get install -y --no-install-recommends \
+      pkg-config \
+      libssl-dev \
+      ca-certificates \
+      curl \
+      git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+
+# Every workspace member's manifest has to be present for cargo to resolve the
+# workspace, even though only hsm_console is built.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY native ./native
+COPY research ./research
+COPY external_integrations/hermes/hermes-bridge ./external_integrations/hermes/hermes-bridge
+COPY src ./src
+
+# `sqlx::migrate!("../../migrations")` embeds every migration into the binary at
+# compile time, so the running image carries its own schema history.
+COPY migrations ./migrations
+COPY infrastructure/docker/verify-migration-release.sh /tmp/verify-migration-release.sh
+# Verify publication before compiling SQL into a release image.
+RUN sh /tmp/verify-migration-release.sh "$VCS_REF" /build/migrations /tmp/company-os-migration-provenance
+
+# `include_str!` reaches outside src/ for the architecture blueprint, review
+# eval pack, and two console TypeScript modules the agent-chat contract tests
+# assert against.
+COPY config ./config
+COPY web/company-console/app ./web/company-console/app
+COPY architecture ./architecture
+
+# Keep the release build within the memory envelope of the local/CI builder.
+# `full` is the default feature set, named here so the image is explicit about
+# shipping the whole plugin ring (docs/company-os/PLUGIN_RING.md).
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    HSM_VERIFIED_MIGRATION_MANIFEST=/tmp/company-os-migration-provenance CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console --features full,otlp-telemetry \
+    && cp target/release/hsm_console /usr/local/bin/hsm_console
+
+# ---------------------------------------------------------------------------
+# Runtime
+# ---------------------------------------------------------------------------
+FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS runtime
+
+ARG SOURCE_DATE_EPOCH=0
+ARG DEBIAN_SNAPSHOT=20260902T000000Z
+ARG VCS_REF=unknown
+ARG VERSION=dev
+LABEL org.opencontainers.image.source="https://github.com/PermutationResearch/HSM-II" \
+# Operating-history compatibility and promotion plan
+
+Status: read-only planning. No SQL connection, database mutation, source/index
+edit, compiler, test, publication, or promotion was performed by this analysis.
+The parent is still responsible for the running private acceptance gate.
+
+## Decision
+
+The current canonical 541-migration candidate is not an in-place upgrade of the
+recorded 493-migration operating history. Finish and retain its private gate, but
+do not attach it to that operating database. The concrete preferred proposal is
+a separately implemented, published compatibility profile: retain canonical
+541 unchanged; select the exact legacy desktop SQL at version 10000 in the
+legacy profile, preserve the 48 absent canonical migrations at their original
+versions and bytes, and append a legacy-only forward erasure migration. That
+profile contains 542 entries. It avoids broad operating-data remapping and is
+legitimate only with the exact preflight, bounded backfill authorization, clone
+proofs, and publication support specified below. Existing tools do not provide
+that profile today.
+
+Canonical shadow/data-transfer cutover is the fallback if live history does not
+match this profile, a data-bearing clone cannot pass, or maintaining two
+explicitly published histories is rejected. Its executable sequence is also
+retained below. Neither path is an action performed by this analysis.
+
+Neither route rewrites an applied checksum or silently renames an applied
+migration. The existing forward files alone do not resolve the history collision.
+
+## Exact recorded mismatch
+
+The cross-candidate comparison is:
+
+`/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/checkpoint-01a13466/cross-candidate-migration-comparison.json`
+
+It identifies Zeron tree `586a7c7c5b53ca9ec3781624b30b68c831702a0e` and integration
+tree `1a95a2e81741dfa96863e3495b8a24bcce2974db`, 493 common versions, one changed
+version, no missing legacy versions, and 48 extra candidate versions. Forty-four
+extras precede `20261013010000`; the four later extras are `20261013010100`,
+`20261013010200`, `20261013020000`, and `20261013020100`.
+
+| Version | Recorded legacy meaning | Canonical candidate meaning |
+| --- | --- | --- |
+| 20261013010000 | Desktop agent assignment scope | Company erasure outbox |
+| 20261013020000 | Not in recorded legacy baseline | Outside-agent consent |
+| 20261013020100 | Not in recorded legacy baseline | Forward desktop reconciliation preserving CRM capture and agent-app authority |
+
+SHA-384 of the preserved legacy desktop SQL (14,666 bytes):
+
+```text
+04bf2488944be01a08357095e32dea2855ed0a4bd27ef57e2a9d86577c8cadf6e8e5e12a9d23874f625ad6f243c40665
+```
+
+Preserved file:
+`/Volumes/HSMAuditBuildCache/session-integration-20261013-01a134ae/snapshot/migrations/20261013010000__desktop_agent_assignment_scope.sql`
+
+The same legacy checksum and filename appear in Zeron's
+`private-candidate-prepared.json`. Its separate `schema_verified` receipt proves
+its own private baseline replay, not an operating-data upgrade of this candidate.
+
+SHA-384 of canonical erasure SQL (3,900 bytes):
+
+```text
+a2726e6eba8704634c14932371949250c98707a6fe03643625164ec115544f35d01fbbc3cb2c1f9bda856c699b1a1970
+```
+
+Canonical forward consent checksum:
+
+```text
+8303afb00baaa1bff0020f624933c56a7c99e44ddfd73ca1c73d3b614133d6ffc784e5b464a7a04d5b9929e8ea7a7e1e
+```
+
+Canonical forward desktop checksum:
+
+```text
+06b52cd951cd7a86d422d185b637c0742177e0c14f3961073240107a77016ab68d7b026b1e4ee5bc48981a73512e8968
+```
+
+These are file/evidence comparisons. The current operating ledger has not been
+queried in this analysis. Its complete live inventory must be captured and
+matched before choosing a rollout target; a count of 493 is insufficient.
+
+## Why a startup attempt is unsafe
+
+`scripts/company-os-integrate.mjs::migrationDelta` requires every baseline
+filename/checksum to remain identical, and all additions to be newer than the
+baseline head. It will reject this recorded baseline both for the collision and
+for the 44 backfilled older versions.
+
+The installed SQLx 0.8.6 migrator validates applied-version presence, then walks
+the ordered embedded set. Missing migrations are applied as encountered; the
+checksum is compared when an already-applied version is encountered. After
+publication, an auto-migrating canonical binary could apply the 44 missing older
+migrations and only then fail on the 10000 checksum. Such an attempt can leave
+the operating database advanced while the application still fails.
+
+The current Company OS publication guard reads applied version IDs, not the
+stored ledger checksums. With auto-migration disabled, its connection path does
+not call `Migrator.run`; that path therefore does not perform SQLx's actual
+checksum check. Disabling auto-migration is not an operating compatibility proof.
+Do not use a successful socket connection or partial startup as rollout evidence.
+
+Production provenance still requires migrations reproducible from publication
+and the exact embedded release manifest. Its private unpublished allowlist is
+ignored in production. A private gate neither repairs this history nor authorizes
+promotion.
+
+## Executable fallback sequence: canonical shadow convergence
+
+### 1. Finish the current candidate without touching operating state
+
+Join the parent's current build/runtime checks. Require the final
+`verification.json` to report `integration_verified`, with every requested gate
+passed and source tree matching the final committed candidate. Preserve the
+binary, Console assets, receipts, migration files, and their digests durably.
+Run normal scoped commit and pre-push checks through the repository wrappers.
+Use the existing publication/release process; do not derive publication from a
+cached `origin/main` or the private migration allowlist.
+
+The 541 count and comparison tree above are the inspected migration set, not a
+substitute for the final source-tree receipt after the C8 desktop source changes.
+Recompute the final migration manifest and compare all file bytes before rollout.
+
+### 2. Review an exact operating-data rehearsal request
+
+Name the operating database identity, source release artifact, target clone and
+new shadow identities, secure storage location, responsible operator, downtime
+window, and rollback policy. Protect backups and operating-data clones as live
+data. The prior external-storage authorization covers generated build caches
+and integration artifacts, not operating databases, credentials, or history.
+Use an explicitly approved secure location; do not place this backup on LaCie by
+inference from the cache-relocation approval.
+
+Existing restore admission requires an exact-input ledger approval and an
+idempotency key. `scripts/company_os_restore.sh` states that a shell `--yes` is
+not approval: the command runner verifies a ledger approval for the exact input.
+The clone restore therefore needs that governed approval, in addition to the
+human's operating-data rehearsal authorization. Do not synthesize approval rows.
+
+### 3. Capture live identity and the immutable migration inventory read-only
+
+After approval, use a configured read-only service explicitly bound to the
+approved source. Do not rely on defaults or print connection credentials.
+For example, with the service definition supplied through the approved secure
+configuration (the name here must be configured, not guessed):
+
+```sh
+psql 'service=company_operating_readonly' -X -v ON_ERROR_STOP=1 \
+  --csv --output "$APPROVED_RECEIPT_DIR/operating-migrations.csv" <<'SQL'
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout = '30s';
+SELECT current_database(), current_user, inet_server_addr(), inet_server_port();
+SELECT version, description, success, encode(checksum, 'hex') AS sha384
+FROM public._sqlx_migrations ORDER BY version;
+COMMIT;
+SQL
+```
+
+Abort on unexpected database identity, dirty/failed migrations, additional
+versions, or any unexpected checksum difference. Match all successful rows to
+preserved original SQL, not only version 10000. Record the source artifact and
+role graph. Missing authorization to inspect the ledger is a blocker; do not
+silently grant privileges to proceed.
+
+### 4. Create and prove a restorable legacy clone
+
+Use the existing governed backup/restore entrypoints with explicit inputs. The
+backup implementation otherwise defaults to the operating URL; always supply
+`HSM_COMPANY_OS_DATABASE_URL` from approved secure configuration. Commands below
+are future rollout steps, not actions executed by this analysis:
+
+```sh
+HSM_COMPANY_OS_DATABASE_URL="$APPROVED_OPERATING_BACKUP_URL" \
+  bash scripts/company_os_backup.sh --output "$APPROVED_BACKUP_PATH"
+
+HSM_COMMAND_APPROVAL_ID="$EXACT_INPUT_RESTORE_APPROVAL_ID" \
+HSM_COMMAND_IDEMPOTENCY_KEY="$EXACT_RESTORE_IDEMPOTENCY_KEY" \
+  bash scripts/company_os_restore.sh \
+    --input "$APPROVED_BACKUP_PATH" --target "$APPROVED_EMPTY_LEGACY_CLONE_URL"
+```
+

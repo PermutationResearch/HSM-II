@@ -1,0 +1,20 @@
+{
+  "baseline": "8a0c4463f848b58e1d0f121b44aff34c54bdf73c",
+  "status": "proposal_only",
+  "hashes": {
+    "rust-caller.patch": "abc0bd40a2567c47371fdfbcc54559dba0a96cb64575b5282a21b66eb8be21e9",
+    "20261013020300__human_decider_authority_lock.sql": "4acc754901a8406bde40577895b81c462e3b818c233bab17a3c8f89c3d5980d3",
+    "authority-before.rs": "5284c8832b3730c16ad5bbeaa1e9272a475c94085e7661b9483cf044d2f58449",
+    "authority-after.rs": "dfa9d0fb08678a07147565d672ead16c6b1fd947e876e09f41bb5222f5ca1d2f"
+  },
+  "not_run": [
+    "Cargo build",
+    "private database replay",
+    "public approval regression"
+  ],
+  "static_checks": {
+    "rustfmt": "passed",
+    "exact_query_semantics_whitespace_and_schema_qualification_only": "passed",
+    "all_caller_logic_except_inline_query_unchanged": "passed"
+  }
+}

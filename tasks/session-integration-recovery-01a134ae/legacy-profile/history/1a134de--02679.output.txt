@@ -1,0 +1,7 @@
+91:        // but it really only matters for parsing the version and description.
+97:        let parts = file_name.splitn(2, '_').collect::<Vec<_>>();
+112:        // remove the `.sql` and replace `_` with ` `
+113:        let description = parts[1]
+115:            .replace('_', " ")
+132:                Cow::Owned(description),
+6b331748d0240225944675e27ee7317b39c627a36f163b5b87541213bdedb768b21c6a2620a5514cd6f622fa9692a242

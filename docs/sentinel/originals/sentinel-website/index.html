@@ -1,0 +1,754 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sentinel — Turn AI Trust into a Pricing Superpower</title>
+    <meta
+      name="description"
+      content="Sentinel intercepts AI agent requests, scores reputation in real-time, and applies dynamic pricing. Good actors pay less. Bad actors pay more. Decisions in under 70ms."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media = 'all'"
+    />
+    <noscript
+      ><link
+        href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap"
+        rel="stylesheet"
+    /></noscript>
+    <link rel="preload" as="image" href="assets/hero-bg-selected.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- ══════════════════ NAV ══════════════════ -->
+    <nav class="nav" id="nav">
+      <div class="nav-edge">
+        <div class="nav-inner">
+          <a href="#" class="nav-logo">
+            <img src="assets/logo.png" alt="Sentinel mark" />
+            [ SENTINEL ]
+          </a>
+          <div class="nav-links">
+            <a href="#catalog">Product</a>
+            <a href="#how-it-works">How it works</a>
+            <a href="#feed">Live feed</a>
+            <a href="#tiers">Trust tiers</a>
+            <a href="/docs/" target="_blank">Docs</a>
+          </div>
+          <div class="nav-right">
+            <button class="nav-cmdk" id="cmdkOpen" aria-label="Open command menu">
+              Search <kbd>⌘K</kbd>
+            </button>
+            <a href="#cta" class="btn btn--green btn--sm">Request Demo</a>
+            <button class="nav-burger" id="burger" aria-label="Menu" aria-expanded="false">
+              ≡
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="nav-mobile" id="navMobile">
+        <a href="#catalog">Product</a>
+        <a href="#how-it-works">How it works</a>
+        <a href="#feed">Live feed</a>
+        <a href="#tiers">Trust tiers</a>
+        <a href="/docs/" target="_blank">Docs</a>
+      </div>
+    </nav>
+
+    <main class="edge" style="padding-top: var(--nav-h)">
+      <!-- ══════════════════ HERO ══════════════════ -->
+      <section class="hero" id="hero">
+        <canvas class="hero-dots" id="heroDots" aria-hidden="true"></canvas>
+        <div class="hero-center">
+          <a class="hero-chip" href="#feed">
+            <span class="tag">LIVE</span>
+            <span class="txt">Reputation-priced AI security&nbsp;→</span>
+          </a>
+
+          <h1>Turn AI trust into<br />a pricing <em>superpower.</em></h1>
+
+          <p class="hero-sub">
+            We reward good behavior with faster, cheaper AI. Risky behavior gets throttled, blocked,
+            and priced higher. Trust score in under 70ms.
+          </p>
+
+          <div class="hero-ctas">
+            <div class="hero-ctas-row">
+              <a href="#cta" class="btn btn--green">Request Demo</a>
+              <a href="#how-it-works" class="btn btn--outline">How it works</a>
+            </div>
+            <div class="hero-code">
+              <span class="dollar">$</span>
+              <span id="scoreCmd">curl -X POST https://api.sentinel.com/v1/score</span>
+              <button id="copyBtn" aria-label="Copy command">Copy</button>
+            </div>
+            <span class="hero-note">one call · every signal · risk score in &lt;70ms</span>
+          </div>
+        </div>
+
+        <div class="hero-ticker">
+          <p class="hero-ticker-label">Trusted by builders</p>
+          <div class="ticker-track">
+            <div class="ticker-inner" id="tickerInner">
+              <span>AI21 Labs</span>
+              <span>Cohere</span>
+              <span>Perplexity</span>
+              <span>Replicate</span>
+              <span>Scale AI</span>
+              <span>Vercel</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [1/9] PRODUCT CATALOG ══════════════════ -->
+      <section id="catalog">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>PRODUCT CATALOG</span><span class="fill"></span
+            ><span class="idx">[<b>1</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">
+            Every layer between an unknown agent <span class="dim">and your <em>margin.</em></span>
+          </h2>
+          <p class="sec-sub reveal">
+            Focused primitives for inspecting, scoring, throttling, and pricing AI traffic.
+          </p>
+
+          <div class="catalog reveal">
+            <div class="catalog-list" id="catalogList" role="tablist"></div>
+            <div class="catalog-detail" id="catalogDetail"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [2/9] WHAT WE DO ══════════════════ -->
+      <section id="what-we-do">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>WHAT WE DO</span><span class="fill"></span
+            ><span class="idx">[<b>2</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body wwd">
+          <div class="lines reveal">
+            <div class="dim">Good behavior gets you more.</div>
+            <div>Bad actors pay more.</div>
+            <div class="green">Revenue-neutral <em>by design.</em></div>
+          </div>
+          <p class="tagline reveal">
+            Reputation-priced security for the AI era. One API, every signal.
+          </p>
+
+          <div class="split reveal">
+            <div class="split-panel split--good">
+              <p class="split-eyebrow">For trusted agents</p>
+              <h3 class="split-headline">Good behavior<br />gets you <em>more.</em></h3>
+              <p class="split-copy">
+                Our security layer dynamically prices access based on trust, reducing abuse and
+                improving reliability for everyone.
+              </p>
+              <div class="split-card">
+                <div class="metric-row">
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Trust score</span
+                    ><span class="metric-val">92<small>/100</small></span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Speed</span><span class="metric-val">FAST ↑</span>
+                  </div>
+                </div>
+                <div class="metric-row">
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Price</span><span class="metric-val">↓ 61%</span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Rate limit</span><span class="metric-val">↑ 3.2×</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="split-panel split--bad">
+              <p class="split-eyebrow">For risky agents</p>
+              <h3 class="split-headline">Bad actors<br />pay <em>more.</em></h3>
+              <p class="split-copy">
+                We detect abuse in real-time and apply dynamic friction. Higher cost, lower
+                priority, zero tolerance.
+              </p>
+              <div class="split-card">
+                <div class="metric-row">
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Latency</span
+                    ><span class="metric-val metric-val--red">↓ 420%</span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Speed</span
+                    ><span class="metric-val metric-val--red">SLOW ✕</span>
+                  </div>
+                </div>
+                <div class="metric-row">
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Price</span
+                    ><span class="metric-val metric-val--red">7.8×</span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-lbl">Trust score</span
+                    ><span class="metric-val metric-val--red">12<small>/100</small></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [3/9] HOW IT WORKS ══════════════════ -->
+      <section id="how-it-works">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>HOW IT WORKS</span><span class="fill"></span
+            ><span class="idx">[<b>3</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">Security that thinks in <em>real-time.</em></h2>
+          <p class="sec-sub reveal">
+            Our Reputation API analyzes every request across millions of signals. Risk score in
+            &lt;70ms. <a href="/docs/" target="_blank">Explore the API →</a>
+          </p>
+
+          <div class="hiw-grid">
+            <div class="code-panel reveal">
+              <div class="code-tabs">
+                <span class="code-file" id="codeFile">score.sh</span>
+                <button class="code-tab active" data-code="curl">$_ cURL</button>
+                <button class="code-tab" data-code="node">TS Node</button>
+                <button class="code-tab" data-code="response">{} Response</button>
+              </div>
+              <div class="code-body active" data-code="curl" id="codeCurl"></div>
+              <div class="code-body" data-code="node" id="codeNode"></div>
+              <div class="code-body" data-code="response" id="codeResponse"></div>
+            </div>
+
+            <div class="hiw-steps">
+              <div class="hiw-step reveal">
+                <span class="step-tag"><b>01</b> / INSPECT</span>
+                <h3>Every prompt scanned in parallel.</h3>
+                <p>
+                  Dual-model ML pipeline scans every prompt for injection, jailbreaks, and PII
+                  leaks. DeBERTa + PromptGuard 2 running side by side.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"><b>02</b> / SCORE</span>
+                <h3>Reputation with memory.</h3>
+                <p>
+                  On-chain ERC-8004 reputation with two-speed decay lanes, network consensus, and
+                  dimensional scoring across honesty, capability, and legal compliance.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"><b>03</b> / ENFORCE</span>
+                <h3>Block, challenge, or throttle.</h3>
+                <p>
+                  Action follows trust tier. Falsely penalized agents get a probation recovery path
+                  — five clean passes to graduate back to good standing.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"><b>04</b> / PRICE</span>
+                <h3>Dynamic multipliers, tuned live.</h3>
+                <p>
+                  Multi-armed bandit optimization sets the multiplier. Trusted agents get 60% off.
+                  Risky agents pay 2.5×. Revenue-neutral by design.
+                </p>
+              </div>
+              <div class="hiw-step payoff reveal">
+                <span class="step-tag"><b>05</b> / NETWORK</span>
+                <h3>One bad actor, flagged <em>everywhere.</em></h3>
+                <p>
+                  Steps 01–04 are the build. This is the payoff: entity reputation follows actors
+                  across the network, so an agent burned at one API arrives at yours already priced
+                  for risk.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [4/9] LIVE FEED ══════════════════ -->
+      <section id="feed">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>LIVE FEED</span><span class="fill"></span
+            ><span class="idx">[<b>4</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <div class="feed-grid">
+            <div class="reveal">
+              <div class="feed-live">
+                <span class="feed-dot"></span>
+                <span class="feed-dot-label">LIVE FEED</span>
+              </div>
+              <h2 class="sec-title">Real-time decisions.<br />Real business <em>impact.</em></h2>
+              <p class="sec-sub">Every request. Every decision. Every millisecond counts.</p>
+              <div class="feed-stats">
+                <div class="feed-stat">
+                  <span class="v">24.8M</span><span class="l">Requests · today</span>
+                </div>
+                <div class="feed-stat">
+                  <span class="v v--red">1.6M</span><span class="l">Blocked · today</span>
+                </div>
+                <div class="feed-stat">
+                  <span class="v v--green">$312K</span><span class="l">Cost saved · today</span>
+                </div>
+                <div class="feed-stat">
+                  <span class="v">380ms</span><span class="l">Latency p95 · today</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="terminal reveal">
+              <div class="terminal-bar">
+                <span class="tdot tdot--r"></span><span class="tdot tdot--y"></span
+                ><span class="tdot tdot--g"></span>
+                <span class="terminal-title">sentinel-decisions.log</span>
+              </div>
+              <div class="terminal-body" id="termBody"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [5/9] USE CASES ══════════════════ -->
+      <section id="use-cases">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>USE CASES</span><span class="fill"></span
+            ><span class="idx">[<b>5</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">
+            Built for everyone with a model <span class="dim">and a <em>bill.</em></span>
+          </h2>
+
+          <div class="uc-grid reveal">
+            <div class="uc-card">
+              <p class="kicker">API platforms</p>
+              <h3>Reputation-price every request.</h3>
+              <p>
+                Stop charging saints and abusers the same rate. Trust-tier multipliers turn your
+                pricing into a security control — revenue-neutral by design.
+              </p>
+            </div>
+            <div class="uc-card">
+              <p class="kicker">AI agents</p>
+              <h3>Earn trust, pay less, move faster.</h3>
+              <p>
+                Well-behaved agents build reputation that travels with them: lower prices, higher
+                rate limits, and a fast lane at every Sentinel-protected API.
+              </p>
+            </div>
+            <div class="uc-card">
+              <p class="kicker">Security teams</p>
+              <h3>Block injection, jailbreaks, PII.</h3>
+              <p>
+                Dual-model inspection on every prompt and response, a real-time decision stream to
+                your SIEM, and webhooks for the incidents that matter.
+              </p>
+            </div>
+            <div class="uc-card">
+              <p class="kicker">Finance / RevOps</p>
+              <h3>Dynamic pricing without the revenue risk.</h3>
+              <p>
+                Multi-armed bandit multipliers rebalance continuously: discounts for trust are
+                funded by risk premiums, not your margin.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [6/9] TRUST LAYER ══════════════════ -->
+      <section id="trust-layer">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>TRUST LAYER</span><span class="fill"></span
+            ><span class="idx">[<b>6</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body trustlayer-body">
+          <span class="label label--green reveal">THE REPUTATION ENGINE</span>
+          <h2 class="sec-title reveal" style="margin-top: 14px">
+            The reputation engine behind every <em>decision.</em>
+          </h2>
+          <p class="sec-sub reveal">
+            Every AI request passes through our Trust Layer — a real-time scoring engine that
+            evaluates behavioral signals, historical patterns, and network consensus to assign a
+            trust score in under 70ms.
+          </p>
+          <div class="tl-metrics reveal">
+            <div class="tl-cell">
+              <span class="v">&lt;70<span class="u">ms</span></span
+              ><span class="l">trust score, p95</span>
+            </div>
+            <div class="tl-cell">
+              <span class="v">2<span class="u">models</span></span
+              ><span class="l">DeBERTa + PromptGuard 2 in parallel</span>
+            </div>
+            <div class="tl-cell">
+              <span class="v">3<span class="u">dims</span></span
+              ><span class="l">honesty · capability · compliance</span>
+            </div>
+          </div>
+          <a href="#cta" class="btn btn--green reveal" style="margin-top: 36px">See it in action</a>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [7/9] INTEGRATION ══════════════════ -->
+      <section id="integration">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>INTEGRATION</span><span class="fill"></span
+            ><span class="idx">[<b>7</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <div class="int-grid">
+            <div class="reveal">
+              <h2 class="sec-title">Seamless integration.<br />Maximum <em>control.</em></h2>
+              <p class="sec-sub">
+                Drop in our API. Keep your stack. We'll handle the risk. You keep building.
+              </p>
+              <ul class="check-list">
+                <li>
+                  <span class="tick">[✓]</span>One REST call per request — any language, any runtime
+                </li>
+                <li>
+                  <span class="tick">[✓]</span>Webhooks stream every decision event in real time
+                </li>
+                <li>
+                  <span class="tick">[✓]</span>Trust tiers map to your existing pricing and rate
+                  limits
+                </li>
+                <li>
+                  <span class="tick">[✓]</span>Probation recovery keeps false positives from
+                  becoming churn
+                </li>
+              </ul>
+              <div class="sdk-tags">
+                <span class="sdk-tag">API</span>
+                <span class="sdk-tag">SDKs</span>
+                <span class="sdk-tag">Webhooks</span>
+              </div>
+              <div class="int-actions">
+                <a href="/docs/" class="btn btn--black" target="_blank">View Docs →</a>
+                <a href="#cta" class="btn btn--outline">Talk to sales</a>
+              </div>
+            </div>
+
+            <div class="terminal reveal">
+              <div class="terminal-bar">
+                <span class="tdot tdot--r"></span><span class="tdot tdot--y"></span
+                ><span class="tdot tdot--g"></span>
+                <span class="terminal-title">webhook — decision.created</span>
+              </div>
+              <div class="terminal-body terminal-body--static">
+                <span class="t-dim">// POST https://your-app.com/webhooks/sentinel</span>
+                {
+                <span class="t-green">"event"</span>:
+                <span class="t-white">"decision.created"</span>,
+                <span class="t-green">"user_id"</span>: <span class="t-white">"user_123"</span>,
+                <span class="t-green">"score"</span>: <span class="t-amber">92</span>,
+                <span class="t-green">"tier"</span>: <span class="t-white">"trusted"</span>,
+                <span class="t-green">"action"</span>: <span class="t-white">"allow"</span>,
+                <span class="t-green">"multiplier"</span>: <span class="t-amber">0.4</span>,
+                <span class="t-green">"latency_ms"</span>: <span class="t-amber">48</span> }
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [8/9] TRUST TIERS ══════════════════ -->
+      <section id="tiers">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>TRUST TIERS</span><span class="fill"></span
+            ><span class="idx">[<b>8</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">
+            Simple pricing, <span class="dim">by <em>behavior.</em></span>
+          </h2>
+          <p class="sec-sub reveal">
+            One meter: trust. Multipliers rebalance continuously via multi-armed bandit
+            optimization, so discounts for good actors are funded by risk premiums — not your
+            margin.
+          </p>
+
+          <div class="tiers reveal">
+            <div class="tier tier--featured">
+              <span class="tier-tag">Fast lane</span>
+              <div class="tier-name">Trusted</div>
+              <div class="tier-range">Score 80–100</div>
+              <div class="tier-mult tier-mult--green">0.4× <span class="per">price</span></div>
+              <p class="tier-desc">Proven agents earn the discount — and the throughput.</p>
+              <ul class="tier-feats">
+                <li>Up to 60% off per request</li>
+                <li>3.2× rate limits</li>
+                <li>Priority routing</li>
+                <li>Reputation travels with the agent</li>
+              </ul>
+            </div>
+            <div class="tier">
+              <div class="tier-name">Standard</div>
+              <div class="tier-range">Score 41–79</div>
+              <div class="tier-mult">1.0× <span class="per">price</span></div>
+              <p class="tier-desc">
+                New and unproven traffic pays list price while it earns a history.
+              </p>
+              <ul class="tier-feats">
+                <li>List pricing, standard limits</li>
+                <li>Every request builds reputation</li>
+                <li>Clean passes raise the score</li>
+                <li>Full decision webhooks</li>
+              </ul>
+            </div>
+            <div class="tier">
+              <div class="tier-name">Risky</div>
+              <div class="tier-range">Score 0–40</div>
+              <div class="tier-mult tier-mult--red">2.5× <span class="per">price</span></div>
+              <p class="tier-desc">
+                Abuse gets friction: higher cost, lower priority, zero tolerance.
+              </p>
+              <ul class="tier-feats">
+                <li>Risk premium up to 2.5×</li>
+                <li>Throttled &amp; challenged</li>
+                <li>Blocked at the floor</li>
+                <li>Probation: five clean passes to graduate</li>
+              </ul>
+            </div>
+          </div>
+          <p class="tiers-note reveal">
+            〉 Revenue-neutral by design —
+            <b>the bandit rebalances multipliers so your total take stays flat.</b>
+          </p>
+        </div>
+      </section>
+
+      <!-- ══════════════════ [9/9] FAQ ══════════════════ -->
+      <section id="faq">
+        <div class="sh" data-sh>
+          <div class="sh-inner">
+            <span><span class="chev">〉</span>FAQ</span><span class="fill"></span
+            ><span class="idx">[<b>9</b>/9]</span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">
+            The fine print, <span class="dim">in plain <em>English.</em></span>
+          </h2>
+
+          <div class="faq-tabs reveal" id="faqTabs">
+            <button class="faq-tab active" data-cat="all">All</button>
+            <button class="faq-tab" data-cat="scoring">Scoring</button>
+            <button class="faq-tab" data-cat="pricing">Pricing</button>
+            <button class="faq-tab" data-cat="platform">Platform</button>
+          </div>
+          <div class="faq-list reveal" id="faqList">
+            <div class="faq-item" data-cat="scoring">
+              <button class="faq-q">
+                <span class="qn">01</span>How is the trust score computed?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                Every request is scored across behavioral signals, historical patterns, and network
+                consensus, with dimensional scoring across honesty, capability, and legal
+                compliance. The result is a 0–100 score returned in under 70ms, mapped to a trust
+                tier.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="scoring">
+              <button class="faq-q">
+                <span class="qn">02</span>What happens to falsely flagged agents?<span class="qs"
+                  >+</span
+                >
+              </button>
+              <div class="faq-a">
+                They enter probation, not exile. The probation recovery path restores standing after
+                five consecutive clean passes — so one bad classification never becomes permanent
+                churn.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="scoring">
+              <button class="faq-q">
+                <span class="qn">03</span>Does scoring slow down my API?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                Trust scores return in under 70ms at p95. The dual-model inspection pipeline
+                (DeBERTa + PromptGuard 2) runs in parallel, not in sequence, precisely to stay
+                inside your latency budget.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="pricing">
+              <button class="faq-q">
+                <span class="qn">04</span>What does "revenue-neutral" actually mean?<span class="qs"
+                  >+</span
+                >
+              </button>
+              <div class="faq-a">
+                Multipliers are set by multi-armed bandit optimization that continuously rebalances:
+                the discounts trusted agents earn (down to 0.4×) are funded by the premiums risky
+                agents pay (up to 2.5×). Your total take stays flat while abuse gets more expensive.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="pricing">
+              <button class="faq-q">
+                <span class="qn">05</span>Can I use the scores without the dynamic pricing?<span
+                  class="qs"
+                  >+</span
+                >
+              </button>
+              <div class="faq-a">
+                Yes. The <code>/v1/score</code> response includes the raw score, tier, and
+                recommended multiplier — enforce with blocks and throttles only, and adopt pricing
+                when you're ready.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="platform">
+              <button class="faq-q">
+                <span class="qn">06</span>Do I need a wallet or blockchain setup?<span class="qs"
+                  >+</span
+                >
+              </button>
+              <div class="faq-a">
+                No. On-chain ERC-8004 reputation with two-speed decay lanes is available for teams
+                that want portable, verifiable reputation — but the default integration is a plain
+                REST API with no wallet and no crypto exposure to your customers.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="platform">
+              <button class="faq-q">
+                <span class="qn">07</span>How do webhooks work?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                Subscribe to the decision event stream and receive every score, action, and
+                multiplier in real time — ready for your SIEM, billing system, or incident tooling.
+              </div>
+            </div>
+            <div class="faq-item" data-cat="platform">
+              <button class="faq-q">
+                <span class="qn">08</span>What does integration look like?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                One REST call per request from any language, SDKs for the common stacks, and
+                webhooks for the event stream. Drop in the API, keep your stack, map tiers to the
+                pricing and rate limits you already have.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ══════════════════ WORDMARK CTA ══════════════════ -->
+      <section class="wordmark-cta" id="cta">
+        <div class="wm-card">
+          <div class="rot-line">
+            Turn trust into your<br /><span class="rot-word" id="rotWord">pricing</span>
+            <em>advantage.</em>
+          </div>
+          <a href="#" class="btn btn--green">Request Demo</a>
+          <p class="wm-contact">hello@sentinel.ai</p>
+          <div class="wm-ticker">
+            <span>TRUST SCORE <b>&lt;70MS</b></span>
+            <span>TRUSTED <b>0.4×</b></span>
+            <span>RISKY <b>2.5×</b></span>
+            <span>REVENUE <b>NEUTRAL</b></span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ══════════════════ FOOTER ══════════════════ -->
+    <footer class="footer">
+      <div class="footer-edge">
+        <div class="footer-top">
+          <div class="footer-editorial">
+            <p class="statement">
+              Reputation-priced security<br />for the AI era.<br />One API. Every <em>signal.</em>
+            </p>
+            <p class="craft">Turn AI trust into your unfair pricing advantage.</p>
+          </div>
+          <div class="footer-col">
+            <h4>Product</h4>
+            <a href="#catalog">Reputation API</a>
+            <a href="#tiers">Trust Scores</a>
+            <a href="#tiers">Dynamic Pricing</a>
+            <a href="#catalog">Entity Reputation</a>
+          </div>
+          <div class="footer-col">
+            <h4>Developers</h4>
+            <a href="/docs/" target="_blank">Documentation</a>
+            <a href="/docs/" target="_blank">API Reference</a>
+            <a href="/docs/" target="_blank">SDKs</a>
+            <a href="#">Status</a>
+          </div>
+          <div class="footer-col">
+            <h4>Company</h4>
+            <a href="#">About</a>
+            <a href="#">Blog</a>
+            <a href="#">Careers</a>
+            <a href="#">Contact</a>
+          </div>
+          <div class="footer-col">
+            <h4>Legal</h4>
+            <a href="#">Privacy</a>
+            <a href="#">Terms</a>
+            <a href="#">Security</a>
+          </div>
+        </div>
+        <div class="footer-copy-row">
+          <span>© 2026 · Sentinel · All rights reserved</span>
+          <span>hello@sentinel.ai · +1 (415) 555-0100</span>
+        </div>
+        <div class="footer-wordmark" aria-hidden="true">Sentinel.</div>
+      </div>
+    </footer>
+
+    <!-- ══════════════════ COMMAND PALETTE ══════════════════ -->
+    <div class="cmdk" id="cmdk" aria-hidden="true">
+      <div class="cmdk-backdrop" data-cmdk-close></div>
+      <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="Command menu">
+        <div class="cmdk-search">
+          <input
+            type="text"
+            id="cmdkInput"
+            placeholder="Search Sentinel…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <kbd>ESC</kbd>
+        </div>
+        <ul class="cmdk-list" id="cmdkList"></ul>
+        <div class="cmdk-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+          <span><kbd>↵</kbd> select</span>
+          <span class="cmdk-brand">[ SENTINEL ]</span>
+        </div>
+      </div>
+    </div>
+
+    <script src="main.js"></script>
+  </body>
+</html>

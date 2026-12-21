@@ -22,6 +22,107 @@ use hsm_agent_transport::{
 
 use super::{executor, ok, tool_call, RecordingToolJournal, ScriptedProvider};
 
+struct ReadyLanding {
+    original: String,
+    acknowledged: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl DetachedWorkHost for ReadyLanding {
+    async fn detach_requested(&self, _: &str, _: &str) -> String {
+        std::future::pending().await
+    }
+    fn accept(&self, _: hsm_agent_transport::DetachedWork) {
+        panic!("no new work is spawned in this fixture")
+    }
+    async fn pending_landed(&self, session_id: &str) -> Result<Vec<LandedResult>, String> {
+        Ok(if self.acknowledged.load(Ordering::SeqCst) {
+            vec![]
+        } else {
+            vec![LandedResult {
+                session_id: session_id.into(),
+                turn: 7,
+                call_id: "landed-source".into(),
+                tool_name: "read".into(),
+                result: ToolExecution::text(self.original.clone()),
+            }]
+        })
+    }
+    async fn acknowledge_landed(&self, _: &str, _: &[String]) -> Result<(), String> {
+        self.acknowledged.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn landed_large_output_is_verified_compressed_and_recallable_inside_untrusted_envelope() {
+    let original = format!(
+        "{}\nlet deadline = clock.now() + timeout;\n{}",
+        "unrelated compilation progress\n".repeat(100),
+        "unrelated trailing progress\n".repeat(100)
+    );
+    let host = Arc::new(ReadyLanding {
+        original: original.clone(),
+        acknowledged: std::sync::atomic::AtomicBool::new(false),
+    });
+    let journal = Arc::new(LandingJournal::default());
+    let spill = Arc::new(hsm_agent_transport::MemorySpillStore::default());
+    let provider = ScriptedProvider::new(vec![ok("deadline found")]);
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tool_journal(journal.clone())
+        .detach_host(host)
+        .spill_store(spill.clone(), 2048)
+        .observation_projection_policy(
+            hsm_agent_transport::ObservationProjectionPolicy::VerifiedEvidenceReceipt {
+                max_quote_lines: 8,
+            },
+        )
+        .evidence_reducer(Arc::new(hsm_agent_transport::TaskAwareEvidenceReducer));
+    let (agent, _events) = spawn_agent(executor).unwrap();
+    agent
+        .prompt("Investigate deadline calculation")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let seen = provider.seen();
+    let landed = seen[0]
+        .2
+        .iter()
+        .find(|m| m.content.contains("[detached result call_id=landed-source"))
+        .unwrap();
+    assert!(
+        landed.content.contains("hsm.evidence_receipt.v1"),
+        "landing must use the verified projection: {}",
+        landed.content
+    );
+    assert!(landed.content.contains("<<<untrusted_tool_output>>>"));
+    assert!(landed
+        .content
+        .contains("let deadline = clock.now() + timeout;"));
+    let receipt: serde_json::Value = serde_json::from_str(
+        landed
+            .content
+            .split("<<<untrusted_tool_output>>>\n")
+            .nth(1)
+            .unwrap()
+            .split("\n<<<end_untrusted_tool_output>>>")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        spill.get(receipt["locator"].as_str().unwrap()).as_deref(),
+        Some(original.as_str())
+    );
+    assert_eq!(
+        journal.landings.lock().unwrap()[0].result.output,
+        original,
+        "journal must keep the complete source"
+    );
+}
+
 /// A tool that blocks until released, so the test controls when it lands.
 struct SlowTool {
     release: Arc<tokio::sync::Notify>,

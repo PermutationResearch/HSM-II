@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
+import {runAgentTurn as runWithOptions} from '../../research/core/local-research-agent.mjs';
+import {withEvidence} from '../../research/tests/evidence-fixture.mjs';
+const runAgentTurn=withEvidence(runWithOptions);
 import {normalizeDataset,checkData,scoreRule,sensitivity as runSensitivity,optimize} from '../research/common-engine.mjs';
 import {validateVisual} from '../../research/core/json-runtime/visual-catalog.mjs';
 import {compareSensitivity} from '../research/sensitivity-compare.mjs';

@@ -451,9 +451,9 @@ mod tests {
             names.contains(&"company_web_run"),
             "the canonical governed web surface must stay registered"
         );
-        // web_search reaches DuckDuckGo/Brave/Serper/Cloudflare directly and
-        // company_web_search reaches SearXNG (falling back to web_search);
-        // neither needs HSM_WEB_RUN_ENDPOINT.
+        // web_search runs the SearXNG/Brave/Serper/DuckDuckGo provider chain
+        // directly and company_web_search runs the same chain behind the
+        // Company OS search gateway; neither needs HSM_WEB_RUN_ENDPOINT.
         assert!(
             ["web_search", "company_web_search"]
                 .iter()

@@ -1,0 +1,72 @@
+[
+  {
+    "start": 0,
+    "end": 4.5,
+    "title": "AI can work.\nMake it yours.",
+    "voice": "AI can do the work. Company OS makes it yours.",
+    "label": "THE POSSIBILITY"
+  },
+  {
+    "start": 4.5,
+    "end": 9,
+    "title": "A request becomes\na responsibility.",
+    "voice": "Every request becomes a task, with a human owner and evidence.",
+    "label": "01 / OWNERSHIP"
+  },
+  {
+    "start": 9,
+    "end": 14,
+    "title": "Your team.\nYour boundaries.",
+    "voice": "Agents join your team, inside the limits you set. Read, match, prepare.",
+    "label": "02 / PERMISSIONS"
+  },
+  {
+    "start": 14,
+    "end": 18.5,
+    "title": "The legwork,\nalready done.",
+    "voice": "The invoice matches the order. The evidence is ready to review.",
+    "label": "03 / EXECUTION"
+  },
+  {
+    "start": 18.5,
+    "end": 22,
+    "title": "The decision\nis yours.",
+    "voice": "When approval is required, the agent waits for you.",
+    "label": "04 / HUMAN APPROVAL"
+  },
+  {
+    "start": 22,
+    "end": 27,
+    "title": "Nothing disappears\ninto a chat.",
+    "voice": "Every step leaves a receipt. Who did what, and why, stays attached.",
+    "label": "05 / PROOF"
+  },
+  {
+    "start": 27,
+    "end": 32,
+    "title": "Remembered.\nThen reviewed.",
+    "voice": "The company remembers what it learns. New learning is reviewed before use.",
+    "label": "06 / MEMORY"
+  },
+  {
+    "start": 32,
+    "end": 36,
+    "title": "Better has\nto prove itself.",
+    "voice": "A new model only gets the job after passing your tests.",
+    "label": "07 / MODEL TESTS"
+  },
+  {
+    "start": 36,
+    "end": 41,
+    "title": "Your servers.\nYour data.\nYour rules.",
+    "voice": "Connected to your existing tools. Your servers. Your data. Your rules.",
+    "label": "08 / YOUR COMPANY"
+  },
+  {
+    "start": 41,
+    "end": 45,
+    "title": "Company OS",
+    "voice": "Company OS. Work you can trust.",
+    "label": "HUMAN + AI WORK"
+  }
+]

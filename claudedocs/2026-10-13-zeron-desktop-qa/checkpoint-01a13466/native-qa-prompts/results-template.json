@@ -1,0 +1,9 @@
+{
+  "app_version": null,
+  "app_binary_sha256": null,
+  "api_tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "actual_ready_harness_model_pairs": [],
+  "native_checks": [],
+  "optchat_native_connection": "absent in inspected source",
+  "status": "not_executed"
+}

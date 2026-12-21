@@ -1,0 +1,26 @@
+
+running 4 tests
+
+thread 'company_auth::device_refresh::tests::device_exchange_connection_failure_keeps_device_authorization' (14288890) panicked at /private/tmp/zeron-auth-renewal-check/device_refresh-red.rs:483:9:
+connection failure should preserve the authorized device: Company OS access renewal is unavailable
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test company_auth::device_refresh::tests::device_exchange_connection_failure_keeps_device_authorization ... FAILED
+
+thread 'company_auth::device_refresh::tests::device_exchange_server_failure_does_not_sign_the_user_out' (14288892) panicked at /private/tmp/zeron-auth-renewal-check/device_refresh-red.rs:466:13:
+a runtime failure is not a revoked device: This device is no longer authorized for the selected company
+
+thread 'company_auth::device_refresh::tests::device_exchange_old_runtime_requests_an_update' (14288891) panicked at /private/tmp/zeron-auth-renewal-check/device_refresh-red.rs:454:13:
+a missing exchange route requires a runtime update: This device is no longer authorized for the selected company
+test company_auth::device_refresh::tests::device_exchange_server_failure_does_not_sign_the_user_out ... FAILED
+test company_auth::device_refresh::tests::device_exchange_old_runtime_requests_an_update ... FAILED
+test company_auth::device_refresh::tests::device_exchange_authorization_denial_remains_final ... ok
+
+failures:
+
+failures:
+    company_auth::device_refresh::tests::device_exchange_connection_failure_keeps_device_authorization
+    company_auth::device_refresh::tests::device_exchange_old_runtime_requests_an_update
+    company_auth::device_refresh::tests::device_exchange_server_failure_does_not_sign_the_user_out
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.22s
+

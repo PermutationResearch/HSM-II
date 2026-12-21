@@ -1,0 +1,19 @@
+✔ complete exact C8 contract accepts a synthetic full receipt (2.631709ms)
+✔ refuses old C7 tree (1.673542ms)
+✔ refuses missing packaged eighth check (1.514875ms)
+✔ refuses missing upgrade packaged gate (1.448791ms)
+✔ refuses missing upgrade Papercut gate (1.467583ms)
+✔ refuses modified command argv (1.453458ms)
+✔ refuses failed unrelated gate (4.629ms)
+✔ refuses duplicate receipt (1.369833ms)
+✔ refuses changed picks (1.053833ms)
+✔ refuses unfinished verification (2.608709ms)
+✔ refuses changed baseline migration identity (4.099291ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 72.956416

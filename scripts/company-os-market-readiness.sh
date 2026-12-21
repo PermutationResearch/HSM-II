@@ -167,8 +167,10 @@ run_step "Command registry" \
 run_step "Company OS status" \
   "$ROOT/scripts/company-os" --status
 
+# Use the console's pinned TypeScript; a bare `npx tsc` from the repo root
+# offers to install the unrelated npm package named `tsc` and waits forever.
 run_step "Console TypeScript" \
-  npx tsc --noEmit --project "$ROOT/web/company-console/tsconfig.json"
+  npm --prefix "$ROOT/web/company-console" run typecheck
 
 run_step "Console tests" \
   npm --prefix "$ROOT/web/company-console" test

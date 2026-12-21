@@ -1,0 +1,4 @@
+
+> @hsm/company-os-mcp-server@0.1.0 build
+> tsc && node scripts/copy-runtime-assets.mjs
+

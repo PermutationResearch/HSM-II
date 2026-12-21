@@ -1,0 +1,12 @@
+diff --git a/scripts/macos-workspace-pilot/bundle.py b/scripts/macos-workspace-pilot/bundle.py
+--- a/scripts/macos-workspace-pilot/bundle.py
++++ b/scripts/macos-workspace-pilot/bundle.py
+@@ -119,7 +119,7 @@
+         prefix = role + '.'
+         path = report_paths.get(role)
+         if not isinstance(path, (str, Path)):
+-            fail(prefix + 'missing')
++            pass
+             continue
+         expected = report_pins.get(role)
+         if not valid_digest(expected):

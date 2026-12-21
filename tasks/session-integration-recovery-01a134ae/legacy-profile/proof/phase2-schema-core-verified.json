@@ -1,0 +1,21 @@
+{
+  "source_tree": "e410d75837f8360091e6b6fe4c9713c785e32448",
+  "status": "schema_and_core_rehearsal_passed",
+  "core_builds": 2,
+  "pure_tests": 4,
+  "actual_runtime_tests": 7,
+  "runtime_passed": 7,
+  "all_gates_passed": true,
+  "gate_count": 24,
+  "datasets": [
+    "fresh545",
+    "exact493+52",
+    "approved494+51"
+  ],
+  "cleanup": "passed and joined",
+  "production_acl_red": "data-attempt1-runtime-ledger-grant",
+  "green_data_receipt": "/Users/cno/hyper-stigmergic-morphogenesisII/tasks/session-integration-recovery-01a134ae/legacy-profile/proof/data-verified-e410d758/receipt.json",
+  "full_application_verified": false,
+  "real_publication": false,
+  "operating_actions": false
+}

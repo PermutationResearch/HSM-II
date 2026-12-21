@@ -1,0 +1,15 @@
+
+running 1 test
+test composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin ... 
+thread 'composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin' (17315244) panicked at crates/ui/src/composer.rs:10864:21:
+editor jumped: docked=true, amount=1, origin=Point { x: 33px, y: 17px }, surface=Bounds { origin: Point { x: 16px, y: 0px }, size: Size { 404px × 104px } }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1528 filtered out; finished in 0.62s
+

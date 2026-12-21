@@ -5,7 +5,7 @@
 
 use axum::{
     extract::{Extension, Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     routing::post,
     Json, Router,
 };
@@ -15,6 +15,10 @@ use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::company_os::run_capability_actions::{
+    record_bound_mcp_refusal, validate_live_grant_tx, RUN_CAPABILITY_GRANT_HEADER,
+    RUN_CAPABILITY_SIGNATURE_HEADER,
+};
 use crate::console::ConsoleState;
 
 use super::{thresholds, ApiError};
@@ -104,7 +108,7 @@ struct ProviderReadinessReport {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProviderObservationBody {
+pub(crate) struct ProviderObservationBody {
     run_id: Uuid,
     evidence_as_of: DateTime<Utc>,
     report: ProviderReadinessReport,
@@ -324,6 +328,107 @@ async fn record_provider_observation(
     }))
 }
 
+/// The broker has only its run grant. Keep the ordinary principal-token route
+/// separate and share the same observation validation, ledger and response.
+pub(crate) async fn post_grant_bound_observation(
+    State(state): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<ProviderObservationBody>,
+) -> Result<Json<Value>, ApiError> {
+    let result = record_grant_evidence(&state, company_id, run_id, &headers, body).await;
+    if let Err((status, Json(detail))) = &result {
+        let path = format!(
+            "/api/company/companies/{company_id}/agent-runs/{run_id}/capability-actions/provider-evidence"
+        );
+        let reason = detail["error"]
+            .as_str()
+            .filter(|code| code.starts_with("run_capability_"))
+            .unwrap_or("run_capability_provider_evidence_invalid");
+        record_bound_mcp_refusal(
+            &state,
+            &headers,
+            &Method::POST,
+            &path,
+            *status,
+            &json!({"error":reason}),
+        )
+        .await;
+    }
+    result
+}
+
+async fn record_grant_evidence(
+    state: &ConsoleState,
+    company_id: Uuid,
+    run_id: Uuid,
+    headers: &HeaderMap,
+    body: ProviderObservationBody,
+) -> Result<Json<Value>, ApiError> {
+    let field = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                provider_error(
+                    StatusCode::UNAUTHORIZED,
+                    "run_capability_http_binding_missing",
+                )
+            })
+    };
+    let payload = field(RUN_CAPABILITY_GRANT_HEADER)?;
+    let signature = field(RUN_CAPABILITY_SIGNATURE_HEADER)?;
+    let pool = state
+        .company_db
+        .as_ref()
+        .ok_or_else(crate::company_os::no_db)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| provider_database_error("begin grant provider observation", error))?;
+    crate::company_os::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        crate::company_os::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let claims =
+        validate_live_grant_tx(&mut tx, company_id, run_id, payload, signature, true).await?;
+    if !claims
+        .scopes
+        .iter()
+        .any(|scope| scope == "company_os:provider_evidence")
+    {
+        return Err(provider_error(
+            StatusCode::FORBIDDEN,
+            "run_capability_http_scope",
+        ));
+    }
+    if body.run_id != run_id
+        || body.report.harness != claims.provider
+        || body.report.model != claims.model
+    {
+        return Err(provider_error(
+            StatusCode::CONFLICT,
+            "run_capability_identity_mismatch",
+        ));
+    }
+    let governance = json!({
+        "grant_id":claims.grant_id, "run_id":run_id,
+        "principal":claims.principal, "scope":"company_os:provider_evidence"
+    });
+    commit_observation(
+        tx,
+        company_id,
+        &claims.principal,
+        body,
+        &governance,
+        Some(claims.grant_id),
+    )
+    .await
+}
+
 async fn post_provider_observation(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -351,16 +456,34 @@ async fn post_provider_observation(
         crate::company_os::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let record = record_provider_observation(&mut tx, company_id, &actor, body).await?;
+    commit_observation(tx, company_id, &actor, body, &governance, None).await
+}
+
+async fn commit_observation(
+    mut tx: Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    body: ProviderObservationBody,
+    governance: &Value,
+    grant_id: Option<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let record = record_provider_observation(&mut tx, company_id, actor, body).await?;
+    // A renewed grant must not receive evidence from the previous grant.
+    if grant_id.is_some_and(|id| record["grantId"] != json!(id)) {
+        return Err(provider_error(
+            StatusCode::CONFLICT,
+            "run_capability_issuance_mismatch",
+        ));
+    }
     crate::company_os::tool_catalog::record_governed_receipt_tx(
         &mut tx,
         company_id,
-        &actor,
+        actor,
         "provider_observation_snapshot_recorded",
         "company_provider_observation_snapshot",
         record["snapshotId"].as_str().unwrap_or_default(),
         record.clone(),
-        &governance,
+        governance,
     )
     .await?;
     tx.commit()

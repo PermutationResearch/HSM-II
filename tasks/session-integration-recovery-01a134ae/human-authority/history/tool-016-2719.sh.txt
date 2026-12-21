@@ -1,0 +1,1 @@
+cat .git/integration-artifacts/one-shot-http-test/red-fixture-proof.json; sed -n '185,245p' .git/integration-artifacts/one-shot-http-test/run-fixture.mjs

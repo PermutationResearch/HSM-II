@@ -1,0 +1,6 @@
+
+running 1 test
+test migration_history::tests::legacy_approved_494_accepts_only_pinned_ui_and_ordered_remaining_prefix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 368 filtered out; finished in 0.14s
+

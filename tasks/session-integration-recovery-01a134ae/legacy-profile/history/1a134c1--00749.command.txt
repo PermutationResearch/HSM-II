@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_profile.rs; cat /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs

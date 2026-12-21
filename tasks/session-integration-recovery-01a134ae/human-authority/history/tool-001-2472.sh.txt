@@ -1,0 +1,35 @@
+mkdir -p .git/integration-artifacts/one-shot-http-test
+python3 - <<'PY'
+from pathlib import Path
+import hashlib,json
+root=Path('/private/tmp/company-os-integration-active-01a134ae');dest=root/'.git/integration-artifacts/one-shot-http-test';source=root/'scripts/company-os-integration-runtime.mjs';text=source.read_text();basehash=hashlib.sha256(source.read_bytes()).hexdigest()
+text=text.replace("import { verifyCandidatePapercut } from './company-os-integration-papercut.mjs';", "import { verifyOneShotHttp } from './verify-one-shot.mjs';")
+start=text.index('  const papercutEvidence = await verifyCandidatePapercut(');end=text.index('\n}\n\ntry { await main(); }',start)
+text=text[:start]+'''  const oneShot = await verifyOneShotHttp({
+    humanRequest: request, workerRequest, sql, companyId: company,
+    principal: principal.principal, workerScopes: desktop.scopes, workspace,
+    verifyGrant: response => {
+      const signed = response.run_capability_grant;
+      assert(signed && signed.algorithm === 'ed25519', 'public admission must issue a signed grant');
+      const bytes = Buffer.from(signed.payload, 'base64url');
+      assert(verify(null, Buffer.concat([Buffer.from('hsm.company_os.run_capability_grant.v1\\0'), bytes]),
+        runVerifyingKey, Buffer.from(signed.signature, 'base64url')), 'one-shot fixture grant must verify');
+      assert.deepEqual(JSON.parse(bytes), signed.claims);
+      assert.equal(signed.claims.company_id, company);
+      assert.equal(signed.claims.run_id, response.run.id);
+      assert.equal(signed.claims.principal, principal.principal);
+      assert.equal(signed.claims.role, 'worker');
+      return signed;
+    },
+  });
+  receipt = { schema: 'company_os.private_one_shot_http_acceptance.v1', passed: true,
+    database: workflow.kind, operator_form: true, device_signed_worker: true,
+    original_signed_admission_and_renewal: true, one_shot_http: oneShot,
+    binary_sha256: createHash('sha256').update(readFileSync(binary)).digest('hex'),
+    provider_execution: false, production_promoted: false };
+''' +text[end:]
+(dest/'run-fixture.mjs').write_text(text)
+manifest={'schema':'company_os.one_shot_http_fixture_source.v1','copied_from':str(source),'copied_from_sha256':basehash,'runner':str(dest/'run-fixture.mjs'),'runner_sha256':hashlib.sha256(text.encode()).hexdigest(),'production_source_changed':False,'index_changed':False,'runtime_execution':'not yet run; new Root binary awaited','isolation':'canonical five-role generated fresh/upgrade DB and localhost API/UI; own Keychain/browser/processes','main_difference':'Replace unrelated Papercut/OpenUI/task/restart checks after authentic public run renewal with targeted one-shot helper.'}
+(dest/'source-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+print(str(dest))
+PY

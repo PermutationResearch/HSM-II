@@ -1,0 +1,12 @@
+/bin/zsh
+-lc
+rg -n '^CREATE (TABLE|OR REPLACE FUNCTION|FUNCTION|TRIGGER)|ALTER TABLE|company_cli_bind_refresh_actor' /private/tmp/company-os-integration-active-01a134ae/migrations/20261007150000__agent_app_sessions.sql; rg -n '^CREATE (TABLE|OR REPLACE FUNCTION|FUNCTION|TRIGGER)|ALTER TABLE' /private/tmp/company-os-integration-active-01a134ae/migrations/20261008030000__human_crm_capture_agent_exchange.sql; python3 - <<'PY'
+from pathlib import Path
+root=Path('/private/tmp/company-os-integration-active-01a134ae');p=Path('/private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/migration_profiles/legacy493');rows=[l.split('\t') for f in sorted(p.glob('baseline*.tsv')) for l in f.read_text().splitlines()]
+need=['agent_app','human_crm_capture','company_cli_bind_refresh_actor','human_desktop','company_delegations_active_identity_chk']
+for version,name,_ in rows:
+ f=(p/name) if version=='20261013010000' else(root/'migrations'/name)
+ text=f.read_text()
+ hits=[x for x in need if x in text]
+ if hits:print(version,name,','.join(hits))
+PY

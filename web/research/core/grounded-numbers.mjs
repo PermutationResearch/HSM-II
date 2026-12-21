@@ -1,6 +1,7 @@
 // Exact scalar references are scoped to one turn and are never calculations.
+import { measureKind } from './numeric-grounding.mjs';
 export function createNumericReferences() {
-  const values=new Map();let sequence=0;
+  const values=new Map();let sequence=0,results=0;
   const label=n=>{let result='';do{result=String.fromCharCode(97+n%26)+result;n=Math.floor(n/26)-1;}while(n>=0);return result;};
   // Bound traversal; prioritize prices and other key figures in the 48 references shown.
   const PRIORITY=/(?:price|px|mid|bid|ask|close|open|high|low|return|pct|percent|bps|pnl|total|change|basis|spread|rate|value|net|in_usd|out_usd|volume|notional|open_interest|tvl|apy|apr|size|balance|amount|usd)[^.\[]*$/i;
@@ -8,7 +9,7 @@ export function createNumericReferences() {
   // How a tool ran (run_code's call budget, receipts, logs) is never a cited figure: a null result once left only these.
   const RUN_META=/(?:^|\.)(?:budget|receipts|logs)(?:[.[]|$)/;
   function add(tool,payload){
-    const candidates=[];let visited=0,order=0;
+    const result=++results,candidates=[];let visited=0,order=0;
     const levels=[[[payload,'',0]]];
     for(let level=0;level<levels.length&&visited<1000;level++){
       const queue=levels[level];
@@ -32,7 +33,7 @@ export function createNumericReferences() {
     const topOther=top.filter(c=>!c.key);
     const ranked=[...top.filter(c=>c.key),...topOther.slice(0,10),...deeper.filter(c=>c.key).sort(byLevel),...deeper.filter(c=>!c.key).sort(byLevel),...topOther.slice(10),...candidates.filter(c=>c.bookkeeping).sort(byLevel)];
     const references=[];
-    for(const {value,path,dated} of ranked){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated});if(references.length<48)references.push({token,path,value});}
+    for(const {value,path,dated} of ranked){const token=`{{value:${label(sequence++)}}}`;values.set(token,{value,tool,path,dated,result});if(references.length<48)references.push({token,path,value});}
     return references;
   }
   // A formula that states its result ("a × b% = c") is redone from the cited values (2026-11-17). One that holds at the
@@ -61,6 +62,14 @@ export function createNumericReferences() {
     if(/(?<!^[ \t]*)[-+−±]\s*\{\{value:|^[ \t]*[-+−±]\{\{value:/m.test(text))return true;
     const arithmetic=text.replace(/^\s*\|.*\|\s*$/gm,line=>line.replace(/(\{\{value:[a-z]+\}\})\s+\/\s+(?=\{\{value:[a-z]+\}\})/g,'$1 and '));
     if(/\}\}\s*(?:[-+*\/×÷]|minus|plus|times|divided\s+by|less)\s*\{\{value:/i.test(arithmetic))return true;
+    // A move between two prices reads both ends from one result, in the direction the verb states; a price is never
+    // the size of a move ("lost {{price}}").
+    for(const match of text.matchAll(/\b(?:price|series)\s+(declined|fell|decreased|dropped|rose|increased)\s+from\s+(\{\{value:[a-z]+\}\})(?:\s+(?:usd|btc|dollars?))?\s+to\s+(\{\{value:[a-z]+\}\})/gi)){
+      const first=values.get(match[2]),last=values.get(match[3]);
+      if(first?.result!==last?.result||measureKind(first?.path)!=='price'||measureKind(last?.path)!=='price'||typeof first?.value!=='number'||typeof last?.value!=='number')return true;
+      if(/^(?:declined|fell|decreased|dropped)$/i.test(match[1])?last.value>=first.value:last.value<=first.value)return true;
+    }
+    for(const [,token] of text.matchAll(/\b(?:lost|gained|rose|fell|increased|decreased|dropped)\s+(?:by\s+)?(\{\{value:[a-z]+\}\})/gi))if(/(?:^|\.)price$/i.test(values.get(token)?.path??''))return true;
     for(const [,token,unit] of text.matchAll(/(\{\{value:[a-z]+\}\})\s*(%|percent|per\s*cent|pct|bps|basis\s+points?)/gi)){
       const path=values.get(token)?.path??'';
       const saysPercent=/%|percent|per\s*cent|pct/i.test(unit),pathBps=/bps|basis/i.test(path),pathPercent=/pct|percent/i.test(path);

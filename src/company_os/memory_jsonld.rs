@@ -6,10 +6,21 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 /// Published context IRI (also documented in-repo).
 pub const CONTEXT_IRI: &str = "https://permute.ai/hsm-ii/context/v1";
+
+/// The `@context` object itself. Exports carry it inline, so a reader needs no
+/// network access and does not depend on the published IRI being served.
+static CONTEXT: LazyLock<Value> = LazyLock::new(|| {
+    let document: Value = serde_json::from_str(include_str!(
+        "../../docs/company-os/hsm-ii-context-v1.jsonld"
+    ))
+    .expect("hsm-ii-context-v1.jsonld is valid JSON");
+    document["@context"].clone()
+});
 
 pub fn memory_iri(memory_id: Uuid) -> String {
     format!("urn:hsm:memory:{memory_id}")
@@ -25,47 +36,6 @@ pub fn edge_iri(edge_id: Uuid) -> String {
 
 pub fn agent_iri(agent_id: Uuid) -> String {
     format!("urn:hsm:company-agent:{agent_id}")
-}
-
-/// Inline JSON-LD @context (compact). Mirrors `docs/company-os/hsm-ii-context-v1.jsonld`.
-pub fn context_document() -> Value {
-    json!({
-        "@context": {
-            "@vocab": "https://permute.ai/hsm-ii/vocab/",
-            "hsm": "https://permute.ai/hsm-ii/vocab/",
-            "schema": "https://schema.org/",
-            "xsd": "http://www.w3.org/2001/XMLSchema#",
-            "id": "@id",
-            "type": "@type",
-            "MemoryEntry": "hsm:MemoryEntry",
-            "MemoryEdge": "hsm:MemoryEdge",
-            "HarnessPromotion": "hsm:HarnessPromotion",
-            "GovernanceEvent": "hsm:GovernanceEvent",
-            "title": "schema:name",
-            "summaryL0": "hsm:summaryL0",
-            "summaryL1": "hsm:summaryL1",
-            "body": "schema:text",
-            "scope": "hsm:scope",
-            "contextKey": "hsm:contextKey",
-            "artifactType": "hsm:artifactType",
-            "relationType": "hsm:relationType",
-            "confidence": "hsm:confidence",
-            "fromMemory": { "@id": "hsm:fromMemory", "@type": "@id" },
-            "toMemory": { "@id": "hsm:toMemory", "@type": "@id" },
-            "company": { "@id": "hsm:company", "@type": "@id" },
-            "supersedes": { "@id": "hsm:supersedes", "@type": "@id" },
-            "agent": { "@id": "hsm:agent", "@type": "@id" },
-            "tags": { "@id": "hsm:tags", "@container": "@set" },
-            "createdAt": { "@id": "hsm:createdAt", "@type": "xsd:dateTime" },
-            "updatedAt": { "@id": "hsm:updatedAt", "@type": "xsd:dateTime" },
-            "version": "hsm:version",
-            "isLatest": "hsm:isLatest",
-            "entityType": "hsm:entityType",
-            "entityId": "hsm:entityId",
-            "source": "hsm:source",
-            "kind": "hsm:memoryKind"
-        }
-    })
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -163,6 +133,17 @@ fn memory_edge_node(row: &EdgeJsonLdRow) -> Value {
     })
 }
 
+fn export_document(memory: &MemoryJsonLdRow, edges: &[EdgeJsonLdRow]) -> Value {
+    let mut graph = vec![memory_entry_node(memory)];
+    graph.extend(edges.iter().map(memory_edge_node));
+    json!({
+        "@context": *CONTEXT,
+        "@id": memory_iri(memory.id),
+        "@type": "MemoryEntry",
+        "@graph": graph,
+    })
+}
+
 /// Build canonical JSON-LD document for one memory entry and incident edges.
 pub async fn export_memory_jsonld(
     pool: &PgPool,
@@ -199,29 +180,59 @@ pub async fn export_memory_jsonld(
     .fetch_all(pool)
     .await?;
 
-    let mut graph = vec![memory_entry_node(&memory)];
-    for edge in &edges {
-        graph.push(memory_edge_node(edge));
-    }
-
-    Ok(json!({
-        "@context": CONTEXT_IRI,
-        "@id": memory_iri(memory_id),
-        "@type": "MemoryEntry",
-        "@graph": graph,
-    }))
+    Ok(export_document(&memory, &edges))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `scripts/ontology/validate_jsonld.py` checks this fixture against the SHACL
+    /// shapes, so the shapes cover what the exporter really emits.
     #[test]
-    fn context_has_memory_types() {
-        let ctx = context_document();
-        let inner = ctx.get("@context").unwrap();
-        assert!(inner.get("MemoryEntry").is_some());
-        assert!(inner.get("MemoryEdge").is_some());
+    fn export_matches_the_shacl_checked_fixture() {
+        let at = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let company_id = Uuid::from_u128(1);
+        let memory = MemoryJsonLdRow {
+            id: Uuid::from_u128(2),
+            company_id,
+            scope: "agent".into(),
+            company_agent_id: Some(Uuid::from_u128(3)),
+            title: "Refund policy".into(),
+            body: "Refunds need a receipt.".into(),
+            tags: vec!["policy".into()],
+            source: "api".into(),
+            summary_l0: Some("Refunds".into()),
+            summary_l1: Some("Refunds need a receipt".into()),
+            kind: "general".into(),
+            context_key: Some("finance".into()),
+            artifact_type: Some("policy_snippet".into()),
+            entity_type: Some("policy".into()),
+            entity_id: Some("refunds".into()),
+            supersedes_memory_id: Some(Uuid::from_u128(4)),
+            is_latest: true,
+            version: 2,
+            created_at: at,
+            updated_at: at,
+        };
+        let edge = EdgeJsonLdRow {
+            id: Uuid::from_u128(5),
+            company_id,
+            from_memory_id: memory.id,
+            to_memory_id: Uuid::from_u128(4),
+            relation_type: "supersedes".into(),
+            confidence: 1.0,
+            metadata: sqlx::types::Json(json!({ "reason": "policy changed" })),
+            created_at: at,
+        };
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/memory_export.jsonld"))
+                .unwrap();
+        let mut exported = export_document(&memory, &[edge]);
+        assert_eq!(exported["@context"]["title"], "schema:name");
+        // The fixture names the context by IRI; the validator resolves it to the same file.
+        exported["@context"] = json!(CONTEXT_IRI);
+        assert_eq!(exported, fixture);
     }
 
     #[test]

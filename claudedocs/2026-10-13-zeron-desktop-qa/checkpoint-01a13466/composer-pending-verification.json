@@ -1,0 +1,31 @@
+{
+  "status": "verified_current_source",
+  "composer_source_sha256": "f21be03e386ab5a4caadbf8cd45375b5fda230117609be0d3f05555a1780fe15",
+  "transcript_source_sha256": "9eead5a3c5ffe7c8b0b29272479f4acf1d73e0085eaaf7332737fe4f97747e2a",
+  "verified_prior_checks": {
+    "focused_auth_observer": 3,
+    "svg_fence": 2,
+    "openui_visualization": 3,
+    "html_visualization": 8,
+    "image_media": 9,
+    "transcript": 107,
+    "ipc_escalated_replays": 14
+  },
+  "prior_full_suite": {
+    "passed": 1512,
+    "failed": 17,
+    "sandbox_localhost_eprem": 14,
+    "isolated_composer_failures": 3
+  },
+  "layout_fix": "subtract actual attachment+voice footprint from model travel; preserve voice and strict tolerances; endpoint fixture joins actual residual DockReflow",
+  "source_verification": "Current source compile, four focused composer checks, geometry-only red proof, exact restoration green, and full1530 UI tests passed. rustfmt/diff/scoped drift passed.",
+  "pending": "Parent-owned production native app rebuild, deployed API/runtime and live native visual verification.",
+  "previous_uncompiled_source_sha256": "d4d960d78fdd943268eae037acbe9636e429ad330a9330bd5fdd028b8ca77cc5",
+  "current_full_suite": {
+    "passed": 1530,
+    "failed": 0,
+    "seconds": 23.48,
+    "scoped_localhost_permission": true
+  },
+  "detailed_report": "composer-current-verification.md"
+}

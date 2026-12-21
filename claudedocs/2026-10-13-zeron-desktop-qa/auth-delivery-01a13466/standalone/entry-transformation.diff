@@ -1,0 +1,13 @@
+--- /private/tmp/zeron-acp-production-renewal/original-acp_renewal.rs	2026-10-13 06:51:44
++++ /private/tmp/zeron-acp-production-renewal/src/main.rs	2026-10-13 06:51:44
+@@ -99,8 +99,8 @@
+     (method, path, body)
+ }
+ 
+-#[tokio::test]
+-async fn governed_in_place_turn_renews_idle_authority_without_restarting_provider() {
++#[tokio::main(flavor = "current_thread")]
++async fn main() {
+     use std::os::unix::fs::PermissionsExt;
+     let temporary = tempfile::tempdir().unwrap();
+     let broker = temporary.path().join("company-os-provider-broker");

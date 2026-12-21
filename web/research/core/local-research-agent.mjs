@@ -3,7 +3,7 @@ import {modelToolView,environmentSecrets,redactSecrets} from './json-runtime/mod
 // Local model orchestration. The model can only call the explicitly listed research tools.
 import {executeCalls} from '../latency/execute-calls.mjs';
 import {SHAPE_BUDGET,shapeForModel,seriesHeavy,zoom,evidenceProvenance} from './output-shape.mjs';
-import {uiStateText} from './ui-state.mjs';
+import {checkUiState,uiStateText} from './ui-state.mjs';
 import {renderPacket} from './handoff.mjs';
 import {selectPlaybook,playbookMessage} from './playbooks.mjs';
 import {CORE_TOOLS,MAX_GROUPS_PER_LOAD,groupById,groupLines,groupOf,loadToolsDefinition,mapText} from './tool-map.mjs';
@@ -142,10 +142,39 @@ export async function runAgentTurn({journal=null,sourceCalls=null,pendingNotes=n
   const compiledStreamRules=compileStreamRules(streamRules);
   const saveRequested=/\b(?:save|freeze|add|keep|track|watch|monitor)\b[\s\S]{0,100}\b(?:signal|rule|lookback|candidate|strategy|catalog(?:ue)?|market|outcome|watch)\b/i.test(authorizationQuestion)||/\b(?:save|freeze|add|keep|track|watch|monitor)\s+(?:this|it|one)\s*[.!?]*$/i.test(authorizationQuestion);
   const lifecycleRequested=/\b(?:retire|restore|reactivate)\b[\s\S]{0,100}\b(?:signal|rule|strategy|candidate)\b/i.test(authorizationQuestion);
-  const writes=new Set(['save_research_signal','save_workspace_signal','save_workspace_rule','save_threshold_experiment_rule','save_lookback_experiment_rule','save_shadow_forest_rule','save_polymarket_forest_rule','start_polymarket_watch']);
+  const writes=new Set(['save_research_signal','save_workspace_signal','save_workspace_rule','save_threshold_experiment_rule','save_lookback_experiment_rule','save_shadow_forest_rule','save_polymarket_forest_rule','start_polymarket_watch','save_polymarket_threshold_sweep','save_polymarket_threshold_study']);
   const experimentSaveRequested=/\b(?:save|freeze|keep)\b[\s\S]{0,100}\b(?:forest|model|experiment|research test|threshold search|threshold optimization|relationship|study|lookback|label|maker replay)\b/i.test(authorizationQuestion)||/\b(?:save|freeze|keep)\s+(?:this|it|one)\s*[.!?]*$/i.test(authorizationQuestion);
   const shadowPathSaveRequested=/\b(?:save|freeze|track|monitor)\b[\s\S]{0,100}\b(?:forest|tree)\s+path\b/i.test(authorizationQuestion);
-  const allowed=tools.filter(t=>permitted.has(t.name)&&(t.name!=='set_workspace_signal_retired'||lifecycleRequested)&&(!writes.has(t.name)||saveRequested||(['save_shadow_forest_rule','save_polymarket_forest_rule'].includes(t.name)&&shadowPathSaveRequested))&&(!['save_forest_experiment','save_threshold_experiment','save_relationship_experiment','save_lookback_experiment','save_label_experiment','save_label_forest','save_pinechart_maker_experiment'].includes(t.name)||experimentSaveRequested));
+  // Security audit 2026-11-08 (RC-01/RC-03): each state-changing family needs its own intent in the person's latest
+  // message; tool content never sets it. flow_watch, schedule_run, backfill_series and improve_policy stay ungated:
+  // routing-eval asks for them in other words, and the map shows all four flow tools.
+  const watchTools=new Set(['create_watch','stop_watch','stop_schedule','retire_polymarket_watch']);
+  const watchRequested=/\b(?:watch|monitor|alert|schedule|follow|track)\b/i.test(authorizationQuestion)||/\b(?:stop|retire|end|cancel)\b[\s\S]{0,60}\b(?:watch|schedule)\b/i.test(authorizationQuestion);
+  const policyTools=new Set(['rollback_policy']);
+  const policyRequested=/\b(?:improve|roll\s?back|revert)\b[\s\S]{0,60}\bpolicy\b/i.test(authorizationQuestion);
+  const refreezeRequested=/\b(?:re)?freeze\b[\s\S]{0,80}\b(?:signal|rule)\b/i.test(authorizationQuestion);
+  const dreamRequested=/\bdream/i.test(authorizationQuestion);
+  const policyReportRequested=/\bpolicy\s+report\b/i.test(authorizationQuestion);
+  const jobTools=new Set(['cancel_job','packet_job','export_data']);
+  const jobRequested=/\b(?:cancel|backfill|export|packet)\b/i.test(authorizationQuestion);
+  const cardTools=new Set(['remove_card','move_card','publish_dashboard']);
+  const cardRequested=/\b(?:remove|delete|move|publish|rearrange)\b[\s\S]{0,60}\b(?:card|dashboard)\b/i.test(authorizationQuestion);
+  const ordinal=/^\s*(?:remove|delete)\s+(?:the\s+)?(first|second|third|fourth|fifth)\s+(?:one|card)\s*[.!?]*\s*$/i.exec(authorizationQuestion);
+  const ordinalCardId=ordinal?checkUiState(uiState)?.items?.[['first','second','third','fourth','fifth'].indexOf(ordinal[1].toLowerCase())]?.card_id:null;
+  const pinTools=new Set(['pin_evidence','unpin']);
+  const pinRequested=/\b(?:un)?pin\b/i.test(authorizationQuestion);
+  const ideaTools=new Set(['idea_card','track_idea','close_idea']);
+  const ideaRequested=/\bidea\b/i.test(authorizationQuestion);
+  const allowed=tools.filter(t=>permitted.has(t.name)&&(t.name!=='set_workspace_signal_retired'||lifecycleRequested)&&(!writes.has(t.name)||saveRequested||(['save_shadow_forest_rule','save_polymarket_forest_rule'].includes(t.name)&&shadowPathSaveRequested))&&(!['save_forest_experiment','save_threshold_experiment','save_relationship_experiment','save_lookback_experiment','save_label_experiment','save_label_forest','save_pinechart_maker_experiment'].includes(t.name)||experimentSaveRequested)&&(!watchTools.has(t.name)||watchRequested)&&(!policyTools.has(t.name)||policyRequested)&&(t.name!=='refreeze_workspace_signal'||refreezeRequested)&&(t.name!=='dream_now'||dreamRequested)&&(t.name!=='run_policy_report'||policyReportRequested)&&(!jobTools.has(t.name)||jobRequested)&&(!cardTools.has(t.name)||cardRequested||(t.name==='remove_card'&&ordinalCardId))&&(!pinTools.has(t.name)||pinRequested)&&(!ideaTools.has(t.name)||ideaRequested));
+  // RC-02: a gated call runs only when its arguments share a specific word with that message, or the message points at
+  // the object under discussion ("save this"); generic family words never bind.
+  const gatedTools=new Set([...writes,'set_workspace_signal_retired','refreeze_workspace_signal','dream_now','run_policy_report','save_forest_experiment','save_threshold_experiment','save_relationship_experiment','save_lookback_experiment','save_label_experiment','save_label_forest','save_pinechart_maker_experiment',...watchTools,...policyTools,...jobTools,...cardTools,...pinTools,...ideaTools]);
+  const stopWords=new Set(['the','and','for','with','this','that','from','into','over','under','when','then','than','your','about','would','should','could','there','their','them','they','will','just','like','have','been','were','are','was','not','but','all','any','per','via','its','our','you','can','one','two','get','set','watch','signal','rule','market','card','dashboard','policy','idea','evidence','series','data','job','schedule','study','experiment','report','version','current','saved']);
+  const wordsOf=text=>new Set((String(text||'').toLowerCase().match(/[a-z0-9]{3,}/g)||[]).filter(w=>!stopWords.has(w)));
+  const userWords=wordsOf(authorizationQuestion);
+  const demonstrative=/\b(?:save|freeze|add|keep|track|watch|monitor|start|stop|create|run|close|remove|move|publish|cancel|export|backfill|pin|unpin|retire|improve|roll\s?back|dream)\s+(?:this|it|one|that)\b/i.test(authorizationQuestion);
+  const callBinds=args=>{if(demonstrative)return true;const texts=[];const walk=v=>{if(typeof v==='string')texts.push(v);else if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==='object')Object.values(v).forEach(walk)};walk(args||{});if(!texts.length)return true;for(const w of wordsOf(texts.join(' ')))if(userWords.has(w))return true;return false;};
+  for(let i=0;i<allowed.length;i++){const t=allowed[i];if(!gatedTools.has(t.name)||typeof t.handler!=='function')continue;const original=t.handler;allowed[i]={...t,handler:async args=>{let bound=callBinds(args);if(t.name==='stop_watch'&&!bound&&/\b(?:stop|retire|end|cancel)\b/i.test(authorizationQuestion)){const listing=allowed.find(tool=>tool.name==='list_watches');if(listing){const result=await listing.handler({});const text=authorizationQuestion.toLowerCase();const matches=(result.watches||[]).filter(w=>typeof w.name==='string'&&w.name.trim().length>0&&text.includes(w.name.trim().toLowerCase()));bound=matches.length===1&&matches[0].id===args?.id;}}if(t.name==='remove_card'&&ordinal&&args?.card_id!==ordinalCardId||!(t.name==='remove_card'&&ordinalCardId)&&!bound)throw Error(`Not authorized: the person's message did not name this ${t.name} action or the object it acts on. Ask them to confirm the specific action before retrying.`);return original(args);}};}
   const evidenceVisuals=new Map(),turnEvidence=new Map(),numericReferences=createNumericReferences(),seenLookups=new Set();
   // Model-written visuals may show only figures a tool returned this turn or the person typed.
   // Numbers inside result labels (titles, questions, outcome names: "4.4%") are names when quoted (2026-11-13).

@@ -16,6 +16,7 @@ const exclusions = [
   ["tests/fixtures/", "test input copies, not authored test entrypoints"],
   ["scripts/fixtures/", "test input copies, not authored test entrypoints"],
   ["docs/company-os/evidence/", "recorded evidence snapshots, not current executable test sources"],
+  ["claudedocs/", "reports and QA snapshots, not current executable test sources"],
 ];
 // Forwarding Node's test-child marker makes nested `node --test` skip its files
 // and return success. Each selected suite must start a real runner.
@@ -52,7 +53,15 @@ function dependencyInputs(root, tracked, suite) {
   else if (suite.kind === "package") directories.add(suite.cwd);
   else if (suite.requirements?.manifest)
     directories.add(posix.dirname(suite.requirements.manifest));
-  if (["node:scripts", "node:console-orphans", "node:skills/anatomy/scripts"].includes(suite.id))
+  // The decision-audit review page test drives its DOM through Company Console's jsdom.
+  if (
+    [
+      "node:scripts",
+      "node:console-orphans",
+      "node:skills/anatomy/scripts",
+      "node:services/agent-decision-audit/tests",
+    ].includes(suite.id)
+  )
     directories.add("web/company-console");
   if (suite.id === "node:console-orphans") directories.add("integrations/company-os-openui");
   if (suite.id === "package:web/research/core" || suite.id === "package:web/market-desk")

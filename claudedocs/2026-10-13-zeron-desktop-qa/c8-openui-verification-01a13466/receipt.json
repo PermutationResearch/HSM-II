@@ -1,0 +1,64 @@
+{
+  "schema": "zeron.openui_transcript_c8.v1",
+  "sourceRoot": "/private/tmp/zeron-private-integration-source-01a13466",
+  "originalBundleSha256": "d944385257bc10df58485320a62495d5b88f5ce75bb9f1e73b11a2431384d7f9",
+  "fixedBundleSha256": "b4474bec5bc4d7a5f4905451f82f125f3f8f96d8d28bba9d0c09dadeef0f10a9",
+  "baselineRebuiltByteIdentical": true,
+  "sourceBackfill": {
+    "web/company-console/app/lib/openui-server.ts": "b6fdf0cc9ad31bcf18a460066fb854bef6b8daaa",
+    "web/company-console/app/lib/openui-surface-storage.ts": "2a886bc86d0f89d4ba482bb4089a09e66732c885",
+    "web/company-console/app/lib/company-surface.ts": "dacd4cf760dd5b3b400b5c60744d7e63d6c686cd"
+  },
+  "redOriginalBundle": {
+    "passed": 0,
+    "failed": 2
+  },
+  "greenPackaged": {
+    "passed": 19,
+    "failed": 0
+  },
+  "generatedBuildCheck": "passed",
+  "focusedSourceTypecheck": "passed",
+  "packageTest": {
+    "passed": 35,
+    "failed": 1,
+    "failure": "optional external desktop openui_visualization.rs absent in source-only checkout"
+  },
+  "drift": {
+    "exitCode": 0,
+    "warnings": 2,
+    "details": [
+      "uninitialized company-os-sdk TypeScript paths",
+      "full Console typecheck missing baseline gss-lang dependency"
+    ]
+  },
+  "sharedTreeDoctor": {
+    "fatal": 0,
+    "warning": 0
+  },
+  "hooks": {
+    "merge": "passed",
+    "case": "passed",
+    "largeFiles": "passed",
+    "gitleaks": "passed",
+    "oxlint": "passed",
+    "yaml": "skipped",
+    "toml": "skipped",
+    "json": "skipped",
+    "ruff": "skipped",
+    "shellcheck": "skipped",
+    "rustfmt": "skipped"
+  },
+  "productionCandidateMutated": false,
+  "operatingDbTouched": false,
+  "providerRequests": 0,
+  "commit": "1db769ddee1d1dccc07702bee44f9ba9cdcbdaff",
+  "tree": "83354a87855b9d3bcd562a200e237101bb899373",
+  "sourceClean": true,
+  "normalCommitHooks": "passed",
+  "complexitySignal": {
+    "errors": 0,
+    "warnings": 4,
+    "scope": "exact baseline source backfill"
+  }
+}

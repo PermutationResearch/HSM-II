@@ -1,0 +1,48 @@
+✖ complete exact C9 contract accepts a synthetic full receipt (2.091292ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 70.491125
+
+✖ failing tests:
+
+test at claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/verification-contract.test.mjs:10:1
+✖ complete exact C9 contract accepts a synthetic full receipt (2.091292ms)
+  AssertionError [ERR_ASSERTION]: Got unwanted exception.
+  Actual message: "reviewed input changed: /private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/private-candidate-api-with-papercuts.mjs
+  + actual - expected
+  
+  + '79cfc0e7b596432caf5ac1c0f9da209e34dc8f08a6037a02197da508eb590297'
+  - '123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb'
+  "
+      at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/verification-contract.test.mjs:10:79)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: AssertionError [ERR_ASSERTION]: reviewed input changed: /private/tmp/zeron-candidate-api-acceptance-01a13466/C9-scaffolding/private-candidate-api-with-papercuts.mjs
+    + actual - expected
+    
+    + '79cfc0e7b596432caf5ac1c0f9da209e34dc8f08a6037a02197da508eb590297'
+    - '123a91d0ccf03474bf7605ea2fac04d4aeada57ce67d06644c99dbcb4043d9eb'
+    
+        at declaredChecks (file:///Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/verification-contract.mjs:9:185)
+        at receipt (file:///Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/verification-contract.test.mjs:5:15)
+        at file:///Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/verification-contract.test.mjs:10:119
+        at getActual (node:assert:611:5)
+        at strict.doesNotThrow (node:assert:779:32)
+        at TestContext.<anonymous> (file:///Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-zeron-desktop-qa/private-rollout-C9-01a13466/verification-contract.test.mjs:10:79)
+        at Test.runInAsyncScope (node:async_hooks:227:14)
+        at Test.run (node:internal/test_runner/test:1402:25)
+        at Test.start (node:internal/test_runner/test:1262:17)
+        at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17),
+    expected: undefined,
+    operator: 'doesNotThrow',
+    diff: 'simple'
+  }

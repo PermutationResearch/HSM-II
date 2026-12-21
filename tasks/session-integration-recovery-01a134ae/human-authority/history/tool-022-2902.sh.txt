@@ -1,0 +1,5 @@
+python3 - <<'PY'
+from pathlib import Path
+import json
+p=Path('/private/tmp/company-os-integration-active-01a134ae/.git/integration-artifacts/one-shot-http-test/source-manifest.json');m=json.loads(p.read_text());m['actual_runtime_status']='Old74bd fresh run joined exit1 at genuine owner approval HTTP500; all owned cleanup passed. Stop on setup failure honored; new1b610 not run.';m['runtime_execution']='Meaningful public RED for human approval permission bug; one-shot missing-consumption-link guard not reached.';m['runtime_hold']='Await parent review/integration of protected authority fix and new compiled binary; no runtime active.';m['approval_failure_proposal']='/private/tmp/company-os-human-approval-fix-01a134ae/proposal.md';p.write_text(json.dumps(m,indent=2)+'\n')
+PY

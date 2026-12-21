@@ -1,0 +1,5 @@
+{"root": "/private/tmp/zeron-private-integration-source-01a13466", "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e", "cloned_files": 5872, "logical_bytes": 290429757, "git_state_preserved": true}
+{"root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout", "tree": "586a7c7c5b53ca9ec3781624b30b68c831702a0e", "cloned_files": 5872, "logical_bytes": 290429757, "git_state_preserved": true}
+{"root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5-superseded-C5/checkout", "tree": "4088d2c35dd054a00e21e1b7b0a96f7e015f5b17", "cloned_files": 5872, "logical_bytes": 290429757, "git_state_preserved": true}
+{"root": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5-superseded-C6/checkout", "tree": "7620e8469fc9065148b8fd8d8dab3a0601d2383a", "cloned_files": 5872, "logical_bytes": 290429757, "git_state_preserved": true}
+{"status": "complete", "available_before": 1216761856, "available_after": 1480413184, "concurrent_parent_cache_work": true}

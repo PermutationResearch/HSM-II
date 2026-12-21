@@ -1,0 +1,246 @@
+{
+  "coverage": "SQLite execution of actual task endpoint SELECT SQL with PostgreSQL ANY array syntax translated; not Rust/SQLx/PostgreSQL/HTTP coverage",
+  "cases": [
+    {
+      "endpoint": "get",
+      "case": "terminal error",
+      "pass": false,
+      "expected_status": "error",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "terminal success",
+      "pass": false,
+      "expected_status": "success",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "terminal handoff",
+      "pass": false,
+      "expected_status": "waiting",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "cancelled maps to task error",
+      "pass": false,
+      "expected_status": "error",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "deferred is live even with corrupt finished stamp",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "settlement pending preserved",
+      "pass": true,
+      "expected_status": "settlement_pending",
+      "actual_status": "settlement_pending",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "existing terminal snapshot preserved",
+      "pass": true,
+      "expected_status": "error",
+      "actual_status": "error",
+      "expected_finished": "2026-10-12T01:00:00Z",
+      "actual_finished": "2026-10-12T01:00:00Z"
+    },
+    {
+      "endpoint": "get",
+      "case": "cross company refused",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "cross task refused",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "other exact run refused",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "unbound run preserved",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "missing canonical run preserved",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "get",
+      "case": "old terminal task without terminal id visible",
+      "pass": false,
+      "expected_status": "error",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "terminal error",
+      "pass": false,
+      "expected_status": "error",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "terminal success",
+      "pass": false,
+      "expected_status": "success",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "terminal handoff",
+      "pass": false,
+      "expected_status": "waiting",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "cancelled maps to task error",
+      "pass": false,
+      "expected_status": "error",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "deferred is live even with corrupt finished stamp",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "settlement pending preserved",
+      "pass": true,
+      "expected_status": "settlement_pending",
+      "actual_status": "settlement_pending",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "existing terminal snapshot preserved",
+      "pass": true,
+      "expected_status": "error",
+      "actual_status": "error",
+      "expected_finished": "2026-10-12T01:00:00Z",
+      "actual_finished": "2026-10-12T01:00:00Z"
+    },
+    {
+      "endpoint": "list",
+      "case": "cross company refused",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "cross task refused",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "other exact run refused",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "unbound run preserved",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "missing canonical run preserved",
+      "pass": true,
+      "expected_status": "running",
+      "actual_status": "running",
+      "expected_finished": null,
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "old terminal task without terminal id visible",
+      "pass": false,
+      "expected_status": "error",
+      "actual_status": "running",
+      "expected_finished": "2026-10-13T01:00:00Z",
+      "actual_finished": null
+    },
+    {
+      "endpoint": "list",
+      "case": "terminal_run_id mismatch remains hidden",
+      "pass": true
+    }
+  ],
+  "passed": 17,
+  "failed": 10
+}

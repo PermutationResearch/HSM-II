@@ -156,3 +156,42 @@ test('hypothesis grading excludes signal and outcome bars not yet available', as
   const delayed = (await research.grade({ id: h.id })).out_of_sample.bars;
   assert.equal(delayed, baseline - 2, 'the delayed bar is excluded as both outcome and signal');
 });
+
+test('a backtest reports the last 30% of the bars on their own, so a rule that only worked earlier shows it', () => {
+  // First 140 bars: an 8% drop is followed by a rise. Last 60 bars: a 9% drop is followed by more falling.
+  const rows = Array.from({ length: 200 }, (_, i) => ({ time: i * D, close: i < 140 ? 100 + (i % 10) : i % 10 === 0 ? 110 : i % 10 === 1 ? 100 : 100 - (i % 10) }));
+  const b = backtest(rows, { rule: [{ feature: 'ret_1', op: '<=', value: -5 }], hold: 3, fee_bps: 0 });
+  assert.ok(b.total_return_pct > 0, `full history looks good: ${b.total_return_pct}%`);
+  assert.equal(b.holdout.from_time, 140 * D);
+  assert.equal(b.holdout.trades, 6, 'signals at bars 141, 151, … 191');
+  assert.equal(b.holdout.win_rate, 0);
+  assert.ok(b.holdout.total_return_pct < 0, `the unseen part loses: ${b.holdout.total_return_pct}%`);
+  assert.equal(b.holdout.buy_hold_return_pct, Math.round((rows.at(-1).close / rows[140].close - 1) * 10000) / 100);
+});
+
+test('a hypothesis is graded on outcomes that do not overlap, so pure noise is called supported about 5% of the time', async () => {
+  // A seeded random walk with no drift: any rule fixed in advance has no edge on it.
+  const walk = (seed, n) => {
+    let s = seed >>> 0, p = 100;
+    const uniform = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    return Array.from({ length: n }, (_, i) => { p *= Math.exp(0.02 * Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform())); return { time: i * D, close: p }; });
+  };
+  const db = new DatabaseSync(':memory:');
+  let rows = [], clock = 0;
+  const research = createSeriesResearch({ db, now: () => clock, load: async () => ({ series_id: 'crypto:test:N:1d', symbol: 'N', interval: '1d', source: 'fixture', stored: false, rows }) });
+  let supported = 0, graded = 0, skipped = 0;
+  for (let seed = 1; seed <= 200; seed += 1) {
+    const all = walk(seed, 1000);
+    rows = all.slice(0, 600); clock = (599 * D + 3600) * 1000;
+    const h = await research.freeze({ statement: `An oversold bar on a random walk, seed ${seed}`, rule: [{ feature: 'rsi_14', op: '<=', value: 35 }], horizon: 5, min_samples: 5 });
+    rows = all; clock = (1030 * D) * 1000;
+    const g = await research.grade({ id: h.id });
+    skipped += g.out_of_sample.overlapping_fires_skipped;
+    if (g.status !== 'pending') { graded += 1; if (g.status === 'supported') supported += 1; }
+  }
+  db.close();
+  assert.ok(graded >= 190, `${graded} of 200 walks had enough fires to grade`);
+  assert.ok(skipped > 0, 'adjacent fires share an outcome window and are skipped');
+  // Counting every fire called 37 of 200 supported (19%); the test's own level is 5%, 10 of 200.
+  assert.ok(supported <= 18, `${supported} of ${graded} noise hypotheses were called supported`);
+});

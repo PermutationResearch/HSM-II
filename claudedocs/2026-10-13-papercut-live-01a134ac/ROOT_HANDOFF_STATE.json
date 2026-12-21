@@ -1,0 +1,35 @@
+{
+  "objective": "Finish installed Zeron live Papercut verification and OpenUI integration fix",
+  "actual_native_verified": false,
+  "operating_rollout": true,
+  "native_and_compatible_API_builds": "passed per build chat; hashes and recoverable artifacts recorded",
+  "compatible_profile": "operating493 baseline plus forwardUI131 =494; never install canonical542 over this history",
+  "current_stage": "Installed0.2.112/C9 pair running; matched C9 all27 fresh+upgrade gates passed. OMPcatalog31ready models returned. Actual native SVG attempt refused before generation with generic device authorization message; owner investigating backend endpoint/code/device/member/expiry/service-bearer status. Root UI held; no native Papercut capture yet.",
+  "authorized_chats": {
+    "Test Zeron desktop SVG visuals": "01a13466-2c08-7a82-8025-2c424321cf6a",
+    "Simplify session integration": "01a134ae-fee7-7a82-af20-2753afdec106"
+  },
+  "cursors": {
+    "svg": "a1206ec2-3c12-401f-a0b7-1c8e67f5a9fd:168",
+    "integration": "2aed92ea-c6da-4cd6-8d6f-1102b9a2732d:155"
+  },
+  "company_id": "083b7e62-ff0b-47aa-9c89-bf9e09ffd883",
+  "native_proof": [
+    "Wait explicit paired installation and UI handoff",
+    "Create dedicated default OMP native chat; health exactly once",
+    "Run durable exact UUIDv5 correlator to bind health ToolPart to uniquely one server run with successful settlement",
+    "Read signed grant privately, validate signature and default capture/read names; establish default admission without overrides",
+    "First synthetic capture with exact company/run and optional admitted task",
+    "Second same-summary capture then native inbox/history reads on same run",
+    "Independent durable readback with exact worker binding, signed grant, full capture output refs, receipts, exactly2 occurrences and all actors/optional task links",
+    "Save screenshot and secret-free report; inspect proof booleans, never equate helper exit0 with success"
+  ],
+  "helper_directory": "/Users/cno/hyper-stigmergic-morphogenesisII/claudedocs/2026-10-13-papercut-live-01a134ac",
+  "helper_checks": "35 newly executed offline tests; optional-null task supported, invented tasks refused",
+  "hold": "No root UI interaction, restart, or operating mutation until owner handoff",
+  "historical_evidence": "Before Mac restart: signed private API2captures/3reads and refusals passed; canonical15app gates passed. Temporary receipts removed by restart; not current installed proof. Durable owner artifacts survived.",
+  "current_canonical_status": "Canonical isolated 542 profile all15 fresh+upgrade application gates passed; commit 87fe357078e4dde637c627cb5c3c8f1c936a1227. Separate future legacy bridge still private; no canonical-over-494 operating cutover.",
+  "native_readonly_metadata": "service bearer/public verification key/native RPC token regular, nonempty, owner0600; expected original Velora worker binding absent before successful signed exchange",
+  "company_id_status": "historical selected Velora UUID; actual current UI company awaits owner confirmation",
+  "local_diagnostic": "diagnostic-papercuts.md created via existing CLI; local only, not canonical native proof"
+}

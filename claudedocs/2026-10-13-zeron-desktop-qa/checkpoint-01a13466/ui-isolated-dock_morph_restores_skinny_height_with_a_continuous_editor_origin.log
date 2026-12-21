@@ -1,0 +1,17 @@
+
+running 1 test
+test composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin ... 
+thread 'composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin' (16963236) panicked at crates/ui/src/composer.rs:10865:21:
+assertion failed: (composer.last_rendered_height -
+                motion::lerp(COMPOSER_MIN_HEIGHT, COMPACT_TOTAL_HEIGHT,
+                    amount)).abs() < 0.1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::dock_morph_restores_skinny_height_with_a_continuous_editor_origin
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1528 filtered out; finished in 0.02s
+

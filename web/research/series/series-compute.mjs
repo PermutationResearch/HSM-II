@@ -98,9 +98,13 @@ export function backtest(rows, { rule, hold = 5, fee_bps = 10, side = 'long' } =
   for (const t of trades) { equity *= 1 + t.return_pct / 100; peak = Math.max(peak, equity); maxDd = Math.min(maxDd, equity / peak - 1); curve.push({ time: t.exit_time, equity: round(equity, 5) }); }
   const years = (rows.at(-1).time - rows[0].time) / (365.25 * 86400), hodl = rows.at(-1).close / rows[0].close;
   const rets = trades.map(t => t.return_pct);
+  // The same trades, counting only those signalled in the last 30% of the bars: the part ruleSearch never ranks on.
+  const cut = splitAt(rows.length), late = trades.filter(t => t.signal_time >= rows[cut].time), lateRets = late.map(t => t.return_pct);
+  const holdout = { from_time: rows[cut].time, trades: late.length, win_rate: late.length ? round(late.filter(t => t.return_pct > 0).length / late.length) : null, mean_trade_pct: round(mean(lateRets), 3),
+    total_return_pct: round((lateRets.reduce((e, r) => e * (1 + r / 100), 1) - 1) * 100, 2), buy_hold_return_pct: round((rows.at(-1).close / rows[cut].close - 1) * 100, 2) };
   return { rule: conds, text: describeRule(conds), side, hold, fee_bps, trades: trades.length, win_rate: trades.length ? round(trades.filter(t => t.return_pct > 0).length / trades.length) : null, mean_trade_pct: round(mean(rets), 3),
     total_return_pct: round((equity - 1) * 100, 2), cagr_pct: years > 0 ? round((equity ** (1 / years) - 1) * 100, 2) : null, max_drawdown_pct: round(maxDd * 100, 2), exposure: round(trades.length * hold / rows.length, 3),
-    buy_hold_return_pct: round((hodl - 1) * 100, 2), buy_hold_cagr_pct: years > 0 ? round((hodl ** (1 / years) - 1) * 100, 2) : null, curve, recent_trades: trades.slice(-10).reverse() };
+    buy_hold_return_pct: round((hodl - 1) * 100, 2), buy_hold_cagr_pct: years > 0 ? round((hodl ** (1 / years) - 1) * 100, 2) : null, holdout, curve, recent_trades: trades.slice(-10).reverse() };
 }
 
 /** Trend (close above or below its 50-bar mean) by volatility (20-bar vol above or below its median). */

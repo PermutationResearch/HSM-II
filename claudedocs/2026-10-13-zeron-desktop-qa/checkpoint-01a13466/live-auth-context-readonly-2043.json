@@ -1,0 +1,31 @@
+{
+  "app": {
+    "pid": 31502,
+    "present": true,
+    "inlineBearerPresent": false,
+    "bearerFilePresent": true,
+    "bearerFileReadable": true,
+    "inlineMatchesRetainedFile": null,
+    "authHome": "/Users/cno/.hsmii",
+    "stateHome": "/Users/cno/.hsmii",
+    "sourceRoot": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout"
+  },
+  "api": {
+    "pid": 31775,
+    "present": true,
+    "inlineBearerPresent": true,
+    "bearerFilePresent": true,
+    "bearerFileReadable": true,
+    "inlineMatchesRetainedFile": true,
+    "db": {
+      "host": "127.0.0.1",
+      "port": "5432",
+      "database": "hsm_company_os",
+      "login": "company_runtime_login"
+    },
+    "authHome": "/Users/cno/.hsmii",
+    "stateHome": "/Users/cno/.hsmii",
+    "sourceRoot": "/Users/cno/.company-os-desktop/integration/zeron-admission-ui-01a13466-C5/checkout"
+  },
+  "serviceBearerMatchesRetainedFile": true
+}

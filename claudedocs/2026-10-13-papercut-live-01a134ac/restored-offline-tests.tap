@@ -1,0 +1,40 @@
+✔ UUIDv5 identity matches the production Python namespace convention (48.480958ms)
+✔ completed OMP health part correlates to exactly one successful action/run (0.517916ms)
+✔ wrong native call ID cannot correlate (0.157542ms)
+✔ a receipt with another run namespace cannot correlate (0.100625ms)
+✔ an unsettled health action remains unproven (0.104833ms)
+✔ a failed settlement is not successful correlation evidence (0.102417ms)
+✔ ambiguous exact run matches remain unproven (0.107ms)
+✔ unsupported native harness cannot borrow the OMP correlation contract (0.065125ms)
+✔ incomplete governance pagination cannot establish uniqueness (0.093834ms)
+✔ refused native health part cannot establish correlation (0.135583ms)
+✔ two capture proof can complete while the server run remains running (1.07075ms)
+✔ a single completed native capture does not satisfy two-capture evidence (0.177875ms)
+✔ a refused second capture does not satisfy two-capture evidence (0.157458ms)
+✔ duplicate native capture parts are counted once (0.111167ms)
+✔ duplicate successful action IDs cannot masquerade as two captures (0.126417ms)
+✔ a failed capture action settlement is excluded from success counts (0.096125ms)
+✔ all matching occurrence actors must be bound (0.087292ms)
+✔ a terminal receipt cannot satisfy completed native turn evidence (0.130583ms)
+✔ an unrelated MCP server cannot supply native Company OS captures (0.112292ms)
+✔ all matching occurrence task IDs must bind the admitted run task (0.084166ms)
+✔ aggregate and history count must both be exactly two (0.067625ms)
+✔ summaries without a parseable returned Papercut ID remain unproven (0.095792ms)
+✔ operator brief parses only its complete canonical JSON fence (1.077291ms)
+✔ refused or truncated MCP envelopes do not yield successful returned IDs (0.084875ms)
+✔ only exact refs stamped on completed capture parts are fetchable (0.071708ms)
+✔ unsafe or symlinked private files refuse without reading their content (1.840125ms)
+✔ private full-output saving never replaces an existing evidence file (0.960834ms)
+✔ signed grant verification rejects altered payload/signature and wrong run (7.690583ms)
+✔ exact worker principal verification refuses human fallback and uses only GET (24.337625ms)
+✔ native sidecar snapshot joins the external connection before resolving (4.044958ms)
+✔ CLI fixtures are explicitly offline and cannot leak raw text or authority (70.855541ms)
+✔ offline readback cannot assert a forged signature-verification flag (36.24875ms)
+ℹ tests 32
+ℹ suites 0
+ℹ pass 32
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 262.719709

@@ -1,0 +1,36 @@
+{
+  "source_tree": "e410d75837f8360091e6b6fe4c9713c785e32448",
+  "previous_tree": "71604f588f86dd6be995d8c33518e9335e4d478e",
+  "changed_sources": [
+    "crates/company-os-core/tests/legacy493_profile_rehearsal.rs",
+    "docs/company-os/LEGACY493_PROFILE.md",
+    "scripts/company-os-legacy-profile-rehearsal.mjs"
+  ],
+  "checks": [
+    {
+      "name": "hooks",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/unique-device-hooks.log"
+    },
+    {
+      "name": "node-syntax",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/unique-device-node-syntax.log"
+    },
+    {
+      "name": "drift",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/unique-device-drift.log"
+    },
+    {
+      "name": "doctor",
+      "exit_code": 0,
+      "log": "tasks/session-integration-recovery-01a134ae/legacy-profile/proof/unique-device-doctor.log"
+    }
+  ],
+  "production_sql_unchanged": true,
+  "actual_sql_publication_fixture_reused": true,
+  "publication_commit": "6823af3de7f0fc821c8f9859301c3353a9615bac",
+  "schema_constraints_unchanged": true,
+  "keys": "actual Node-generated Ed25519 public bytes and matchingSHA256; private keys not passed or retained"
+}

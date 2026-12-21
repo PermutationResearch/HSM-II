@@ -1,0 +1,111 @@
+   Compiling hyper-stigmergy v0.1.0 (/private/tmp/tiered-world-call-review)
+warning: unreachable statement
+  --> /private/tmp/tiered-world-call-review/src/council/debate.rs:58:9
+   |
+56 |           anyhow::bail!(reason);
+   |           --------------------- any code following this expression is unreachable
+57 |
+58 | /         self.status = CouncilStatus::InProgress {
+59 | |             step: "opening_statements".to_string(),
+60 | |             progress_pct: 0.0,
+61 | |         };
+   | |__________^ unreachable statement
+   |
+   = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable statement
+  --> /private/tmp/tiered-world-call-review/src/council/orchestrate.rs:50:9
+   |
+48 |           anyhow::bail!(reason);
+   |           --------------------- any code following this expression is unreachable
+49 |
+50 | /         self.status = CouncilStatus::InProgress {
+51 | |             step: "command_assignment".to_string(),
+52 | |             progress_pct: 0.0,
+53 | |         };
+   | |__________^ unreachable statement
+
+warning: unused import: `std::io::Read`
+    --> /private/tmp/tiered-world-call-review/src/company_os/trace_router.rs:1156:9
+     |
+1156 |     use std::io::Read;
+     |         ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `proposal`
+  --> /private/tmp/tiered-world-call-review/src/council/debate.rs:49:9
+   |
+49 |         proposal: &Proposal,
+   |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_proposal`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `mode`
+  --> /private/tmp/tiered-world-call-review/src/council/debate.rs:50:9
+   |
+50 |         mode: CouncilMode,
+   |         ^^^^ help: if this is intentional, prefix it with an underscore: `_mode`
+
+warning: unused variable: `proposal`
+  --> /private/tmp/tiered-world-call-review/src/council/orchestrate.rs:41:9
+   |
+41 |         proposal: &Proposal,
+   |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_proposal`
+
+warning: unused variable: `mode`
+  --> /private/tmp/tiered-world-call-review/src/council/orchestrate.rs:42:9
+   |
+42 |         mode: CouncilMode,
+   |         ^^^^ help: if this is intentional, prefix it with an underscore: `_mode`
+
+warning: variable does not need to be mutable
+   --> /private/tmp/tiered-world-call-review/src/company_os/context_repo.rs:637:9
+    |
+637 |     let mut file = options
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `ValidatedAdmission` is never constructed
+   --> /private/tmp/tiered-world-call-review/src/company_os/extension_platform.rs:307:8
+    |
+307 | struct ValidatedAdmission {
+    |        ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `validate_admission_request` is never used
+   --> /private/tmp/tiered-world-call-review/src/company_os/extension_platform.rs:316:4
+    |
+316 | fn validate_admission_request(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PackageBindingRefusal` is never constructed
+   --> /private/tmp/tiered-world-call-review/src/company_os/extension_trust.rs:172:19
+    |
+172 | pub(crate) struct PackageBindingRefusal {
+    |                   ^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated constants `DIGEST_MISSING` and `DIGEST_MISMATCH` are never used
+   --> /private/tmp/tiered-world-call-review/src/company_os/extension_trust.rs:178:22
+    |
+177 | impl PackageBindingRefusal {
+    | -------------------------- associated constants in this implementation
+178 |     pub(crate) const DIGEST_MISSING: Self = Self {
+    |                      ^^^^^^^^^^^^^^
+...
+182 |     pub(crate) const DIGEST_MISMATCH: Self = Self {
+    |                      ^^^^^^^^^^^^^^^
+
+warning: function `verify_signed_package_binding` is never used
+   --> /private/tmp/tiered-world-call-review/src/company_os/extension_trust.rs:192:15
+    |
+192 | pub(crate) fn verify_signed_package_binding(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+cargo-reliable: stopping cargo test: 800032 KiB free is below 1572864 KiB
+PASS: verified owned disposable cluster; created fresh database
+Fixture diagnostics preserved at /private/tmp/wg-5s65klue

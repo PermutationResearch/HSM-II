@@ -1,0 +1,3 @@
+/bin/zsh
+-lc
+diff -u /private/tmp/company-os-legacy-profile-proposal-01a134ae/original/infrastructure/docker/Dockerfile /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/infrastructure/docker/Dockerfile; nl -ba /private/tmp/company-os-integration-active-01a134ae/migrations/20261007150000__agent_app_sessions.sql | sed -n '55,70p'; nl -ba /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history/tests.rs | sed -n '248,304p'; nl -ba /private/tmp/company-os-legacy-profile-proposal-01a134ae/proposed/crates/company-os-core/src/migration_history.rs | sed -n '82,116p'

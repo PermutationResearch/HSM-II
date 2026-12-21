@@ -1,0 +1,20 @@
+{
+  "schema": "hsm.private_candidate_node_preparation.v1",
+  "candidate": "/private/tmp/zeron-private-node-rehearsal-01a13466",
+  "no_network": true,
+  "package_install": false,
+  "hardlinks": false,
+  "services": [
+    {
+      "service": "company-os-mcp-server",
+      "source": "/Users/cno/hyper-stigmergic-morphogenesisII/services/company-os-mcp-server/node_modules",
+      "destination": "/private/tmp/zeron-private-node-rehearsal-01a13466/services/company-os-mcp-server/node_modules",
+      "lock_sha256": "a6a2d3c4157b17d967e0fdeb21b65f0333ebe10d9a869125e4a3e1be8d13cd42",
+      "dependency_tree_sha256": "3e18521e2f4ce8fb43bf180a138caa58cbb9107d8b6734a0e2b0610857d80f92",
+      "files": 19461,
+      "pi_mcp_adapter": "2.5.4",
+      "build_output": "",
+      "dist_mcp_sha256": "872e43307552965303617babf605c0028eb5af921e74c5f0179b38e6e53f4355"
+    }
+  ]
+}

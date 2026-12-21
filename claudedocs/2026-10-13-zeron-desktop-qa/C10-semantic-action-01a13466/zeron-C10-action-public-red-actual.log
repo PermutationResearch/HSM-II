@@ -1,0 +1,31 @@
+✖ public Refresh returns semantic JSON and observed readiness without claiming a chat reply (26.546959ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 157.154291
+
+✖ failing tests:
+
+test at scripts/company-os-action-cli.test.mjs:47:1
+✖ public Refresh returns semantic JSON and observed readiness without claiming a chat reply (26.546959ms)
+  AssertionError [ERR_ASSERTION]: Refresh must succeed through scripts/company-os: company-os failed: unknown command action
+  log: /private/tmp/company-os-action-public-u7jgtd/absent-startup.log
+  
+  
+  2 !== 0
+  
+      at file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:49:10
+      at async fixture (file:///private/tmp/zeron-private-C10-action-source-01a13466/scripts/company-os-action-cli.test.mjs:39:9)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

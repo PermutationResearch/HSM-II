@@ -1,0 +1,20 @@
+{
+  "originalSha256": "87cd301286e7538561eb8bf963d7402660dcef8c376234464e899bd85f538b3a",
+  "transformedSha256": "3d590c3af01d7f1eca0894c477a05a80abb85726c0b428b89d8e5ce005f866af",
+  "substitutions": [
+    {
+      "before": "current_database() <> 'hsm_company_os'",
+      "after": "current_database() <> 'integration_upgrade'"
+    },
+    {
+      "before": "inet_server_port() <> 5432",
+      "after": "inet_server_port() <> 53540"
+    }
+  ],
+  "rawMigrationSha384": "8724a29ea57bcc4b01935d8ede30631b3f22634b7053286c6abf3c1cb9a90b21165a4533b222f6185cfce8f38d07994e",
+  "baselineRows": 493,
+  "login": "company_migration_login",
+  "credentialSource": "generated private cluster MIGRATION lane",
+  "operatingDatabaseConnected": false,
+  "ownerFallback": false
+}

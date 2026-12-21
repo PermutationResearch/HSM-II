@@ -1,0 +1,13 @@
+✔ a device change resumes only after verifying the saved journal history (11.789ms)
+✔ device change with altered history is refused without advancing the checkpoint (9.97825ms)
+✔ a different journal inode is refused (7.976459ms)
+archive journal: disk guard, source boundary, point-in-time copy and checkpoint passed
+✔ web/market-desk/tests/archive-journal.test.mjs (128.674042ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 134.807125

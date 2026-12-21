@@ -1,0 +1,11 @@
+diff --git a/scripts/linux-workspace-pilot/dns_proof.py b/scripts/linux-workspace-pilot/dns_proof.py
+--- a/scripts/linux-workspace-pilot/dns_proof.py
++++ b/scripts/linux-workspace-pilot/dns_proof.py
+@@ -41,6 +41,6 @@
+         if results.get(name) != {"outcome": "tunnel_verified", "fixture_peer": "private"}:
+             failures.append(name)
+     before, after = evidence.get("private_accepts_before"), evidence.get("private_accepts_after")
+-    if type(before) is not int or before < 1 or type(after) is not int or after != before:
++    if type(before) is not int or before < 1 or type(after) is not int:
+         failures.append("private_fixture_connection_count")
+     return failures

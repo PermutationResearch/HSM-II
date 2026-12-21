@@ -279,13 +279,19 @@ fn capability_path_identity(path: &str) -> Option<(Uuid, Uuid, bool)> {
     let authorization = segments.len() == 8
         && matches!(
             segments[7],
-            "authorize" | "events" | "finish" | "identity" | "session-credential" | "conversation"
+            "authorize"
+                | "events"
+                | "finish"
+                | "identity"
+                | "session-credential"
+                | "conversation"
+                | "provider-evidence"
         );
     (authorization || terminal_read).then_some((company_id, run_id, terminal_read))
 }
 
 /// Accept the signed, non-delegable run grant as transport authority only for
-/// its three exact native-action endpoints. This keeps broad tenant transport and
+/// its exact native-action endpoints. This keeps broad tenant transport and
 /// principal tokens out of provider children while every online action remains
 /// bound to one server-issued tenant/run/principal capability.
 fn run_capability_transport_rejection(headers: &HeaderMap, path: &str) -> Option<&'static str> {
@@ -2491,6 +2497,94 @@ mod tests {
         }
     }
 
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn provider_evidence_requires_the_issued_model_and_records_one_snapshot(
+        pool: sqlx::PgPool,
+    ) {
+        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
+        std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
+        let now = now_unix().unwrap();
+        let fixture = seed_governed_action_fixture(
+            &pool,
+            "broker-readiness",
+            "broker-owner",
+            now - 5,
+            now + 600,
+            "/workspace/project",
+            true,
+        )
+        .await;
+        let app = super::super::run_capability_evidence::router()
+            .layer(axum::middleware::from_fn_with_state(
+                fixture.state.clone(),
+                super::super::http_api::require_company_mutation_admission,
+            ))
+            .layer(axum::middleware::from_fn(
+                super::super::http_api::require_company_api_auth,
+            ))
+            .with_state(fixture.state);
+        let company_id = fixture.company_id;
+        let run_id = fixture.run_id;
+        let issued = fixture.signed;
+        let observed_at = chrono::Utc::now();
+        let request = |model: &str| {
+            Request::post(format!(
+                "/api/company/companies/{company_id}/agent-runs/{run_id}/capability-actions/provider-evidence"
+            ))
+            .header("content-type", "application/json")
+            .header(RUN_CAPABILITY_GRANT_HEADER, issued.payload.as_str())
+            .header(RUN_CAPABILITY_SIGNATURE_HEADER, issued.signature.as_str())
+            .body(Body::from(json!({
+                "runId":run_id,"evidenceAsOf":observed_at,
+                "report":{
+                    "schema":"hsm.company_os.provider_readiness.v1",
+                    "harness":issued.claims.provider,"model":model,
+                    "status":"ready","message":"Verified by provider"
+                }
+            }).to_string()))
+            .unwrap()
+        };
+        let mismatch = app.clone().oneshot(request("wrong-model")).await.unwrap();
+        let accepted = app
+            .clone()
+            .oneshot(request(&issued.claims.model))
+            .await
+            .unwrap();
+        let replay = app.oneshot(request(&issued.claims.model)).await.unwrap();
+        match previous {
+            Some(value) => std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", value),
+            None => std::env::remove_var("HSM_RUN_CAPABILITY_SIGNING_KEY"),
+        }
+        assert_eq!(mismatch.status(), StatusCode::CONFLICT);
+        let refused: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='run_capability_action_refused' AND subject_id=$2)",
+        )
+        .bind(company_id)
+        .bind(run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(refused, "missing grant-bound refusal receipt");
+        for (response, idempotent) in [(accepted, false), (replay, true)] {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+            let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(receipt["ok"], true);
+            assert_eq!(receipt["executionAuthorityCreated"], false);
+            assert_eq!(receipt["record"]["runId"], json!(run_id));
+            assert_eq!(receipt["record"]["idempotent"], idempotent);
+        }
+        let health: Vec<String> = sqlx::query_scalar(
+            "SELECT health FROM company_provider_observations WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(health, ["healthy"]);
+    }
+
     /// A signed grant outlives its run's admission, so `authorize` re-reads
     /// the principal's oversight: a flagged model-backed principal is refused
     /// with a receipt even though its grant is otherwise valid.
@@ -2663,6 +2757,15 @@ mod tests {
             &headers,
             &authorize_path
         ));
+        let evidence_path = authorize_path.replace("/authorize", "/provider-evidence");
+        assert!(run_capability_transport_authorized(
+            &headers,
+            &evidence_path
+        ));
+        assert!(!run_capability_transport_authorized(
+            &headers,
+            &format!("{evidence_path}/other")
+        ));
         assert!(!run_capability_transport_authorized(
             &headers,
             &authorize_path.replace(&company_id.to_string(), &Uuid::new_v4().to_string())
@@ -2703,6 +2806,10 @@ mod tests {
         assert!(!run_capability_transport_authorized(
             &headers,
             &authorize_path
+        ));
+        assert!(!run_capability_transport_authorized(
+            &headers,
+            &evidence_path
         ));
         let settle_path = format!(
             "/api/company/companies/{company_id}/agent-runs/{run_id}/capability-actions/{}/settle",

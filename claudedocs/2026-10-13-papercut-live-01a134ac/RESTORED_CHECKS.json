@@ -1,0 +1,111 @@
+{
+  "schema": "hsm.company_os.restored_native_proof_checks.v1",
+  "restored_at": "2026-10-13T18:57:54.326Z",
+  "live_requests_executed": false,
+  "checks": [
+    {
+      "name": "node --check native-proof-common.mjs",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "name": "node --check native-run-correlate.mjs",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "name": "node --check native-run-readback.mjs",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "name": "node --check native-proof.test.mjs",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "name": "restored public-seam offline test suite",
+      "status": "passed",
+      "exit_code": 0,
+      "report": "restored-offline-tests.tap"
+    },
+    {
+      "name": "uniqueness regression is red without uniqueness gate in isolated copy",
+      "status": "passed",
+      "expected_test_exit_code": 1,
+      "exit_code": 1,
+      "report": "restored-uniqueness-ablation.tap"
+    },
+    {
+      "name": "all-actor regression is red with some-based gate in isolated copy",
+      "status": "passed",
+      "expected_test_exit_code": 1,
+      "exit_code": 1,
+      "report": "restored-all-actors-ablation.tap"
+    },
+    {
+      "name": "scoped agent red-squigglies",
+      "status": "passed",
+      "exit_code": 0,
+      "report": "restored-drift-guard.txt"
+    },
+    {
+      "name": "shared-tree-doctor --attribute",
+      "status": "passed_with_warnings",
+      "exit_code": 0,
+      "fatal_count": 0,
+      "warnings": [
+        "untracked migration 20261012020000__outside_agent_consent.sql",
+        "untracked migration 20261013010000__desktop_agent_assignment_scope.sql",
+        "untracked migration 20261013020000__human_principal_discovery_parity.sql"
+      ],
+      "scope": "unrelated shared files preserved"
+    },
+    {
+      "name": "commit hooks",
+      "status": "skipped",
+      "reason": "No staging, commit or push requested/performed."
+    }
+  ],
+  "optional_task_refinement": {
+    "executed_at": "2026-10-13T19:03:07.878Z",
+    "red_before_fix": {
+      "exit_code": 1,
+      "tests": 3,
+      "passed": 2,
+      "failed": 1,
+      "expected_failure": "no-admitted-task positive fixture",
+      "report": "optional-task-red-before-fix.txt"
+    },
+    "checks": [
+      {
+        "name": "node --check native-run-readback.mjs",
+        "status": "passed",
+        "exit_code": 0
+      },
+      {
+        "name": "node --check native-proof.test.mjs",
+        "status": "passed",
+        "exit_code": 0
+      },
+      {
+        "name": "source-faithful optional task public-seam offline suite",
+        "status": "passed",
+        "exit_code": 0,
+        "report": "optional-task-green-tests.txt"
+      },
+      {
+        "name": "scoped red-squigglies after optional-task fix",
+        "status": "passed",
+        "exit_code": 0,
+        "report": "optional-task-drift-guard.txt"
+      },
+      {
+        "name": "shared-tree-doctor --attribute after optional-task fix",
+        "status": "passed_with_warnings",
+        "exit_code": 0,
+        "report": "optional-task-shared-tree-doctor.txt"
+      }
+    ]
+  }
+}

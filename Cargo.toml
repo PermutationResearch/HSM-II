@@ -20,6 +20,7 @@ members = [
     "crates/company-os-run-capability",
     "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
+    "crates/company-os-governed-compiler",
     "crates/company-os-world",
     "crates/company-os-vcs-merge",
     "crates/companyos-device",
@@ -78,6 +79,7 @@ company-os-core = { path = "crates/company-os-core" }
 company-os-command-runner = { path = "crates/company-os-command-runner" }
 company-os-run-capability = { path = "crates/company-os-run-capability" }
 company-os-decision-engine = { path = "crates/company-os-decision-engine" }
+company-os-governed-compiler = { path = "crates/company-os-governed-compiler" }
 company-os-world = { path = "crates/company-os-world" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
 # of truth shared between handlers and all internal callers (hsm_daemon, etc.).
@@ -264,6 +266,8 @@ scenario-lab = []
 self-improvement = []
 vcs-broker = []
 # ---- Legacy, research and optional integrations ------------------------
+# Experimental replay of DYLAN candidates in the memory retrieval benchmark.
+dylan-eval = []
 agent-substrate = ["dep:prost", "dep:tonic"]
 s3-object-storage = ["dep:rust-s3"]
 otlp-telemetry = [
@@ -524,6 +528,12 @@ test = false
 [[bin]]
 name = "hsm_full_blend_gate"
 path = "src/bin/hsm_full_blend_gate.rs"
+test = false
+
+[[bin]]
+name = "hsm_dylan_eval"
+path = "src/bin/hsm_dylan_eval.rs"
+required-features = ["dylan-eval"]
 test = false
 
 [[bin]]

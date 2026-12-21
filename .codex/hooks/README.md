@@ -1,5 +1,8 @@
 # Company OS governed tool hooks
 
+For the complete harness, packaging boundaries, and the distinction between
+instructions, warnings, and gates, see the [Codex harness guide](../README.md).
+
 `company_os_governance_hook.py` is a thin pre/post adapter. It classifies tool
 effects and sends bounded, redacted intent metadata to Company OS; it does not
 compute authority. In enforce mode, only a ledger-backed Company OS response
@@ -16,9 +19,25 @@ can admit a mutation or cost-incurring action.
 - `off`: disable the Company OS adapter. The pre-hook still evaluates active
   trauma rules before returning.
 
-If any Company OS identity/task context variable is present and no explicit
-mode is set, the hook selects `enforce` and fails closed. This prevents a
-partially configured governed agent from silently degrading to audit mode.
+Without an explicit mode, the hook selects `enforce` when any of these is
+nonempty: `HSM_COMPANY_ID`, `HSM_TASK_ID`, `HSM_PRINCIPAL_TOKEN`,
+`HSM_COMPANY_OS_RUN_GRANT`, `HSM_COMPANY_OS_RUN_GRANT_SIGNATURE`, or
+`HSM_COMPANY_OS_RUN_ID`. Otherwise it selects `audit`. An invalid explicit
+mode selects `enforce`. Merely installing the hook does not put ordinary
+interactive sessions into enforced Company OS governance.
+
+A supplied `HSM_COMPANY_OS_RUN_GRANT` selects the separate run-capability
+pre/post path. The mode descriptions above describe the ordinary task-context
+path; do not infer its audit or off behavior for a run-grant invocation.
+
+In audit mode, the post-tool hook also attempts file leases for supported
+structured edits. Conflicts warn after the edit and service failures allow
+work to continue. The session-end hook attempts to release the session's
+leases. See [dev-session file leases](../../docs/company-os/DEV_SESSION_FILE_LEASES.md).
+
+The compaction hook is a reminder to reread applicable instructions. The
+post-edit `agent-red-squigglies.sh` script is required by repository instructions
+but is not automatically invoked by the current `.codex/hooks.json`.
 
 Set these variables in the agent runtime, never in tracked files:
 

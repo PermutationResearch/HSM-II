@@ -1,0 +1,60 @@
+{
+  "schema": "company_os.bound_refusal_recovery_proposal.v1",
+  "status": "prepared_unapplied",
+  "recovered_from_tool_inputs": true,
+  "original_history_session": "01a134de-e901-7383-9000-93a3a63b0e4f",
+  "static_checks": {
+    "rustfmt": "passed",
+    "node_syntax": "passed",
+    "git_apply_check": "passed",
+    "scoped_drift_guard": "passed"
+  },
+  "cargo": "not_run",
+  "private_postgres": "not_run",
+  "public_http_red": {
+    "status": "meaningful_red",
+    "exit_code": 1,
+    "database": "fresh",
+    "cases": 7,
+    "missing_receipts": 7,
+    "forged_and_unissued_no_attribution": true,
+    "wrong_uri_tenant_no_attribution": true,
+    "cleanup_failures": 0,
+    "temporary_cluster_cleanup": "passed",
+    "temporary_cluster_directory_removed": true,
+    "owned_service_pids_absent": true,
+    "production_source_pins_unchanged": true,
+    "upgrade": "not_run_because_fresh_expected_red_stopped_runner"
+  },
+  "public_http_green": "not_run",
+  "production_or_index_mutated": false,
+  "untrusted_identity_scope": "Unsigned, forged, unissued, or contradictory identity produces no victim-attributed receipt. No trusted tenant context is available at this bound validation boundary; generic unattributed refusal coverage is not claimed.",
+  "files": {
+    "bound-refusal-proposal.patch": {
+      "sha256": "f50614d7e3c3fa921a5fe3bec2353a7518c7a1ecb69b27b0d39b7b8704c4169c",
+      "lines": 215
+    },
+    "probe.mjs": {
+      "sha256": "5101a20ff5f3bed2aef03ab9a995b29758d6ae46ad4dcd218eb15970c81ce623",
+      "lines": 96
+    },
+    "run-fixture.mjs": {
+      "sha256": "fbadd299511c719f770411df645660b0e264aa7c98bf7df7ad2805f6f1158ed6",
+      "lines": 359
+    },
+    "verify-bound-refusals.mjs": {
+      "sha256": "0987e83a26ee5dce6d37f1c588080883e3067fe65c273a6885ebeb94d2494fc6",
+      "lines": 134
+    },
+    "proposal/src/company_os/run_capability_actions/refusal.rs": {
+      "sha256": "9a5f535a7ab6e860febbfbff57a0ab30add45d3f65838be799c2a614aa07914a",
+      "lines": 164
+    }
+  },
+  "shared_tree_doctor": {
+    "fatal": 0,
+    "warnings": 3,
+    "warning_scope": "existing source untracked migrations"
+  },
+  "runtime_slot": "released after fixture87533 joined1 and all owned cleanup verified"
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "papercut.auth_sql_parity_proof.v1",
+  "status": "failed",
+  "free_bytes_preflight": 4530601984,
+  "duration_seconds": 2.197,
+  "records": [],
+  "cases_passed": 0,
+  "failures": [
+    {
+      "type": "RuntimeError",
+      "message": "fixture SQL failed: ERROR:  42601: syntax error at or near \"CREATE\"\nLINE 24: CREATE OR REPLACE FUNCTION public.company_set_tenant_context...\n         ^\nLOCATION:  scanner_yyerror, scan.l:1248\n"
+    }
+  ],
+  "cluster_started": true,
+  "cluster_stopped": true,
+  "owned_directory_removed": true,
+  "production_mutations": false,
+  "scope": "Tiny isolated schema fixture using exact installed baseline functions, signed tenant-context functions and proposed forward find function. Not complete migrations, application engine, current credential diagnosis, or live deployment.",
+  "source_artifacts": [
+    "/private/tmp/papercut-installed-auth-fixture-functions.json",
+    "/private/tmp/papercut-human-principal-discovery-forward.sql"
+  ],
+  "limitations": [
+    "No complete fresh/upgrade migration replay or SQLx application integration.",
+    "Actual current discovery401cause remains unconfirmed after restricted metadata query denied.",
+    "Raw human device status remains downstream scope policy, explicitly outside these helpers.",
+    "The fixture owner seeds/toggles only fixture rows; ordinary runtime/readonly LOGIN roles have no raw token table privileges. EXEC-only adversary receives no table access and validates independent inner role guard.",
+    "No provider call, grant/adoption, credential issuance or shared DB/schema writes."
+  ]
+}

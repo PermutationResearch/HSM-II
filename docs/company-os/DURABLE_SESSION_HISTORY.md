@@ -11,13 +11,16 @@ from governed OMP/Pi launches.
 
 ## Current storage paths
 
-| Surface | Default history location | Identity |
-|---|---|---|
-| Pi Durable sketch | `~/.hsmii/company-os/pi-durable/sessions/<session>/companyos.sqlite` | Explicit `COMPANYOS_SESSION`, otherwise hash of common Git directory or non-Git working directory |
-| Governed Pi broker | `~/.hsmii/company-os/runs/<company>/<run>/pi/launch-<unique>/session.jsonl` | Grant-bound company/run plus a distinct launch attempt |
-| Governed OMP broker | `~/.hsmii/company-os/sessions/<company>/omp/<workspace-hash>/sessions/`, linked from `runs/<company>/<run>/omp/launch-<unique>/sessions` | One store per company, provider and workspace; each launch keeps its own provenance; provider owns session filenames |
-| Governed Codex broker | `~/.hsmii/company-os/sessions/<company>/codex/<workspace-hash>/{sessions,archived_sessions}/`, linked from each launch directory | Same store rule; provider owns rollout IDs |
-| Governed Claude Code broker | `~/.hsmii/company-os/sessions/<company>/claude-code/<workspace-hash>/projects/`, linked from each launch directory | Same store rule; includes child transcript files |
+| Surface                     | Default history location                                                                                                                 | Identity                                                                                                             |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Pi Durable sketch           | `~/.hsmii/company-os/pi-durable/sessions/<session>/companyos.sqlite`                                                                     | Explicit `COMPANYOS_SESSION`, otherwise hash of common Git directory or non-Git working directory                    |
+| Governed Pi broker          | `~/.hsmii/company-os/runs/<company>/<run>/pi/launch-<unique>/session.jsonl`                                                              | Grant-bound company/run plus a distinct launch attempt                                                               |
+| Governed OMP broker         | `~/.hsmii/company-os/runs/<company>/<run>/omp/launch-<unique>/sessions/`                                                                 | Grant-bound company/run plus a distinct launch attempt; provider owns individual session filenames                   |
+| Governed Codex broker       | `~/.hsmii/company-os/runs/<company>/<run>/codex/launch-<unique>/{sessions,archived_sessions}/`                                           | Grant-bound company/run plus a distinct launch attempt; provider owns rollout IDs                                    |
+| Governed Claude Code broker | `~/.hsmii/company-os/runs/<company>/<run>/claude-code/launch-<unique>/projects/`                                                         | Grant-bound company/run plus a distinct launch attempt; includes child transcript files                              |
+| Governed OMP broker         | `~/.hsmii/company-os/sessions/<company>/omp/<workspace-hash>/sessions/`, linked from `runs/<company>/<run>/omp/launch-<unique>/sessions` | One store per company, provider and workspace; each launch keeps its own provenance; provider owns session filenames |
+| Governed Codex broker       | `~/.hsmii/company-os/sessions/<company>/codex/<workspace-hash>/{sessions,archived_sessions}/`, linked from each launch directory         | Same store rule; provider owns rollout IDs                                                                           |
+| Governed Claude Code broker | `~/.hsmii/company-os/sessions/<company>/claude-code/<workspace-hash>/projects/`, linked from each launch directory                       | Same store rule; includes child transcript files                                                                     |
 
 Every Company OS chat turn is a separate run, and a follow-up turn resumes the
 previous one by asking the provider to load that exact session id. So

@@ -1,0 +1,112 @@
+[
+  {
+    "id": "capture",
+    "observations": [
+      "global-664",
+      "global-668"
+    ],
+    "change": "CLI help and invalid input do not append bogus entries; explicit --file/HSM_PAPERCUT_FILE selects a writable log without changing legacy history.",
+    "command": "node --test tools/omp-extensions/tests/papercut.test.mjs",
+    "verification": "7 passed after7 red failures; no original log replaced."
+  },
+  {
+    "id": "rustfmt-edition",
+    "observations": [
+      "global-666"
+    ],
+    "change": "Per-file formatting resolves workspace-inherited Cargo editions.",
+    "command": "node --test scripts/hooks/rustfmt-staged.test.mjs",
+    "verification": "10 passed; original hook failed5 edition regressions. No Rust compilation."
+  },
+  {
+    "id": "eval-binding",
+    "observations": [
+      "global-169"
+    ],
+    "change": "Explicit immutable binding before task creation/stream; rejected or empty execution cannot receive vacuous robustness success.",
+    "command": "PYTHONPATH=scripts/meta-harness /private/tmp/hsm-binding-check-venv/bin/python -m unittest test_evaluate_turn_binding test_evaluate_turn_ax test_evaluate_turn_worker_boundary test_company_os_voice_execution test_kpi_verifier_judge",
+    "verification": "45 passed; initial7 regressions failed. No live paid request. Temporary dependency environment used."
+  },
+  {
+    "id": "desktop-package-target",
+    "observations": [
+      "global-173"
+    ],
+    "change": "Packaging consumes Cargo metadata target_directory.",
+    "command": "bash external/company-os-desktop/scripts/package-macos.test.sh",
+    "verification": "Fixture red then green, including target path with spaces. No real build/sign/notarize; independent nested Git repository."
+  },
+  {
+    "id": "grant-fixture",
+    "observations": [
+      "global-289"
+    ],
+    "change": "Obsolete HMAC fixture replaced with canonical Ed25519 helper and focused production validation.",
+    "command": "bash scripts/company-os-run-capability-grant.test.sh",
+    "verification": "Missing/tampered/contradictory grants refused; valid signed grant accepted. No provider dispatch or typed-runner coverage."
+  },
+  {
+    "id": "markdown-cli",
+    "observations": [
+      "global-470"
+    ],
+    "change": "Help returns before lint; explicit file selection avoids unrelated debt.",
+    "command": "python3 scripts/lint_markdown.test.py",
+    "verification": "9 passed;3 new CLI regressions failed before fix. Default whole-doc scan retains10 existing findings."
+  },
+  {
+    "id": "browser-channel",
+    "observations": [
+      "global-346",
+      "global-467"
+    ],
+    "change": "Smoke runner honors explicit PLAYWRIGHT_CHROMIUM_CHANNEL.",
+    "command": "node --test scripts/company-os-browser-smoke.test.mjs",
+    "verification": "2 fixtures passed; configured-channel fixture was red before fix. Actual browser launch not run."
+  },
+  {
+    "id": "compose-env",
+    "observations": [
+      "global-571"
+    ],
+    "change": "Auto-harness Compose config can run without local .env; supplied env still loads.",
+    "command": "node --test scripts/auto-harness-compose.test.mjs",
+    "verification": "1 passed after missing-.env red failure, using actual Docker Compose config. No container launch."
+  },
+  {
+    "id": "workflow-loader",
+    "observations": [
+      "global-535"
+    ],
+    "change": "Workflow economics script registers its TypeScript alias loader.",
+    "command": "npm --prefix web/company-console run test:workflow-economics",
+    "verification": "44 passed after ERR_MODULE_NOT_FOUND red failure."
+  },
+  {
+    "id": "console-typecheck",
+    "observations": [
+      "global-619"
+    ],
+    "change": "A pinned package typecheck command is available.",
+    "command": "npm --prefix web/company-console run typecheck",
+    "verification": "Passed after Missing script red proof."
+  },
+  {
+    "id": "cargo-clean-scope",
+    "observations": [
+      "global-084"
+    ],
+    "change": "Platform-only clean refuses without explicit --target-dir; package clean remains available.",
+    "command": "node --test scripts/cargo-clean-scope.test.mjs",
+    "verification": "4 passed after2 refusal regressions failed. Cargo replaced by inert native executable; no cache cleaned."
+  },
+  {
+    "id": "inventory-comment-count",
+    "observations": [
+      "global-258"
+    ],
+    "change": "Exclude comments/literals from legacy-edge counts without changing budgets; metadata/tree commands preserve Cargo.lock with --locked.",
+    "command": "node --test scripts/runtime-inventory-contract.test.mjs scripts/legacy-personal-agent-edges.test.mjs",
+    "verification": "21 tests passed;4 regressions were red before fix. Locked/offline full inventory now counts http_ops2/budget2 but still exits1 with7other findings."
+  }
+]

@@ -1,0 +1,122 @@
+{
+  "schema": "hsm.company_os.native_papercut_pre_live_metadata.v1",
+  "captured_at": "2026-10-13T18:58:38.234Z",
+  "scope": "restored_helpers_only",
+  "live_status": "not_executed",
+  "historical_pre_restart_checks": "not_counted_as_current_verification",
+  "credentials_read": false,
+  "live_requests_executed": false,
+  "root_operating_handoff_required": true,
+  "source_files": [
+    {
+      "path": ".codex/hooks/company_os_governance_hook.py",
+      "sha256": "167503ee486f52ce74357e5f2dd3a6f740389356f87032f7dc5e40b78eb04811"
+    },
+    {
+      "path": "tools/omp-extensions/extensions/company-os-governance.ts",
+      "sha256": "1bee970afbda5d251485a7d9ef33f9031203cb7dbdce84e2c0b88133a56ffa07"
+    },
+    {
+      "path": "external/company-os-desktop/crates/harness/src/acp/normalize.rs",
+      "sha256": "d0c521a5254eb9f61d27854911c2fd0c1ad5319a2df37055f46e28e6ec288dc6"
+    },
+    {
+      "path": "external/company-os-desktop/crates/harness/src/acp/mod.rs",
+      "sha256": "03e37101daaa6c98622a9858d75fef9cff25322ab03183cc0aea81805b0e61f9"
+    },
+    {
+      "path": "external/company-os-desktop/crates/harness/src/company_auth.rs",
+      "sha256": "f1ee8a5bfbd44bde39e7ad32ad4b421e87529abb8bf8a3fa59a3b13edc87397b"
+    },
+    {
+      "path": "external/company-os-desktop/crates/harness/src/company_auth/device_refresh.rs",
+      "sha256": "bcaf79d23d7129c9ed52f945bfe74384594dd997e6178506ab93644e87cd7cef"
+    },
+    {
+      "path": "external/company-os-desktop/crates/doc/src/parts.rs",
+      "sha256": "814c3f6634723bc4feda9d2292ac362291a8d9a03e265f7b76f38740352e8b23"
+    },
+    {
+      "path": "external/company-os-desktop/crates/engine/src/rpc.rs",
+      "sha256": "4772f86c0a36136c40b4bb0ef6bbeb6dae0571bc15914ab162aa95a0dbcc5f68"
+    },
+    {
+      "path": "services/company-os-mcp-server/src/tool-definitions.ts",
+      "sha256": "7435cf1b741cfc62b4f56d5a3ac48c309edfca352e1fe7e0e4ec59344a176203"
+    },
+    {
+      "path": "services/company-os-mcp-server/src/auth-files.ts",
+      "sha256": "bc529d85909871e7e83184ce02fb1f05a6c31bd8663716d755713211f6f672d5"
+    },
+    {
+      "path": "services/company-os-mcp-server/src/run-grant-file.ts",
+      "sha256": "c475d0e823eb0802e445354c78c685bc5ac83e996c38747a55e418aa7b88b595"
+    },
+    {
+      "path": "services/company-os-mcp-server/src/papercut-tools.ts",
+      "sha256": "cff029b8ed0d6b5a375fcbe6262f8c338dd976bd646942cdfba8fe14d86e5605"
+    },
+    {
+      "path": "services/company-os-mcp-server/src/mcp-presentation.ts",
+      "sha256": "ac92783b3ac738ed63f0cd13d805278f276ca5b58dec2ae838bac1e4480f1069"
+    },
+    {
+      "path": "src/company_os/http_governance.rs",
+      "sha256": "bb732173d16d3bd101888d05ea56c8a4909965dd175c427b7258d4d6234ea8ac"
+    },
+    {
+      "path": "src/company_os/run_capability_actions.rs",
+      "sha256": "b1d89aee04775b0d0b99c93113a652a58bdf22a2c3697e978ed35c7facb24af2"
+    },
+    {
+      "path": "src/company_os/run_execution_events.rs",
+      "sha256": "8c1af7b249800dd6e4588c58e606e479c8a8c53d2487abced0259fe1ae17becb"
+    },
+    {
+      "path": "src/company_os/agent_transport_adapter.rs",
+      "sha256": "e2747c785e32ff4ce1f91575d3aa43ab8eeb16ccc9c89e60f0f24ffe375380cd"
+    },
+    {
+      "path": "crates/company-os-run-capability/src/lib.rs",
+      "sha256": "493d42e0f2c82058f56f0018a7cd551c979e7d79763ece552f0ee39cc820e062"
+    },
+    {
+      "path": "src/company_os/agent_runs.rs",
+      "sha256": "1ccb7fcd955ca8a5cebe5da036638be9da9dcd1268ca70152e0567cf562d3419"
+    },
+    {
+      "path": "src/company_os/papercuts.rs",
+      "sha256": "7effb3438fdf4aa2524c1ab2a9cb1c708479ef1f4ab30a16556635135a4ca560"
+    }
+  ],
+  "rules": {
+    "correlation": "OMP completed typed company-os health ToolPart ID preserved; UUIDv5(run UUID, hsm.native-action.v1 NUL plus trimmed first256 call-ID codepoints), allowed MCP health receipt, successful same action/run/grant/binding settlement, uniquely one run, complete bounded pagination",
+    "credentials": "exact explicit owner-only worker binding and separate service bearer; GET principal-session company_agent exact principal; no selected human fallback or renewal",
+    "grant": "owner-only exact company/run grant file; verify Ed25519 domain plus decoded payload with public key; whitelist IDs/tools/signature metadata only",
+    "sidecar": "FetchToolBlob params blobRef; ok text; exact native stamped chat/part ref, completed nonerror typed capture only; missing output does not prove returned ID",
+    "turn": "runtime_turn_completed schema turn_receipt.v1 receipt_kind turn_nonterminal; successful chat turn can leave run running",
+    "two_capture": "at least2 distinct completed native capture parts, at least2 distinct successful capture actions and completed nonterminal turns; exact2 canonical target/run occurrences, total2 aggregate2, every actor bound and every task link satisfies optional admitted-task contract",
+    "success": "audit before handler is dispatch attempt only; governed allowed then settled outcome success is success evidence",
+    "policy": "preserve taint and exact human approval if runtime requires; no model self-approval or run switch bypass"
+  },
+  "limitations": [
+    "Source file hashes do not establish installed runtime provenance or database integration.",
+    "Signature and tool allowlist alone do not establish default admission provenance; root must verify no requested override.",
+    "Readback exit0 is extraction only; require live evidence_mode, independently established exact correlation, all proof checks, no truncation.",
+    "History or full-output sidecar unavailable means unproven; do not infer ID from prose.",
+    "Root must freshly verify runtime readiness, approval route, broker latency and actual native provider execution.",
+    "No runtime or credential refresh, API mutation, provider launch, UI operation, external message or shared code integration performed here."
+  ],
+  "new_check_report": "RESTORED_CHECKS.json",
+  "optional_task_contract": {
+    "inspected_at": "2026-10-13T19:03:08.200Z",
+    "native_admission_source": "external/company-os-desktop/crates/harness/src/company_auth.rs:440,907,918,948,986",
+    "native_request_source": "external/company-os-desktop/crates/harness/src/acp/mod.rs:3906-3914",
+    "server_optional_source": "src/company_os/agent_runs.rs:872",
+    "server_auto_task_condition": "src/company_os/agent_runs.rs:1515-1517: allow_subagents && effective_task_id.is_none()",
+    "signed_claims_source": "crates/company-os-run-capability/src/lib.rs:100",
+    "papercut_optional_task_source": "src/company_os/papercuts.rs:142",
+    "rule": "Require exact task links for every occurrence when an admitted task UUID exists; otherwise require absent/null links for every occurrence and report task_link_check.status not_applicable. A missing canonical run or invalid nonnull admitted task ID is unproven. Never create a task to satisfy proof.",
+    "read_only_live_requests_executed": false
+  }
+}

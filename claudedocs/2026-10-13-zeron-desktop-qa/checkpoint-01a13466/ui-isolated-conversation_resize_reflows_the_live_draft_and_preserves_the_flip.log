@@ -1,0 +1,15 @@
+
+running 1 test
+test composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip ... 
+thread 'composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip' (16963200) panicked at crates/ui/src/composer.rs:11110:17:
+expanded controls must finish on the left
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    composer::tests::conversation_resize_reflows_the_live_draft_and_preserves_the_flip
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1528 filtered out; finished in 0.42s
+

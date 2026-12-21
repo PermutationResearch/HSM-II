@@ -1,0 +1,1013 @@
+diff --git a/scripts/company-os b/scripts/company-os
+index 52402332..0f882c33 100755
+--- a/scripts/company-os
++++ b/scripts/company-os
+@@ -71,6 +71,9 @@ case "${1:-up}" in
+     shift
+     exec bash "$ROOT/scripts/company-os-terminal.sh" "$@"
+     ;;
++  action)
++    run_operator_cli "$@"
++    ;;
+   login|logout|connect|mcp)
+     run_operator_cli "$@"
+     ;;
+diff --git a/scripts/company-os-action-cli.test.mjs b/scripts/company-os-action-cli.test.mjs
+new file mode 100644
+index 00000000..72b06019
+--- /dev/null
++++ b/scripts/company-os-action-cli.test.mjs
+@@ -0,0 +1,116 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createServer } from 'node:http';
++import { spawn } from 'node:child_process';
++import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
++import { dirname, resolve } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { once } from 'node:events';
++
++const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
++async function fixture(work, onRequest) {
++  const home = await mkdtemp('/private/tmp/company-os-action-public-');
++  const events = resolve(home, 'owned-fetch-events');
++  const observer = resolve(home, 'observe-owned-fetch.mjs');
++  await writeFile(events, '', { mode: 0o600 });
++  await writeFile(observer, `import { appendFileSync } from 'node:fs';
++const fetch = globalThis.fetch;
++globalThis.fetch = (...args) => {
++  const input = args[0];
++  const url = new URL(typeof input === 'string' ? input : input.url ?? String(input));
++  appendFileSync(${JSON.stringify(events)}, JSON.stringify({ pid: process.pid, method: args[1]?.method ?? 'GET', path: url.pathname }) + ${JSON.stringify('\n')});
++  return fetch(...args);
++};`, { mode: 0o600 });
++  const handlers = new Set();
++  const server = createServer((request, response) => {
++    const handling = Promise.resolve().then(async () => {
++      if (onRequest) await onRequest(request);
++      response.setHeader('content-type', 'application/json');
++      response.end(JSON.stringify({ probe_ok: true, postgres_ok: true }));
++    });
++    handlers.add(handling);
++    handling.finally(() => handlers.delete(handling));
++  });
++  server.listen(0, '127.0.0.1'); await once(server, 'listening');
++  const origin = `http://127.0.0.1:${server.address().port}`;
++  const children = new Set();
++  const invoke = (args, override = {}) => {
++    const child = spawn('/bin/bash', [resolve(root, 'scripts/company-os'), 'action', ...args], {
++      cwd: root,
++      env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, USER: 'synthetic-action',
++        HSM_COMPANY_OS_AUTH_HOME: home, HSM_COMPANY_OS_IGNORE_ENV_FILES: '1',
++        HSM_CONSOLE_URL: origin, HSM_COMPANY_CONSOLE_URL: origin,
++        HSM_AGENTCHAT_STACK_LOG: resolve(home, 'absent-startup.log'), NODE_OPTIONS: `--import=${observer}`, ...override },
++      stdio: ['ignore', 'pipe', 'pipe'],
++    });
++    children.add(child); let stdout = '', stderr = '';
++    child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
++    const completion = new Promise((resolveResult, reject) => {
++      child.once('error', reject);
++      child.once('close', async (code, signal) => {
++        children.delete(child);
++        const text = await readFile(events, 'utf8');
++        const ownedRequests = text.trim() ? text.trim().split('\n').map(line => JSON.parse(line)) : [];
++        resolveResult({ code, signal, stdout, stderr, ownedRequests });
++      });
++    });
++    const deadline = setTimeout(() => child.kill('SIGKILL'), 15000);
++    return { completion: completion.finally(() => clearTimeout(deadline)), child };
++  };
++  try { await work(invoke); }
++  finally {
++    for (const child of children) { const closed = once(child, 'close'); child.kill('SIGKILL'); await closed; }
++    server.closeAllConnections(); await new Promise(resolveClosed => server.close(resolveClosed));
++    await Promise.all([...handlers]);
++    await rm(home, { recursive: true, force: true });
++  }
++}
++
++test('public Refresh returns semantic JSON and observed readiness without claiming a chat reply', { timeout: 20000 }, async () => fixture(async invoke => {
++  const result = await invoke(['invoke', 'cockpit.refresh', '--json']).completion;
++  assert.equal(result.code, 0, `Refresh must succeed through scripts/company-os: ${result.stderr}`);
++  const value = JSON.parse(result.stdout);
++  assert.equal(value.schema, 'hsm.company_os.action_completion.v1');
++  assert.equal(value.action, 'cockpit.refresh'); assert.equal(value.status, 'succeeded');
++  assert.equal(value.evidence, 'snapshot_observed'); assert.equal(value.chatReplyVerified, false);
++  assert.equal(value.data.schema, 'hsm.company_os.workspace_readiness.v1');
++  assert.deepEqual(result.ownedRequests.map(item => item.path).sort(), ['/api/agent-chat-runtime', '/api/company/health', '/workspace/start'].sort(), 'Observer must attribute the actual readiness child HTTP requests');
++  assert.equal(value.data.runtimeReady, true); assert.equal(value.data.ready, false);
++  assert.equal(value.data.checks.find(check => check.id === 'company_login').status, 'unknown');
++}));
++
++test('public Refresh waits for the actual HTTP observation before completing', { timeout: 20000 }, async () => {
++  let release; const held = new Promise(resolveHeld => { release = resolveHeld; });
++  let reached; const requestReached = new Promise(resolveReached => { reached = resolveReached; });
++  try {
++    await fixture(async invoke => {
++      let completed = false;
++      const joined = invoke(['invoke', 'cockpit.refresh', '--json']).completion.then(value => { completed = true; return value; });
++      try {
++        await Promise.race([requestReached, joined.then(result => { throw new Error(`Owned CLI exited before its HTTP observation: ${result.stderr}`); })]);
++        await new Promise(resolveTick => setImmediate(resolveTick));
++        assert.equal(completed, false, 'Accepting Refresh must not complete its pending observation');
++      } finally { release(); }
++      const result = await joined;
++      assert.equal(result.code, 0); assert.equal(JSON.parse(result.stdout).status, 'succeeded');
++    }, async request => { if (request.url === '/api/company/health') { reached(); await held; } });
++  } finally { release(); }
++});
++
++test('public Refresh settles a rejected local observation as a semantic failure', { timeout: 20000 }, async () => fixture(async invoke => {
++  const result = await invoke(['invoke', 'cockpit.refresh', '--json'], { HSM_CONSOLE_URL: 'https://example.invalid' }).completion;
++  assert.equal(result.code, 1); const value = JSON.parse(result.stdout);
++  assert.equal(value.schema, 'hsm.company_os.action_completion.v1'); assert.equal(value.status, 'failed');
++  assert.equal(value.evidence, 'failure'); assert.equal(value.chatReplyVerified, false);
++  assert.match(value.error, /local HTTP host/);
++}));
++
++test('public Refresh refuses unsupported flags before any readiness request', { timeout: 20000 }, async () => {
++  const requests = [];
++  await fixture(async invoke => {
++    const result = await invoke(['invoke', 'cockpit.refresh', '--path', '/untrusted', '--json']).completion;
++    assert.equal(result.code, 1); assert.equal(result.stdout, '');
++    assert.match(JSON.parse(result.stderr).message, /accepts no arguments/); assert.deepEqual(result.ownedRequests, [], 'Unsupported flags must not trigger readiness HTTP observations from the owned CLI process or descendants');
++    if (requests.length) console.info(JSON.stringify({ received_by_fixture: requests, attributed_owned_fetches: result.ownedRequests.length }));
++  }, async request => { requests.push({ method: request.method, path: new URL(request.url, 'http://fixture.invalid').pathname }); });
++});
+diff --git a/scripts/company-os-provider-readiness.mjs b/scripts/company-os-provider-readiness.mjs
+new file mode 100644
+index 00000000..c14fee36
+--- /dev/null
++++ b/scripts/company-os-provider-readiness.mjs
+@@ -0,0 +1,147 @@
++/** Live Codex subscription preflight for the selected Codex/OMP composition.
++ * No inference, tools, credential export, or cached catalog counts as a reply.
++ */
++import { constants } from 'node:fs';
++import { open, access } from 'node:fs/promises';
++import { spawn } from 'node:child_process';
++import { homedir } from 'node:os';
++import { resolve, delimiter } from 'node:path';
++import { activeCompanyAuthHome } from '../services/company-os-mcp-server/src/active-company-binding.ts';
++
++async function privateSelection(path) {
++  let file;
++  try {
++    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
++    const stat = await file.stat();
++    if (!stat.isFile() || stat.size > 16384 || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())) throw new Error('Unsafe selection');
++    return JSON.parse(await file.readFile('utf8'));
++  } catch (error) {
++    if (error.code === 'ENOENT') return null;
++    throw error;
++  } finally { await file?.close(); }
++}
++function validSelection(value, companyId) {
++  return value?.schema === 'hsm.company_os.provider_selection.v1' && value.company_id === companyId
++    && ['codex', 'omp'].includes(value.harness) && value.provider === 'openai-codex'
++    && typeof value.expected_account === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.expected_account) && value.expected_account.length <= 254
++    && (value.model == null || (typeof value.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9./:_-]{0,127}$/.test(value.model)));
++}
++async function codexExecutable(env) {
++  if (env.CODEX_EXECUTABLE) {
++    await access(env.CODEX_EXECUTABLE, constants.X_OK);
++    return env.CODEX_EXECUTABLE;
++  }
++  const candidates = [
++    ...(env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => resolve(dir, 'codex')),
++    resolve(homedir(), '.local/bin/codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex',
++    '/Applications/Codex.app/Contents/Resources/codex',
++    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
++  ];
++  for (const path of candidates) {
++    try { await access(path, constants.X_OK); return path; } catch { /* Try the next installed CLI. */ }
++  }
++  throw new Error('Codex CLI unavailable');
++}
++export async function discoverCodex(env = process.env) {
++  const executable = await codexExecutable(env);
++  // The provider receives only its own login context, never Company OS tokens.
++  const childEnv = { HOME: env.HOME || homedir(), PATH: env.PATH || '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin' };
++  for (const key of ['CODEX_HOME', 'TMPDIR', 'LANG']) if (env[key]) childEnv[key] = env[key];
++  const child = spawn(executable, ['app-server'], { env: childEnv, stdio: ['pipe', 'pipe', 'ignore'] });
++  const pending = new Map();
++  let nextId = 0, buffered = '', ended = false;
++  const failed = () => { for (const { reject } of pending.values()) reject(new Error('Codex preflight unavailable')); pending.clear(); };
++  const exited = new Promise(resolveExit => {
++    child.once('close', () => { ended = true; failed(); resolveExit(); });
++  });
++  child.on('error', failed);
++  child.stdin.on('error', failed);
++  child.stdout.on('data', chunk => {
++    buffered += chunk.toString('utf8');
++    if (buffered.length > 2 * 1024 * 1024) { failed(); child.kill(); return; }
++    let newline;
++    while ((newline = buffered.indexOf('\n')) >= 0) {
++      const line = buffered.slice(0, newline); buffered = buffered.slice(newline + 1);
++      let frame;
++      try { frame = JSON.parse(line); } catch { continue; }
++      const waiter = pending.get(frame.id);
++      if (!waiter) continue;
++      pending.delete(frame.id);
++      if (frame.error) waiter.reject(new Error('Codex rejected preflight'));
++      else waiter.resolve(frame.result);
++    }
++  });
++  const request = (method, params) => new Promise((resolveRequest, reject) => {
++    if (ended) { reject(new Error('Codex preflight ended')); return; }
++    const id = ++nextId;
++    pending.set(id, { resolve: resolveRequest, reject });
++    child.stdin.write(JSON.stringify({ id, method, params }) + '\n', error => { if (error) failed(); });
++  });
++  // One deadline owns all pagination and the child lifetime.
++  const deadline = setTimeout(() => { failed(); child.kill(); }, 30000);
++  try {
++    await request('initialize', { clientInfo: { name: 'company-os-readiness', title: 'Company OS readiness', version: '1.0' }, capabilities: { experimentalApi: true } });
++    child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
++    const identity = await request('account/read', { refreshToken: true });
++    const limits = await request('account/rateLimits/read', {}).catch(() => null);
++    const models = [], cursors = new Set();
++    let cursor;
++    for (let page = 0; page < 20; page++) {
++      const result = await request('model/list', { limit: 50, includeHidden: false, ...(cursor ? { cursor } : {}) });
++      if (!Array.isArray(result?.data)) throw new Error('Invalid live model catalog');
++      models.push(...result.data);
++      cursor = result.nextCursor;
++      if (!cursor) return { identity, models, limits };
++      if (typeof cursor !== 'string' || cursors.has(cursor)) throw new Error('Invalid model pagination');
++      cursors.add(cursor);
++    }
++    throw new Error('Model catalog exceeds page limit');
++  } finally {
++    clearTimeout(deadline);
++    child.stdin.end();
++    if (!ended) child.kill();
++    const forced = setTimeout(() => { if (!ended) child.kill('SIGKILL'); }, 1000);
++    await exited;
++    clearTimeout(forced);
++  }
++}
++
++export async function collectProviderReadiness({ env = process.env, companyId, checkedAt = new Date().toISOString(), discover = discoverCodex } = {}) {
++  const observation = (status, message, source) => ({ status, message, evidence: { source, observedAt: checkedAt } });
++  let selection;
++  try {
++    selection = await privateSelection(resolve(activeCompanyAuthHome(env), 'company-os-tenants', `${companyId}.provider.json`));
++    if (!selection) return { provider_account: observation('unknown', 'No provider account is selected for this company; choose an account in provider settings', 'provider_selection_absent') };
++    if (!validSelection(selection, companyId)) throw new Error('Invalid provider selection');
++  } catch {
++    return { provider_account: observation('failed', 'The saved provider selection is invalid or unsafe; select the provider account again', 'protected_provider_selection') };
++  }
++  let live;
++  try { live = await discover(env); } catch {
++    return {
++      provider_account: observation('unknown', 'The selected Codex account could not be checked; reconnect Codex and refresh', 'live_codex_preflight_unavailable'),
++      model_access: observation('unknown', 'The live Codex catalog did not respond; refresh after reconnecting Codex', 'live_codex_preflight_unavailable'),
++    };
++  }
++  const account = live.identity?.account;
++  const actual = account?.type === 'chatgpt' && typeof account.email === 'string' ? account.email.trim().toLowerCase() : null;
++  const matched = actual === selection.expected_account.trim().toLowerCase();
++  const provider_account = observation(matched ? 'verified' : 'failed', matched
++    ? `${selection.harness === 'omp' ? 'OMP uses' : 'Codex is connected to'} the selected account ${selection.expected_account}`
++    : actual ? 'Codex is connected to a different account; reconnect the selected account' : 'The selected ChatGPT subscription is not connected; sign in to Codex', 'live_codex_account_read');
++  if (!matched) return { provider_account, model_access: observation('failed', 'Model access was not verified because the selected provider account is not connected', 'live_codex_account_read') };
++  const selected = selection.model?.replace(/^openai-codex\//, '');
++  const model = selected ? live.models.find(item => item.id === selected || item.model === selected)
++    : live.models.find(item => item.isDefault === true);
++  const id = model?.model ?? model?.id;
++  const validModel = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9./:_-]{0,127}$/.test(id) && model.hidden !== true;
++  if (!validModel) return { provider_account, model_access: observation('failed', 'The selected model is absent from the live account catalog; choose an available model', 'live_codex_model_catalog') };
++  const limit = live.limits?.rateLimitsByLimitId?.codex ?? live.limits?.rateLimits;
++  const windows = [limit?.primary, limit?.secondary].filter(window => window && Number.isFinite(window.usedPercent) && window.usedPercent >= 0 && window.usedPercent <= 100);
++  const exhausted = windows.some(window => window.usedPercent >= 100)
++    || live.limits?.ordinaryUsageAllowed === false || limit?.spendControlReached === true;
++  return { provider_account, model_access: observation(exhausted ? 'failed' : windows.length ? 'verified' : 'unknown', exhausted
++    ? 'The selected Codex account has exhausted its current quota; wait for the provider reset'
++    : windows.length ? `${selection.harness === 'omp' ? 'openai-codex/' : ''}${id}: live catalog and quota checks passed; a successful reply remains unverified`
++    : `${selection.harness === 'omp' ? 'openai-codex/' : ''}${id} is available, but current account quota could not be checked; retry the provider check`, 'live_codex_catalog_and_quota') };
++}
+diff --git a/scripts/company-os-provider-readiness.test.mjs b/scripts/company-os-provider-readiness.test.mjs
+new file mode 100644
+index 00000000..70647d71
+--- /dev/null
++++ b/scripts/company-os-provider-readiness.test.mjs
+@@ -0,0 +1,73 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { resolve, dirname } from 'node:path';
++import { collectProviderReadiness, discoverCodex } from './company-os-provider-readiness.mjs';
++
++const companyId = '083b7e62-ff0b-47aa-9c89-bf9e09ffd883';
++const checkedAt = '2026-10-09T21:00:00Z';
++const selection = { schema: 'hsm.company_os.provider_selection.v1', company_id: companyId, harness: 'omp', provider: 'openai-codex', expected_account: 'owner@example.com', model: 'openai-codex/test-model' };
++const live = () => ({ identity: { account: { type: 'chatgpt', email: 'owner@example.com' } }, models: [{ id: 'test-model', model: 'test-model', hidden: false }], limits: { rateLimits: { primary: { usedPercent: 45 } } } });
++async function withSelection(work, value = selection) {
++  const home = await mkdtemp(resolve(tmpdir(), 'provider-readiness-'));
++  try {
++    await mkdir(resolve(home, 'company-os-tenants'));
++    await writeFile(resolve(home, 'company-os-tenants', `${companyId}.provider.json`), JSON.stringify(value), { mode: 0o600 });
++    await work({ env: { HSM_COMPANY_OS_AUTH_HOME: home }, companyId, checkedAt });
++  } finally { await rm(home, { recursive: true, force: true }); }
++}
++test('live identity, selected model and current quota are separate from reply proof', async () => withSelection(async input => {
++  const result = await collectProviderReadiness({ ...input, discover: async () => live() });
++  assert.equal(result.provider_account.status, 'verified');
++  assert.equal(result.model_access.status, 'verified');
++  assert.match(result.model_access.message, /successful reply remains unverified/);
++}));
++test('wrong provider account refuses model verification even with a usable catalog', async () => withSelection(async input => {
++  const value = live(); value.identity.account.email = 'wrong@example.com';
++  const result = await collectProviderReadiness({ ...input, discover: async () => value });
++  assert.equal(result.provider_account.status, 'failed');
++  assert.equal(result.model_access.status, 'failed');
++  assert.doesNotMatch(JSON.stringify(result), /wrong@example.com/);
++}));
++test('exhausted quota fails model access while keeping account identity verified', async () => withSelection(async input => {
++  const value = live(); value.limits = { rateLimitsByLimitId: { codex: { secondary: { usedPercent: 100 } } } };
++  const result = await collectProviderReadiness({ ...input, discover: async () => value });
++  assert.equal(result.provider_account.status, 'verified');
++  assert.equal(result.model_access.status, 'failed');
++  assert.match(result.model_access.message, /exhausted/);
++}));
++test('unsupported model fails despite a valid account and available quota', async () => withSelection(async input => {
++  const value = live(); value.models = [{ model: 'another-model', hidden: false }];
++  assert.equal((await collectProviderReadiness({ ...input, discover: async () => value })).model_access.status, 'failed');
++}));
++test('provider refusal overrides non-exhausted displayed usage windows', async () => withSelection(async input => {
++  const value = live(); value.limits.ordinaryUsageAllowed = false;
++  assert.equal((await collectProviderReadiness({ ...input, discover: async () => value })).model_access.status, 'failed');
++}));
++test('missing quota evidence remains unknown, never inferred from catalog success', async () => withSelection(async input => {
++  const value = live(); value.limits = null;
++  assert.equal((await collectProviderReadiness({ ...input, discover: async () => value })).model_access.status, 'unknown');
++}));
++test('selection for a different company refuses to launch a provider probe', async () => withSelection(async input => {
++  let launched = false;
++  const result = await collectProviderReadiness({ ...input, discover: async () => { launched = true; return live(); } });
++  assert.equal(launched, false);
++  assert.equal(result.provider_account.status, 'failed');
++}, { ...selection, company_id: '00000000-0000-0000-0000-000000000001' }));
++test('provider errors do not expose diagnostics or credentials', async () => withSelection(async input => {
++  const result = await collectProviderReadiness({ ...input, discover: async () => { throw new Error('private-access-token'); } });
++  assert.equal(result.model_access.status, 'unknown');
++  assert.doesNotMatch(JSON.stringify(result), /private-access-token/);
++}));
++test('live app-server protocol refreshes identity, paginates models and joins its child', async () => {
++  const home = await mkdtemp(resolve(tmpdir(), 'provider-protocol-'));
++  try {
++    const executable = resolve(home, 'codex'), stopped = resolve(home, 'stopped');
++    await writeFile(executable, `#!${process.execPath}\nconst fs=require('node:fs');\nconst readline=require('node:readline');\nprocess.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(stopped)},'joined');process.exit(0)});\nreadline.createInterface({input:process.stdin}).on('line',line=>{\nconst f=JSON.parse(line);if(!f.id)return;\nif(process.env.HSM_PRINCIPAL_TOKEN)throw new Error('Company credential leaked');\nlet result={};\nif(f.method==='account/read'){if(f.params.refreshToken!==true)throw new Error('No refresh');result={account:{type:'chatgpt',email:'owner@example.com'}};}\nif(f.method==='account/rateLimits/read')result={rateLimits:{primary:{usedPercent:45}}};\nif(f.method==='model/list')result=f.params.cursor?{data:[{model:'second'}],nextCursor:null}:{data:[{model:'first'}],nextCursor:'next'};\nconsole.log(JSON.stringify({id:f.id,result}));\n});\n`, { mode: 0o700 });
++    const result = await discoverCodex({ CODEX_EXECUTABLE: executable, PATH: dirname(process.execPath), HSM_PRINCIPAL_TOKEN: 'must-not-reach-provider' });
++    assert.deepEqual(result.models.map(model => model.model), ['first', 'second']);
++    assert.equal(result.identity.account.email, 'owner@example.com');
++    assert.equal(await readFile(stopped, 'utf8'), 'joined');
++  } finally { await rm(home, { recursive: true, force: true }); }
++});
+diff --git a/scripts/company-os-readiness.mjs b/scripts/company-os-readiness.mjs
+new file mode 100644
+index 00000000..498586b2
+--- /dev/null
++++ b/scripts/company-os-readiness.mjs
+@@ -0,0 +1,139 @@
++#!/usr/bin/env node
++/** Bounded, read-only local observations. Never emits credentials or raw logs. */
++import { readFile, lstat, open } from 'node:fs/promises';
++import { constants } from 'node:fs';
++import { dirname, resolve } from 'node:path';
++import { pathToFileURL, fileURLToPath } from 'node:url';
++import { projectWorkspaceReadiness } from '../web/company-console/app/lib/workspace-readiness.ts';
++import { readActiveCompanyBinding, activeCompanyAuthHome } from '../services/company-os-mcp-server/src/active-company-binding.ts';
++import { collectProviderReadiness } from './company-os-provider-readiness.mjs';
++
++const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
++function loopbackBase(value) {
++  const url = new URL(value);
++  if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) throw new Error('Readiness probes require a local HTTP host');
++  return url;
++}
++async function probe(url, token, companyHeaders = {}) {
++  try {
++    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(url.pathname.endsWith('/setup-readiness') ? 10000 : 3000), headers: { ...companyHeaders, ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
++    const body = await response.json().catch(() => null);
++    return { ok: response.ok, status: response.status, body };
++  } catch { return { ok: false, status: 0, body: null }; }
++}
++async function savedBearer(path) {
++  let file;
++  try {
++    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
++    const stat = await file.stat();
++    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > 65536 || (process.getuid && stat.uid !== process.getuid())) throw new Error('Unsafe credential file');
++    return (await file.readFile('utf8')).split('\n')[0].trim();
++  } catch (error) {
++    if (error.code === 'ENOENT') return undefined;
++    throw error;
++  } finally { await file?.close(); }
++}
++function alive(pid) {
++  try { process.kill(pid, 0); return true; }
++  catch (error) { return error.code === 'ESRCH' ? false : undefined; }
++}
++export async function inspectLauncherLock(path) {
++  const base = { kind: 'launcher_lock', path, affectedServices: ['API', 'Console', 'workers'], permittedAction: 'inspect' };
++  let stat;
++  try { stat = await lstat(path); } catch (error) {
++    return { ...base, status: error.code === 'ENOENT' ? 'verified' : 'unknown', message: error.code === 'ENOENT' ? 'No launcher lock present' : 'Launcher lock could not be inspected' };
++  }
++  if (stat.isSymbolicLink() || !stat.isDirectory()) return { ...base, status: 'failed', message: 'Launcher lock is not a regular directory; inspect before recovery' };
++  try {
++    const ownerPath = resolve(path, 'owner.pid');
++    const ownerStat = await lstat(ownerPath);
++    if (!ownerStat.isFile() || ownerStat.isSymbolicLink() || ownerStat.size > 100) throw new Error('Unverifiable owner');
++    const text = (await readFile(ownerPath, 'utf8')).trim();
++    if (!/^[1-9]\d{0,8}$/.test(text)) throw new Error('Invalid owner');
++    const ownerPid = Number(text), ownerAlive = alive(ownerPid);
++    return { ...base, ownerPid, ...(ownerAlive !== undefined ? { ownerAlive } : {}), status: ownerAlive === false ? 'failed' : ownerAlive === true ? 'verified' : 'unknown', message: ownerAlive === false ? 'Stale launcher lock: owning process no longer exists' : ownerAlive === true ? 'Launcher lock records a live PID; run ownership is unverified, so inspect before restarting the supervisor tree' : 'Process ownership could not be verified' };
++  } catch { return { ...base, status: 'unknown', message: 'Launcher lock has no verifiable owner; inspect before recovery' }; }
++}
++export async function inspectStartupLog(logPath, repoRoot = root) {
++  const base = { kind: 'migration_sources', path: logPath, traceRef: logPath, affectedServices: ['API'], permittedAction: 'inspect' };
++  try {
++    const stat = await lstat(logPath);
++    if (!stat.isFile() || stat.isSymbolicLink()) return { ...base, status: 'unknown', message: 'Startup log is not a regular file' };
++    // Bound reads; do not copy log text into the public response.
++    if (stat.size > 2_000_000) return { ...base, status: 'unknown', message: 'Startup log exceeds inspection limit' };
++    const text = await readFile(logPath, 'utf8');
++    const names = [...new Set(text.match(/\b\d{14}__[A-Za-z0-9_-]+\.sql\b/g) ?? [])];
++    const missing = [];
++    for (const name of names) {
++      try { await lstat(resolve(repoRoot, 'migrations', name)); } catch (error) { if (error.code === 'ENOENT') missing.push(name); }
++    }
++    return { ...base, status: missing.length ? 'failed' : 'unknown', message: missing.length ? `Startup references missing migration sources: ${missing.join(', ')}` : 'No missing migration source established by this log; log is historical evidence' };
++  } catch { return { ...base, status: 'unknown', message: 'No readable startup log available' }; }
++}
++export async function collectWorkspaceReadiness({ env = process.env, repoRoot = root, fetchProbe = probe, providerProbe = collectProviderReadiness, checkedAt = new Date().toISOString() } = {}) {
++  const apiBase = loopbackBase(env.HSM_COMPANY_API_BASE ?? env.HSM_CONSOLE_URL ?? `http://127.0.0.1:${env.HSM_CONSOLE_PORT ?? '3847'}`);
++  const consoleBase = loopbackBase(env.HSM_COMPANY_CONSOLE_URL ?? env.HSM_AGENTCHAT_URL ?? `http://127.0.0.1:${env.HSM_COMPANY_CONSOLE_PORT ?? '3050'}`);
++  const evidence = (source) => ({ source, observedAt: checkedAt });
++  const [api, rendererApi, rendererPage] = await Promise.all([
++    fetchProbe(new URL('/api/company/health', apiBase)),
++    fetchProbe(new URL('/api/agent-chat-runtime', consoleBase)),
++    fetchProbe(new URL('/workspace/start', consoleBase)),
++  ]);
++  const renderer = { ok: rendererApi.ok && rendererPage.ok };
++  const healthOk = api.ok && api.body?.probe_ok === true && api.body?.postgres_ok === true && renderer.ok;
++  const observations = { service_health: { status: healthOk ? 'verified' : 'failed', message: healthOk ? 'API, database and console responded' : `API/database ${api.ok && api.body?.probe_ok === true && api.body?.postgres_ok === true ? 'healthy' : 'unavailable'}; console ${renderer.ok ? 'responded' : 'unavailable'}`, evidence: evidence('live_local_http_probes') } };
++  for (const [id, message] of [
++    ['company_login', 'No saved company session is available; connect this device to a company'],
++    ['selected_company', 'No accessible company has been verified; select a company and refresh'],
++    ['provider_account', 'The active provider identity has not been checked; open provider settings and verify the selected account'],
++    ['model_access', 'No live reply from the selected model has been verified; run a model check'],
++    ['worker_credentials', 'No current worker credential has been verified; run a governed worker check'],
++  ]) observations[id] = { status: 'unknown', message, evidence: evidence('readiness_check_pending') };
++  // A scoped authenticated read proves login/company access without refreshing,
++  // clearing, or exporting any credential. Absence stays unknown.
++  const authHome = activeCompanyAuthHome(env);
++  let token, company, principal;
++  try {
++    // Match the native surface resolver: the selected protected binding takes
++    // precedence over launch-time credentials, including after owner renewal.
++    const binding = readActiveCompanyBinding(env);
++    company = binding?.companyId ?? env.HSM_COMPANY_ID ?? env.COMPANY_OS_COMPANY_ID;
++    principal = binding?.principalToken ?? env.HSM_COMPANY_PRINCIPAL_TOKEN ?? env.HSM_PRINCIPAL_TOKEN;
++    token = env.HSM_COMPANY_API_BEARER_TOKEN ?? env.HSM_COMPANY_API_BEARER ?? env.HSM_COMPANY_API_TOKEN ?? env.COMPANY_OS_API_TOKEN
++      ?? await savedBearer(env.HSM_COMPANY_API_BEARER_FILE ?? resolve(authHome, 'company-os-api.bearer'));
++  } catch {
++    observations.company_login = { status: 'failed', message: 'Saved company credentials could not be safely read; reconnect this device', evidence: evidence('protected_company_binding_read') };
++  }
++  if (token && company && /^[0-9a-f-]{36}$/i.test(company)) {
++    const headers = principal ? { 'x-hsm-principal-token': principal, 'x-hsm-principal-company-id': company } : {};
++    const setup = await fetchProbe(new URL(`/api/company/companies/${company}/setup-readiness?live_credentials=true`, apiBase), token, headers);
++    const authorized = setup.ok && setup.body?.schema === 'company_os.setup_readiness.v1' && setup.body?.company_id === company;
++    const rejected = setup.status === 401 || setup.status === 403;
++    observations.company_login = { status: authorized ? 'verified' : rejected ? 'failed' : 'unknown', message: authorized ? 'Company-bound authenticated read succeeded' : rejected ? 'Company credential was rejected' : 'Company session could not be verified', evidence: evidence('company_setup_readiness_authenticated_read') };
++    observations.selected_company = { status: authorized ? 'verified' : 'unknown', message: authorized ? `Selected company ${company} is accessible` : 'Selected company access is unverified', evidence: evidence('company_setup_readiness_authenticated_read') };
++    // Historical model/worker evidence is displayed as context, never proof of
++    // the current selected account/model or current worker credential.
++    for (const [id, sourceId] of [['model_access', 'model'], ['worker_credentials', 'worker']]) {
++      const check = authorized && setup.body?.checks?.find?.((item) => item.id === sourceId);
++      if (check && ['ready', 'failed', 'stale', 'not_observed', 'not_configured'].includes(check.status)) observations[id] = { status: 'unknown', message: `Last recorded ${sourceId} status: ${check.status}; current ${id === 'model_access' ? 'selected model access' : 'worker credential'} still requires a live check`, evidence: evidence('company_setup_readiness_historical_evidence') };
++    }
++    if (authorized) {
++      Object.assign(observations, await providerProbe({ env, companyId: company, checkedAt }));
++      const worker = setup.body.worker_credentials;
++      if (worker && ['verified', 'failed', 'unknown'].includes(worker.status)
++        && worker.source === 'live_worker_provider_credential' && typeof worker.observed_at === 'string' && typeof worker.message === 'string') {
++        observations.worker_credentials = { status: worker.status, message: worker.message, evidence: { source: worker.source, observedAt: worker.observed_at } };
++      }
++    }
++  }
++  const lockPath = env.HSM_COMPANY_OS_LAUNCHER_LOCK_DIR_OVERRIDE ?? resolve(authHome, `company-os-${apiBase.port || '3847'}.launcher.lock`);
++  const recovery = [await inspectLauncherLock(lockPath), { kind: 'renderer', status: renderer.ok ? 'verified' : 'failed', message: renderer.ok ? 'Console renderer responded; this does not prove a successful chat reply' : 'Console renderer is unavailable; refresh after the supervisor recovers it', affectedServices: ['Console views'], permittedAction: 'reconnect' }];
++  recovery.push(await inspectStartupLog(env.HSM_AGENTCHAT_STACK_LOG ?? '/tmp/hsm-company-os-agentchat.log', repoRoot));
++  return projectWorkspaceReadiness({ checkedAt, observations, recovery });
++}
++if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
++  try {
++    if (process.argv.slice(2).some((arg) => arg !== '--json')) throw new Error('Usage: node scripts/company-os-readiness.mjs [--json]');
++    console.log(JSON.stringify(await collectWorkspaceReadiness(), null, 2));
++  } catch (error) { console.error(error.message); process.exitCode = 1; }
++}
+diff --git a/scripts/company-os-readiness.test.mjs b/scripts/company-os-readiness.test.mjs
+new file mode 100644
+index 00000000..b1d7faaa
+--- /dev/null
++++ b/scripts/company-os-readiness.test.mjs
+@@ -0,0 +1,72 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtemp, mkdir, writeFile, rm, chmod } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { resolve } from 'node:path';
++import { collectWorkspaceReadiness } from './company-os-readiness.mjs';
++
++const company = '083b7e62-ff0b-47aa-9c89-bf9e09ffd883';
++async function fixture(work) {
++  const home = await mkdtemp(resolve(tmpdir(), 'readiness-session-'));
++  try {
++    await mkdir(resolve(home, 'company-os-tenants'));
++    await writeFile(resolve(home, 'company-os-active-company.env'), `HSM_ACTIVE_COMPANY_SCHEMA=hsm.company_os.active_company.v1\nHSM_COMPANY_ID=${company}\n`, { mode: 0o600 });
++    await writeFile(resolve(home, 'company-os-tenants', `${company}.env`), `HSM_COMPANY_ID=${company}\nHSM_PRINCIPAL_TOKEN=private-owner\n`, { mode: 0o600 });
++    await writeFile(resolve(home, 'company-os-api.bearer'), 'private-transport\n', { mode: 0o600 });
++    await work(home);
++  } finally { await rm(home, { recursive: true, force: true }); }
++}
++test('desktop refresh authenticates the saved company with transport and owner credentials', async () => fixture(async home => {
++  let companyRead = false;
++  const snapshot = await collectWorkspaceReadiness({
++    env: { HSM_COMPANY_OS_AUTH_HOME: home, HSMII_HOME: '/repository-is-not-auth-home', HSM_PRINCIPAL_TOKEN: 'old-launch-credential', HSM_COMPANY_ID: '00000000-0000-0000-0000-000000000001' },
++    fetchProbe: async (url, token, headers) => {
++      if (url.pathname.endsWith('/setup-readiness')) {
++        companyRead = true;
++        assert.equal(token, 'private-transport');
++        assert.equal(headers['x-hsm-principal-token'], 'private-owner');
++        assert.equal(headers['x-hsm-principal-company-id'], company);
++        return { ok: true, status: 200, body: { schema: 'company_os.setup_readiness.v1', company_id: company, checks: [{ id: 'model', status: 'not_observed' }] } };
++      }
++      return { ok: true, status: 200, body: { probe_ok: true, postgres_ok: true } };
++    },
++  });
++  assert.equal(companyRead, true, 'Saved desktop identity must be checked, even without shell credentials');
++  for (const id of ['company_login', 'selected_company']) assert.equal(snapshot.checks.find(check => check.id === id).status, 'verified');
++  assert.equal(snapshot.checks.find(check => check.id === 'model_access').status, 'unknown');
++  assert.doesNotMatch(JSON.stringify(snapshot), /private-owner|private-transport|Not observed in this context/);
++  assert.equal(snapshot.recovery[0].path, resolve(home, 'company-os-3847.launcher.lock'));
++}));
++test('rejected saved owner credentials report a failed login without leaking server content', async () => fixture(async home => {
++  const snapshot = await collectWorkspaceReadiness({ env: { HSM_COMPANY_OS_AUTH_HOME: home }, fetchProbe: async url => url.pathname.endsWith('/setup-readiness')
++    ? { ok: false, status: 403, body: { error: 'private-owner', checks: [{ id: 'model', status: 'ready' }] } }
++    : { ok: true, status: 200, body: { probe_ok: true, postgres_ok: true } } });
++  assert.equal(snapshot.checks.find(check => check.id === 'company_login').status, 'failed');
++  assert.equal(snapshot.checks.find(check => check.id === 'selected_company').status, 'unknown');
++  assert.doesNotMatch(JSON.stringify(snapshot), /private-owner|Last recorded model status: ready/);
++}));
++test('unsafe saved credentials fail visibly without sending them or falling back to another identity', async () => fixture(async home => {
++  await chmod(resolve(home, 'company-os-tenants', `${company}.env`), 0o644);
++  let protectedReads = 0;
++  const snapshot = await collectWorkspaceReadiness({ env: { HSM_COMPANY_OS_AUTH_HOME: home }, fetchProbe: async url => {
++    if (url.pathname.endsWith('/setup-readiness')) protectedReads++;
++    return { ok: true, status: 200, body: { probe_ok: true, postgres_ok: true } };
++  } });
++  assert.equal(protectedReads, 0);
++  assert.equal(snapshot.checks.find(check => check.id === 'company_login').status, 'failed');
++  assert.doesNotMatch(JSON.stringify(snapshot), /private-owner|private-transport/);
++}));
++test('refresh projects current provider/model checks and current worker credential acceptance', async () => fixture(async home => {
++  const snapshot = await collectWorkspaceReadiness({
++    env: { HSM_COMPANY_OS_AUTH_HOME: home },
++    providerProbe: async ({ checkedAt }) => ({
++      provider_account: { status: 'verified', message: 'Selected provider identity matches', evidence: { source: 'live_provider_account', observedAt: checkedAt } },
++      model_access: { status: 'verified', message: 'Selected model is available; reply remains unverified', evidence: { source: 'live_model_catalog', observedAt: checkedAt } },
++    }),
++    fetchProbe: async url => url.pathname.endsWith('/setup-readiness')
++      ? { ok: true, status: 200, body: { schema: 'company_os.setup_readiness.v1', company_id: company, checks: [{ id: 'worker', status: 'stale' }], worker_credentials: { status: 'verified', source: 'live_worker_provider_credential', observed_at: new Date().toISOString(), message: 'Worker provider accepted its current credential' } } }
++      : { ok: true, status: 200, body: { probe_ok: true, postgres_ok: true } },
++  });
++  for (const id of ['provider_account', 'model_access', 'worker_credentials']) assert.equal(snapshot.checks.find(check => check.id === id).status, 'verified', `${id} must use the current probe`);
++  assert.match(snapshot.checks.find(check => check.id === 'model_access').message, /reply remains unverified/);
++}));
+diff --git a/services/company-os-mcp-server/src/action-cli.ts b/services/company-os-mcp-server/src/action-cli.ts
+new file mode 100644
+index 00000000..72657b6f
+--- /dev/null
++++ b/services/company-os-mcp-server/src/action-cli.ts
+@@ -0,0 +1,70 @@
++import { execFile } from "node:child_process";
++import { access } from "node:fs/promises";
++import { fileURLToPath } from "node:url";
++import { promisify } from "node:util";
++import { createCompanyOsToolHandlers } from "./client.js";
++import { defaultCliAuth, resolveCliClient } from "./cli-client.js";
++import { COMPANY_OS_ACTIONS, invokeCompanyOsAction, type CompanyOsActionInput, type RegisteredCommandInput } from "./action-system.js";
++
++const execute = promisify(execFile);
++type ActionProcess = (file: string, args: string[], options: {
++  maxBuffer: number; timeout: number; env?: NodeJS.ProcessEnv;
++}) => Promise<{ stdout: string }>;
++const launcher = fileURLToPath(new URL("../../../scripts/company-os", import.meta.url));
++const readiness = fileURLToPath(new URL("../../../scripts/company-os-readiness.mjs", import.meta.url));
++
++export function parseActionCli(argv: string[]): { list: true } | { input: CompanyOsActionInput } {
++  const boundary = argv.indexOf("--");
++  const tokens = argv.filter((arg, index) => arg !== "--json" || (boundary >= 0 && index > boundary));
++  if (tokens.length === 1 && tokens[0] === "list") return { list: true };
++  if (tokens[0] !== "invoke") throw new Error("Usage: company-os action list | action invoke <id> [--json]");
++  const action = tokens[1];
++  if (action === "cockpit.refresh" || action === "workspace.start") {
++    if (tokens.length !== 2) throw new Error(`${action} accepts no arguments`);
++    return { input: { action } };
++  }
++  if (action !== "command.dispatch") throw new Error(`Unknown Company OS action: ${action ?? ""}`);
++  const command: RegisteredCommandInput = { operation: "", args: [] };
++  const names = new Set(["operation", "company-id", "idempotency-key", "approval-id", "task-id", "run-id"]);
++  for (let index = 2; index < tokens.length; index++) {
++    const token = tokens[index];
++    if (token === "--") { command.args = tokens.slice(index + 1); break; }
++    if (token === "--confirm") { command.confirm = true; continue; }
++    const name = token?.slice(2);
++    if (!token?.startsWith("--") || !names.has(name)) throw new Error(`Unknown action flag: ${token}`);
++    const value = tokens[++index];
++    if (!value || value.startsWith("--")) throw new Error(`Missing value for ${token}`);
++    Object.assign(command, { [name.replaceAll("-", "_")]: value });
++  }
++  if (!command.operation.trim()) throw new Error("command.dispatch requires --operation");
++  return { input: { action, command } };
++}
++
++export async function executeActionCli(argv: string[], executeProcess: ActionProcess = execute): Promise<unknown> {
++  const parsed = parseActionCli(argv);
++  if ("list" in parsed) return { schema: "hsm.company_os.action_catalog.v1", actions: COMPANY_OS_ACTIONS };
++  return invokeCompanyOsAction(parsed.input, {
++    refreshCockpit: async () => {
++      await access(readiness);
++      const result = await executeProcess(process.execPath, [readiness, "--json"], { maxBuffer: 2 * 1024 * 1024, timeout: 120_000 });
++      return JSON.parse(result.stdout);
++    },
++    startWorkspace: async () => {
++      // Fixed source-checkout entrypoint; never execute a model supplied path or flags.
++      await access(launcher);
++      await executeProcess("bash", [launcher, "up", "--no-open"], {
++        maxBuffer: 2 * 1024 * 1024, timeout: 300_000,
++        env: { ...process.env, HSM_AGENTCHAT_STAY_RESIDENT: "0" },
++      });
++      const result = await executeProcess("bash", [launcher, "status"], { maxBuffer: 2 * 1024 * 1024, timeout: 30_000 });
++      const workspaceUrl = result.stdout.trim().replace(/^company-os:\s*/, "");
++      const url = new URL(workspaceUrl);
++      if (!["http:", "https:"].includes(url.protocol)) throw new Error("launcher status did not return a workspace URL");
++      return { runtime_ready: true, workspace_url: workspaceUrl };
++    },
++    dispatchCommand: async (command) => {
++      const tools = createCompanyOsToolHandlers(await resolveCliClient(defaultCliAuth()));
++      return tools.company_os_dispatch_command(command);
++    },
++  }).completion;
++}
+diff --git a/services/company-os-mcp-server/src/action-system.test.ts b/services/company-os-mcp-server/src/action-system.test.ts
+new file mode 100644
+index 00000000..128c0384
+--- /dev/null
++++ b/services/company-os-mcp-server/src/action-system.test.ts
+@@ -0,0 +1,100 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { invokeCompanyOsAction, type CompanyOsActionAdapters } from "./action-system.js";
++import { executeActionCli } from "./action-cli.js";
++
++const adapters: CompanyOsActionAdapters = {
++  refreshCockpit: async () => ({ ready: false }),
++  dispatchCommand: async () => ({ accepted: true }),
++};
++
++test("refresh completion records observation without claiming runtime or chat readiness", async () => {
++  const result = await invokeCompanyOsAction({ action: "cockpit.refresh" }, adapters).completion;
++  assert.equal(result.status, "succeeded");
++  assert.equal(result.evidence, "snapshot_observed");
++  assert.deepEqual(result.data, { ready: false });
++  assert.equal(result.chatReplyVerified, false);
++});
++
++test("an action handle completes only after its external operation settles", async () => {
++  let release: (value: unknown) => void = () => {};
++  const observed = new Promise<unknown>((resolve) => { release = resolve; });
++  const handle = invokeCompanyOsAction({ action: "cockpit.refresh" }, { ...adapters, refreshCockpit: () => observed });
++  let completed = false;
++  const joined = handle.completion.then((result) => { completed = true; return result; });
++  await Promise.resolve();
++  assert.equal(completed, false, "accepting the action cannot complete its pending operation");
++  release({ ready: true });
++  assert.equal((await joined).operationId, handle.operationId);
++});
++
++test("remote adapters cannot start a local workspace", async () => {
++  const result = await invokeCompanyOsAction({ action: "workspace.start" }, adapters).completion;
++  assert.equal(result.status, "failed");
++  assert.match(result.error ?? "", /trusted local operator/);
++});
++
++test("a launcher exit cannot replace a runtime readiness check", async () => {
++  const result = await invokeCompanyOsAction({ action: "workspace.start" }, {
++    ...adapters, startWorkspace: async () => ({ runtime_ready: false, workspace_url: "http://localhost:3050" }),
++  }).completion;
++  assert.equal(result.status, "failed");
++});
++
++test("CLI startup completes a one-shot launch and verifies the labelled status URL", async () => {
++  const commands: string[][] = [];
++  const result = await executeActionCli(["invoke", "workspace.start"], async (file, args, options) => {
++    assert.equal(file, "bash");
++    commands.push(args.slice(1));
++    if (args[1] === "up") {
++      assert.equal(options.env?.HSM_AGENTCHAT_STAY_RESIDENT, "0", "startup completion must not wait for a resident monitor");
++      return { stdout: "company-os: http://127.0.0.1:3050/workspace/start\n" };
++    }
++    return { stdout: "company-os: http://127.0.0.1:3050/workspace/start\n" };
++  }) as { status: string; data: unknown; chatReplyVerified: boolean };
++  assert.deepEqual(commands, [["up", "--no-open"], ["status"]]);
++  assert.equal(result.status, "succeeded");
++  assert.deepEqual(result.data, { runtime_ready: true, workspace_url: "http://127.0.0.1:3050/workspace/start" });
++  assert.equal(result.chatReplyVerified, false);
++});
++
++test("CLI startup fails when the status probe refuses readiness", async () => {
++  const result = await executeActionCli(["invoke", "workspace.start"], async (_file, args) => {
++    if (args[1] === "status") throw new Error("workspace is not ready");
++    return { stdout: "launcher exited successfully" };
++  }) as { status: string; evidence: string };
++  assert.equal(result.status, "failed");
++  assert.equal(result.evidence, "failure");
++});
++
++test("an accepted command without a terminal receipt is not successful", async () => {
++  const result = await invokeCompanyOsAction({ action: "command.dispatch", command: { operation: "company_os.pack.validate" } }, adapters).completion;
++  assert.equal(result.status, "failed");
++  assert.deepEqual(result.data, { accepted: true });
++});
++
++test("a successful host receipt retains its durable execution identity", async () => {
++  const receipt = { execution_id: "host-execution", status: "succeeded" };
++  const result = await invokeCompanyOsAction({ action: "command.dispatch", command: { operation: "company_os.pack.validate" } }, {
++    ...adapters, dispatchCommand: async () => ({ schema: "hsm.company_os.command_dispatch.v1", status: "succeeded", executionId: "host-execution", receipt }),
++  }).completion;
++  assert.equal(result.status, "succeeded");
++  assert.equal(result.evidence, "command_receipted");
++  assert.equal(result.chatReplyVerified, false);
++  assert.deepEqual((result.data as { receipt: unknown }).receipt, receipt);
++});
++
++test("a command response cannot borrow another execution's receipt", async () => {
++  const result = await invokeCompanyOsAction({ action: "command.dispatch", command: { operation: "company_os.pack.validate" } }, {
++    ...adapters, dispatchCommand: async () => ({ schema: "hsm.company_os.command_dispatch.v1", status: "succeeded", executionId: "one", receipt: { execution_id: "two", status: "succeeded" } }),
++  }).completion;
++  assert.equal(result.status, "failed");
++});
++
++test("transport failures settle the owned action handle", async () => {
++  const result = await invokeCompanyOsAction({ action: "cockpit.refresh" }, {
++    ...adapters, refreshCockpit: async () => { throw new Error("service disconnected"); },
++  }).completion;
++  assert.equal(result.status, "failed");
++  assert.equal(result.error, "service disconnected");
++});
+diff --git a/services/company-os-mcp-server/src/action-system.ts b/services/company-os-mcp-server/src/action-system.ts
+new file mode 100644
+index 00000000..132b7a68
+--- /dev/null
++++ b/services/company-os-mcp-server/src/action-system.ts
+@@ -0,0 +1,105 @@
++/** Shared semantic actions. Adapters supply transport, never authority. */
++export const COMPANY_OS_ACTIONS = [
++  { id: "cockpit.refresh", title: "Refresh cockpit", effect: "read", completion: "snapshot_observed", localOnly: false },
++  { id: "workspace.start", title: "Start workspace", effect: "local_lifecycle", completion: "runtime_ready", localOnly: true },
++  { id: "command.dispatch", title: "Dispatch registered command", effect: "governed", completion: "command_receipted", localOnly: false },
++] as const;
++
++export type CompanyOsActionId = (typeof COMPANY_OS_ACTIONS)[number]["id"];
++export type RegisteredCommandInput = {
++  operation: string;
++  args?: string[];
++  company_id?: string;
++  idempotency_key?: string;
++  approval_id?: string;
++  task_id?: string;
++  run_id?: string;
++  confirm?: boolean;
++};
++export type CompanyOsActionInput =
++  | { action: "cockpit.refresh" }
++  | { action: "workspace.start" }
++  | { action: "command.dispatch"; command: RegisteredCommandInput };
++
++export type CompanyOsActionAdapters = {
++  refreshCockpit: () => Promise<unknown>;
++  /** Only a trusted local operator host supplies this capability. */
++  startWorkspace?: () => Promise<{ runtime_ready: boolean; workspace_url: string }>;
++  dispatchCommand: (input: RegisteredCommandInput) => Promise<unknown>;
++};
++export type CompanyOsActionCompletion = {
++  schema: "hsm.company_os.action_completion.v1";
++  operationId: string;
++  action: CompanyOsActionId;
++  status: "succeeded" | "failed";
++  evidence: "snapshot_observed" | "runtime_ready" | "command_receipted" | "failure";
++  /** An action completion never implies a successful model reply. */
++  chatReplyVerified: false;
++  data?: unknown;
++  error?: string;
++};
++export type CompanyOsActionHandle = {
++  operationId: string;
++  action: CompanyOsActionId;
++  /** Process-local awaitable handle; durable commands keep their host receipt IDs. */
++  completion: Promise<CompanyOsActionCompletion>;
++};
++
++function record(value: unknown): Record<string, unknown> | undefined {
++  return value !== null && typeof value === "object" && !Array.isArray(value)
++    ? value as Record<string, unknown> : undefined;
++}
++
++export function invokeCompanyOsAction(
++  input: CompanyOsActionInput,
++  adapters: CompanyOsActionAdapters,
++): CompanyOsActionHandle {
++  const operationId = globalThis.crypto.randomUUID();
++  const base = { schema: "hsm.company_os.action_completion.v1" as const, operationId, action: input.action, chatReplyVerified: false as const };
++  const completion = Promise.resolve().then(async (): Promise<CompanyOsActionCompletion> => {
++    try {
++      switch (input.action) {
++        case "cockpit.refresh":
++          return { ...base, status: "succeeded", evidence: "snapshot_observed", data: await adapters.refreshCockpit() };
++        case "workspace.start": {
++          if (!adapters.startWorkspace) throw new Error("workspace.start requires a trusted local operator host");
++          const data = await adapters.startWorkspace();
++          if (data.runtime_ready !== true || !data.workspace_url) throw new Error("launcher completion did not verify workspace runtime readiness");
++          return { ...base, status: "succeeded", evidence: "runtime_ready", data };
++        }
++        case "command.dispatch": {
++          const data = await adapters.dispatchCommand(input.command);
++          const response = record(data);
++          const receipt = record(response?.receipt);
++          if (response?.schema !== "hsm.company_os.command_dispatch.v1" || typeof response.executionId !== "string" ||
++              receipt?.execution_id !== response.executionId || receipt.status !== response.status ||
++              !["succeeded", "replayed"].includes(String(response.status))) {
++            return { ...base, status: "failed", evidence: "failure", data, error: "command did not return a successful terminal host receipt" };
++          }
++          return { ...base, status: "succeeded", evidence: "command_receipted", data };
++        }
++        default:
++          throw new Error("unknown Company OS action");
++      }
++    } catch (error) {
++      return { ...base, status: "failed", evidence: "failure", error: error instanceof Error ? error.message : String(error) };
++    }
++  });
++  return { operationId, action: input.action, completion };
++}
++
++/** All remote surfaces retain the same authoritative dispatch request. */
++export function registeredCommandRequest(input: RegisteredCommandInput, surface: "cli" | "mcp" | "console") {
++  const operation = input.operation.trim();
++  if (!operation) throw new Error("operation is required for command dispatch");
++  const idempotencyKey = input.idempotency_key?.trim();
++  return {
++    operation,
++    args: input.args ?? [],
++    surface,
++    ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
++    ...(input.approval_id ? { approval_id: input.approval_id } : {}),
++    ...(input.task_id ? { task_id: input.task_id } : {}),
++    ...(input.run_id ? { run_id: input.run_id } : {}),
++  };
++}
+diff --git a/services/company-os-mcp-server/src/cli.ts b/services/company-os-mcp-server/src/cli.ts
+index 7f2c042f..5d280b28 100644
+--- a/services/company-os-mcp-server/src/cli.ts
++++ b/services/company-os-mcp-server/src/cli.ts
+@@ -15,6 +15,7 @@ import { connectCompanyOsOmp } from "./omp-integration.js";
+ import { runTerminalChat } from "./terminal-chat.js";
+ import { resolveTerminalChatClient, verifyTerminalChatCompany } from "./terminal-chat-client.js";
+ import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
++import { executeActionCli } from "./action-cli.js";
+ import { runCliDoctor } from "./cli-doctor.js";
+ import {
+   defaultSetupEnvironment,
+@@ -1465,6 +1466,11 @@ export async function main(
+   const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
+   const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
+   try {
++    if (argv[0] === "action") {
++      const value = await executeActionCli(argv.slice(1));
++      stdout(`${JSON.stringify(value, null, 2)}\n`);
++      return (value as { status?: string }).status === "failed" ? 1 : 0;
++    }
+     if (argv[0]?.replaceAll("_", "-").toLowerCase() === "chat") {
+       const command = parseCliArgs(argv);
+       if (command.kind !== "chat") throw new Error("chat command parser returned an invalid command");
+diff --git a/web/company-console/app/lib/workspace-readiness.ts b/web/company-console/app/lib/workspace-readiness.ts
+new file mode 100644
+index 00000000..88d3bfa8
+--- /dev/null
++++ b/web/company-console/app/lib/workspace-readiness.ts
+@@ -0,0 +1,99 @@
++/** Evidence-only projection shared by the cockpit, CLI and scenario harness. */
++export type ReadinessStatus = "verified" | "failed" | "unknown";
++export type ReadinessId = "service_health" | "company_login" | "selected_company" | "provider_account" | "model_access" | "worker_credentials";
++export interface ReadinessEvidence { source: string; observedAt: string; runId?: string }
++export interface ReadinessObservation {
++  status: ReadinessStatus;
++  message: string;
++  evidence?: ReadinessEvidence;
++}
++export interface RecoveryDiagnostic {
++  kind: "launcher_lock" | "migration_sources" | "renderer";
++  status: ReadinessStatus;
++  message: string;
++  path?: string;
++  ownerPid?: number;
++  ownerAlive?: boolean;
++  runId?: string;
++  traceRef?: string;
++  affectedServices: string[];
++  permittedAction: "inspect" | "start_workspace" | "reconnect";
++}
++export interface WorkspaceReadinessInput {
++  checkedAt: string;
++  observations: Partial<Record<ReadinessId, ReadinessObservation>>;
++  recovery?: RecoveryDiagnostic[];
++  provider?: {
++    expectedAccount?: string;
++    actualAccount?: string;
++    modelOutcome?: "reply" | "quota_exhausted" | "unsupported" | "not_observed";
++    evidence: ReadinessEvidence;
++  };
++}
++export interface WorkspaceReadinessSnapshot {
++  schema: "hsm.company_os.workspace_readiness.v1";
++  checkedAt: string;
++  ready: boolean;
++  runtimeReady: boolean;
++  checks: (ReadinessObservation & { id: ReadinessId; label: string })[];
++  recovery: RecoveryDiagnostic[];
++}
++const DIMENSIONS: [ReadinessId, string][] = [
++  ["service_health", "Service health"],
++  ["company_login", "Company login"],
++  ["selected_company", "Selected company"],
++  ["provider_account", "Provider account"],
++  ["model_access", "Model access"],
++  ["worker_credentials", "Worker credentials"],
++];
++export function projectWorkspaceReadiness(input: WorkspaceReadinessInput): WorkspaceReadinessSnapshot {
++  const observations = { ...input.observations };
++  if (input.provider) {
++    const provider = input.provider;
++    const normalize = (value: string) => value.trim().toLowerCase();
++    const accountVerified = !!provider.actualAccount && !!provider.expectedAccount && normalize(provider.actualAccount) === normalize(provider.expectedAccount);
++    observations.provider_account = {
++      status: accountVerified ? "verified" : provider.actualAccount && provider.expectedAccount ? "failed" : "unknown",
++      message: accountVerified ? "Provider account matches the selected account" : provider.actualAccount && provider.expectedAccount ? "Provider is connected to a different account; reconnect the selected account" : "Expected and active provider identity have not both been observed",
++      evidence: provider.evidence,
++    };
++    observations.model_access = {
++      status: provider.modelOutcome === "reply" ? "verified" : provider.modelOutcome === "quota_exhausted" || provider.modelOutcome === "unsupported" ? "failed" : "unknown",
++      message: provider.modelOutcome === "reply" ? "Selected model produced a successful reply" : provider.modelOutcome === "quota_exhausted" ? "Selected provider account has exhausted its quota" : provider.modelOutcome === "unsupported" ? "Selected model is unsupported for this provider account" : "No successful reply from the selected model has been observed",
++      evidence: provider.evidence,
++    };
++  }
++  const checks = DIMENSIONS.map(([id, label]) => {
++    const observed = observations[id];
++    // A successful launcher/login exit without evidence is not verification.
++    const age = observed?.evidence ? Date.parse(input.checkedAt) - Date.parse(observed.evidence.observedAt) : NaN;
++    const fresh = Number.isFinite(age) && age >= -30_000 && age <= 300_000 && !!observed?.evidence?.source;
++    const status = fresh ? observed!.status : "unknown";
++    const check: ReadinessObservation & { id: ReadinessId; label: string } = {
++      id, label, status,
++      message: observed?.evidence && !fresh ? "Observation is stale or has an invalid timestamp; refresh this check" : observed?.message ?? "Not observed in this context",
++    };
++    if (observed?.evidence) check.evidence = observed.evidence;
++    return check;
++  });
++  const recovery = input.recovery ?? [];
++  const runtimeReady = checks[0].status === "verified" && !recovery.some((item) => item.status === "failed");
++  return {
++    schema: "hsm.company_os.workspace_readiness.v1",
++    checkedAt: input.checkedAt,
++    ready: runtimeReady && checks.every((check) => check.status === "verified"),
++    runtimeReady,
++    checks,
++    recovery,
++  };
++}
++/** The display and runtime decision use the same snapshot, including unknowns. */
++export function workspaceReadinessView(snapshot: WorkspaceReadinessSnapshot) {
++  return {
++    title: snapshot.ready ? "Ready" : "Needs attention",
++    services: snapshot.runtimeReady ? "Services available" : "Services need recovery",
++    rows: snapshot.checks.map((check) => ({ id: check.id, label: check.label, result: check.status === "verified" ? "Verified" : check.status === "failed" ? "Failed" : "Unknown", detail: check.message })),
++    canStartWork: snapshot.ready,
++    recovery: snapshot.recovery,
++  };
++}

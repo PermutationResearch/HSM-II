@@ -1,0 +1,453 @@
+{
+  "scope": {
+    "company_id": "founder",
+    "workflow_id": "reconciliation",
+    "workflow_version": "v1",
+    "customer_id": "acme"
+  },
+  "archive": [
+    {
+      "id": "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3",
+      "version": "belief-audit.v2",
+      "scope": {
+        "company_id": "founder",
+        "customer_id": "acme",
+        "workflow_id": "reconciliation",
+        "workflow_version": "v1"
+      },
+      "kind": "history",
+      "item": {
+        "claim": "Reconciliation causes errors",
+        "dimension": "problem",
+        "evidence_ref": "crm://call/1",
+        "excerpt": "Every week: errors — Ω 🦀",
+        "occurred_at": "2026-11-01T12:00:00.000000Z",
+        "signal": "problem_observed",
+        "source_id": "call-1",
+        "source_type": "sales_call",
+        "stance": "supports",
+        "supersedes_id": null
+      },
+      "recorded_at": "2026-11-10T00:00:00.000000Z",
+      "content_digest": "sha256:1f17f591c40384316bfdd6f7a6de6a7b63b1b8f5bf27229d5615d5b5d7301980"
+    },
+    {
+      "id": "8858cf2d-c3a0-4175-a6aa-3661d997779c",
+      "version": "belief-audit.v2",
+      "scope": {
+        "company_id": "founder",
+        "customer_id": "acme",
+        "workflow_id": "reconciliation",
+        "workflow_version": "v1"
+      },
+      "kind": "commercial",
+      "item": {
+        "confidence": "verified",
+        "evidence_ref": "stripe://invoice/1",
+        "kind": "paid_pilot_accepted",
+        "occurred_at": "2026-11-02T00:00:00.000000Z",
+        "source_authority": "payment_receipt",
+        "source_id": "paid-1",
+        "supersedes_id": null
+      },
+      "recorded_at": "2026-11-10T00:00:00.000000Z",
+      "content_digest": "sha256:0ff5d297bd3b52b2c3f95d5ae55696a4f66ec589005e2417b02edee786871769"
+    },
+    {
+      "id": "f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6",
+      "version": "belief-audit.v2",
+      "scope": {
+        "company_id": "founder",
+        "customer_id": "acme",
+        "workflow_id": "reconciliation",
+        "workflow_version": "v1"
+      },
+      "kind": "history",
+      "item": {
+        "claim": "Reconciliation causes errors",
+        "dimension": "problem",
+        "evidence_ref": "crm://call/1",
+        "excerpt": "Correction: this problem was solved.",
+        "occurred_at": "2026-11-01T12:00:00.000000Z",
+        "signal": "statement",
+        "source_id": "corrected",
+        "source_type": "sales_call",
+        "stance": "opposes",
+        "supersedes_id": "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"
+      },
+      "recorded_at": "2026-11-12T00:00:00.000000Z",
+      "content_digest": "sha256:d390f6f005974238f7075bd63f45d9d4679a272d0a407d2a815c5f6206e2079c"
+    },
+    {
+      "id": "7400e38a-fbbc-4961-9e98-168e947cec64",
+      "version": "belief-audit.v2",
+      "scope": {
+        "company_id": "founder",
+        "customer_id": "acme",
+        "workflow_id": "reconciliation",
+        "workflow_version": "v1"
+      },
+      "kind": "commercial",
+      "item": {
+        "confidence": "high",
+        "evidence_ref": "crm://rejected/1",
+        "kind": "explicit_rejection",
+        "occurred_at": "2026-11-03T00:00:00.000000Z",
+        "source_authority": "customer_rejection",
+        "source_id": "rejected-1",
+        "supersedes_id": null
+      },
+      "recorded_at": "2026-11-12T00:00:00.000000Z",
+      "content_digest": "sha256:2019290fa82e4c7e40f42f118cf2c92f8dfead7d3cf090efed41e026f6ebfaee"
+    }
+  ],
+  "audits": [
+    {
+      "company_id": "founder",
+      "workflow_id": "reconciliation",
+      "workflow_version": "v1",
+      "customer_id": "acme",
+      "audit": {
+        "version": "belief-audit.v2",
+        "as_of": "2026-11-09T00:00:00.000000Z",
+        "input_digest": "sha256:f90bb9553643d7f670cf38de9261987b79c9036fe773713598ef6bd31960d2a2",
+        "evidence_authority": "History and commercial imports are operator-attested, not independent source verification. Known applies only to this customer/workflow, not market-wide demand.",
+        "beliefs": [
+          {
+            "dimension": "problem",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "urgency",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "budget_owner",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "alternative",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "willingness_to_pay",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          }
+        ],
+        "receipts": [],
+        "commercial_receipts": [],
+        "classifications": {},
+        "superseded_receipt_ids": [],
+        "willingness_to_pay": {
+          "status": "unknown",
+          "latest_qualifying_event_id": null,
+          "qualifying_event_ids": [],
+          "excluded_event_ids": []
+        }
+      }
+    },
+    {
+      "company_id": "founder",
+      "workflow_id": "reconciliation",
+      "workflow_version": "v1",
+      "customer_id": "acme",
+      "audit": {
+        "version": "belief-audit.v2",
+        "as_of": "2026-11-10T00:00:00.000000Z",
+        "input_digest": "sha256:04fa3f3d3cae7db9e866d7e023342526d8f3cd041718a102e4691dd3a1ea1d58",
+        "evidence_authority": "History and commercial imports are operator-attested, not independent source verification. Known applies only to this customer/workflow, not market-wide demand.",
+        "beliefs": [
+          {
+            "dimension": "problem",
+            "state": "Known",
+            "claims": [
+              {
+                "claim": "Reconciliation causes errors",
+                "state": "Known",
+                "supporting_receipt_ids": ["1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"],
+                "opposing_receipt_ids": [],
+                "reason": "A structured, operator-attested observation directly supports this hypothesis."
+              }
+            ],
+            "missing_evidence": false
+          },
+          {
+            "dimension": "urgency",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "budget_owner",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "alternative",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "willingness_to_pay",
+            "state": "Known",
+            "claims": [
+              {
+                "claim": "Customer has made a commercial commitment for this workflow (no inferred price or market-wide demand)",
+                "state": "Known",
+                "supporting_receipt_ids": ["8858cf2d-c3a0-4175-a6aa-3661d997779c"],
+                "opposing_receipt_ids": [],
+                "reason": "Explicit commercial receipt imports only; latest commercial status is reported separately."
+              }
+            ],
+            "missing_evidence": false
+          }
+        ],
+        "receipts": [
+          {
+            "id": "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3",
+            "version": "belief-audit.v2",
+            "scope": {
+              "company_id": "founder",
+              "customer_id": "acme",
+              "workflow_id": "reconciliation",
+              "workflow_version": "v1"
+            },
+            "kind": "history",
+            "item": {
+              "claim": "Reconciliation causes errors",
+              "dimension": "problem",
+              "evidence_ref": "crm://call/1",
+              "excerpt": "Every week: errors — Ω 🦀",
+              "occurred_at": "2026-11-01T12:00:00.000000Z",
+              "signal": "problem_observed",
+              "source_id": "call-1",
+              "source_type": "sales_call",
+              "stance": "supports",
+              "supersedes_id": null
+            },
+            "recorded_at": "2026-11-10T00:00:00.000000Z",
+            "content_digest": "sha256:1f17f591c40384316bfdd6f7a6de6a7b63b1b8f5bf27229d5615d5b5d7301980"
+          }
+        ],
+        "commercial_receipts": [
+          {
+            "id": "8858cf2d-c3a0-4175-a6aa-3661d997779c",
+            "version": "belief-audit.v2",
+            "scope": {
+              "company_id": "founder",
+              "customer_id": "acme",
+              "workflow_id": "reconciliation",
+              "workflow_version": "v1"
+            },
+            "kind": "commercial",
+            "item": {
+              "confidence": "verified",
+              "evidence_ref": "stripe://invoice/1",
+              "kind": "paid_pilot_accepted",
+              "occurred_at": "2026-11-02T00:00:00.000000Z",
+              "source_authority": "payment_receipt",
+              "source_id": "paid-1",
+              "supersedes_id": null
+            },
+            "recorded_at": "2026-11-10T00:00:00.000000Z",
+            "content_digest": "sha256:0ff5d297bd3b52b2c3f95d5ae55696a4f66ec589005e2417b02edee786871769"
+          }
+        ],
+        "classifications": {
+          "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3": "statement"
+        },
+        "superseded_receipt_ids": [],
+        "willingness_to_pay": {
+          "status": "confirmed",
+          "latest_qualifying_event_id": "8858cf2d-c3a0-4175-a6aa-3661d997779c",
+          "qualifying_event_ids": ["8858cf2d-c3a0-4175-a6aa-3661d997779c"],
+          "excluded_event_ids": []
+        }
+      }
+    },
+    {
+      "company_id": "founder",
+      "workflow_id": "reconciliation",
+      "workflow_version": "v1",
+      "customer_id": "acme",
+      "audit": {
+        "version": "belief-audit.v2",
+        "as_of": "2026-11-12T00:00:00.000000Z",
+        "input_digest": "sha256:7c71378d8a5b3a3b679c817ec3d52a4004ffdd2267808459f14fa5c25cf9f435",
+        "evidence_authority": "History and commercial imports are operator-attested, not independent source verification. Known applies only to this customer/workflow, not market-wide demand.",
+        "beliefs": [
+          {
+            "dimension": "problem",
+            "state": "Assumed",
+            "claims": [
+              {
+                "claim": "Reconciliation causes errors",
+                "state": "Assumed",
+                "supporting_receipt_ids": [],
+                "opposing_receipt_ids": ["f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6"],
+                "reason": "Statements, compliments and engagement alone do not establish this hypothesis."
+              }
+            ],
+            "missing_evidence": false
+          },
+          {
+            "dimension": "urgency",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "budget_owner",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "alternative",
+            "state": "Assumed",
+            "claims": [],
+            "missing_evidence": true
+          },
+          {
+            "dimension": "willingness_to_pay",
+            "state": "Contradicted",
+            "claims": [
+              {
+                "claim": "Customer has made a commercial commitment for this workflow (no inferred price or market-wide demand)",
+                "state": "Contradicted",
+                "supporting_receipt_ids": ["8858cf2d-c3a0-4175-a6aa-3661d997779c"],
+                "opposing_receipt_ids": ["7400e38a-fbbc-4961-9e98-168e947cec64"],
+                "reason": "Explicit commercial receipt imports only; latest commercial status is reported separately."
+              }
+            ],
+            "missing_evidence": false
+          }
+        ],
+        "receipts": [
+          {
+            "id": "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3",
+            "version": "belief-audit.v2",
+            "scope": {
+              "company_id": "founder",
+              "customer_id": "acme",
+              "workflow_id": "reconciliation",
+              "workflow_version": "v1"
+            },
+            "kind": "history",
+            "item": {
+              "claim": "Reconciliation causes errors",
+              "dimension": "problem",
+              "evidence_ref": "crm://call/1",
+              "excerpt": "Every week: errors — Ω 🦀",
+              "occurred_at": "2026-11-01T12:00:00.000000Z",
+              "signal": "problem_observed",
+              "source_id": "call-1",
+              "source_type": "sales_call",
+              "stance": "supports",
+              "supersedes_id": null
+            },
+            "recorded_at": "2026-11-10T00:00:00.000000Z",
+            "content_digest": "sha256:1f17f591c40384316bfdd6f7a6de6a7b63b1b8f5bf27229d5615d5b5d7301980"
+          },
+          {
+            "id": "f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6",
+            "version": "belief-audit.v2",
+            "scope": {
+              "company_id": "founder",
+              "customer_id": "acme",
+              "workflow_id": "reconciliation",
+              "workflow_version": "v1"
+            },
+            "kind": "history",
+            "item": {
+              "claim": "Reconciliation causes errors",
+              "dimension": "problem",
+              "evidence_ref": "crm://call/1",
+              "excerpt": "Correction: this problem was solved.",
+              "occurred_at": "2026-11-01T12:00:00.000000Z",
+              "signal": "statement",
+              "source_id": "corrected",
+              "source_type": "sales_call",
+              "stance": "opposes",
+              "supersedes_id": "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"
+            },
+            "recorded_at": "2026-11-12T00:00:00.000000Z",
+            "content_digest": "sha256:d390f6f005974238f7075bd63f45d9d4679a272d0a407d2a815c5f6206e2079c"
+          }
+        ],
+        "commercial_receipts": [
+          {
+            "id": "8858cf2d-c3a0-4175-a6aa-3661d997779c",
+            "version": "belief-audit.v2",
+            "scope": {
+              "company_id": "founder",
+              "customer_id": "acme",
+              "workflow_id": "reconciliation",
+              "workflow_version": "v1"
+            },
+            "kind": "commercial",
+            "item": {
+              "confidence": "verified",
+              "evidence_ref": "stripe://invoice/1",
+              "kind": "paid_pilot_accepted",
+              "occurred_at": "2026-11-02T00:00:00.000000Z",
+              "source_authority": "payment_receipt",
+              "source_id": "paid-1",
+              "supersedes_id": null
+            },
+            "recorded_at": "2026-11-10T00:00:00.000000Z",
+            "content_digest": "sha256:0ff5d297bd3b52b2c3f95d5ae55696a4f66ec589005e2417b02edee786871769"
+          },
+          {
+            "id": "7400e38a-fbbc-4961-9e98-168e947cec64",
+            "version": "belief-audit.v2",
+            "scope": {
+              "company_id": "founder",
+              "customer_id": "acme",
+              "workflow_id": "reconciliation",
+              "workflow_version": "v1"
+            },
+            "kind": "commercial",
+            "item": {
+              "confidence": "high",
+              "evidence_ref": "crm://rejected/1",
+              "kind": "explicit_rejection",
+              "occurred_at": "2026-11-03T00:00:00.000000Z",
+              "source_authority": "customer_rejection",
+              "source_id": "rejected-1",
+              "supersedes_id": null
+            },
+            "recorded_at": "2026-11-12T00:00:00.000000Z",
+            "content_digest": "sha256:2019290fa82e4c7e40f42f118cf2c92f8dfead7d3cf090efed41e026f6ebfaee"
+          }
+        ],
+        "classifications": {
+          "1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3": "statement",
+          "f43b497f-8a6f-4f1e-9eff-e8f468dfb6c6": "statement"
+        },
+        "superseded_receipt_ids": ["1bd83b11-2f2d-4115-beb9-8c6f6cb7adf3"],
+        "willingness_to_pay": {
+          "status": "rejected",
+          "latest_qualifying_event_id": "7400e38a-fbbc-4961-9e98-168e947cec64",
+          "qualifying_event_ids": [
+            "8858cf2d-c3a0-4175-a6aa-3661d997779c",
+            "7400e38a-fbbc-4961-9e98-168e947cec64"
+          ],
+          "excluded_event_ids": []
+        }
+      }
+    }
+  ]
+}

@@ -3,8 +3,8 @@
 //! Unicode, CRLF/LF preservation, empty files, and fail-closed authority.
 
 use hsm_hashline::{
-    apply_edit, take_snapshot, AnchorRef, EditOp, EditPolicy, EditRequest, HashlineError,
-    NewlineKind, Snapshot, SnapshotPolicy,
+    apply_edit, apply_edit_for_publish, take_snapshot, AnchorRef, EditOp, EditPolicy, EditRequest,
+    HashlineError, NewlineKind, Snapshot, SnapshotPolicy,
 };
 
 const GEN: u64 = 7;
@@ -33,7 +33,79 @@ fn request(snapshot: &Snapshot, ops: Vec<EditOp>) -> EditRequest {
 }
 
 fn apply(bytes: &[u8], req: &EditRequest) -> Result<Vec<u8>, HashlineError> {
-    apply_edit(bytes, GEN, FENCE, req, &EditPolicy::default()).map(|outcome| outcome.new_bytes)
+    apply_at(bytes, GEN, FENCE, req)
+}
+
+fn apply_at(
+    bytes: &[u8],
+    generation: u64,
+    fence: &str,
+    req: &EditRequest,
+) -> Result<Vec<u8>, HashlineError> {
+    let policy = EditPolicy::default();
+    let full = apply_edit(bytes, generation, fence, req, &policy);
+    let publish = apply_edit_for_publish(bytes, generation, fence, req, &policy);
+    assert_eq!(
+        publish.as_ref().map(|out| (&out.new_bytes, &out.proof)),
+        full.as_ref().map(|out| (&out.new_bytes, &out.proof)),
+        "publication must match the full edit, including rejections"
+    );
+    publish.map(|outcome| outcome.new_bytes)
+}
+
+#[test]
+fn publication_enforces_the_result_line_limit_without_building_a_snapshot() {
+    let bytes = b"first\n";
+    let req = request(
+        &snap(bytes),
+        vec![EditOp::Append {
+            lines: vec!["second".into()],
+        }],
+    );
+    let mut policy = EditPolicy::default();
+    policy.snapshot.max_lines = 1;
+    let expected = HashlineError::TooLarge {
+        what: "file lines",
+        actual: 2,
+        limit: 1,
+    };
+    assert_eq!(
+        apply_edit_for_publish(bytes, GEN, FENCE, &req, &policy).unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        apply_edit(bytes, GEN, FENCE, &req, &policy).unwrap_err(),
+        expected
+    );
+}
+
+#[test]
+fn edited_snapshot_recognizes_a_new_crlf_across_the_append_boundary() {
+    let bytes = b"first\nsecond\r";
+    let req = request(
+        &snap(bytes),
+        vec![EditOp::Append {
+            lines: vec!["third".into()],
+        }],
+    );
+    let result = apply_edit(bytes, GEN, FENCE, &req, &EditPolicy::default()).unwrap();
+    assert_eq!(result.new_bytes, b"first\nsecond\r\nthird");
+    assert_eq!(result.new_snapshot, snap(&result.new_bytes));
+}
+
+#[test]
+fn edited_snapshot_omits_an_empty_unterminated_last_line() {
+    let bytes = b"first\r\nsecond";
+    let req = request(
+        &snap(bytes),
+        vec![EditOp::Append {
+            lines: vec![String::new()],
+        }],
+    );
+    let result = apply_edit(bytes, GEN, FENCE, &req, &EditPolicy::default()).unwrap();
+    assert_eq!(result.new_bytes, b"first\r\nsecond\r\n");
+    assert_eq!(result.new_snapshot, snap(&result.new_bytes));
+    assert_eq!(result.proof.new_line_count, 2);
 }
 
 #[test]
@@ -90,7 +162,7 @@ fn concurrent_edit_from_stale_snapshot_is_rejected_whole() {
             end: anchor(&snapshot, 3),
         }],
     );
-    let outcome = apply_edit(&after_first, GEN, FENCE, &second, &EditPolicy::default());
+    let outcome = apply(&after_first, &second);
     assert!(matches!(outcome, Err(HashlineError::StaleSnapshot { .. })));
     // No partial mutation possible: the rejected apply returned no bytes and
     // the file A produced is untouched.
@@ -112,7 +184,7 @@ fn aba_swap_back_is_rejected_by_generation_not_content() {
         }],
     );
     // Same bytes, but the workspace generation advanced during the swap.
-    let outcome = apply_edit(content, GEN + 1, FENCE, &req, &EditPolicy::default());
+    let outcome = apply_at(content, GEN + 1, FENCE, &req);
     assert!(matches!(
         outcome,
         Err(HashlineError::GenerationDrift {
@@ -132,7 +204,7 @@ fn stale_fence_holder_cannot_write_through_a_successor() {
             lines: vec!["more".into()],
         }],
     );
-    let outcome = apply_edit(content, GEN, "lease-fence-2", &req, &EditPolicy::default());
+    let outcome = apply_at(content, GEN, "lease-fence-2", &req);
     assert!(matches!(outcome, Err(HashlineError::FenceMismatch)));
 }
 
@@ -344,7 +416,7 @@ fn authority_checks_run_before_anchor_resolution() {
         }],
     );
     // Wrong generation AND stale digest AND bogus anchor: generation wins.
-    let outcome = apply_edit(content, GEN + 3, FENCE, &req, &EditPolicy::default());
+    let outcome = apply_at(content, GEN + 3, FENCE, &req);
     assert!(matches!(
         outcome,
         Err(HashlineError::GenerationDrift { .. })

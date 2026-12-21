@@ -1,0 +1,19 @@
+✔ published exact profile emits every SQL and descriptor source checksum (5214.477042ms)
+✔ modified 20261013010000__desktop_agent_assignment_scope.sql cannot acquire publication authority (2215.571333ms)
+✔ modified 20261013020200__company_erasure_outbox.sql cannot acquire publication authority (2396.968375ms)
+✔ modified baseline-0001-0250.tsv cannot acquire publication authority (2087.641ms)
+✔ modified canonical-backfills.tsv cannot acquire publication authority (2510.452208ms)
+✔ modified overrides.tsv cannot acquire publication authority (2413.453375ms)
+✔ modified 20261007150000__agent_app_sessions.sql cannot acquire publication authority (2480.044458ms)
+✔ modified 20261008030000__human_crm_capture_agent_exchange.sql cannot acquire publication authority (2161.315042ms)
+✔ an unpublished profile commit is refused (1957.611708ms)
+✔ modified canonical original 20261007150000__agent_app_sessions.sql cannot acquire publication authority (2474.753708ms)
+✔ modified canonical original 20261008030000__human_crm_capture_agent_exchange.sql cannot acquire publication authority (2285.202959ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 28239.279833

@@ -22,13 +22,9 @@ use crate::company_os::research_workflow::{
     CitationVerdict, EvidenceArtifact, EvidenceRef, ResearchBudget, ResearchPlan, ResearchStep,
     ResearchStepKind, ResearchWorkflowExecutor, StepBudget, TerminalOutcome, WorkerFailure,
 };
-use crate::company_os::searxng::{
-    format_searxng_results, normalize_searxng_categories, search_searxng, searxng_client,
-    MAX_SEARXNG_PAGES, MAX_SEARXNG_RESULTS,
-};
 use crate::tools::company_web_extract::CompanyWebExtractTool;
 use crate::tools::security::validate_outbound_url;
-use crate::tools::web_search::WebSearchTool;
+use crate::tools::web_search::{format_hits, result_limit_param, SearchHit};
 
 use super::company_papercut::CompanyPapercutTool;
 pub use super::company_tool_http::with_company_tool_scope;
@@ -1898,11 +1894,19 @@ impl Tool for CompanyTaskRequiresHumanTool {
     }
 }
 
-pub struct CompanyWebSearchTool;
+/// HTTP client of the Company OS web search gateway
+/// (`company_os::web_search_gateway`): provider chain, per-company exact
+/// cache, immutable evidence and one receipt per search. There is no local
+/// fallback; `web_search` is the unrecorded alternative.
+pub struct CompanyWebSearchTool {
+    client: Client,
+}
 
 impl CompanyWebSearchTool {
     pub fn new() -> Self {
-        Self
+        Self {
+            client: company_client(),
+        }
     }
 }
 
@@ -1912,6 +1916,25 @@ impl Default for CompanyWebSearchTool {
     }
 }
 
+/// Text rendering of a gateway result: provenance first, then the hits.
+fn format_web_search_result(body: &Value) -> Result<String, String> {
+    let hits: Vec<SearchHit> =
+        serde_json::from_value(body.get("hits").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("gateway result has no readable hits: {e}"))?;
+    let field = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("?");
+    let cache = body
+        .pointer("/cache/status")
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    Ok(format!(
+        "{} results via {} (cache {cache}). Cite as {}.\n\n{}",
+        hits.len(),
+        field("provider"),
+        field("evidence_ref"),
+        format_hits(&hits)
+    ))
+}
+
 #[async_trait::async_trait]
 impl Tool for CompanyWebSearchTool {
     fn name(&self) -> &str {
@@ -1919,48 +1942,36 @@ impl Tool for CompanyWebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web for Company OS work. Uses the SearXNG JSON API when \
-         `searxng_url` or SEARXNG_URL is configured, including category filters \
-         and bounded pagination. A configured search service is exclusive. \
-         Search-only; use company_memory_ingest_web or web extraction \
-         tools when page content is needed."
+        "Search the web for Company OS work through the company search gateway. A SearXNG \
+         service configured by the operator is used alone; otherwise Brave, Serper and \
+         DuckDuckGo are tried in order. Answers are cached per \
+         company (freshness `news` expires fast, `stable` lasts days) and every result set is \
+         kept as immutable evidence. The result names an evidence_ref \
+         (web_search_evidence:<id>) to cite in decisions. Search-only; use company_web_extract \
+         or company_memory_ingest_web when page content is needed."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Search query."
-                },
-                "category": {
-                    "type": "string",
-                    "description": "SearXNG category or comma-separated categories, e.g. general, news, science, it. Defaults to general."
-                },
-                "pages": {
-                    "type": "integer",
-                    "description": "SearXNG result pages to request (default 1, max 5)."
-                },
+                "query": { "type": "string", "description": "Search query." },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum results to return (default 10, max 50)."
+                    "description": "Results to return (1-10, default 6). Accuracy gains beyond 6 are small."
                 },
-                "language": {
+                "freshness": {
                     "type": "string",
-                    "description": "Optional SearXNG language, e.g. en, fr."
+                    "enum": ["news", "stable"],
+                    "description": "Cache lifetime class: `news` (default) for anything that changes, `stable` for facts that do not."
                 },
-                "time_range": {
+                "fresh": {
+                    "type": "boolean",
+                    "description": "Skip the cached answer and search again (default false)."
+                },
+                "company_id": {
                     "type": "string",
-                    "description": "Optional SearXNG time range, e.g. day, week, month, year."
-                },
-                "safesearch": {
-                    "type": "integer",
-                    "description": "Optional SearXNG safesearch level 0, 1, or 2."
-                },
-                "searxng_url": {
-                    "type": "string",
-                    "description": "Optional SearXNG base URL when no service is configured on the server."
+                    "description": "Company UUID (or set HSM_COMPANY_ID)."
                 }
             },
             "required": ["query"]
@@ -1970,124 +1981,71 @@ impl Tool for CompanyWebSearchTool {
     async fn execute(&self, params: Value) -> ToolOutput {
         let query = params
             .get("query")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
         if query.is_empty() {
             return ToolOutput::error("company_web_search: query is required");
         }
-
-        let categories = match normalize_searxng_categories(
-            params
-                .get("category")
-                .or_else(|| params.get("categories"))
-                .and_then(|v| v.as_str()),
-        ) {
-            Ok(c) => c,
-            Err(e) => return ToolOutput::error(format!("company_web_search: {e}")),
-        };
-        let pages = params
-            .get("pages")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1)
-            .clamp(1, MAX_SEARXNG_PAGES as u64) as u32;
-        let limit = params
-            .get("limit")
-            .or_else(|| params.get("num_results"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(10)
-            .clamp(1, MAX_SEARXNG_RESULTS as u64) as usize;
-        let language = params.get("language").and_then(|v| v.as_str());
-        let time_range = params.get("time_range").and_then(|v| v.as_str());
-        let safesearch = params
-            .get("safesearch")
-            .and_then(|v| v.as_u64())
-            .map(|v| v.min(2) as u8);
-
-        let configured = super::web_search::configured_searxng();
-        if configured.is_none() && std::env::var("HSM_COMPANY_OS_OFFLINE").as_deref() == Ok("1") {
-            return ToolOutput::error(
-                "company_web_search: offline mode requires a configured SEARXNG_URL",
-            );
-        }
-        let requested = params
-            .get("searxng_url")
+        let freshness = params
+            .get("freshness")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|url| !url.is_empty());
-        if configured.is_some() && requested.is_some() && requested != configured.as_deref() {
-            return ToolOutput::error(
-                "company_web_search: the configured search service cannot be overridden",
-            );
+            .filter(|s| !s.is_empty())
+            .unwrap_or("news");
+        if !matches!(freshness, "news" | "stable") {
+            return ToolOutput::error("company_web_search: freshness must be news or stable");
         }
-        if let Some(searxng_url) = configured.as_deref().or(requested) {
-            if configured.is_none() {
-                if let Err(e) = validate_outbound_url(searxng_url) {
-                    return ToolOutput::error(format!(
-                        "company_web_search: refused searxng_url parameter: {e}. \
-                         Configure trusted local/self-hosted SearXNG with SEARXNG_URL instead."
-                    ));
-                }
+        let company_id = match resolve_company_id_for_tool(&self.client, &params).await {
+            Ok(company_id) => company_id,
+            Err(error) => return ToolOutput::error(format!("company_web_search: {error}")),
+        };
+        let body = json!({
+            "query": query,
+            "limit": result_limit_param(&params, &["limit", "num_results"]),
+            "freshness": freshness,
+            "fresh": params.get("fresh").and_then(Value::as_bool).unwrap_or(false),
+        });
+        let url = format!(
+            "{}/api/company/companies/{company_id}/web-search",
+            company_api_base()
+        );
+        let req = apply_company_bearer(self.client.post(&url).json(&body));
+        let req = match bind_worker_lease_assertion(req).await {
+            Ok(request) => request,
+            Err(error) => {
+                return ToolOutput::error(format!("company_web_search lease denied: {error}"));
             }
-            let client = match searxng_client() {
-                Ok(client) => client,
-                Err(e) => return ToolOutput::error(format!("company_web_search: {e}")),
-            };
-            match search_searxng(
-                &client,
-                searxng_url,
-                query,
-                &categories,
-                pages,
-                limit,
-                language,
-                time_range,
-                safesearch,
-            )
+        };
+        let resp = match req.send().await {
+            Ok(resp) => resp,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "company_web_search: the Company OS search gateway is unreachable ({error}); \
+                     web_search runs the same providers without cache or evidence"
+                ));
+            }
+        };
+        let status = resp.status();
+        let text = response_text_limited(resp, MAX_COMPANY_PROVIDER_BODY_BYTES)
             .await
-            {
-                Ok(report) => {
-                    let result_count = report.results.len();
-                    let body = format_searxng_results(&report);
-                    return ToolOutput::success(body).with_metadata(json!({
-                        "provider": "searxng",
-                        "fallback": false,
-                        "categories": categories,
-                        "pages_requested": pages,
-                        "pages_fetched": report.pages_fetched,
-                        "result_count": result_count,
-                    }));
-                }
-                Err(e) => {
-                    return ToolOutput::error(format!("company_web_search: SearXNG failed: {e}"))
-                }
-            }
+            .unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !status.is_success() {
+            let detail = parsed
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| text.chars().take(600).collect());
+            return ToolOutput::error(format!(
+                "company_web_search failed HTTP {}: {detail}",
+                status.as_u16()
+            ))
+            .with_metadata(parsed);
         }
-
-        let fallback = WebSearchTool::new()
-            .execute(json!({
-                "query": query,
-                "num_results": limit.min(10),
-            }))
-            .await;
-        if fallback.success {
-            ToolOutput::success(format!(
-                "SEARXNG_URL is not configured; used fallback web_search.\n\n{}",
-                fallback.result
-            ))
-            .with_metadata(json!({
-                "provider": "web_search",
-                "fallback": true,
-                "fallback_reason": "SEARXNG_URL not configured",
-                "searxng_url_configured": false,
-            }))
-        } else {
-            ToolOutput::error(format!(
-                "company_web_search fallback failed: {}",
-                fallback
-                    .error
-                    .unwrap_or_else(|| "unknown error".to_string())
-            ))
+        match format_web_search_result(&parsed) {
+            Ok(rendered) => ToolOutput::success(rendered).with_metadata(parsed),
+            Err(error) => ToolOutput::error(format!("company_web_search: {error}")),
         }
     }
 }

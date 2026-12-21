@@ -9,7 +9,7 @@ The map, the commands, and where this repo's rules are enforced. A rule here is 
 - Static marketing site called THE WEBSITE: `web_interface/`
 - Company OS docs and runbooks: `docs/company-os/`, `config/`
 - Agent skills: `skills/`, `.agents/skills/`, `.claude/skills/`
-- Operational task trail and lessons: `tasks/todo.md`, `tasks/lessons.md`
+- Operational task trail and lessons: `tasks/todo.md`; read `tasks/lessons-view.md` (short current rules), append to `tasks/lessons.md` (archive)
 
 ## Commands
 

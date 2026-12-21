@@ -1,0 +1,17 @@
+{
+  "status": "prepared_not_executed",
+  "syntax_four_modules": "passed",
+  "rustfmt_original_proposal": "passed",
+  "git_apply_check_exact12d": "passed",
+  "source_doctor": {
+    "fatal": 0,
+    "existing_untracked_migration_warnings": 3
+  },
+  "source_drift": {
+    "exit_code": 0,
+    "typescript": "passed 810 files/11 configs",
+    "existing_warnings": 3
+  },
+  "runtime": "not run; Root serial slot and dependency restoration pending",
+  "production_and_candidate_changed": false
+}

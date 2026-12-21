@@ -1,0 +1,1 @@
+sed -n '1,90p' .git/integration-artifacts/one-shot-http-test/run-fixture.mjs; tail -n 75 .git/integration-artifacts/one-shot-http-test/run-fixture.mjs; cat .git/integration-artifacts/one-shot-http-test/source-manifest.json

@@ -1,0 +1,15 @@
+{
+  "status": "runtime_guard_red_green_passed",
+  "red_exit": 1,
+  "red_failures": 2,
+  "red_cause": "8176 runtime had no legacy-only proof/socket admission guard",
+  "green_exit": 0,
+  "green_tests": 8,
+  "green_pass": 8,
+  "green_fail": 0,
+  "green_skip": 0,
+  "method": "owned copied fixture source only; frozen private candidate never modified",
+  "candidate_source_tree": "2edca09ce19fb0ce3610ec57bbdf526d5a737b1b",
+  "compiler_started": false,
+  "database_or_service_started": false
+}
