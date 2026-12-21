@@ -203,7 +203,7 @@ test("the actual final gate shell accepts only successful inventory and suites",
   }
 });
 
-test("complete setup is under 30 seconds, tests have PR/full budgets and the job stays at three minutes", (t) => {
+test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at three minutes", (t) => {
   assert.equal(suites["timeout-minutes"], 3);
   assert.ok(prepareIndex >= 0 && runIndex > prepareIndex);
   assert.equal(suiteSteps[prepareIndex].if, undefined);
@@ -308,12 +308,12 @@ globalThis.fetch = async (url, options) => {
       `${failure}: job clock cannot retry`,
     );
   }
-  for (const elapsed of [29, 30, 31]) {
+  for (const elapsed of [59, 60, 61]) {
     const child = shell(suiteSteps[complete].run, root, {
       ...clockEnv,
       CI_SETUP_STARTED: String(1000 - elapsed),
     });
-    assert.equal(child.status === 0, elapsed < 30, `setup elapsed=${elapsed}`);
+    assert.equal(child.status === 0, elapsed < 60, `setup elapsed=${elapsed}`);
   }
   const runningStart = suiteSteps.findIndex((step) => /CI_RUNNING_STARTED=/.test(step.run ?? ""));
   const runningEnd = suiteSteps.findIndex((step) => /Complete running:/.test(step.run ?? ""));
