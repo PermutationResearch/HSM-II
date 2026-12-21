@@ -6,10 +6,15 @@ const require = createRequire(resolve("package.json"));
 const { chromium } = require("playwright");
 
 async function probe() {
-  for (const options of [{ executablePath: chromium.executablePath() }, {}]) {
-    const browser = await chromium.launch({ ...options, headless: true, timeout: 12000 });
-    await browser.close();
-  }
+  // The full browser and headless shell use independent temporary profiles.
+  // Join both before repairing an installation that either process may be using.
+  const results = await Promise.allSettled(
+    [{ executablePath: chromium.executablePath() }, {}].map(async (options) => {
+      const browser = await chromium.launch({ ...options, headless: true, timeout: 12000 });
+      await browser.close();
+    }),
+  );
+  return results.filter((result) => result.status === "rejected").map((result) => result.reason);
 }
 
 function install(...args) {
@@ -24,10 +29,10 @@ function install(...args) {
 // the same installer or treat a launch failure as evidence of a usable cache.
 const installed = new Set();
 for (;;) {
-  try {
-    await probe();
-    break;
-  } catch (error) {
+  const errors = await probe();
+  if (!errors.length) break;
+  const missing = new Set();
+  for (const error of errors) {
     let component;
     if (/executable doesn't exist|Failed to launch.*ENOENT/i.test(error.message))
       component = "install";
@@ -37,6 +42,9 @@ for (;;) {
     )
       component = "install-deps";
     if (!component || installed.has(component)) throw error;
+    missing.add(component);
+  }
+  for (const component of missing) {
     installed.add(component);
     install(component);
   }

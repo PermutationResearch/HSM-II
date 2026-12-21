@@ -156,7 +156,7 @@ installs. Required checks and the merge queue have not been enabled externally.
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Healthy PR p50 <120s / p95 <180s        | Unmeasured; hosted jobs never start                                                                                                     |
 | Waiting <10s                            | Historical p95 30s; external routing prepared, no runner provisioned                                                                    |
-| Setup <30s / PR cache hits >95%         | Budget and main-seeded exact caches implemented; live rate unmeasured                                                                   |
+| Setup <60s / PR cache hits >95%         | Raised from 30s after hosted runs measured 31-42s (2026-12-21); exact caches implemented, live hit rate unmeasured                      |
 | Lint/typecheck <5s                      | Console Oxlint local 2.187s; Bun typechecks measured; parallel five-second CI budgets configured                                        |
 | Every lint category enabled             | Not complete: broad candidate emits 69,514 diagnostic lines; existing rules stay enforced                                               |
 | Test shards <60s / balanced full ~150s  | Budgets implemented; hardware-specific duration measurements and balancing remain outstanding                                           |

@@ -273,8 +273,12 @@ const centralAdmissionRequirements = [
   ["src/company_os/http_ops.rs", admissionSource, "governance_context_preflight_tx"],
   ["src/company_os/http_ops.rs", admissionSource, "explicit_company_id(path)"],
   ["src/company_os/http_ops.rs", admissionSource, "delegation_enforced_tx"],
-  // Tenant authority must never reach a global route, delegated or not. A wildcard route is
-  // admissible only through a separately registered platform principal.
+  // The sole tenant exception is erasure of the owner's own company. PATCH stays global.
+  [
+    "src/company_os/http_ops.rs",
+    admissionSource,
+    "*method != Method::DELETE || company_root_resource_id(path) != Some(company_id)",
+  ],
   ["src/company_os/http_ops.rs", admissionSource, "verified_platform_principal(headers)"],
   [
     "src/company_os/http_ops.rs",

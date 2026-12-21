@@ -22,7 +22,7 @@ runs:
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:
         repository: PermutationResearch/company-os-desktop
-        ref: 154fd57be053111c59d7f13568e1f2fd4b74d2f6
+        ref: f1ce5fb10ad6f31865729c6cbadfd51b3e66cef9
         path: external/company-os-desktop
         token: ${{ inputs.token }}
         filter: blob:none
@@ -35,11 +35,25 @@ runs:
           /crates/engine/src/company_workflow_story.rs
           /crates/ui/src/workflow_story.rs
           /crates/ui/src/openui_visualization.rs
+          /apps/zeron/src/main.rs
+          /scripts/fetch-rtk.sh
+          /scripts/package-linux.sh
+          /scripts/package-macos.sh
+          /apps/zeron/src/company_os_supervisor.rs
+          /apps/zeron/src/daemon.rs
+          /apps/zeron/src/update_cli.rs
+          /crates/company-os-viewport/src/lib.rs
+          /crates/rpc/Cargo.toml
+          /crates/ui/src/company.rs
+          /crates/ui/src/company/first_run.rs
+          /crates/update/src/lib.rs
+          /edge/src/update-log.test.ts
+          /scripts/e2e-smoke-contract.test.sh
     - id: verify
       shell: bash
       working-directory: ${{ github.workspace }}
       env:
-        EXPECTED_DESKTOP_SHA: 154fd57be053111c59d7f13568e1f2fd4b74d2f6
+        EXPECTED_DESKTOP_SHA: f1ce5fb10ad6f31865729c6cbadfd51b3e66cef9
       run: |
         set -euo pipefail
         source=external/company-os-desktop
@@ -53,7 +67,21 @@ runs:
           crates/company-os-viewport/src/workflow_story.rs \
           crates/engine/src/company_workflow_story.rs \
           crates/ui/src/workflow_story.rs \
-          crates/ui/src/openui_visualization.rs
+          crates/ui/src/openui_visualization.rs \
+          apps/zeron/src/main.rs \
+          scripts/fetch-rtk.sh \
+          scripts/package-linux.sh \
+          scripts/package-macos.sh \
+          apps/zeron/src/company_os_supervisor.rs \
+          apps/zeron/src/daemon.rs \
+          apps/zeron/src/update_cli.rs \
+          crates/company-os-viewport/src/lib.rs \
+          crates/rpc/Cargo.toml \
+          crates/ui/src/company.rs \
+          crates/ui/src/company/first_run.rs \
+          crates/update/src/lib.rs \
+          edge/src/update-log.test.ts \
+          scripts/e2e-smoke-contract.test.sh
         do
           if [[ ! -f "$source/$file" ]]; then
             echo "::error::Pinned desktop source is missing required file: $file"

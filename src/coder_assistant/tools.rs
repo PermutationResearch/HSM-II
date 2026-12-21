@@ -3251,6 +3251,12 @@ mod tests {
         let mut context = healthy_mutation_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context.execution_policy.secret_boundary.deny_secret_echo = false;
+        // This fixture runs a fixed printf. Test failure redaction even on hosts
+        // where the default network policy would refuse to start a shell.
+        context
+            .execution_policy
+            .network_boundary
+            .block_network_for_bash = false;
         context
             .env_vars
             .insert("API_TOKEN".into(), "super-secret-value".into());

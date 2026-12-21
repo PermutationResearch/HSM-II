@@ -430,3 +430,30 @@ test("an empty package setup cannot schedule an empty module cache", (t) => {
   assert.equal(byId("python:scripts:unittest").cacheDependencies, false);
   assert.equal(byId("package:services/deps").cacheDependencies, true);
 });
+
+test("script fixtures with native prerequisites run once in dedicated full suites", (t) => {
+  const repo = fixture(t, {
+    "scripts/other.test.mjs": pass,
+    "scripts/handbook-approval-race.test.mjs": pass,
+    "scripts/handbook-publication-admission-race.test.mjs": pass,
+    "scripts/handbook-proposals-postgres.test.mjs": pass,
+    "scripts/company-os-desktop-task-binding.test.mjs": pass,
+    "scripts/company-os-local-auth.test.mjs": pass,
+  });
+  const { suites } = listing(repo.root);
+  const full = Object.fromEntries(
+    suites.filter((s) => s.profile === "full").map((s) => [s.id, s.inputs]),
+  );
+  assert.deepEqual(full, {
+    "node:scripts": ["scripts/other.test.mjs"],
+    "node:scripts:handbook": [
+      "scripts/handbook-approval-race.test.mjs",
+      "scripts/handbook-proposals-postgres.test.mjs",
+      "scripts/handbook-publication-admission-race.test.mjs",
+    ],
+    "node:scripts:desktop-binding": [
+      "scripts/company-os-desktop-task-binding.test.mjs",
+      "scripts/company-os-local-auth.test.mjs",
+    ],
+  });
+});
