@@ -253,9 +253,14 @@ test("browser preparation publishes the verified installed executable through th
   mkdirSync(join(root, "web/company-console/node_modules/playwright"), { recursive: true });
   writeFileSync(
     join(root, "web/company-console/node_modules/playwright/index.js"),
-    `exports.chromium = { executablePath: () => ${JSON.stringify(process.execPath)},
+    `const started = new Set();
+    exports.chromium = { executablePath: () => ${JSON.stringify(process.execPath)},
     launch: async (options) => {
-      if (process.env.BROKEN_CHROME) throw new Error("browser launch failed");
+      const mode = options.executablePath ? "full" : "shell";
+      started.add(mode);
+      await new Promise(resolve => setImmediate(resolve));
+      if (started.size !== 2) throw new Error("browser probes ran serially");
+      if (process.env.BROKEN_CHROME === mode) throw new Error("browser launch failed");
       console.log(options?.executablePath ? "full launched" : "shell launched");
       return { close: async () => {} };
     } };\n`,
@@ -273,14 +278,17 @@ test("browser preparation publishes the verified installed executable through th
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /full launched/);
   assert.match(result.stdout, /shell launched/);
-  const broken = invoke(root, ["--suite", "node:console-orphans", "--phase", "setup"], {
-    ...stub.environment,
-    CI_DEPENDENCIES_CACHED: "true",
-    BROKEN_CHROME: "true",
-    GITHUB_ENV: join(root, "unsafe-env"),
-  });
-  assert.notEqual(broken.status, 0);
-  assert.equal(existsSync(join(root, "unsafe-env")), false);
+  for (const mode of ["full", "shell"]) {
+    const broken = invoke(root, ["--suite", "node:console-orphans", "--phase", "setup"], {
+      ...stub.environment,
+      CI_DEPENDENCIES_CACHED: "true",
+      BROKEN_CHROME: mode,
+      GITHUB_ENV: join(root, "unsafe-env"),
+    });
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /browser launch failed/);
+    assert.equal(existsSync(join(root, "unsafe-env")), false);
+  }
   assert.equal(
     readFileSync(githubEnv, "utf8"),
     `HSM_CHROME_EXECUTABLE=${process.execPath}\nCHROME_PATH=${process.execPath}\n`,

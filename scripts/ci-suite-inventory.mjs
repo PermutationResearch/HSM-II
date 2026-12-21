@@ -21,7 +21,7 @@ const exclusions = [
 // and return success. Each selected suite must start a real runner.
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(
-    ([key]) => !key.startsWith("GIT_") && key !== "NODE_TEST_CONTEXT",
+    ([key]) => !key.startsWith("GIT_") && key !== "NODE_TEST_CONTEXT" && key !== "CI_SCRIPT_SHARD",
   ),
 );
 const rootDefault = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -183,11 +183,19 @@ function inventory(root) {
     });
   }
 
+  // Keep infrastructure-specific fixtures in the full matrix without
+  // requiring every ordinary script shard to start pgvector or build Rust.
+  const nativeScripts = new Map([
+    ["scripts/handbook-approval-race.test.mjs", "scripts:handbook"],
+    ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
+    ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
+    ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
+  ]);
   const nodeGroups = new Map();
   for (const path of canonical.filter(
     (path) => path.startsWith("scripts/") && path.endsWith(".test.mjs"),
   )) {
-    const cwd = posix.dirname(path);
+    const cwd = nativeScripts.get(path) ?? posix.dirname(path);
     if (!nodeGroups.has(cwd)) nodeGroups.set(cwd, []);
     nodeGroups.get(cwd).push(path);
   }
@@ -462,6 +470,11 @@ function main(argv) {
   const temporary = reported ? mkdtempSync(join(tmpdir(), "hsm-ci-test-report-")) : null;
   try {
     const args = [...suite.args];
+    // Only the outer runner owns the shard. Nested test commands must run in full.
+    if (process.env.CI_SCRIPT_SHARD) {
+      if (suite.id !== "node:scripts") throw new Error("unexpected scripts shard");
+      args.unshift(`--test-shard=${process.env.CI_SCRIPT_SHARD}`);
+    }
     const report = temporary && join(temporary, "results.xml");
     if (suite.kind === "bun") {
       const seed = process.env.CI_TEST_SEED ?? "1";

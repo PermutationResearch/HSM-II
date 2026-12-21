@@ -840,3 +840,123 @@ test("MCP checkout includes cross-language contracts and omits unrelated media",
   );
   assert.equal(result.status, 0, result.stderr);
 });
+
+test("scripts shards run each tracked file once even when Node randomizes execution", (t) => {
+  const root = fixture(t);
+  const files = Array.from({ length: 11 }, (_, i) => `scripts/case-${i}.test.mjs`);
+  mkdirSync(join(root, "scripts"));
+  for (const file of files)
+    writeFileSync(
+      join(root, file),
+      `import test from "node:test";
+      import { appendFileSync } from "node:fs";
+      test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+    );
+  assert.equal(shell("git init -q && git add scripts", root).status, 0);
+  const discovered = discover(t, payload([{ id: "node:scripts", profile: "full", inputs: files }]));
+  assert.equal(discovered.status, 0, discovered.stderr);
+  const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
+  assert.ok(jobs.length > 1);
+  const names = new Set();
+  for (const suite of jobs) {
+    const matrix = { suite };
+    const name = template(suites.name, { matrix });
+    assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
+    names.add(name);
+    const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
+    const result = spawnSync(
+      process.execPath,
+      [
+        new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
+        "run",
+        "--root",
+        root,
+        "--suite",
+        suite.id,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
+      },
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  assert.equal(names.size, jobs.length);
+  assert.deepEqual(
+    readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
+    files.sort(),
+  );
+});
+
+test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  for (const [id, files] of [
+    [
+      "node:skills/anatomy/scripts",
+      "skills/anatomy/scripts/drive.mjs web/company-console/bun.lock",
+    ],
+    [
+      "package:integrations/company-os-chatgpt",
+      "integrations/company-os-chatgpt/build.mjs services/company-os-mcp-server/src/client.ts",
+    ],
+    [
+      "package:services/companyos-pi-durable",
+      "services/companyos-pi-durable/src/index.ts docs/company-os/optchat.v1.conformance.json",
+    ],
+    [
+      "package:web/market-desk",
+      "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json",
+    ],
+    [
+      "node:console-orphans",
+      ".github/actions/desktop-source/action.yml web/company-console/scripts/package-oss-surface.mjs src/lib.rs",
+    ],
+    [
+      "package:web/company-console",
+      ".github/actions/desktop-source/action.yml web/company-console/app/layout.tsx src/lib.rs",
+    ],
+  ]) {
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+      git init -q
+      for file in $FILES dogfood-output/video.mp4; do mkdir -p "$(dirname "$file")"; touch "$file"; done
+      git add -f .
+      git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+      printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+      test ! -f dogfood-output/video.mp4
+      for file in $FILES; do test -f "$file" || { echo "missing $file"; exit 1; }; done
+    `,
+      fixture(t),
+      {
+        PATTERNS: paths,
+        FILES: files + " scripts/ci-suite-inventory.mjs other/sample.test.mjs other/package.json",
+      },
+    );
+    assert.equal(result.status, 0, id + result.stdout + result.stderr);
+  }
+});
+
+test("scripts setup requires local PostgreSQL tools before publishing their path", (t) => {
+  const step = suiteSteps.find((step) => step.id === "scripts_postgres");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  const root = fixture(t);
+  const output = join(root, "env");
+  const run = () => shell(step.run, root, { GITHUB_ENV: output, PATH: root + ":" + env.PATH });
+  writeFileSync(output, "");
+  writeFileSync(join(root, "pg_config"), '#!/bin/sh\ntest "$1" = --bindir && dirname "$0"\n', {
+    mode: 0o755,
+  });
+  for (const bin of ["psql", "pg_ctl", "createdb", "postgres"])
+    writeFileSync(join(root, bin), "#!/bin/sh\n", { mode: 0o755 });
+  assert.notEqual(run().status, 0, "missing initdb must fail setup");
+  assert.equal(readFileSync(output, "utf8"), "");
+  writeFileSync(join(root, "initdb"), "#!/bin/sh\n", { mode: 0o755 });
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
+});
