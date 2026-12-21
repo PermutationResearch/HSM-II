@@ -132,7 +132,10 @@ test("Company OS has bounded SearXNG JSON search that stays on a configured inst
   assert.match(tools, /const TOOL_WEB_SEARCH:\s*&str\s*=\s*"company_web_search"/);
   // A configured SearXNG that fails is a hard error: searches never leave the
   // operator's chosen service. Only an unconfigured instance falls back.
-  assert.match(tools, /Err\(e\) => \{\s*return ToolOutput::error\(format!\("company_web_search: SearXNG failed: \{e\}"\)\)/);
+  assert.match(
+    tools,
+    /Err\(e\) => \{\s*return ToolOutput::error\(format!\("company_web_search: SearXNG failed: \{e\}"\)\)/,
+  );
   assert.doesNotMatch(tools, /SearXNG unavailable; fell back/);
   assert.match(tools, /SEARXNG_URL is not configured; used fallback web_search/);
   assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebSearchTool::new/);

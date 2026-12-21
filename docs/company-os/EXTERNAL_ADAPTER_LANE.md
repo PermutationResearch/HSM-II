@@ -17,13 +17,13 @@ Paperclip's external adapter, but it is **Company OS-native first** and makes
 
 Capability declaration:
 
-| Capability | Value |
-| --- | --- |
-| `supportsInstructionsBundle` | true |
-| `supportsLocalAgentJwt` | true |
-| `supportsSkills` | true |
+| Capability                          | Value |
+| ----------------------------------- | ----- |
+| `supportsInstructionsBundle`        | true  |
+| `supportsLocalAgentJwt`             | true  |
+| `supportsSkills`                    | true  |
 | `requiresMaterializedRuntimeSkills` | false |
-| `supportsModelProfiles` | false |
+| `supportsModelProfiles`             | false |
 
 The runner, not Company OS, materializes desired skills. This keeps compute and
 runtime-specific files outside the server while preserving a durable desired
