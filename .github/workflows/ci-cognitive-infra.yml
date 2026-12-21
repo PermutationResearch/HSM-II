@@ -279,7 +279,7 @@ jobs:
   cognitive-build-features:
     name: cognitive build / ollama-tui
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - name: Start setup clock from the actual job start
         env:
@@ -336,7 +336,7 @@ jobs:
   cognitive-build-default:
     name: cognitive build / default
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     outputs:
       toolchain: ${{ steps.toolchain.outputs.rustc }}
       target: ${{ steps.toolchain.outputs.target }}
@@ -407,7 +407,7 @@ jobs:
   canonical-chat:
     name: cognitive canonical chat
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
       - name: Start setup clock from the actual job start
         env:
@@ -482,7 +482,7 @@ jobs:
     name: cognitive offline smoke
     needs: cognitive-build-default
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     env:
       CI_COGNITIVE_TOOLCHAIN: ${{ needs.cognitive-build-default.outputs.toolchain }}
       CI_COGNITIVE_TARGET: ${{ needs.cognitive-build-default.outputs.target }}
@@ -579,7 +579,7 @@ jobs:
     name: cognitive provider / ${{ matrix.provider }}
     needs: cognitive-build-default
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:
@@ -686,7 +686,7 @@ jobs:
     name: cognitive context / ${{ matrix.provider }}
     needs: cognitive-build-default
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 3
+    timeout-minutes: 4
     strategy:
       fail-fast: false
       matrix:

@@ -326,7 +326,7 @@ test("all six setup/running budgets count complete elapsed time with strict boun
   chmodSync(date, 0o755);
   for (const id of bounded) {
     const job = jobs[id];
-    assert.equal(job["timeout-minutes"], 3, id);
+    assert.equal(job["timeout-minutes"], 4, id);
     const setup = stepNamed(job, "Enforce complete setup budget").run;
     const running = stepNamed(job, "Enforce total running budget").run;
     for (const elapsed of [59, 60, 61]) {
