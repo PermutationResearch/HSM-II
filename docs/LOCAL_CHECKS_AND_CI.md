@@ -37,6 +37,47 @@ Hooks check only the files you stage. Existing debt elsewhere (12 committed
 Rust files are not rustfmt-clean, and some console files fail oxlint) blocks a
 commit only when you touch that file.
 
+## Security review
+
+The pre-push check and the **Security Review** workflow run the same offline
+reviewer. To inspect a branch locally, run
+`node scripts/security-review.mjs origin/main HEAD`. Substitute the PR base and
+head refs as needed. Only committed changes since their merge base count.
+Run the reviewer tests with `node --test scripts/security-review.test.mjs`.
+
+- New private key headers and recognized API token patterns fail the check
+  (exit 1). Obvious example tokens in tests or archived fixtures produce
+  warnings. Missing history or an unreadable diff fails the check (exit 2).
+- Warnings flag possible SQL interpolation, shell execution, dynamic code,
+  unsafe HTML, disabled TLS verification, privileged PR triggers and removed
+  Company OS authorization checks. Inspect the location to confirm the risk.
+- The reviewer uses line patterns. It can miss multiline changes and cannot
+  verify data flow. It skips generated and vendored directories, and omits
+  source-code heuristics in test files and archived snapshots. Keep Gitleaks
+  and the Company OS mutation authorization inventory enabled.
+
+For same-repository PRs, GitHub shows annotations and a summary. A separate job
+updates one bot comment with up to 20 findings and marks it clean after fixes.
+The reviewer sends no source to a model and needs no provider credentials.
+
+### Reviewed matches
+
+Run `node scripts/security-review.mjs origin/main HEAD --show-reviewed` to
+see each decision with its rule, location and rationale. The reviewer recognizes
+React property comparisons and JavaScript SQL filters whose alternatives are
+fixed clauses. Other interpolations in the same query still trigger review.
+
+For findings that need human judgment, `scripts/security-review-evidence.json`
+records the reviewed path, Git blob, rule, exact lines and reason. The reviewer
+checks those against the committed head. It also checks any listed dependencies
+and, for a moved authorization check, the original file at the merge base.
+Blocking findings always stay visible. A change to previously reviewed code
+can produce a `review-context` warning even when the original line did not change.
+
+Recheck where values come from and which code uses them before updating an
+entry. Use `git rev-parse HEAD:path/to/file` for the reviewed object ID. Keep
+the reason free of source snippets and secrets. Never refresh IDs in bulk.
+
 ## One-time setup
 
 ```bash

@@ -2,7 +2,7 @@
 # The commit hooks over everything this branch changed, plus checks too slow
 # for every commit. .githooks/pre-push runs it; run it by hand any time:
 #
-#   bash scripts/check-before-push.sh          # hooks + secrets + golden trajectories + contracts + ontology checks + typechecks + touched tests
+#   bash scripts/check-before-push.sh          # hooks + secrets + security review + golden trajectories + contracts + ontology checks + typechecks + touched tests
 #   bash scripts/check-before-push.sh --rust   # also cargo check --lib (gated)
 #   bash scripts/check-before-push.sh --company-brain   # macOS release verification
 #
@@ -94,6 +94,9 @@ node scripts/check-format.mjs --base "$base" || status=1
 
 step "gitleaks on commits since $base_ref"
 gitleaks git --log-opts="$base..HEAD" --redact --no-banner || status=1
+
+step "offline security review since $base_ref"
+node scripts/security-review.mjs "$base" HEAD || status=1
 
 if [ -n "$(git diff --name-only "$base" HEAD -- web/company-console .bun-version)" ]; then
   step "console typecheck (bun check)"

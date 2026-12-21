@@ -1,9 +1,8 @@
 // Watches and schedules (2026-11-08). A watch measures one thing on a cadence (a price, funding, a prediction-market
 // price, a cross-venue gap, whether a rule fires), keeps every sample, and raises an alert when its condition turns
-// true. A schedule runs one read-only research tool on a cadence as a background job. State lives in
-// <home>/watches.sqlite. Checks run inside the workspace process: when it is not running, nothing is checked, and the
-// first check after it starts says how long the gap was. An alert reaches the owner as a macOS notification (title
-// and value passed as arguments, never through a shell) and in the desk header. With a reputation store, each alert is
+// true. Schedules run read-only research tools as background jobs. State lives in <home>/watches.sqlite.
+// Checks run inside the workspace and record downtime on restart. Alerts appear in the desk header and use
+// macOS notifications (title and value passed as arguments, never through a shell). With a reputation store, each alert is
 // also a hit of its trigger, graded later on what the price did next (trigger-reputation.mjs).
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -143,8 +142,10 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
       note: 'Every check is kept, with its error when the source failed; a gap means the workspace was not running.' };
   }
   function alertHistory({ id, limit = 30, mark_seen = true } = {}) {
-    const rows = db.prepare(`SELECT a.*, w.name FROM alerts a JOIN watches w ON w.id=a.watch_id ${id ? 'WHERE a.watch_id=?' : ''} ORDER BY a.at DESC LIMIT ?`).all(...(id ? [id, limit] : [limit]));
-    if (mark_seen) db.prepare(`UPDATE alerts SET seen=1 ${id ? 'WHERE watch_id=?' : ''}`).run(...(id ? [id] : []));
+    const rows = db.prepare('SELECT a.*, w.name FROM alerts a JOIN watches w ON w.id=a.watch_id WHERE (:id IS NULL OR a.watch_id=:id) ORDER BY a.at DESC LIMIT :limit')
+      .all({ id: id || null, limit });
+    if (mark_seen && rows.length) db.prepare('UPDATE alerts SET seen=1 WHERE id IN (SELECT value FROM json_each(?))')
+      .run(JSON.stringify(rows.map(a => a.id)));
     return { kind: 'alerts', alerts: rows.map(a => ({ id: a.id, watch_id: a.watch_id, watch: a.name, at: a.at, value: a.value, message: a.message, seen: !!a.seen, notified: false, notification_status: a.notification_status })), note: 'Submitted means the notification command succeeded; display or receipt is not verified. Earlier delivery status is unknown.' };
   }
   function stopWatch({ id } = {}) {

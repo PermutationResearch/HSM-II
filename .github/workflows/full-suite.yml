@@ -189,6 +189,23 @@ jobs:
         if: matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
         with:
           bun-version-file: .bun-version
+      - name: Install ripgrep for research and drift checks
+        id: scripts_ripgrep
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            X64) target=x86_64-unknown-linux-musl; digest=1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599 ;;
+            ARM64) target=aarch64-unknown-linux-gnu; digest=2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e ;;
+            *) echo "Unsupported ripgrep architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          bin=$(mktemp -d "$RUNNER_TEMP/ripgrep.XXXXXXXX")
+          release="ripgrep-15.1.0-$target"
+          curl --proto '=https' -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/$release.tar.gz" > "$bin/rg.tar.gz"
+          echo "$digest  $bin/rg.tar.gz" | sha256sum -c -
+          tar -xzf "$bin/rg.tar.gz" -C "$bin" --strip-components=1 "$release/rg"
+          "$bin/rg" --version
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Fetch pinned public desktop contract inputs
         if: contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)
         uses: ./.github/actions/desktop-source

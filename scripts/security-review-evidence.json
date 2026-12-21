@@ -1,0 +1,221 @@
+[
+  {
+    "file": "docs/sentinel/originals/sentinel-website/main.js",
+    "blob": "61cb03f24167d88335ee24e6dbfe212878b062bf",
+    "lines": { "raw-html": [102, 113, 127, 138, 148, 197, 203, 260] },
+    "reason": "Catalog and code samples are literals. The feed uses local numbers and fixed labels. Search filters local items without rendering the query."
+  },
+  {
+    "file": "docs/sentinel/staged-website/main.js",
+    "blob": "02dd9031a47aa7fb1a9c26f4e74071a2040b4d78",
+    "lines": { "raw-html": [84, 87] },
+    "reason": "Catalog templates render only local literals."
+  },
+  {
+    "file": "scripts/agent_me_archive_rescue.py",
+    "blob": "7dbb39763fae18684959dd5c09ef381ad5cc56f4",
+    "lines": { "dynamic-sql": [245] },
+    "reason": "The three table and column tuples are literals in the archive reader."
+  },
+  {
+    "file": "services/belief-audit/src/ledger.rs",
+    "blob": "ab949a520e03aa456ac2f47100075f0fb4c48f53",
+    "lines": { "dynamic-sql": [89, 117, 186] },
+    "requires": [
+      {
+        "path": "services/belief-audit/src",
+        "oid": "67795aa6c02321eb0185d28ff72cb7b22c7e06d0"
+      }
+    ],
+    "reason": "COLUMNS is fixed. The only callers pass id or source_key for the field and bind values."
+  },
+  {
+    "file": "src/company_os/governed_analytics.rs",
+    "blob": "053f3203920ff2818cc82d9f4eaf4b4e6a7ba6fc",
+    "lines": { "removed-guard": [696] },
+    "before": "7e412e8bd4a765bad70befbb347dfe14503d9793",
+    "requires": [
+      {
+        "path": "src/company_os/governed_analytics/receipts.rs",
+        "oid": "26bdea6fa9c6f865cd7a83d458eceb93ebc2fbdc"
+      }
+    ],
+    "reason": "Publication awaits the receipt helper, which locks and revalidates authority and rejects changed permissions before insertion."
+  },
+  {
+    "file": "tasks/papercut-remediation-2026-10-13/auth-principal-discovery-postgresql-proof.py",
+    "blob": "416bd4ef8cb474406cc067e0e144fa95d3e5f471",
+    "lines": { "dynamic-sql": [89, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 124, 134] },
+    "reason": "The isolated proof uses fixture UUIDs and derived hashes. No caller provides an external tenant."
+  },
+  {
+    "file": "tasks/papercut-remediation-2026-10-13/task-projection-postgresql-proof.py",
+    "blob": "158f85d57ae9492325394eb649449bca8fe23e55",
+    "lines": { "dynamic-sql": [99, 100, 105] },
+    "reason": "Fixture IDs come from a fixed map. The literal helper doubles quotes in fixture values."
+  },
+  {
+    "file": "tasks/session-integration-recovery-01a134ae/human-inventory/fixture/src/company_os/dialogue_api.rs",
+    "blob": "44d6a154fbcf6ed3908d7f8d79fc444ca6cd8561",
+    "lines": { "credential": [1126] },
+    "reason": "Archived synthetic test values exercise redaction and memory normalization."
+  },
+  {
+    "file": "tasks/session-integration-recovery-01a134ae/human-inventory/fixture/src/company_os/memory_arbitrator.rs",
+    "blob": "2dcc5d7716223f082a9907387389aaed7e0baa53",
+    "lines": { "credential": [2149] },
+    "reason": "Archived synthetic test values exercise redaction and memory normalization."
+  },
+  {
+    "file": "tasks/session-integration-recovery-01a134ae/human-inventory/fixture/src/company_os/run_steer.rs",
+    "blob": "c07f690e60193cd68c8c30f1200d3db168126804",
+    "lines": { "credential": [1682, 1743] },
+    "reason": "Archived synthetic test values exercise redaction and memory normalization."
+  },
+  {
+    "file": "tasks/session-integration-recovery-01a134ae/human-inventory/recognition-red/src/company_os/dialogue_api.rs",
+    "blob": "44d6a154fbcf6ed3908d7f8d79fc444ca6cd8561",
+    "lines": { "credential": [1126] },
+    "reason": "Archived synthetic test values exercise redaction and memory normalization."
+  },
+  {
+    "file": "tasks/session-integration-recovery-01a134ae/human-inventory/recognition-red/src/company_os/memory_arbitrator.rs",
+    "blob": "2dcc5d7716223f082a9907387389aaed7e0baa53",
+    "lines": { "credential": [2149] },
+    "reason": "Archived synthetic test values exercise redaction and memory normalization."
+  },
+  {
+    "file": "tasks/session-integration-recovery-01a134ae/human-inventory/recognition-red/src/company_os/run_steer.rs",
+    "blob": "c07f690e60193cd68c8c30f1200d3db168126804",
+    "lines": { "credential": [1682, 1743] },
+    "reason": "Archived synthetic test values exercise redaction and memory normalization."
+  },
+  {
+    "file": "web/market-desk/research-cli.mjs",
+    "blob": "402e17d858811fa2a61e868ddb4844f98ab83276",
+    "lines": { "dynamic-sql": [20, 21] },
+    "reason": "Only learned_at or fetched_at is selected as a column. Values are bound."
+  },
+  {
+    "file": "web/market-desk/research/common-data.mjs",
+    "blob": "d85395b7fc6fa8ab2b62530b44e9df872939a01c",
+    "lines": { "dynamic-sql": [54, 55] },
+    "reason": "Only learned_at or fetched_at is selected as a column. Values are bound."
+  },
+  {
+    "file": "web/market-desk/research/research-backup.mjs",
+    "blob": "d69f2601db2448a73759ff75142678413a28385f",
+    "lines": { "dynamic-sql": [43], "shell-command": [76] },
+    "reason": "SQLite identifiers double embedded quotes. SQLite VACUUM INTO uses a quoted path and never invokes a shell."
+  },
+  {
+    "file": "web/market-desk/tests/obel-mono-workspace-browser.test.mjs",
+    "blob": "5edb0ae72384eb24146a04db285f6e203be2236f",
+    "lines": { "credential": [30] },
+    "reason": "The browser test uses a sample string to check font masking."
+  },
+  {
+    "file": "web/research/core/idea-desk.mjs",
+    "blob": "d534344932e2cdfc2ad369284206e0adef5ce42f",
+    "lines": { "dynamic-sql": [28], "shell-command": [28] },
+    "reason": "SQLite DatabaseSync.exec receives column definitions from a literal list."
+  },
+  {
+    "file": "web/research/core/json-runtime/research-registry.bundle.js",
+    "blob": "15c389fc002fe9d84bcc1791c52550ecdad0cfaa",
+    "lines": { "raw-html": [142, 177, 178, 1103, 1114, 1347] },
+    "requires": [
+      {
+        "path": "web/research/core/json-runtime",
+        "oid": "dba1836f28779ec4ad55c2f42c7ba2cddccfbb99"
+      }
+    ],
+    "reason": "React DOM internals, static controls and skeleton markup in the reviewed registry build."
+  },
+  {
+    "file": "web/research/core/trigger-reputation.mjs",
+    "blob": "3a6adb694e51e53bf5161d46e41ebfe55dcd27ed",
+    "lines": { "dynamic-sql": [72, 120], "shell-command": [72] },
+    "reason": "SQLite DatabaseSync.exec receives column definitions from a literal list. The trigger and source predicates are fixed and values are bound."
+  },
+  {
+    "file": "web/research/learning/episodes.mjs",
+    "blob": "7d3094f5b8cc4200c80e4b1ee4cf8f04dd0ea0a9",
+    "lines": { "dynamic-sql": [45], "shell-command": [45] },
+    "reason": "SQLite DatabaseSync.exec receives column definitions from a literal list."
+  },
+  {
+    "file": "web/research/ui/components/ui/chart.tsx",
+    "blob": "46ad9d0ca053e584a22976d202b026a42acfa636",
+    "lines": { "raw-html": [95] },
+    "requires": [
+      {
+        "path": "web/market-desk/research/composer-visual.mjs",
+        "oid": "b805081cbfdfae70d356124de6aaec10098f643f"
+      },
+      {
+        "path": "web/market-desk/research/composer-domains.mjs",
+        "oid": "b8f8b2c32798d4994e02bb2c97b1a8bb83a674e3"
+      },
+      {
+        "path": "web/market-desk/research/composer-references.mjs",
+        "oid": "d0334f579938b446e5f14826d5ea369378f2acff"
+      },
+      {
+        "path": "web/research/ui/company-brand.jsx",
+        "oid": "a0e80a4d41a355a3229e4b899d8e605132dbf868"
+      },
+      {
+        "path": "web/research/ui/composer-context-panel.jsx",
+        "oid": "4a1edb88873c60cf87f9e3a48b6c608bafe991db"
+      },
+      {
+        "path": "web/research/ui/preview-primitives.jsx",
+        "oid": "259eb5c689f7a87e41fcea3cfeeb34c19695b14f"
+      },
+      {
+        "path": "web/research/ui/reference-visual.jsx",
+        "oid": "90655580f02beef86fb8d9036ec7492dfbaf09c1"
+      },
+      {
+        "path": "web/research/ui/reference-context-panel.jsx",
+        "oid": "b9937a22f3b611d4114a4e428a9802b8a5beff20"
+      },
+      {
+        "path": "web/research/ui/reference-preview-model.mjs",
+        "oid": "e43282af87af9d2791a3dff707b3972af65ba197"
+      },
+      {
+        "path": "web/research/ui/composer-data-model.mjs",
+        "oid": "45aa645df25b91c5d7b8086a40a9226971d23c3d"
+      },
+      {
+        "path": "web/research/ui/research-records.mjs",
+        "oid": "2a3875c68460b532e3176a4ab5af5860cb20d54c"
+      }
+    ],
+    "reason": "Chart IDs and keys are generated locally. The host projects rows without external colors and other callers use local palettes."
+  },
+  {
+    "file": "web/research/ui/local-workspace-views.js",
+    "blob": "8c7f3edfa6f3b0a627c1b538ca4f29677cf1dd56",
+    "lines": { "raw-html": [8] },
+    "reason": "Only the local loop index enters the branch template."
+  },
+  {
+    "file": "web/research/ui/token-composer.bundle.js",
+    "blob": "2c04889c4f1ee785f86ebc2223f01df1985f4b01",
+    "lines": { "raw-html": [56, 57, 64] },
+    "requires": [
+      {
+        "path": "web/research/ui/token-composer-react.jsx",
+        "oid": "0b9502f108990938efa58d738ad14c75d9ebefbd"
+      },
+      {
+        "path": "web/research/ui/package-lock.json",
+        "oid": "bd72fc1b1c6bfb6f4397cfa6f0ae5197da94e0f5"
+      }
+    ],
+    "reason": "React internals and the composer template that escapes token strings, labels and display text."
+  }
+]
