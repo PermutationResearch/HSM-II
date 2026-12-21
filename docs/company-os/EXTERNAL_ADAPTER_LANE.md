@@ -269,8 +269,10 @@ Company OS also has a concrete search-only external adapter path:
 
 - tool: `company_web_search`
 - primary backend: SearXNG JSON API when `SEARXNG_URL` or `searxng_url` is set
-- fallback backend: existing `web_search` when SearXNG is missing, unreachable,
-  returns invalid JSON, exceeds response limits, or fails HTTP
+- fallback backend: existing `web_search` only when no SearXNG URL is
+  configured. A configured SearXNG that is unreachable, returns invalid JSON,
+  exceeds response limits, or fails HTTP is a hard error; searches never leave
+  the configured service
 - bounded behavior: max 5 SearXNG pages, max 50 returned results, 10 second
   request timeout, and a 2 MiB JSON body cap
 - supported search filters: `category` / `categories`, `language`,
@@ -320,10 +322,14 @@ Inside Company OS, agents should call:
 }
 ```
 
-If `SEARXNG_URL` is not configured, or the self-hosted instance is down,
-`company_web_search` returns a successful fallback result when the normal
-`web_search` provider works and includes fallback metadata so the run receipt
-still shows what happened.
+If `SEARXNG_URL` is not configured, `company_web_search` returns a successful
+fallback result when the normal `web_search` provider works and includes
+fallback metadata so the run receipt still shows what happened.
+
+If `SEARXNG_URL` is configured and the instance fails, `company_web_search`
+returns `company_web_search: SearXNG failed: <reason>` and does not fall back.
+An operator who self-hosts search has chosen where queries go, so an outage
+surfaces as an error instead of silently sending queries to another provider.
 
 ### Web Extract Companion
 

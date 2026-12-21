@@ -107,7 +107,7 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
   assert.doesNotMatch(doc, /Next implementation slice: make the worker dispatcher honor/);
 });
 
-test("Company OS has SearXNG JSON search with bounded fallback behavior", () => {
+test("Company OS has bounded SearXNG JSON search that stays on a configured instance", () => {
   const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
   const env = read(".env.example");
   const module = read("src/company_os/mod.rs");
@@ -130,7 +130,10 @@ test("Company OS has SearXNG JSON search with bounded fallback behavior", () => 
   assert.match(searxng, /normalize_searxng_categories/);
 
   assert.match(tools, /const TOOL_WEB_SEARCH:\s*&str\s*=\s*"company_web_search"/);
-  assert.match(tools, /SearXNG unavailable; fell back to web_search/);
+  // A configured SearXNG that fails is a hard error: searches never leave the
+  // operator's chosen service. Only an unconfigured instance falls back.
+  assert.match(tools, /Err\(e\) => \{\s*return ToolOutput::error\(format!\("company_web_search: SearXNG failed: \{e\}"\)\)/);
+  assert.doesNotMatch(tools, /SearXNG unavailable; fell back/);
   assert.match(tools, /SEARXNG_URL is not configured; used fallback web_search/);
   assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebSearchTool::new/);
   assert.match(tools, /CompanyToolsBatchTool[\s\S]*CompanyWebExtractTool::new/);
