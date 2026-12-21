@@ -246,8 +246,12 @@ jobs:
         if: matrix.suite.kind == 'python'
         with:
           python-version: ${{ matrix.suite.id == 'python:tests:unittest' && '3.14' || '3.12' }}
+      # desktop-binding runs typed commands through company-os-command-bootstrap.sh,
+      # which pins RUSTUP_TOOLCHAIN and forbids auto-install; install that pin.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
+        with:
+          toolchain: ${{ matrix.suite.id == 'node:scripts:desktop-binding' && '1.97.0' || 'stable' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:

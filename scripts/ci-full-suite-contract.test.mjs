@@ -1056,3 +1056,23 @@ test("script runners verify the Beads viewer before executing or publishing it",
   assert.equal(invoked, "invoked");
   assert.deepEqual(readFileSync(join(directory, "bv")), readFileSync(join(root, "bv")));
 });
+
+test("desktop-binding installs the toolchain the command bootstrap pins", () => {
+  const bootstrap = readFileSync(
+    new URL("./company-os-command-bootstrap.sh", import.meta.url),
+    "utf8",
+  );
+  const pinned = bootstrap.match(/export RUSTUP_TOOLCHAIN=(\S+) RUSTUP_AUTO_INSTALL=0/)?.[1];
+  assert.ok(pinned, "command bootstrap pins RUSTUP_TOOLCHAIN without auto-install");
+  const step = suiteSteps.find((candidate) =>
+    candidate.uses?.startsWith("dtolnay/rust-toolchain@"),
+  );
+  assert.ok(step, "suites install a Rust toolchain");
+  const toolchain = (id) => evaluate(step.with.toolchain, { matrix: { suite: { id } } });
+  assert.equal(
+    evaluate(step.if, { matrix: { suite: { id: "node:scripts:desktop-binding", kind: "node" } } }),
+    true,
+  );
+  assert.equal(toolchain("node:scripts:desktop-binding"), pinned);
+  assert.equal(toolchain("rust:workspace"), "stable");
+});
