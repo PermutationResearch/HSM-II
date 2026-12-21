@@ -124,7 +124,8 @@ async fn memory_search_hybrid_hits_serve_the_redacted_body(pool: PgPool) {
     let response = get_json(
         &fixture,
         format!(
-            "/api/company/companies/{}/memory?q=zephyrine",
+            // The fixture inserts an entry directly, without summary chunks.
+            "/api/company/companies/{}/memory?q=zephyrine&surface=full",
             fixture.company_id
         ),
     )
