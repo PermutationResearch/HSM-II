@@ -960,3 +960,37 @@ test("scripts setup requires local PostgreSQL tools before publishing their path
   assert.equal(run().status, 0);
   assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
 });
+
+test("script runners verify Beads before executing or publishing it", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_br");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.match(step.env.BR_SHA256, /^[a-f0-9]{64}$/);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\ncat fixture.tgz\n", { mode: 0o755 });
+  writeFileSync(join(root, "br"), '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "br 0.7.6"\n', {
+    mode: 0o755,
+  });
+  const archive = shell("tar czf fixture.tgz br && shasum -a 256 fixture.tgz", root);
+  assert.equal(archive.status, 0, archive.stderr);
+  const run = (digest) =>
+    shell(step.run, root, {
+      ...step.env,
+      BR_SHA256: digest,
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: root,
+      GITHUB_PATH: output,
+      PATH: root + ":" + env.PATH,
+    });
+  assert.notEqual(run(step.env.BR_SHA256).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "", "unverified binary ran or entered PATH");
+  const verified = run(archive.stdout.split(" ")[0]);
+  assert.equal(verified.status, 0, verified.stderr);
+  const [invoked, directory] = readFileSync(output, "utf8").trim().split("\n");
+  assert.equal(invoked, "invoked");
+  assert.deepEqual(readFileSync(join(directory, "br")), readFileSync(join(root, "br")));
+});

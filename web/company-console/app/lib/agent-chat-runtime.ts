@@ -2,7 +2,10 @@
  * Agent-chat runtime snapshot for operator UI demos (local / small-model visibility).
  */
 
-import { integrationRuntimeLabel, resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
+import {
+  integrationRuntimeLabel,
+  resolveConsoleWorkerBackend,
+} from "@/app/lib/agent-chat-integrations";
 import { isThinHarnessModel } from "@/app/lib/agent-chat-server";
 import { isJsonValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
@@ -31,7 +34,10 @@ function parseRuntimeHealthJson(text: string): JsonValue {
   return decoded;
 }
 
-async function readJsonCapped(res: Response, maxBytes = MAX_RUNTIME_HEALTH_BYTES): Promise<JsonValue> {
+async function readJsonCapped(
+  res: Response,
+  maxBytes = MAX_RUNTIME_HEALTH_BYTES,
+): Promise<JsonValue> {
   const contentLength = res.headers.get("content-length");
   if (contentLength) {
     const parsed = Number.parseInt(contentLength, 10);
@@ -147,18 +153,28 @@ type AgentChatSidecarSummaryDependency = AgentChatSidecarSummary["dependencies"]
 function formatProviderLabel(provider: string): string {
   if (provider === "ollama") return "Ollama (local)";
   if (provider === "openrouter") return "OpenRouter";
+  if (provider === "vllm") return "vLLM (local)";
   if (provider === "sglang") return "SGLang (local)";
   return provider;
 }
 
-function buildLabel(parts: { worker?: string; chat?: string; model: string; paramB: number | null }): string {
+function buildLabel(parts: {
+  worker?: string;
+  chat?: string;
+  model: string;
+  paramB: number | null;
+}): string {
   const size =
     parts.paramB != null && parts.paramB <= 3
       ? `~${parts.paramB}B`
       : parts.paramB != null
         ? `~${parts.paramB}B`
         : null;
-  const route = parts.worker ? `Worker · ${parts.worker}` : parts.chat ? `Chat · ${parts.chat}` : "Agent";
+  const route = parts.worker
+    ? `Worker · ${parts.worker}`
+    : parts.chat
+      ? `Chat · ${parts.chat}`
+      : "Agent";
   return [route, parts.model, size].filter(Boolean).join(" · ");
 }
 
@@ -174,7 +190,8 @@ export function summarizeSidecarRuntimeSnapshot(
       const blockedDetail =
         isStringValue(dependency.unavailable_reason) && dependency.unavailable_reason.trim()
           ? dependency.unavailable_reason.trim()
-          : isStringValue(dependency.compatibility_warning) && dependency.compatibility_warning.trim()
+          : isStringValue(dependency.compatibility_warning) &&
+              dependency.compatibility_warning.trim()
             ? dependency.compatibility_warning.trim()
             : null;
       const installedReady = dependency.installed === true && !dependency.unavailable_reason;
@@ -185,44 +202,71 @@ export function summarizeSidecarRuntimeSnapshot(
           {
             source: "beads_rust",
             label: "br",
-            status: installedReady ? "ready" as const : "blocked" as const,
+            status: installedReady ? ("ready" as const) : ("blocked" as const),
             detail: blockedDetail,
           },
           {
             source: "beads",
             label: "bd",
-            status: legacy?.installed === true ? "ready" as const : "missing" as const,
+            status: legacy?.installed === true ? ("ready" as const) : ("missing" as const),
             detail: legacy?.unavailable_reason ?? null,
           },
         ];
       }
       if (source === "beads_viewer") {
-        return [{ source, label: "bv", status: installedReady ? "ready" as const : "blocked" as const, detail: blockedDetail }];
+        return [
+          {
+            source,
+            label: "bv",
+            status: installedReady ? ("ready" as const) : ("blocked" as const),
+            detail: blockedDetail,
+          },
+        ];
       }
       if (source === "cass_memory_system") {
-        return [{ source, label: "cm", status: installedReady ? "ready" as const : "blocked" as const, detail: blockedDetail }];
+        return [
+          {
+            source,
+            label: "cm",
+            status: installedReady ? ("ready" as const) : ("blocked" as const),
+            detail: blockedDetail,
+          },
+        ];
       }
       if (source === "cass") {
-        return [{ source, label: "cass", status: installedReady ? "ready" as const : "blocked" as const, detail: blockedDetail }];
+        return [
+          {
+            source,
+            label: "cass",
+            status: installedReady ? ("ready" as const) : ("blocked" as const),
+            detail: blockedDetail,
+          },
+        ];
       }
       if (source === "asupersync") {
-        return [{
-          source,
-          label: "asupersync",
-          status: dependency.linked === true ? "linked" as const : "blocked" as const,
-          detail: blockedDetail,
-        }];
+        return [
+          {
+            source,
+            label: "asupersync",
+            status: dependency.linked === true ? ("linked" as const) : ("blocked" as const),
+            detail: blockedDetail,
+          },
+        ];
       }
-      return [{
-        source,
-        label: source,
-        status: installedReady ? "ready" as const : "blocked" as const,
-        detail: blockedDetail,
-      }];
+      return [
+        {
+          source,
+          label: source,
+          status: installedReady ? ("ready" as const) : ("blocked" as const),
+          detail: blockedDetail,
+        },
+      ];
     },
   );
 
-  const readyCount = normalized.filter((item) => item.status === "ready" || item.status === "linked").length;
+  const readyCount = normalized.filter(
+    (item) => item.status === "ready" || item.status === "linked",
+  ).length;
   const blockedCount = normalized.length - readyCount;
   const summary = normalized.map((item) => `${item.label}:${item.status}`).join(" · ");
   return {
@@ -234,7 +278,9 @@ export function summarizeSidecarRuntimeSnapshot(
   };
 }
 
-export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promise<AgentChatRuntimeSnapshot> {
+export async function buildAgentChatRuntimeSnapshot(
+  upstreamBase: string,
+): Promise<AgentChatRuntimeSnapshot> {
   let workerProviders: string[] = [];
   let workerPrimary = "ollama";
   let workerDefaultModel: string | null = null;
@@ -244,22 +290,25 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
     const res = await fetch(`${base}/api/company/health`, { cache: "no-store" });
     if (res.ok) {
       const payload = await readJsonCapped(res);
-      const agentRuntime = isRecordValue(payload) && isRecordValue(payload.agent_runtime)
-        ? payload.agent_runtime
-        : null;
+      const agentRuntime =
+        isRecordValue(payload) && isRecordValue(payload.agent_runtime)
+          ? payload.agent_runtime
+          : null;
       const worker = isRecordValue(agentRuntime?.worker) ? agentRuntime.worker : null;
       workerProviders = Array.isArray(worker?.llm_providers)
         ? worker.llm_providers.filter(isStringValue)
         : [];
       workerPrimary = isStringValue(worker?.primary_provider)
         ? worker.primary_provider
-        : workerProviders[0] ?? "ollama";
-      workerDefaultModel = isStringValue(worker?.default_llm_model) && worker.default_llm_model.trim()
-        ? worker.default_llm_model.trim()
-        : null;
-      workerOllamaModel = isStringValue(worker?.ollama_model) && worker.ollama_model.trim()
-        ? worker.ollama_model.trim()
-        : null;
+        : (workerProviders[0] ?? "ollama");
+      workerDefaultModel =
+        isStringValue(worker?.default_llm_model) && worker.default_llm_model.trim()
+          ? worker.default_llm_model.trim()
+          : null;
+      workerOllamaModel =
+        isStringValue(worker?.ollama_model) && worker.ollama_model.trim()
+          ? worker.ollama_model.trim()
+          : null;
     }
   } catch {
     workerProviders = [];
@@ -268,7 +317,8 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
     workerOllamaModel = null;
   }
 
-  const workerModel = workerPrimary === "ollama" ? workerOllamaModel : workerDefaultModel ?? workerOllamaModel;
+  const workerModel =
+    workerPrimary === "ollama" ? workerOllamaModel : (workerDefaultModel ?? workerOllamaModel);
   const chatModel = (workerModel ?? "company-os-runtime").trim() || "company-os-runtime";
   const chat = {
     provider: "company_os" as const,
@@ -282,7 +332,8 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   const consoleBackend = resolveConsoleWorkerBackend("repo-intel", "");
   const integrations = {
     rlm_repl: consoleBackend === "rlm_repl",
-    smol_code_harness: (process.env.HSM_META_HARNESS_EXECUTE ?? "").trim().toLowerCase() === "smol_code",
+    smol_code_harness:
+      (process.env.HSM_META_HARNESS_EXECUTE ?? "").trim().toLowerCase() === "smol_code",
     codegraph: process.env.HSM_CODEGRAPH_ENABLED !== "0",
     graphjin: process.env.HSM_GRAPHJIN_ENABLED === "1",
     graphify: process.env.HSM_GRAPHIFY_ENABLED !== "0",
@@ -333,5 +384,15 @@ export async function buildAgentChatRuntimeSnapshot(upstreamBase: string): Promi
   // `company_persona_sidecar_status` tool; Next never spawns a local probe.
   const sidecars = null;
   const sidecarSummary = null;
-  return { chat, worker, label, demoLine, smallModelDemo, integrations, unifiedStack, sidecars, sidecarSummary };
+  return {
+    chat,
+    worker,
+    label,
+    demoLine,
+    smallModelDemo,
+    integrations,
+    unifiedStack,
+    sidecars,
+    sidecarSummary,
+  };
 }

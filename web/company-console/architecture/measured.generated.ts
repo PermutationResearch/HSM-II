@@ -18,7 +18,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'beads': { count: 6, loc: 6802 },
   'coding-worker': { count: 39, loc: 44380 },
   'company-roster': { count: 30, loc: 24919 },
-  'console-server': { count: 263, loc: 53152 },
+  'console-server': { count: 263, loc: 53213 },
   'console-ui': { count: 331, loc: 91106 },
   'decision-engine': { count: 5, loc: 2101 },
   'durable-state': { count: 578, loc: 130448 },

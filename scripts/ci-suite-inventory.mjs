@@ -190,6 +190,7 @@ function inventory(root) {
     ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
     ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
+    ["scripts/company-os-local-auth.test.mjs", "scripts:desktop-binding"],
   ]);
   const nodeGroups = new Map();
   for (const path of canonical.filter(

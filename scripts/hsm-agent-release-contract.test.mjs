@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import test from "node:test";
 
 const root = resolve(import.meta.dirname, "..");
@@ -34,7 +34,10 @@ function fixture(t) {
   const stage = join(rootDir, "stage");
   mkdirSync(stage);
   const payload = join(stage, "hsm_agent");
-  writeFileSync(payload, "#!/bin/sh\nprintf 'fixture must not execute during install\\n' >&2\nexit 97\n");
+  writeFileSync(
+    payload,
+    "#!/bin/sh\nprintf 'fixture must not execute during install\\n' >&2\nexit 97\n",
+  );
   chmodSync(payload, 0o755);
 
   const archiveName = `hsm_agent-${version}-${platformName()}.tar.gz`;
@@ -75,10 +78,14 @@ test("installer verifies a local archive and installs without executing it", (t)
   const prefix = join(rootDir, "explicit-prefix");
 
   const result = runInstaller([
-    "--version", version,
-    "--prefix", prefix,
-    "--archive", archive,
-    "--checksums", checksums,
+    "--version",
+    version,
+    "--prefix",
+    prefix,
+    "--archive",
+    archive,
+    "--checksums",
+    checksums,
   ]);
 
   assert.equal(result.status, 0, result.stderr);
@@ -96,10 +103,14 @@ test("checksum failure leaves an existing destination untouched", (t) => {
   writeFileSync(checksums, `${"0".repeat(64)}  ${basename(archive)}\n`);
 
   const result = runInstaller([
-    "--version", version,
-    "--bin-dir", binDir,
-    "--archive", archive,
-    "--checksums", checksums,
+    "--version",
+    version,
+    "--bin-dir",
+    binDir,
+    "--archive",
+    archive,
+    "--checksums",
+    checksums,
     "--force",
   ]);
 
@@ -117,12 +128,21 @@ test("release workflow builds versioned platform archives and publishes provenan
   for (const platform of ["linux-x86_64", "linux-arm64", "darwin-x86_64", "darwin-arm64"]) {
     assert.match(workflow, new RegExp(platform));
   }
-  assert.match(workflow, /runner: macos-15-intel/);
-  assert.match(workflow, /runner: macos-15\n/);
-  assert.doesNotMatch(workflow, /runner: macos-(?:13|14)\n/);
+  assert.match(
+    workflow,
+    /runner: \$\{\{ vars\.CI_RUNNER_MACOS_INTEL \|\| 'macos-15-intel' \}\}\s+target: x86_64-apple-darwin\s+platform: darwin-x86_64/,
+  );
+  assert.match(
+    workflow,
+    /runner: \$\{\{ vars\.CI_RUNNER_MACOS_ARM64 \|\| 'macos-15' \}\}\s+target: aarch64-apple-darwin\s+platform: darwin-arm64/,
+  );
+  assert.doesNotMatch(workflow, /runner: .*macos-(?:13|14)\b/);
   assert.match(workflow, /hsm_agent-\$\{VERSION\}-\$\{PLATFORM\}\.tar\.gz/);
   assert.match(workflow, /SHA256SUMS/);
-  assert.match(workflow, /actions\/attest-build-provenance@v2/);
+  assert.match(
+    workflow,
+    /uses: actions\/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2\s+with:\s+subject-checksums: dist\/SHA256SUMS/,
+  );
   assert.match(workflow, /SHA256SUMS\.intoto\.jsonl/);
   assert.match(workflow, /node --test scripts\/hsm-agent-release-contract\.test\.mjs/);
   assert.match(workflow, /install-hsm-agent\.sh[\s\S]*--prefix/);
@@ -132,7 +152,10 @@ test("installer downloads only a prebuilt binary release", () => {
   const source = readFileSync(installer, "utf8");
 
   assert.match(source, /PermutationResearch\/HSM-II\/releases\/download\/hsm-agent-v/);
-  assert.doesNotMatch(source, /rustup|cargo install|brew install|apt(?:-get)? install|\.cargo\/bin/);
+  assert.doesNotMatch(
+    source,
+    /rustup|cargo install|brew install|apt(?:-get)? install|\.cargo\/bin/,
+  );
   assert.doesNotMatch(source, /eval\s|bash\s+-c|sh\s+-c/);
 });
 
@@ -154,7 +177,11 @@ test("catalog keeps exact binary cardinality and nine families while assigning d
   assert.equal(catalog.target_count, 9);
   assert.deepEqual(catalog.targets, expectedTargets);
   assert.equal(
-    new Set(catalog.binaries.map(({ file }) => file)).size,
+    new Set(catalog.binaries.map(({ source_path }) => source_path)).size,
+    catalog.binary_count,
+  );
+  assert.equal(
+    new Set(catalog.binaries.map((bin) => [bin.package, bin.cargo_target].join("/"))).size,
     catalog.binary_count,
   );
 
@@ -178,11 +205,20 @@ test("catalog remains in exact parity with Cargo binary metadata", () => {
 
   const metadata = JSON.parse(result.stdout);
   const cargoBins = metadata.packages
-    .flatMap(({ targets }) => targets)
-    .filter(({ kind }) => kind.includes("bin"))
-    .map(({ src_path }) => basename(src_path))
+    .flatMap((pkg) =>
+      pkg.targets
+        .filter(({ kind }) => kind.includes("bin"))
+        .map(({ name, src_path }) => [
+          pkg.name,
+          name,
+          relative(metadata.workspace_root, src_path),
+          basename(src_path),
+        ]),
+    )
     .sort();
-  const catalogBins = catalog.binaries.map(({ file }) => file).sort();
+  const catalogBins = catalog.binaries
+    .map((bin) => [bin.package, bin.cargo_target, bin.source_path, bin.file])
+    .sort();
   assert.deepEqual(catalogBins, cargoBins);
 });
 

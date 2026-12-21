@@ -6,53 +6,44 @@
     {
       "name": "rust_reason_code_assignments",
       "kind": "rust_reason_code_assignments",
-      "sources": [
-        "src/company_os/memory_admission.rs",
-        "src/tools/company_os_tools.rs"
-      ]
+      "sources": ["src/company_os/memory_admission.rs", "src/tools/company_os_tools.rs"]
     },
     {
       "name": "memory_lineage_error_codes",
       "kind": "rust_return_error_literals",
-      "sources": [
-        "src/company_os/memory_admission.rs"
-      ],
+      "sources": ["src/company_os/memory_admission.rs"],
       "function": "normalized_lineage"
     },
     {
       "name": "adaptive_retrieval_channel_reasons",
       "kind": "rust_named_call_string_arguments",
-      "sources": [
-        "src/company_os/adaptive_retrieval.rs"
-      ],
-      "calls": [
-        "enabled",
-        "skipped"
-      ]
+      "sources": ["src/company_os/adaptive_retrieval.rs"],
+      "calls": ["enabled", "skipped"]
     },
     {
       "name": "run_settlement_code",
       "kind": "rust_named_constant",
-      "sources": [
-        "src/company_os/run_execution_events.rs"
-      ],
+      "sources": ["src/company_os/run_execution_events.rs"],
       "constant": "RUN_EVENTS_SETTLEMENT_PENDING_CODE"
     },
     {
       "name": "vcs_rewind_reason_code",
       "kind": "source_literal_with_context",
-      "sources": [
-        "src/company_os/vcs_workspace_ledger.rs"
-      ],
+      "sources": ["src/company_os/vcs_workspace_ledger.rs"],
       "literal": "active_leases",
       "context": "reason_code"
     },
     {
+      "name": "application_kernel",
+      "kind": "source_literal_with_context",
+      "sources": ["src/company_os/application_kernel.rs", "src/company_os/extension_transport.rs"],
+      "literal": "extension_application_refused",
+      "context": "\"reason_code\":\"extension_application_refused\""
+    },
+    {
       "name": "extension_package_binding_codes",
       "kind": "rust_reason_code_assignments",
-      "sources": [
-        "src/company_os/extension_trust.rs"
-      ]
+      "sources": ["src/company_os/extension_trust.rs"]
     }
   ],
   "codes": [
@@ -111,9 +102,9 @@
       "retryable": false
     },
     {
-      "code": "temporal_intent_or_filter",
+      "code": "explicit_temporal_filter",
       "match": "exact",
-      "meaning": "Temporal and recency retrieval is enabled by temporal intent or a filter.",
+      "meaning": "An explicit time filter enables temporal and recency retrieval.",
       "emitter": "adaptive_retrieval_channel_reasons",
       "owner": "retrieval-planner",
       "remediation": "No action; verify the request's temporal scope.",

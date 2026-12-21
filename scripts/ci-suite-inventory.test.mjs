@@ -438,6 +438,7 @@ test("script fixtures with native prerequisites run once in dedicated full suite
     "scripts/handbook-publication-admission-race.test.mjs": pass,
     "scripts/handbook-proposals-postgres.test.mjs": pass,
     "scripts/company-os-desktop-task-binding.test.mjs": pass,
+    "scripts/company-os-local-auth.test.mjs": pass,
   });
   const { suites } = listing(repo.root);
   const full = Object.fromEntries(
@@ -450,6 +451,9 @@ test("script fixtures with native prerequisites run once in dedicated full suite
       "scripts/handbook-proposals-postgres.test.mjs",
       "scripts/handbook-publication-admission-race.test.mjs",
     ],
-    "node:scripts:desktop-binding": ["scripts/company-os-desktop-task-binding.test.mjs"],
+    "node:scripts:desktop-binding": [
+      "scripts/company-os-desktop-task-binding.test.mjs",
+      "scripts/company-os-local-auth.test.mjs",
+    ],
   });
 });

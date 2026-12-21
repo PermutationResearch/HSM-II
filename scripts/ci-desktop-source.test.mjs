@@ -22,6 +22,10 @@ const required = [
   "crates/engine/src/company_workflow_story.rs",
   "crates/ui/src/workflow_story.rs",
   "crates/ui/src/openui_visualization.rs",
+  "apps/zeron/src/main.rs",
+  "scripts/fetch-rtk.sh",
+  "scripts/package-linux.sh",
+  "scripts/package-macos.sh",
 ];
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(
@@ -86,7 +90,7 @@ test("the action pins desktop source and rejects missing authentication before c
   }
   assert.equal(step("checkout").uses, "actions/checkout@11d5960a326750d5838078e36cf38b85af677262");
   assert.equal(step("checkout").with.repository, "PermutationResearch/company-os-desktop");
-  assert.equal(step("checkout").with.ref, "154fd57be053111c59d7f13568e1f2fd4b74d2f6");
+  assert.equal(step("checkout").with.ref, "f1ce5fb10ad6f31865729c6cbadfd51b3e66cef9");
   assert.equal(step("checkout").with.path, "external/company-os-desktop");
   assert.equal(step("checkout").with.token, "${{ inputs.token }}");
   assert.equal(step("checkout").with.filter, "blob:none");

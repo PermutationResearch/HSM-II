@@ -250,6 +250,20 @@ jobs:
         with:
           key: chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.suite.browserPackage }}-${{ hashFiles(format('{0}/bun.lock', matrix.suite.browserPackage), format('{0}/package-lock.json', matrix.suite.browserPackage)) }}
           path: .ci/playwright
+      - name: Install verified Beads CLI for script tests
+        id: scripts_br
+        if: matrix.suite.id == 'node:scripts'
+        env:
+          BR_SHA256: 56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          bin=$(mktemp -d "$RUNNER_TEMP/beads.XXXXXXXX")
+          curl --proto '=https' -fsSL https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.6/br-0.7.6-linux_amd64.tar.gz > "$bin/br.tar.gz"
+          printf '%s  %s\n' "$BR_SHA256" "$bin/br.tar.gz" | sha256sum -c -
+          tar -xzf "$bin/br.tar.gz" -C "$bin" br
+          test "$("$bin/br" --version)" = "br 0.7.6"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Locate PostgreSQL binaries for temporary script test clusters
         id: scripts_postgres
         if: matrix.suite.id == 'node:scripts'
@@ -330,7 +344,9 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: |
           cargo build --locked -p company-os-command-runner --bin company-os-command-runner
-          install -D target/debug/company-os-command-runner target/company-os-commands/debug/company-os-command-runner
+          runner="$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-command-runner"
+          install -D target/debug/company-os-command-runner "$runner"
+          echo "HSM_COMMAND_RUNNER_EXECUTABLE=$runner" >> "$GITHUB_ENV"
       - name: Company Console production build
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
