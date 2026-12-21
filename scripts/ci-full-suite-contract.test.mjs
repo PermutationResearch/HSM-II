@@ -1029,9 +1029,13 @@ test("script runners verify the Beads viewer before executing or publishing it",
   const output = join(root, "path");
   writeFileSync(output, "");
   writeFileSync(join(root, "curl"), "#!/bin/sh\ncat fixture.tgz\n", { mode: 0o755 });
-  writeFileSync(join(root, "bv"), '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "bv v0.26.0"\n', {
-    mode: 0o755,
-  });
+  writeFileSync(
+    join(root, "bv"),
+    '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "bv v0.26.0"\n',
+    {
+      mode: 0o755,
+    },
+  );
   const archive = shell("tar czf fixture.tgz bv && shasum -a 256 fixture.tgz", root);
   assert.equal(archive.status, 0, archive.stderr);
   const run = (digest) =>
