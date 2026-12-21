@@ -12,11 +12,14 @@ async function source(relativePath) {
 
 test('Company OS router exposes every HSM native-spine contract', async () => {
   const modules = await source('src/company_os/mod.rs')
-  const router = await source('src/company_os/http_api.rs')
+  // Route families are merged in http_api.rs and in http_api/families.rs.
+  const router =
+    (await source('src/company_os/http_api.rs')) +
+    (await source('src/company_os/http_api/families.rs'))
 
   for (const moduleName of ['adapter_protocol', 'company_skills', 'gateway']) {
     assert.match(modules, new RegExp(`pub mod ${moduleName};`))
-    assert.match(router, new RegExp(`\\.merge\\(${moduleName}::router\\(\\)\\)`))
+    assert.match(router, new RegExp(`\\.merge\\((?:os::)?${moduleName}::router\\(\\)\\)`))
   }
 })
 
@@ -104,13 +107,16 @@ test('gateway ingress and egress are tenant-governed, durable, and receipt-backe
 })
 
 test('native worker v2 requires prompt and finalization receipts and rechecks human gates', async () => {
-  const worker = await source('src/company_os/http_worker.rs')
+  // The skill-prompt text lives in the http_worker/worker_skill_prompt.rs submodule.
+  const worker =
+    (await source('src/company_os/http_worker.rs')) +
+    (await source('src/company_os/http_worker/worker_skill_prompt.rs'))
 
   assert.match(worker, /effective_prompt_receipt: Option<super::prompt_receipts::EffectivePromptReceipt>/)
   assert.match(worker, /native_terminal_after_governance_recheck\(terminal, requires_human\)/)
   assert.match(worker, /missing_successful_finalize_response_receipt/)
   assert.match(worker, /event\.tool_name\.as_deref\(\) == Some\("finalize_response"\)/)
-  assert.match(worker, /"tool_start" \| "tool_start_delta"/)
+  assert.match(worker, /"tool_start"\s*\|\s*"tool_start_delta"/)
   assert.match(worker, /Standard: promoted HSM Company Skill/)
   assert.match(worker, /Compatibility input: lifecycle=/)
   assert.match(worker, /governance_class,[\s\S]*required_tools,expected_artifacts/)
