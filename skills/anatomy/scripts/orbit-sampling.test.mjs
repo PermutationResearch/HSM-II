@@ -4,10 +4,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import test from "node:test";
+import test, { after, before } from "node:test";
 
 const execute = promisify(execFile);
-const page = "examples/turning-dial/turning-dial-verify-light.html";
+// The verify page is a build product, not a tracked file: build it per run.
+let fixtures;
+let page;
+before(async () => {
+  fixtures = await mkdtemp(join(tmpdir(), "anatomy-orbit-page-"));
+  await execute(process.execPath, ["examples/turning-dial/build.mjs", "--light", "--verify", `--out-dir=${fixtures}`], { timeout: 120000 });
+  page = join(fixtures, "turning-dial-verify-light.html");
+});
+after(() => rm(fixtures, { recursive: true, force: true }));
 async function run(args) {
   try { return { code: 0, ...await execute(process.execPath, ["scripts/turn-check.mjs", page, ...args], { timeout: 60000 }) }; }
   catch (error) { return { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
