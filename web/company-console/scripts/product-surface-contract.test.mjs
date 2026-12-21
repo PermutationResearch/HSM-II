@@ -983,7 +983,7 @@ test("persona assistant contract adapts beads memory and async sidecars", () => 
   assert.match(runtime, /summarizeSidecarRuntimeSnapshot/);
   assert.match(runtime, /const sidecars = null/);
   assert.match(runtime, /const sidecarSummary = null/);
-  assert.match(runtime, /return \{[\s\S]*sidecars, sidecarSummary[\s\S]*\}/);
+  assert.match(runtime, /return \{[\s\S]*sidecars,\s*sidecarSummary,?[\s\S]*\}/);
   assert.doesNotMatch(agentChatServer, /node:child_process|execFile\s*\(|collectPersonaSidecarRunEvidence/);
   assert.match(agentChatServer, /company_persona_sidecar_status/);
   assert.match(worker, /company_worker_exec_identity_markdown_with_risk\(/, "worker must build its prompt from the exec-identity module");
