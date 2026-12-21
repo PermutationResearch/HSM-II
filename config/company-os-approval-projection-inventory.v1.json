@@ -12,20 +12,14 @@
     {
       "id": "runtime-bootstrap",
       "status": "partial",
-      "authority": [
-        "scripts/company-os-up.sh"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/rpc"
-      ],
+      "authority": ["scripts/company-os-up.sh"],
+      "projections": ["external/company-os-desktop/crates/rpc"],
       "nativeDestinations": [
         "external/company-os-desktop/apps/zeron/src/main.rs",
         "external/company-os-desktop/apps/zeron/src/daemon.rs",
         "external/company-os-desktop/apps/zeron/src/company_os_supervisor.rs"
       ],
-      "tests": [
-        "external/company-os-desktop/scripts/e2e-smoke-contract.test.sh"
-      ],
+      "tests": ["external/company-os-desktop/scripts/e2e-smoke-contract.test.sh"],
       "blockers": [
         "No signed packaged supervisor evidence",
         "No renderer-crash recovery evidence bound to a release candidate",
@@ -35,18 +29,10 @@
     {
       "id": "company-create-connect",
       "status": "partial",
-      "authority": [
-        "src/company_os/http_companies.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/company/first_run.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
+      "authority": ["src/company_os/http_companies.rs"],
+      "projections": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/company/first_run.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
       "blockers": [
         "Native readiness reads existing company identity and offers browser setup; a complete native create/connect mutation and customer lifecycle remain unproved"
       ]
@@ -54,19 +40,10 @@
     {
       "id": "principal-activation",
       "status": "partial",
-      "authority": [
-        "src/company_os/http_onboarding.rs",
-        "src/company_os/credential_service.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/company/first_run.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
+      "authority": ["src/company_os/http_onboarding.rs", "src/company_os/credential_service.rs"],
+      "projections": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/company/first_run.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
       "blockers": [
         "Protected existing device/principal binding is available; clean-customer verified identity activation remains unproved"
       ]
@@ -74,19 +51,10 @@
     {
       "id": "model-configuration-adoption",
       "status": "partial",
-      "authority": [
-        "src/company_os/models_api.rs",
-        "src/company_os/model_governance.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/company/first_run.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
+      "authority": ["src/company_os/models_api.rs", "src/company_os/model_governance.rs"],
+      "projections": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/company/first_run.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
       "blockers": [
         "Native model readiness and agent settings exist; configure, test, parity-proof and adopt are not proved together"
       ]
@@ -94,40 +62,22 @@
     {
       "id": "proof-task",
       "status": "partial",
-      "authority": [
-        "src/company_os/http_onboarding.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/rpc/src/company_proof_task.rs",
-        "external/company-os-desktop/crates/engine/src/company_surfaces/proof_task.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/company/proof_task.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces/proof_task.rs",
-        "external/company-os-desktop/crates/ui/src/company/proof_task.rs"
-      ],
+      "authority": ["src/company_os/http_onboarding.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": [],
       "blockers": [
-        "Native authenticated task creation, dispatch and real-receipt recovery are implemented; final candidate compilation and runtime proof remain pending",
+        "Native desktop task creation, dispatch and real-receipt recovery are not in the published company-os-desktop source; its RPC, engine and UI proof-task modules remain to be built and proved",
         "Real provider execution, restart recovery and full first-run identity/model adoption remain unproved"
       ]
     },
     {
       "id": "task-workspace",
       "status": "partial",
-      "authority": [
-        "src/company_os/http_tasks.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/company-os-viewport/src/lib.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/company.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
-      ],
+      "authority": ["src/company_os/http_tasks.rs"],
+      "projections": ["external/company-os-desktop/crates/company-os-viewport/src/lib.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/company.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
       "blockers": [
         "The native surface does not yet evidence the full create, assign, inspect, and continue lifecycle"
       ]
@@ -135,19 +85,13 @@
     {
       "id": "agent-run-stream",
       "status": "partial",
-      "authority": [
-        "src/company_os/run_story.rs"
-      ],
+      "authority": ["src/company_os/run_story.rs"],
       "projections": [
         "external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs",
         "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
       ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/workflow_story.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
-      ],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/workflow_story.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
       "blockers": [
         "Cancel, disconnect, reconnect, and terminal recovery are not yet proven together through the customer-native surface"
       ]
@@ -155,17 +99,12 @@
     {
       "id": "approvals",
       "status": "partial",
-      "authority": [
-        "src/company_os/workflow_frames.rs",
-        "src/company_os/run_story.rs"
-      ],
+      "authority": ["src/company_os/workflow_frames.rs", "src/company_os/run_story.rs"],
       "projections": [
         "external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs",
         "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
       ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/workflow_story.rs"
-      ],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/workflow_story.rs"],
       "tests": [
         "src/company_os/workflow_frames/tests.rs",
         "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
@@ -178,9 +117,7 @@
     {
       "id": "evidence-receipts",
       "status": "partial",
-      "authority": [
-        "src/company_os/run_story.rs"
-      ],
+      "authority": ["src/company_os/run_story.rs"],
       "projections": [
         "external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs",
         "external/company-os-desktop/crates/engine/src/company_surfaces.rs"
@@ -200,39 +137,21 @@
     {
       "id": "memory",
       "status": "partial",
-      "authority": [
-        "src/company_os/memory_retrieval.rs",
-        "src/company_os/memory_arbitrator.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/rpc/src/company_memory.rs",
-        "external/company-os-desktop/crates/engine/src/company_surfaces/company_memory.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/company/memory.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/crates/engine/src/company_surfaces/company_memory_tests.rs",
-        "src/company_os/memory_capture_removal_tests.rs"
-      ],
+      "authority": ["src/company_os/memory_retrieval.rs", "src/company_os/memory_arbitrator.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": ["src/company_os/memory_capture_removal_tests.rs"],
       "blockers": [
-        "Bounded native company-memory search and provenance are implemented; final candidate compilation and runtime proof remain pending",
+        "Native desktop company-memory search and provenance are not in the published company-os-desktop source; its RPC, engine and UI memory modules remain to be built and proved",
         "Representative retrieval quality, source-family capture and clean-customer lifecycle are not yet proved"
       ]
     },
     {
       "id": "recovery",
       "status": "partial",
-      "authority": [
-        "src/company_os/provider_recovery.rs",
-        "src/company_os/run_story.rs"
-      ],
-      "projections": [
-        "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
-      ],
-      "nativeDestinations": [
-        "external/company-os-desktop/crates/ui/src/workflow_story.rs"
-      ],
+      "authority": ["src/company_os/provider_recovery.rs", "src/company_os/run_story.rs"],
+      "projections": ["external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/workflow_story.rs"],
       "tests": [
         "web/company-console/scripts/recovery-control-fixture-matrix.test.mjs",
         "web/company-console/scripts/recovery-control-runtime-fixture.test.mjs"
@@ -244,16 +163,10 @@
     {
       "id": "update-uninstall",
       "status": "partial",
-      "authority": [
-        "external/company-os-desktop/crates/update/src/lib.rs"
-      ],
+      "authority": ["external/company-os-desktop/crates/update/src/lib.rs"],
       "projections": [],
-      "nativeDestinations": [
-        "external/company-os-desktop/apps/zeron/src/update_cli.rs"
-      ],
-      "tests": [
-        "external/company-os-desktop/edge/src/update-log.test.ts"
-      ],
+      "nativeDestinations": ["external/company-os-desktop/apps/zeron/src/update_cli.rs"],
+      "tests": ["external/company-os-desktop/edge/src/update-log.test.ts"],
       "blockers": [
         "Upgrade rollback and both uninstall modes are not exposed and proven as a customer-native lifecycle"
       ]
