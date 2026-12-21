@@ -220,6 +220,23 @@ jobs:
         if: matrix.suite.kind != 'rust' && matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
         with:
           bun-version-file: .bun-version
+      - name: Install ripgrep for research and drift checks
+        id: scripts_ripgrep
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            X64) target=x86_64-unknown-linux-musl; digest=1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599 ;;
+            ARM64) target=aarch64-unknown-linux-gnu; digest=2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e ;;
+            *) echo "Unsupported ripgrep architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          bin=$(mktemp -d "$RUNNER_TEMP/ripgrep.XXXXXXXX")
+          release="ripgrep-15.1.0-$target"
+          curl --proto '=https' -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/$release.tar.gz" > "$bin/rg.tar.gz"
+          echo "$digest  $bin/rg.tar.gz" | sha256sum -c -
+          tar -xzf "$bin/rg.tar.gz" -C "$bin" --strip-components=1 "$release/rg"
+          "$bin/rg" --version
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Fetch pinned public desktop contract inputs
         if: contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)
         uses: ./.github/actions/desktop-source
@@ -263,20 +280,6 @@ jobs:
           printf '%s  %s\n' "$BR_SHA256" "$bin/br.tar.gz" | sha256sum -c -
           tar -xzf "$bin/br.tar.gz" -C "$bin" br
           test "$("$bin/br" --version)" = "br 0.7.6"
-          echo "$bin" >> "$GITHUB_PATH"
-      - name: Install verified ripgrep for agent research script tests
-        id: scripts_rg
-        if: matrix.suite.id == 'node:scripts'
-        env:
-          RG_SHA256: 54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
-        run: |
-          set -euo pipefail
-          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
-          bin=$(mktemp -d "$RUNNER_TEMP/ripgrep.XXXXXXXX")
-          curl --proto '=https' -fsSL https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz > "$bin/rg.tar.gz"
-          printf '%s  %s\n' "$RG_SHA256" "$bin/rg.tar.gz" | sha256sum -c -
-          tar -xzf "$bin/rg.tar.gz" -C "$bin" --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
-          "$bin/rg" --version | head -1 | grep -qx 'ripgrep 16.0.0'
           echo "$bin" >> "$GITHUB_PATH"
       - name: Locate PostgreSQL binaries for temporary script test clusters
         id: scripts_postgres
