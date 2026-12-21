@@ -91,7 +91,7 @@ assert_private_env_file() {
     echo "error: refusing symlink environment file: $env_file" >&2
     return 1
   fi
-  env_mode="$(stat -f '%Lp' "$env_file" 2>/dev/null || stat -c '%a' "$env_file" 2>/dev/null)" || {
+  env_mode="$(stat -c '%a' "$env_file" 2>/dev/null || stat -f '%Lp' "$env_file" 2>/dev/null)" || {
     echo "error: cannot inspect environment file permissions: $env_file" >&2
     return 1
   }

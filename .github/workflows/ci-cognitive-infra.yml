@@ -216,6 +216,47 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --lib
 
+  # Native Git and Jujutsu execution requires sandbox-exec. Keep portable
+  # and Linux-specific coverage in lib-tests and run both VCS suites here.
+  native-vcs-tests:
+    runs-on: ${{ vars.CI_RUNNER_MACOS_ARM64 || 'macos-15' }}
+    env:
+      RUST_MIN_STACK: "8388608"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Run sandboxed backend and broker tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -x /usr/bin/sandbox-exec
+          brew install postgresql@18 pgvector jj
+          test -x /opt/homebrew/bin/jj
+          export PATH="$(brew --prefix postgresql@18)/bin:$PATH"
+          PGHOST=$(mktemp -d /tmp/vcs-db.XXXXXX)
+          export PGHOST
+          initdb -D "$PGHOST/data" -A trust --encoding=UTF8 --locale=C
+          pg_ctl -D "$PGHOST/data" -l "$PGHOST/server.log" -o "-c listen_addresses='' -k $PGHOST" start
+          trap 'pg_ctl -D "$PGHOST/data" -m fast stop' EXIT
+          createdb _sqlx_test_ci_bootstrap
+          for migration in migrations/*.sql; do
+            printf 'BEGIN;\n'
+            cat "$migration"
+            printf '\nCOMMIT;\n'
+          done | psql -X -q -v ON_ERROR_STOP=1 -d _sqlx_test_ci_bootstrap
+          export DATABASE_URL="postgres://$(whoami)@localhost/postgres?host=$PGHOST"
+          cargo test --locked --lib -- company_os::vcs_backend:: company_os::vcs_broker::
+
   minimal-native-agent:
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
@@ -325,7 +366,12 @@ jobs:
           echo "Complete setup: ${elapsed}s / 30s"
           test "$elapsed" -lt 30
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      # Scope compiler overrides to Cargo so rust-cache can restore the
+      # existing main cache. Cargo checks the profile of each dependency.
       - name: Preserve feature-expanded eval and Trace2Skill compilation
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-ollama-tui -- cargo build -q --locked -p hyper-stigmergy --features ollama-provider,tui-surfaces --bin hsm-eval --bin hsm_trace2skill
       - name: Enforce total running budget
         run: |
@@ -377,10 +423,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/cognitive-default"
           node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --test ci_smoke_world_fixture -- --include-ignored
-      # cargo-reliable uses a test-oriented debug override. Build the final
-      # runtime payload under the original default Cargo dev profile afterwards.
+      # Match cargo-reliable's debug and incremental settings so Cargo can reuse
+      # dependencies from the fixture build inside the same running budget.
       - name: Build default-feature runtime binaries and seal the current-run payload
         env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
           CI_COGNITIVE_TOOLCHAIN: ${{ steps.toolchain.outputs.rustc }}
           CI_COGNITIVE_TARGET: ${{ steps.toolchain.outputs.target }}
         run: |

@@ -360,7 +360,7 @@
       "slug": "execution-harness",
       "publicFile": "EXECUTION_HARNESS.md",
       "group": "research",
-      "sidebarLabel": "Execution harness persona"
+      "sidebarLabel": "Execution harness"
     },
     {
       "repoPath": "docs/company-os/ENDPOINT_SECURITY_TELEMETRY.md",

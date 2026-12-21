@@ -38,7 +38,16 @@ jobs:
           import { readFileSync, appendFileSync } from 'node:fs';
           const inventory = JSON.parse(readFileSync('inventory.json', 'utf8'));
           if (inventory.unassignedJavaScriptTests.length) throw new Error('Unassigned authored tests: ' + inventory.unassignedJavaScriptTests.join(', '));
-          const suites = inventory.suites.filter(s => s.profile === 'full');
+          // Preserve the original suite ID for dependencies and preparation.
+          // Give each scripts runner a distinct job clock and a disjoint file set.
+          const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
+            if (suite.id !== 'node:scripts') return [suite];
+            const count = Math.min(4, suite.inputs.length);
+            if (!count) throw new Error('Scripts suite selected zero files');
+            return Array.from({ length: count }, (_, i) => ({
+              ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
+            }));
+          });
           if (!suites.length) throw new Error('Full suite selected zero entrypoints');
           appendFileSync(process.env.GITHUB_OUTPUT, 'suites=' + JSON.stringify(suites) + '\n');
           console.log('Full entrypoints:', suites.length);
@@ -69,7 +78,7 @@ jobs:
         run: node scripts/ci-budget.mjs --seconds 60 --label verification -- node --test --test-randomize --test-reporter=./scripts/ci-no-skips-reporter.mjs scripts/ci-verification*.test.mjs scripts/ci-repair-learning.test.mjs
 
   suites:
-    name: full / ${{ matrix.suite.id }}
+    name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
     needs: inventory
     outputs:
       modules: ${{ steps.cold_market.outputs.modules }}
@@ -85,7 +94,7 @@ jobs:
         suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
     services:
       postgres:
-        image: ${{ matrix.suite.kind == 'rust' && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook') && 'pgvector/pgvector:pg16' || '' }}
         env:
           POSTGRES_USER: hsm
           POSTGRES_PASSWORD: hsm
@@ -112,9 +121,31 @@ jobs:
         bun.lock*
         .npmrc
         bunfig.toml
+      ANATOMY_CHECKOUT: |-
+        /skills/anatomy/
+        /web/company-console/
+      DURABLE_CHECKOUT: |-
+        /services/companyos-pi-durable/
+        /docs/company-os/optchat.v1*.json
+      MARKET_CHECKOUT: |-
+        /web/market-desk/
+        /web/research/
+        /docs/company-os/
+        /integrations/company-os-chatgpt/
+        /scripts/
+        /config/
+        /schemas/
+      CONSOLE_CHECKOUT: |-
+        /*
+        !/dogfood-output/
+        !/claudedocs/
+        !/web_interface/assets/
+        !/web/remotion-company-console-ad/public/
+        !/Skills-Keychain-mascot-scene.glb
       NATIVE_CHECKOUT: |-
         /services/executor/
       MCP_CHECKOUT: |-
+        /integrations/company-os-chatgpt/
         /services/company-os-mcp-server/
         /scripts/
         /config/
@@ -152,7 +183,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_JOB_ID: ${{ job.check_run_id }}
-          CI_JOB_NAME: full / ${{ matrix.suite.id }}
+          CI_JOB_NAME: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
@@ -179,14 +210,14 @@ jobs:
           filter: blob:none
           fetch-depth: 0
           sparse-checkout-cone-mode: false
-          sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'package:services/company-os-mcp-server' && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
+          sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
           # The SDK is needed by cross-package contracts and the Rust workspace.
           submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
+        if: matrix.suite.kind != 'rust' && matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
         with:
           bun-version-file: .bun-version
       - name: Install ripgrep for research and drift checks
@@ -216,9 +247,9 @@ jobs:
         with:
           python-version: ${{ matrix.suite.id == 'python:tests:unittest' && '3.14' || '3.12' }}
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings'
+        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings'
+        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
           shared-key: full-${{ matrix.suite.id }}
           cache-on-failure: true
@@ -236,6 +267,30 @@ jobs:
         with:
           key: chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.suite.browserPackage }}-${{ hashFiles(format('{0}/bun.lock', matrix.suite.browserPackage), format('{0}/package-lock.json', matrix.suite.browserPackage)) }}
           path: .ci/playwright
+      - name: Install verified Beads CLI for script tests
+        id: scripts_br
+        if: matrix.suite.id == 'node:scripts'
+        env:
+          BR_SHA256: 56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          bin=$(mktemp -d "$RUNNER_TEMP/beads.XXXXXXXX")
+          curl --proto '=https' -fsSL https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.6/br-0.7.6-linux_amd64.tar.gz > "$bin/br.tar.gz"
+          printf '%s  %s\n' "$BR_SHA256" "$bin/br.tar.gz" | sha256sum -c -
+          tar -xzf "$bin/br.tar.gz" -C "$bin" br
+          test "$("$bin/br" --version)" = "br 0.7.6"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Locate PostgreSQL binaries for temporary script test clusters
+        id: scripts_postgres
+        if: matrix.suite.id == 'node:scripts'
+        run: |
+          set -euo pipefail
+          pg_bin=$(pg_config --bindir)
+          for tool in initdb pg_ctl psql createdb postgres; do
+            test -x "$pg_bin/$tool" || { echo "::error::Missing $pg_bin/$tool"; exit 1; }
+          done
+          echo "HSM_TEST_PG_BIN=$pg_bin" >> "$GITHUB_ENV"
       - name: Prepare frozen dependencies and suite prerequisites
         id: prepare
         env:
@@ -283,17 +338,32 @@ jobs:
           chrome=$(command -v google-chrome)
           profile=$(mktemp -d "$RUNNER_TEMP/anatomy.XXXXXXXX")
           trap 'rm -rf -- "$profile"' EXIT
-          "$chrome" --headless=new --user-data-dir="$profile" --no-first-run --dump-dom about:blank
+          "$chrome" --headless=new --user-data-dir="$profile" --no-first-run \
+            --disable-background-networking --disable-component-update --disable-sync \
+            --no-default-browser-check --dump-dom about:blank
           echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
       - name: Enforce complete setup budget
         run: |
           elapsed=$(( $(date +%s) - CI_SETUP_STARTED ))
-          echo "Complete setup: ${elapsed}s / 30s"
-          test "$elapsed" -lt 30
+          echo "Complete setup: ${elapsed}s / 60s"
+          test "$elapsed" -lt 60
       - name: Start running clock
         run: echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Build native suite prerequisites
         run: node scripts/ci-budget.mjs --seconds 150 --label build -- node scripts/ci-prepare-suite.mjs --suite '${{ matrix.suite.id }}' --phase build
+      - name: Build handbook test databases from pre-handbook migrations
+        if: matrix.suite.id == 'node:scripts:handbook'
+        run: bash scripts/ci-handbook-baseline.sh
+      - name: Build the candidate command runner for the desktop binding test
+        if: matrix.suite.id == 'node:scripts:desktop-binding'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo build --locked -p company-os-command-runner --bin company-os-command-runner
+          runner="$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-command-runner"
+          install -D target/debug/company-os-command-runner "$runner"
+          echo "HSM_COMMAND_RUNNER_EXECUTABLE=$runner" >> "$GITHUB_ENV"
       - name: Company Console production build
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
@@ -317,6 +387,7 @@ jobs:
           if-no-files-found: error
       - name: Run every test in this suite exactly once
         env:
+          CI_SCRIPT_SHARD: ${{ matrix.suite.shard }}
           NODE_OPTIONS: --test-reporter=${{ github.workspace }}/scripts/ci-no-skips-reporter.mjs --test-randomize
         run: node scripts/ci-budget.mjs --seconds ${{ github.event_name == 'pull_request' && '60' || '150' }} --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
       - name: Enforce total running budget

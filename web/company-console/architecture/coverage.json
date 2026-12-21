@@ -346,6 +346,7 @@
   "vcs-broker": {
     "owns": [
       "src/company_os/vcs_*.rs",
+      "src/company_os/vcs_backend/**",
       "src/company_os/vcs_broker/**",
       "src/company_os/workspace_catalog.rs",
       "src/company_os/workspace_files.rs",

@@ -227,7 +227,7 @@ test("the actual final gate shell accepts only successful inventory and suites",
   }
 });
 
-test("complete setup is under 30 seconds, tests have PR/full budgets and the job stays at three minutes", (t) => {
+test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at three minutes", (t) => {
   assert.equal(suites["timeout-minutes"], 3);
   assert.ok(prepareIndex >= 0 && runIndex > prepareIndex);
   assert.equal(suiteSteps[prepareIndex].if, undefined);
@@ -332,12 +332,12 @@ globalThis.fetch = async (url, options) => {
       `${failure}: job clock cannot retry`,
     );
   }
-  for (const elapsed of [29, 30, 31]) {
+  for (const elapsed of [59, 60, 61]) {
     const child = shell(suiteSteps[complete].run, root, {
       ...clockEnv,
       CI_SETUP_STARTED: String(1000 - elapsed),
     });
-    assert.equal(child.status === 0, elapsed < 30, `setup elapsed=${elapsed}`);
+    assert.equal(child.status === 0, elapsed < 60, `setup elapsed=${elapsed}`);
   }
   const runningStart = suiteSteps.findIndex((step) => /CI_RUNNING_STARTED=/.test(step.run ?? ""));
   const runningEnd = suiteSteps.findIndex((step) => /Complete running:/.test(step.run ?? ""));
@@ -863,4 +863,158 @@ test("MCP checkout includes cross-language contracts and omits unrelated media",
     { PATTERNS: paths },
   );
   assert.equal(result.status, 0, result.stderr);
+});
+
+test("scripts shards run each tracked file once even when Node randomizes execution", (t) => {
+  const root = fixture(t);
+  const files = Array.from({ length: 11 }, (_, i) => `scripts/case-${i}.test.mjs`);
+  mkdirSync(join(root, "scripts"));
+  for (const file of files)
+    writeFileSync(
+      join(root, file),
+      `import test from "node:test";
+      import { appendFileSync } from "node:fs";
+      test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+    );
+  assert.equal(shell("git init -q && git add scripts", root).status, 0);
+  const discovered = discover(t, payload([{ id: "node:scripts", profile: "full", inputs: files }]));
+  assert.equal(discovered.status, 0, discovered.stderr);
+  const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
+  assert.ok(jobs.length > 1);
+  const names = new Set();
+  for (const suite of jobs) {
+    const matrix = { suite };
+    const name = template(suites.name, { matrix });
+    assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
+    names.add(name);
+    const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
+    const result = spawnSync(
+      process.execPath,
+      [
+        new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
+        "run",
+        "--root",
+        root,
+        "--suite",
+        suite.id,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
+      },
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  assert.equal(names.size, jobs.length);
+  assert.deepEqual(
+    readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
+    files.sort(),
+  );
+});
+
+test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  for (const [id, files] of [
+    [
+      "node:skills/anatomy/scripts",
+      "skills/anatomy/scripts/drive.mjs web/company-console/bun.lock",
+    ],
+    [
+      "package:integrations/company-os-chatgpt",
+      "integrations/company-os-chatgpt/build.mjs services/company-os-mcp-server/src/client.ts",
+    ],
+    [
+      "package:services/companyos-pi-durable",
+      "services/companyos-pi-durable/src/index.ts docs/company-os/optchat.v1.conformance.json",
+    ],
+    [
+      "package:web/market-desk",
+      "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json",
+    ],
+    [
+      "node:console-orphans",
+      ".github/actions/desktop-source/action.yml web/company-console/scripts/package-oss-surface.mjs src/lib.rs",
+    ],
+    [
+      "package:web/company-console",
+      ".github/actions/desktop-source/action.yml web/company-console/app/layout.tsx src/lib.rs",
+    ],
+  ]) {
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+      git init -q
+      for file in $FILES dogfood-output/video.mp4; do mkdir -p "$(dirname "$file")"; touch "$file"; done
+      git add -f .
+      git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+      printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+      test ! -f dogfood-output/video.mp4
+      for file in $FILES; do test -f "$file" || { echo "missing $file"; exit 1; }; done
+    `,
+      fixture(t),
+      {
+        PATTERNS: paths,
+        FILES: files + " scripts/ci-suite-inventory.mjs other/sample.test.mjs other/package.json",
+      },
+    );
+    assert.equal(result.status, 0, id + result.stdout + result.stderr);
+  }
+});
+
+test("scripts setup requires local PostgreSQL tools before publishing their path", (t) => {
+  const step = suiteSteps.find((step) => step.id === "scripts_postgres");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  const root = fixture(t);
+  const output = join(root, "env");
+  const run = () => shell(step.run, root, { GITHUB_ENV: output, PATH: root + ":" + env.PATH });
+  writeFileSync(output, "");
+  writeFileSync(join(root, "pg_config"), '#!/bin/sh\ntest "$1" = --bindir && dirname "$0"\n', {
+    mode: 0o755,
+  });
+  for (const bin of ["psql", "pg_ctl", "createdb", "postgres"])
+    writeFileSync(join(root, bin), "#!/bin/sh\n", { mode: 0o755 });
+  assert.notEqual(run().status, 0, "missing initdb must fail setup");
+  assert.equal(readFileSync(output, "utf8"), "");
+  writeFileSync(join(root, "initdb"), "#!/bin/sh\n", { mode: 0o755 });
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
+});
+
+test("script runners verify Beads before executing or publishing it", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_br");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.match(step.env.BR_SHA256, /^[a-f0-9]{64}$/);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\ncat fixture.tgz\n", { mode: 0o755 });
+  writeFileSync(join(root, "br"), '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "br 0.7.6"\n', {
+    mode: 0o755,
+  });
+  const archive = shell("tar czf fixture.tgz br && shasum -a 256 fixture.tgz", root);
+  assert.equal(archive.status, 0, archive.stderr);
+  const run = (digest) =>
+    shell(step.run, root, {
+      ...step.env,
+      BR_SHA256: digest,
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: root,
+      GITHUB_PATH: output,
+      PATH: root + ":" + env.PATH,
+    });
+  assert.notEqual(run(step.env.BR_SHA256).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "", "unverified binary ran or entered PATH");
+  const verified = run(archive.stdout.split(" ")[0]);
+  assert.equal(verified.status, 0, verified.stderr);
+  const [invoked, directory] = readFileSync(output, "utf8").trim().split("\n");
+  assert.equal(invoked, "invoked");
+  assert.deepEqual(readFileSync(join(directory, "br")), readFileSync(join(root, "br")));
 });
