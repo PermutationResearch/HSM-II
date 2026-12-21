@@ -42,6 +42,17 @@ test('an alert fires once when the condition turns true, again only after it was
   assert.equal(desk.listWatches().unseen_alerts, 0, 'reading the history marks alerts seen');
 });
 
+test('a limited alert history marks only the returned alerts seen', async t => {
+  const { desk, advance } = setup(t, [90, 95, 101, 99, 104]);
+  const { watch } = await desk.createWatch({ name: 'w', kind: 'price', asset: 'BTC', condition: { op: '>', value: 100 }, every_minutes: 5 });
+  for (let k = 0; k < 3; k += 1) { advance(5); await desk.tick(); }
+  assert.equal(desk.listWatches().unseen_alerts, 2);
+  assert.deepEqual(desk.alertHistory({ limit: 1 }).alerts.map(a => a.value), [104]);
+  const history = desk.alertHistory({ id: watch.id, mark_seen: false });
+  assert.deepEqual(history.alerts.map(a => [a.value, a.seen]), [[104, true], [101, false]]);
+  assert.equal(desk.listWatches().unseen_alerts, 1);
+});
+
 test('a source error is a sample with its error, and a gap while the workspace was down is recorded', async t => {
   const { desk, advance } = setup(t, [50, 50, new Error('Coinbase returned HTTP 503'), 51]);
   const { watch } = await desk.createWatch({ name: 'w', kind: 'price', asset: 'BTC', condition: { op: '>', value: 100 }, every_minutes: 5 });

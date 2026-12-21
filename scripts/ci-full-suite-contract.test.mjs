@@ -87,6 +87,30 @@ const payload = (entries, unassignedJavaScriptTests = []) => ({
   gaps: [],
 });
 
+test("script tests get verified ripgrep before setup finishes", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "scripts_ripgrep");
+  assert.ok(index >= 0 && index < prepareIndex, "provision rg before preparing the scripts suite");
+  const step = suiteSteps[index];
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.match(step.run, /tar -xzf[\s\S]+rg" --version[\s\S]+GITHUB_PATH/);
+
+  const root = fixture(t);
+  const path = join(root, "path");
+  writeFileSync(path, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\necho corrupted\n", { mode: 0o755 });
+  const result = shell(step.run, root, {
+    PATH: `${root}:${env.PATH}`,
+    RUNNER_TEMP: root,
+    RUNNER_ARCH: "X64",
+    GITHUB_PATH: path,
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /FAILED|checksum did NOT match/i);
+  assert.equal(readFileSync(path, "utf8"), "");
+});
+
 test("desktop suites fetch public pinned inputs with the read-only job token", () => {
   const index = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
   assert.ok(index >= 0 && index < prepareIndex);
