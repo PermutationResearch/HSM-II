@@ -7,11 +7,12 @@ runtime:
 
 | Setting | Behaviour |
 | --- | --- |
-| `HSM_WORKSPACE_SEARCH_BACKEND=auto` (default) | Use `zg` when available, otherwise an available ColGREP installation. |
+| `HSM_WORKSPACE_SEARCH_BACKEND=auto` (default) | Use `zg` when available, then an available ColGREP installation, then `code-index`. |
 | `HSM_WORKSPACE_SEARCH_BACKEND=zvec-grep` | Require `zg`; never fall back. `zg` and `zvec` are accepted aliases. |
 | `HSM_WORKSPACE_SEARCH_BACKEND=colgrep` | Require the legacy ColGREP backend; never fall back. |
+| `HSM_WORKSPACE_SEARCH_BACKEND=code-index` | Require this repository's own index (`cargo install --path crates/company-os-code-index`); never fall back. `HSM_CODE_INDEX_BIN` names another binary. Supports `path`, not `pattern`, `include` or `code_only`. |
 
-Both backends run on the host that runs `hsm_console`, against the resolved
+Every backend runs on the host that runs `hsm_console`, against the resolved
 company `hsmii_home`. Company OS still owns tenant resolution, path validation,
 transport authentication, and tool admission. The adapter writes no Company OS
 database rows.
