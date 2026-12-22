@@ -52,16 +52,20 @@ impl Run {
             RateCard::E2B_2026_09,
         );
         provider
-            .provision(&SandboxSpec {
-                company_id: self.company_id,
-                run_id: self.run_id,
-                shape: SHAPE,
-                memory: self.memory.clone(),
-                verifying_key: verifying_key_from_signing_key(&HOST_SIGNING_KEY)
-                    .expect("verifying key"),
-                max_lifetime: Duration::from_secs(300),
-            })
+            .provision(&self.spec())
             .expect("local sandbox should boot")
+    }
+
+    pub fn spec(&self) -> SandboxSpec {
+        SandboxSpec {
+            company_id: self.company_id,
+            run_id: self.run_id,
+            shape: SHAPE,
+            memory: self.memory.clone(),
+            verifying_key: verifying_key_from_signing_key(&HOST_SIGNING_KEY)
+                .expect("verifying key"),
+            max_lifetime: Duration::from_secs(300),
+        }
     }
 
     /// A grant for this run, signed by `key`, covering `workspace`.

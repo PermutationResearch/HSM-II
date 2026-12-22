@@ -1,8 +1,9 @@
 # Remote execution backend — design note
 
-**Status:** design note plus a local prototype (`crates/company-os-remote-exec`),
-2026-09-30. No E2B or Firecracker provider exists yet. Nothing here runs in
-production or provisions remote machines.
+**Status:** design note plus a prototype (`crates/company-os-remote-exec`),
+2026-09-30; local microVM provider added 2026-12-22. No E2B or Firecracker
+provider exists yet. Nothing here runs in production or provisions remote
+machines, and no Company OS lane uses the microVM provider yet.
 
 ## Problem
 
@@ -183,6 +184,7 @@ existing `CommandExecutor` trait.
 | Exec server (in-sandbox): grant check, artifact upload, exec, proposals, shutdown | `src/server.rs`, `src/bin/company-os-remote-execd.rs` |
 | Blocking client | `src/client.rs` |
 | `SandboxProvider` / `Sandbox`, `RateCard::E2B_2026_09`, `LocalProcessProvider` | `src/provider.rs` |
+| `VibemonProvider`: one microVM per run on this machine | `src/vibemon.rs` (host), `src/guest.rs` (init process), `src/serial.rs` (framing) |
 | `RemoteExecutor` (`impl CommandExecutor`) and `RemoteRunReport` | `src/executor.rs` |
 | Tests | `tests/typed_lane.rs` (end to end through `CommandRunner`), `tests/exec_server.rs` (boundary) |
 
@@ -204,6 +206,41 @@ connection, `Content-Length` only, and bounded headers and bodies. It
 authenticates on headers before reading any body. A remote provider must put
 TLS in front of it, for example E2B's per-port HTTPS host.
 
+### Local microVMs (`VibemonProvider`)
+
+[vibemon](https://github.com/stencil-hq/vibemon) v0.4.1 (`4023d599`) supplies the
+monitor and the guest kernel. The provider starts `vmon vmm` directly, one
+process per sandbox. It does not use vibemon's server, templates, or registry
+pulls.
+
+- **The guest's filesystem is built per run, in memory.** It holds the exec
+  server as `/init` and the memory projection. There is no shell and no package
+  manager, so commands must be static Linux binaries.
+- **No network card, no disk.** Requests travel over one virtio-console port,
+  one at a time. A loopback listener on the host keeps the client unchanged.
+- **Commands run as an unprivileged user.** The server is root in the guest, so
+  file ownership protects the projection, the artifacts, and the server.
+- **One optional opening:** an ovnfs checkout as the workspace
+  (`SharedCheckout`). Guest writes stay in the checkout. The host decides
+  whether it is writable.
+- **The clock comes from the host.** The guest has no real-time clock, so every
+  request carries the host's time. Grant expiry depends on it.
+- **`vmon` itself is not sandboxed on macOS.** It runs as you and logs that its
+  host sandbox is unavailable. A flaw in the monitor would expose your account.
+- **Teardown kills the process.** If the host dies instead, the VM stops at
+  `max_lifetime`.
+
+```bash
+HSM_VMON_BIN=/path/to/vmon HSM_VMON_KERNEL=/path/to/vmon-kernel-aarch64 bash scripts/vibemon-sandbox-check.sh
+```
+
+On macOS sign the binary first, from the vibemon checkout:
+`codesign --sign - --entitlements hvf.entitlements --force /path/to/vmon`.
+The tests are ignored by default because they need these files.
+
+`RemoteExecutor` still builds the typed target for the host. Running that lane
+in a microVM needs a Linux build of the target.
+
 ## Next steps, in order
 
 1. **E2B provider.** REST `POST /v2/sandboxes` (template with the execd binary,
@@ -213,9 +250,8 @@ TLS in front of it, for example E2B's per-port HTTPS host.
    and `DELETE /sandboxes/{id}` on teardown. This needs a TLS client, and the
    typed target must be built for Linux (`--target x86_64-unknown-linux-musl`).
    Test it against a real key in a gated smoke, as with Agent Substrate.
-2. **Run commands as another user.** Inside a VM, execd runs as root and
-   commands run as an unprivileged uid. Then the read-only memory and the
-   artifacts are enforced by ownership, not just file modes.
+2. **Run commands as another user.** Done for microVMs (`--command-uid`); the
+   E2B provider must pass it too.
 3. **Lifecycle on the ledger.** Record provision and destroy as intent and
    settlement events, as the Agent Substrate backend already does, so a
    crashed host can find and kill orphaned sandboxes.

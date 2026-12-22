@@ -20,19 +20,29 @@
 //!   teardown. The host must submit them through governed memory admission;
 //!   nothing in this crate writes company memory.
 //!
-//! [`LocalProcessProvider`] is the only provider here. It runs the exec server
-//! as a host process in a temp directory: it exercises the full protocol but
-//! is **not** an isolation boundary.
+//! [`VibemonProvider`] boots one microVM per run: that is the isolation
+//! boundary. [`LocalProcessProvider`] runs the exec server as a host process in
+//! a temp directory: it exercises the full protocol but isolates nothing.
 
 pub mod client;
+#[cfg(feature = "host")]
 pub mod executor;
+#[cfg(target_os = "linux")]
+pub mod guest;
 pub mod http;
+#[cfg(unix)]
+mod initramfs;
 pub mod protocol;
 pub mod provider;
 #[cfg(unix)]
+pub mod serial;
+#[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
+pub mod vibemon;
 
 pub use client::SandboxClient;
+#[cfg(feature = "host")]
 pub use executor::{RemoteExecutor, RemoteRunReport};
 pub use protocol::{
     ExecRequest, ExecResponse, HealthResponse, MemoryEntry, MemoryProjection, MemoryProposal,
@@ -41,3 +51,5 @@ pub use protocol::{
 #[cfg(unix)]
 pub use provider::LocalProcessProvider;
 pub use provider::{RateCard, Sandbox, SandboxProvider, SandboxShape, SandboxSpec};
+#[cfg(unix)]
+pub use vibemon::{SharedCheckout, VibemonProvider};
