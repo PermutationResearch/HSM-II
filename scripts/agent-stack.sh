@@ -10,9 +10,11 @@
 #   --minutes M    stop the agent after this long (default 30)
 #   --model NAME   model for the agent
 #
-# The source folder is never changed: the agent works in an ovnfs checkout and
-# the sandbox refuses writes to the source. Apply the result yourself with the
-# command printed at the end. The checkout is kept, whether or not it passed.
+# The agent works in an ovnfs checkout. The omp sandbox extension
+# (tools/omp-extensions) lets its shell commands write only there and to the
+# temporary folder. omp's own edit tools are outside that sandbox, so you get a
+# warning if the source changed during the run. Apply the result yourself with
+# the command printed at the end. The checkout is kept, whether or not it passed.
 #
 # AGENT_STACK_LOOP replaces the agent (default: `oc persist`); it is run in the
 # checkout with the task as its only argument. CODE_INDEX_BIN names the index.
@@ -48,11 +50,23 @@ for tool in ovnfs node sandbox-exec "$index"; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 index=$(command -v "$index")
+if [ -z "${AGENT_STACK_LOOP:-}" ]; then
+  "${OMP_BIN:-omp}" plugin list 2>/dev/null | grep -q '● company-os-omp-extensions@' ||
+    die 'the omp sandbox extension is off: omp plugin install ./tools/omp-extensions'
+fi
 
 name=agent-$(date +%Y%m%d-%H%M%S)-$$
 reply=$(ovnfs new "$dir" --name "$name" ${rev[@]+"${rev[@]}"} --json)
 checkout=$(node -e 'console.log(JSON.parse(process.argv[1]).checkout.path)' "$reply")
 echo "checkout: $checkout" >&2
+
+# The agent's sandbox cannot write to the usual index file, so give it a copy.
+# The copy keeps the embeddings that were already paid for.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+usual=${CODE_INDEX_DB:-${XDG_STATE_HOME:-$HOME/.local/state}/code-index/index.sqlite}
+[ ! -f "$usual" ] || sqlite3 "$usual" ".backup '$scratch/index.sqlite'"
+export CODE_INDEX_DB=$scratch/index.sqlite
 "$index" --root "$checkout" sync >&2
 
 # The last matching rule wins, so the checkout stays writable even when it is
@@ -71,12 +85,19 @@ To find code by meaning, run: '$index' search \"what the code does\"
 To find exact text, run: '$index' grep \"text\"
 Both cover this checkout and are always up to date."
 
+fingerprint() {
+  (cd "$dir" && { git status --porcelain; git diff HEAD
+    git ls-files -oz --exclude-standard | xargs -0 shasum; } || true) 2>/dev/null | shasum
+}
+before=$(fingerprint)
+
 agent=0
 if [ -n "${AGENT_STACK_LOOP:-}" ]; then
   confined bash -c "$AGENT_STACK_LOOP \"\$1\"" loop "$objective" || agent=$?
 else
-  confined oc persist --print --budget "$budget" --minutes "$minutes" \
-    --verify "$check" ${model:+--model "$model"} "$objective" || agent=$?
+  # Not under `confined`: macOS refuses the extension's sandbox inside another one.
+  (cd "$checkout" && oc persist --print --budget "$budget" --minutes "$minutes" \
+    --verify "$check" ${model:+--model "$model"} "$objective") || agent=$?
 fi
 
 # Check again here: the agent's own report is not evidence.
@@ -86,6 +107,7 @@ confined bash -c "$check" >&2 || passed=$?
 ovnfs diff "$name" --patch
 {
   echo
+  [ "$(fingerprint)" = "$before" ] || echo "WARNING: $dir changed during the run, by the agent or by someone else"
   [ "$agent" -eq 0 ] || echo "agent stopped with exit $agent"
   if [ "$passed" -eq 0 ]; then
     echo "check passed: $check"

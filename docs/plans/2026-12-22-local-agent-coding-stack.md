@@ -100,13 +100,15 @@ Build vibemon from a pinned commit onto the LaCie drive, then add `VibemonProvid
 
 **Accept:** the exec server's grant, timeout and teardown checks pass against a real microVM; a command in the VM cannot read the Mac's home folder; destroy leaves no VM behind.
 
-**Built (2026-12-22):** vibemon v0.4.1 (`4023d599`), started directly as `vmon vmm`, without its server or templates. The guest has no shell, so the checks live in their own test file, `tests/vibemon.rs`, with a compiled probe instead of the shell scripts the local tests upload. Run them with `scripts/vibemon-sandbox-check.sh`. Details: `docs/company-os/remote-execution-backend.md`. Coding agents still run under `sandbox-exec` (G11): the guest has no compilers or tools to work with yet.
+**Built (2026-12-22):** vibemon v0.4.1 (`4023d599`), started directly as `vmon vmm`, without its server or templates. The guest has no shell, so the checks live in their own test file, `tests/vibemon.rs`, with a compiled probe instead of the shell scripts the local tests upload. Run them with `scripts/vibemon-sandbox-check.sh`. Details: `docs/company-os/remote-execution-backend.md`. Coding agents still run on the host (G11): the guest has no compilers or tools to work with yet.
 
 ### G11 Agent run command
 
 `scripts/agent-stack.sh run <task>`: open an ovnfs checkout, sync its index, start the agent, run the operator's check, and print the diff. It never applies the diff by itself. The agent is told the `code-index` commands in its task, because `oc persist` has no option to add an MCP server for one run. A sandbox rule refuses writes to the source folder.
 
 **Accept:** the source tree is byte-identical after a run; a failed check gives a nonzero exit and keeps the checkout for inspection.
+
+**Corrected (2026-12-22):** the first version could not run a single command with the real agent. The omp extension in `tools/omp-extensions` already puts each shell command in a sandbox, and macOS refuses a sandbox inside another one. The tests missed it because they replaced the agent. Now that extension confines the agent's shell commands, and a test runs the real agent with a scripted model. omp's own edit tools are outside that sandbox, so the script warns if the source changed during the run instead of preventing it. The same sandbox keeps the agent from reaching Ollama on this computer, so its `code-index search` finds text matches only, without vectors. A replacement agent (`AGENT_STACK_LOOP`) and the final check still run under the stricter rule.
 
 ## Phase 3: agent loop and surface
 
@@ -115,6 +117,8 @@ Build vibemon from a pinned commit onto the LaCie drive, then add `VibemonProvid
 Run `oc persist` and roboomp on the same fixed tasks, model, spending limit and checks. Report pass rate, cost and time. Until then G11 uses `oc persist`, because it is installed and needs no GitHub bot account.
 
 **Accept:** a committed table with raw run records, and a decision that follows from it.
+
+**Status (2026-12-22):** the tasks, runner and free end-to-end test are in `bench/agent-loops`. No comparison has run: the DeepSeek account has no credit left. No agent has been chosen.
 
 ### G12 Tern surface
 
