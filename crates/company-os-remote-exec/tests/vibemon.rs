@@ -129,7 +129,7 @@ fn a_command_sees_only_the_guest_and_cannot_write_its_memory() {
 
 #[test]
 #[ignore = "boots a microVM; run scripts/vibemon-sandbox-check.sh"]
-fn a_guest_refuses_foreign_grants_and_kills_a_command_at_its_timeout() {
+fn a_guest_refuses_bad_requests_and_kills_a_command_at_its_timeout() {
     let run = Run::new();
     let (sandbox, client) = boot(&run);
     let workspace = sandbox.workspace_root().display().to_string();
@@ -146,6 +146,10 @@ fn a_guest_refuses_foreign_grants_and_kills_a_command_at_its_timeout() {
             .expect("request");
         assert_eq!(status, expected, "{}", String::from_utf8_lossy(&body));
     }
+    let claimed = format!("/v1/artifacts/sha256:{}", "0".repeat(64));
+    let (status, body) = client.raw("PUT", &claimed, b"other").expect("request");
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+
     let response = client
         .exec(&ExecRequest {
             artifact: upload_probe(&client),
