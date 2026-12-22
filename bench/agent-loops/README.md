@@ -1,8 +1,29 @@
 # Coding loop comparison: `oc persist` and roboomp
 
-Status on 2026-12-22: **ready, not run.** The DeepSeek account answers
-`402 Insufficient Balance`, so there are no results and no choice yet.
-`scripts/agent-stack.sh` keeps using `oc persist` until there are.
+Run on 2026-12-22. **Choice: keep `oc persist`.** Neither agent solved clearly more tasks, and the
+fixed `oc persist` took well under half the time and cost of roboomp.
+
+| Agent | Hidden tests passed | Finished by itself | Finished but failed | Median time | Median cost |
+| --- | --- | --- | --- | --- | --- |
+| roboomp | 6/12 | 12/12 | 6 | 193 s | $0.0144 |
+| `oc persist`, as found | 7/12 | 3/12 | 0 | 149 s | $0.0095 |
+| `oc persist`, to-do fix only | 8/12 | 6/12 | 2 | 111 s | $0.0069 |
+| `oc persist`, both fixes | 7/12 | 11/12 | 5 | 76 s | $0.0052 |
+
+Raw records: `results` (first two rows), `results-persist-todo-fix`, `results-persist-fixed`.
+Costs are omp's list-price estimates. The runs used a free Codex plan and were not billed.
+
+- Pass counts from 6 to 8 out of 12 are within chance. They do not show that one agent, or either fix,
+  solves more tasks.
+- Finishing is not being right: about half of the finished runs of roboomp and the fixed `oc persist`
+  failed the hidden tests. Review what either one delivers.
+- Both agents failed `job-graph` every time.
+
+**The two fixes** are in `scripts/persist/extension.ts` of the separate `optchat` checkout, which was not
+committed there when this was written. Ticking off a to-do item cancelled a passed check. A command
+that ended after the check also cancelled it, which is right, but the agent was told to rerun a
+failed check instead of the final one. It then repeated "done" until the round limit. One of the
+12 runs with both fixes still ended at that limit; its session was not kept, so the reason is unknown.
 
 ```bash
 python3 bench/agent-loops/run.py --out bench/agent-loops/results
@@ -17,8 +38,9 @@ known fix. Four are Python and two are JavaScript.
 They were written before either agent saw them. `run.py --verify` proves that every hidden test
 suite fails before the known fix and passes after it.
 
-Both agents get the same omp, model (`deepseek/deepseek-flash`), thinking level (`high`), report,
+Both agents get the same omp, model (`openai-codex/gpt-6-luna`), thinking level (`high`), report,
 visible check, 10 minutes and $0.25 for each run. A full comparison is 24 runs and stops at $3.00.
+Each record lists the omp login it used.
 Pass or fail comes from the hidden tests, never from what the agent says. roboomp is scored on the
 branch it pushed, because a pull request is what it delivers.
 
@@ -39,7 +61,8 @@ Setup: `git clone https://github.com/stencil-hq/roboomp` (tested at `d06e2b0f`),
 ## Limits
 
 - Small tasks in new repositories. This says little about work in a large codebase.
-- Two runs of each task show large differences only.
+- Two runs of each task show large differences only, with one small model.
+- The `oc persist` fixes were made after seeing the first results. Only `oc persist` was changed and run again.
 - roboomp also sorts reports, looks for duplicates and answers questions. That is not scored.
 - The answers are on the same disk. A run whose session mentions them is not counted as passed.
 

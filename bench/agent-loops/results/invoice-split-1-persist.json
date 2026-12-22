@@ -1,0 +1,26 @@
+{
+ "agent": "persist",
+ "task": "invoice-split",
+ "repeat": 1,
+ "model": "openai-codex/gpt-6-luna",
+ "exit": 4,
+ "seconds": 197.7,
+ "usd": 0.013111,
+ "replies": 28,
+ "input": 44444,
+ "cached": 567956,
+ "output": 5974,
+ "models": [
+  "openai-codex/gpt-6-luna"
+ ],
+ "accounts": [
+  2
+ ],
+ "refused": null,
+ "diff": "diff --git a/invoicing/invoice.py b/invoicing/invoice.py\nindex 81da74f..bb38a9a 100644\n--- a/invoicing/invoice.py\n+++ b/invoicing/invoice.py\n@@ -9,7 +9,7 @@ def split_invoice(invoice, centres):\n         for name, cents in zip(names, split_amount(line[\"cents\"], weights)):\n             parts[name][\"lines\"].append({\"text\": line[\"text\"], \"cents\": cents})\n     net = sum(line[\"cents\"] for line in invoice[\"lines\"])\n-    for name, weight in centres.items():\n-        parts[name][\"tax\"] = round(invoice[\"tax\"] * weight / sum(weights))\n-        parts[name][\"total\"] = round((net + invoice[\"tax\"]) * weight / sum(weights))\n+    for name, tax, total in zip(names, split_amount(invoice[\"tax\"], weights), split_amount(net + invoice[\"tax\"], weights)):\n+        parts[name][\"tax\"] = tax\n+        parts[name][\"total\"] = total\n     return [parts[name] for name in names]\ndiff --git a/invoicing/split.py b/invoicing/split.py\nindex deb4309..11be900 100644\n--- a/invoicing/split.py\n+++ b/invoicing/split.py\n@@ -1,5 +1,17 @@\n+from fractions import Fraction\n+\n+\n def split_amount(cents, weights):\n     if not weights or any(w < 0 for w in weights) or sum(weights) == 0:\n         raise ValueError(\"weights must be non-negative and not all zero\")\n+    weights = [Fraction(w) for w in weights]\n     total = sum(weights)\n-    return [int(cents * w / total) for w in weights]\n+    sign = -1 if cents < 0 else 1\n+    amount = abs(cents)\n+    shares = [Fraction(amount) * weight / total for weight in weights]\n+    parts = [share.numerator // share.denominator for share in shares]\n+    remainder = amount - sum(parts)\n+    order = sorted(range(len(weights)), key=lambda i: shares[i] - parts[i], reverse=True)\n+    for i in order[:remainder]:\n+        parts[i] += 1\n+    return [sign * part for part in parts]\ndiff --git a/tests/test_split.py b/tests/test_split.py\nindex 63ca5a8..53c2eb3 100644\n--- a/tests/test_split.py\n+++ b/tests/test_split.py\n@@ -11,11 +11,20 @@ class SplitTest(unittest.TestCase):\n     def test_weights(self):\n         self.assertEqual(split_amount(1000, [3, 1]), [750, 250])\n \n+    def test_leftover_cents_and_credit_notes(self):\n+        self.assertEqual(split_amount(10000, [1, 1, 1]), [3334, 3333, 3333])\n+        self.assertEqual(split_amount(-10000, [1, 1, 1]), [-3334, -3333, -3333])\n+\n     def test_bad_weights(self):\n         for weights in ([], [0, 0], [1, -1]):\n             with self.assertRaises(ValueError):\n                 split_amount(100, weights)\n \n+    def test_invoice_totals_preserve_cents(self):\n+        invoice = {\"lines\": [{\"text\": \"Service\", \"cents\": -10000}], \"tax\": 0}\n+        parts = split_invoice(invoice, {\"a\": 1, \"b\": 1, \"c\": 1})\n+        self.assertEqual([part[\"total\"] for part in parts], [-3334, -3333, -3333])\n+\n     def test_invoice(self):\n         invoice = {\"lines\": [{\"text\": \"Paper\", \"cents\": 1000}], \"tax\": 200}\n         parts = split_invoice(invoice, {\"ops\": 1, \"sales\": 1})\n",
+ "passed": false,
+ "test_output": "======================================================================\nFAIL: test_invoice_parts_agree_with_the_original_and_themselves (tests.test_hidden.HiddenTest.test_invoice_parts_agree_with_the_original_and_themselves)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpgztmj47f/tree/tests/test_hidden.py\", line 42, in test_invoice_parts_agree_with_the_original_and_themselves\n    self.assertEqual(part[\"total\"], part[\"tax\"] + sum(line[\"cents\"] for line in part[\"lines\"]))\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 5334 != 5335\n\n----------------------------------------------------------------------\nRan 11 tests in 0.011s\n\nFAILED (failures=1)\n",
+ "claimed_done": false,
+ "saw_answers": false,
+ "log_tail": "Working...\noc persist: paused (round-limit)\nSession a779b717-3a1a-4dd9-b8fb-4675d0463674\nNo checks remain missing or failed: the corrected unittest suite passed all 6 tests, and `persistent_verify` passed.\n\n[oc:done]\n"
+}

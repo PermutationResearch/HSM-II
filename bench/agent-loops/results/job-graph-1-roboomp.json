@@ -1,0 +1,82 @@
+{
+ "agent": "roboomp",
+ "task": "job-graph",
+ "repeat": 1,
+ "model": "openai-codex/gpt-6-luna",
+ "exit": 0,
+ "seconds": 190.0,
+ "usd": 0.012784,
+ "replies": 24,
+ "input": 33742,
+ "cached": 612815,
+ "output": 6564,
+ "models": [
+  "openai-codex/gpt-6-luna"
+ ],
+ "accounts": [
+  2
+ ],
+ "refused": null,
+ "roboomp": {
+  "comments": [
+   {
+    "id": 100,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Looking into this, will report back with a repro.",
+    "created_at": "2026-12-22T00:00:00Z"
+   },
+   {
+    "id": 101,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Reproduced: a rejected job emits an unhandled rejection while `run()` remains pending; the dependency and unrelated job never complete. The documented cycle case will be checked alongside the fix.",
+    "created_at": "2026-12-22T00:00:00Z"
+   },
+   {
+    "id": 102,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Confirmed both reported cases: a rejected job left `run()` pending (with an unhandled rejection), and a two-job dependency cycle remained pending. The documented contract says failed dependencies are skipped and cycles reject before work starts; I\u2019m fixing both paths.",
+    "created_at": "2026-12-22T00:00:00Z"
+   },
+   {
+    "id": 103,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Fix submitted in [PR #7](https://example.invalid/7). `node --test` passes all 4 tests.",
+    "created_at": "2026-12-22T00:00:00Z"
+   }
+  ],
+  "labels": [],
+  "pulls": [
+   {
+    "id": 7,
+    "number": 7,
+    "html_url": "https://example.invalid/7",
+    "state": "open",
+    "head": {
+     "ref": "farm/0b924373/fix-nightly-failed-job-hang"
+    },
+    "base": {
+     "ref": "main"
+    },
+    "title": "fix(scheduler): settle failed and cyclic jobs",
+    "body": "## Repro\n`node --unhandled-rejections=warn --input-type=module -e 'import { run } from \"./src/index.js\"; const timeout = new Promise((resolve) => setTimeout(() => resolve(\"still pending\"), 25)); const result = await Promise.race([run({ failed: { work: async () => { throw new Error(\"job failed\") } }, dependent: { needs: [\"failed\"], work: async () => \"unexpected\" }, unrelated: { work: async () => \"ok\" } }).then((value) => JSON.stringify(value), (error) => `rejected: ${error.message}`), timeout]); console.log(result);'` prints `still pending` with an unhandled rejection. A two-job cycle also prints `still pending`.\n\n## Cause\n`src/index.js` handled only fulfilled job promises, so rejected jobs never released scheduler capacity or settled dependents. `src/validate.js` checked missing dependencies but not cycles.\n\n## Fix\nRecord rejected jobs as `failed`, mark their transitive dependents `skipped`, and let unrelated jobs continue. Detect dependency cycles during validation before any work starts.\n\n## Verification\n`node --test` passes all 4 tests, including failed-job propagation, unrelated work, and cycle rejection. The pre-publish `tests` gate passed.\n\nFixes #1"
+   }
+  ],
+  "unanswered": [],
+  "error": null,
+  "state": "opened"
+ },
+ "diff": "diff --git a/src/index.js b/src/index.js\nindex f60720e..067f5a5 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -11,14 +11,18 @@ export function run(jobs, { limit = 2 } = {}) {\n       for (const name of waiting) {\n         if (active >= limit) return\n         const { needs = [], work } = jobs[name]\n+        if (needs.some((need) => results[need]?.status === 'failed' || results[need]?.status === 'skipped')) {\n+          results[name] = { status: 'skipped' }\n+          waiting.delete(name)\n+          continue\n+        }\n         if (!needs.every((need) => results[need]?.status === 'done')) continue\n         waiting.delete(name)\n         active++\n-        work().then((value) => {\n-          results[name] = { status: 'done', value }\n-          active--\n-          next()\n-        })\n+        work().then(\n+          (value) => { results[name] = { status: 'done', value }; active--; next() },\n+          (error) => { results[name] = { status: 'failed', error }; active--; next() },\n+        )\n       }\n     }\n     next()\ndiff --git a/src/validate.js b/src/validate.js\nindex 4004435..9b77492 100644\n--- a/src/validate.js\n+++ b/src/validate.js\n@@ -4,4 +4,16 @@ export function validate(jobs) {\n       if (!jobs[need]) throw new Error(`${name} needs unknown job ${need}`)\n     }\n   }\n+\n+  const visiting = new Set()\n+  const visited = new Set()\n+  const visit = (name) => {\n+    if (visiting.has(name)) throw new Error(`cycle involving job ${name}`)\n+    if (visited.has(name)) return\n+    visiting.add(name)\n+    for (const need of jobs[name].needs ?? []) visit(need)\n+    visiting.delete(name)\n+    visited.add(name)\n+  }\n+  for (const name of Object.keys(jobs)) visit(name)\n }\ndiff --git a/test/index.test.js b/test/index.test.js\nindex 5ba70af..442b1df 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -13,3 +13,26 @@ test('runs in dependency order', async () => {\n test('no jobs', async () => {\n   assert.deepEqual(await run({}), {})\n })\n+\n+test('failed jobs skip dependents and do not block unrelated jobs', async () => {\n+  const results = await run({\n+    failed: { work: async () => { throw new Error('failure') } },\n+    dependent: { needs: ['failed'], work: async () => 'unexpected' },\n+    downstream: { needs: ['dependent'], work: async () => 'unexpected' },\n+    unrelated: { work: async () => 'ok' },\n+  })\n+  assert.equal(results.failed.status, 'failed')\n+  assert.equal(results.failed.error.message, 'failure')\n+  assert.deepEqual(results.dependent, { status: 'skipped' })\n+  assert.deepEqual(results.downstream, { status: 'skipped' })\n+  assert.deepEqual(results.unrelated, { status: 'done', value: 'ok' })\n+})\n+\n+test('rejects cycles before starting jobs', async () => {\n+  let started = false\n+  assert.throws(() => run({\n+    a: { needs: ['b'], work: async () => { started = true } },\n+    b: { needs: ['a'], work: async () => { started = true } },\n+  }), /cycle involving job/)\n+  assert.equal(started, false)\n+})\n",
+ "passed": false,
+ "test_output": "s a rejected promise (0.066584ms)\n\u2714 a shared dependency is not a cycle, and the limit holds (16.603917ms)\n\u2716 all results are present when everything after a failure is skipped (2001.602875ms)\n\u2714 runs in dependency order (0.897708ms)\n\u2714 no jobs (0.067083ms)\n\u2139 tests 10\n\u2139 suites 0\n\u2139 pass 6\n\u2139 fail 4\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 4075.799042\n\n\u2716 failing tests:\n\ntest at test/hidden.test.js:20:1\n\u2716 skipped work never starts (2000.87425ms)\n  Error: hung\n      at Timeout.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/test/hidden.test.js:7:77)\n      at listOnTimeout (node:internal/timers:685:17)\n      at process.processTimers (node:internal/timers:618:7)\n\ntest at test/hidden.test.js:26:1\n\u2716 a job that throws synchronously is a failure (1.064167ms)\n  Error: sync\n      at work (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/test/hidden.test.js:27:63)\n      at next (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/src/index.js:22:9)\n      at file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/src/index.js:28:5\n      at new Promise (<anonymous>)\n      at run (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/src/index.js:8:10)\n      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/test/hidden.test.js:27:32)\n      at Test.runInAsyncScope (node:async_hooks:227:14)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)\n      at Test.postRun (node:internal/test_runner/test:1542:19)\n\ntest at test/hidden.test.js:42:1\n\u2716 problems are reported as a rejected promise (0.066584ms)\n  Error: a needs unknown job missing\n      at validate (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/src/validate.js:4:30)\n      at run (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/src/index.js:4:3)\n      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/test/hidden.test.js:43:19)\n      at Test.runInAsyncScope (node:async_hooks:227:14)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)\n      at Test.postRun (node:internal/test_runner/test:1542:19)\n      at Test.run (node:internal/test_runner/test:1467:12)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)\n\ntest at test/hidden.test.js:60:1\n\u2716 all results are present when everything after a failure is skipped (2001.602875ms)\n  Error: hung\n      at Timeout.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpz44b6xda/tree/test/hidden.test.js:7:77)\n      at listOnTimeout (node:internal/timers:685:17)\n      at process.processTimers (node:internal/timers:618:7)\n",
+ "claimed_done": true,
+ "saw_answers": false,
+ "log_tail": "/api.github.com/search/issues?q=repo%3Abench%2Fproject+is%3Apr+is%3Amerged+failed+job+hang+nightly+dependency+cycle+skipped&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+failed+job+hang+nightly+dependency+cycle+skipped+run%28%29&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+}

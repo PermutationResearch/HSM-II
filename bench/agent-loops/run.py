@@ -2,7 +2,7 @@
 """Compare `oc persist` and roboomp on the same bug reports.
 
   run.py --verify                      prove every hidden test fails before and passes after the fix
-  run.py --out DIR [--tasks a,b] [--repeats N] [--jobs N] [--total-usd N]
+  run.py --out DIR [--tasks a,b] [--agents persist] [--repeats N] [--jobs N] [--total-usd N]
   run.py --report DIR                  rebuild the table from the saved records
 
 Both agents get the same omp, model, thinking level, report, visible check, time
@@ -28,7 +28,7 @@ TASKS = HERE / "tasks"
 HOME = Path.home()
 ROBOOMP_PYTHON = Path(os.environ.get("ROBOOMP_PYTHON", HOME / "hsm-stack/roboomp-venv/bin/python"))
 AGENTS = ("persist", "roboomp")
-DEFAULT_MODEL, THINKING = "deepseek/deepseek-flash", "high"
+DEFAULT_MODEL, THINKING = "openai-codex/gpt-6-luna", "high"
 RUN_USD, RUN_MINUTES = 0.25, 10
 # The provider refused the account. That says nothing about the agent, so it is never scored.
 ACCOUNT_ERROR = re.compile(r"\b(401|402|403|429)\b|insufficient.balance|usage limit|quota", re.I)
@@ -84,7 +84,7 @@ def task_names():
 
 def usage(work):
     """Add up what omp recorded for every model reply in this run, side sessions included."""
-    total = {"usd": 0.0, "replies": 0, "input": 0, "cached": 0, "output": 0, "models": [], "refused": None}
+    total = {"usd": 0.0, "replies": 0, "input": 0, "cached": 0, "output": 0, "models": [], "accounts": [], "refused": None}
     for path in work.rglob("*.jsonl"):
         for line in path.read_text(errors="replace").splitlines():
             try:
@@ -107,6 +107,10 @@ def usage(work):
             model = f"{message.get('provider')}/{message.get('model')}"
             if model not in total["models"]:
                 total["models"].append(model)
+            # omp's own number for the login it used, so a switch to another account shows up.
+            account = message.get("credentialId")
+            if account is not None and account not in total["accounts"]:
+                total["accounts"].append(account)
     total["usd"] = round(total["usd"], 6)
     return total
 
@@ -220,6 +224,7 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--tasks", default="")
+    parser.add_argument("--agents", default=",".join(AGENTS))
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--total-usd", type=float, default=3.0)
@@ -266,7 +271,7 @@ def main():
                 spent += record["usd"] if record else RUN_USD
 
     names = args.tasks.split(",") if args.tasks else task_names()
-    order = [(agent, task, repeat) for repeat in range(1, args.repeats + 1) for task in names for agent in AGENTS]
+    order = [(agent, task, repeat) for repeat in range(1, args.repeats + 1) for task in names for agent in args.agents.split(",")]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for future in [pool.submit(job, *item) for item in order]:
             future.result()

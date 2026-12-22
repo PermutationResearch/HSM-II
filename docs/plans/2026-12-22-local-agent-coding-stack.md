@@ -32,7 +32,7 @@ Not used: **dquickts** (no durable-JavaScript need yet) and **abkit** as a separ
 - Measured 2026-12-22 on this Mac: about 6.6 chunks/s to embed with other builds running, and 17 s for the first call while the model loads. A repository of 45,000 chunks therefore takes roughly two hours the first time. Keyword and exact search must be complete before any vector exists.
 - 16 GB RAM and a nearly full disk. New code stays out of the root crate, which needs about 7 GB to compile.
 - vibemon publishes no macOS binary. The program must be built from source with a pinned nightly toolchain (2.2 GB). Its release does include a ready-made aarch64 guest kernel and agent (`vmon-assets-aarch64.tar.gz`, 16 MB), so Docker is not needed.
-- No benchmark compares `oc persist` with roboomp. The recorded `oc persist` run used scripted model replies, and its own notes say no quality claim follows. G10 runs the comparison before choosing.
+- When this plan was written, no benchmark compared `oc persist` with roboomp. The recorded `oc persist` run used scripted model replies, and its own notes say no quality claim follows. G10 runs the comparison before choosing.
 
 ## Phase 1: code index
 
@@ -118,7 +118,7 @@ Run `oc persist` and roboomp on the same fixed tasks, model, spending limit and 
 
 **Accept:** a committed table with raw run records, and a decision that follows from it.
 
-**Status (2026-12-22):** the tasks, runner and free end-to-end test are in `bench/agent-loops`. No comparison has run: the DeepSeek account has no credit left. No agent has been chosen.
+**Status (2026-12-22):** done. `oc persist` stays the default. Hidden tests passed: `oc persist` 7/12 and roboomp 6/12, which is no real difference. With two fixes, `oc persist` took a median 76 s against 193 s and about a third of the cost. Tables, records and limits are in `bench/agent-loops`.
 
 ### G12 Tern surface
 

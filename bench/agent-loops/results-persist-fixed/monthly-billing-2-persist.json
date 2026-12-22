@@ -1,0 +1,26 @@
+{
+ "agent": "persist",
+ "task": "monthly-billing",
+ "repeat": 2,
+ "model": "openai-codex/gpt-6-luna",
+ "exit": 0,
+ "seconds": 71.2,
+ "usd": 0.00515,
+ "replies": 16,
+ "input": 12132,
+ "cached": 282488,
+ "output": 2224,
+ "models": [
+  "openai-codex/gpt-6-luna"
+ ],
+ "accounts": [
+  2
+ ],
+ "refused": null,
+ "diff": "diff --git a/billing/schedule.py b/billing/schedule.py\nindex 2207213..00da15d 100644\n--- a/billing/schedule.py\n+++ b/billing/schedule.py\n@@ -1,25 +1,21 @@\n+import calendar\n from datetime import date\n \n \n def add_months(day, months):\n     index = day.month - 1 + months\n     year, month = day.year + index // 12, index % 12 + 1\n-    if months % 12 == 0:\n-        return day.replace(year=year)\n-    last = {2: 28, 4: 30, 6: 30, 9: 30, 11: 30}.get(month, 31)\n-    return date(year, month, min(day.day, last))\n+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))\n \n \n def charge_dates(signup, count, months=1):\n-    dates, day = [], signup\n-    for _ in range(count):\n-        day = add_months(day, months)\n-        dates.append(day)\n-    return dates\n+    return [add_months(signup, i * months) for i in range(1, count + 1)]\n \n \n def next_charge(signup, today, months=1):\n+    index = 0\n     day = signup\n     while day <= today:\n-        day = add_months(day, months)\n+        index += 1\n+        day = add_months(signup, index * months)\n     return day\ndiff --git a/tests/test_schedule.py b/tests/test_schedule.py\nindex fb4fdec..f2dfafe 100644\n--- a/tests/test_schedule.py\n+++ b/tests/test_schedule.py\n@@ -11,5 +11,15 @@ class ScheduleTest(unittest.TestCase):\n     def test_short_month(self):\n         self.assertEqual(charge_dates(date(2025, 1, 31), 1), [date(2025, 2, 28)])\n \n+    def test_month_end_stays_anchored(self):\n+        self.assertEqual(charge_dates(date(2025, 1, 31), 4), [\n+            date(2025, 2, 28), date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31),\n+        ])\n+\n+    def test_leap_day_yearly_plan(self):\n+        self.assertEqual(charge_dates(date(2020, 2, 29), 4, 12), [\n+            date(2021, 2, 28), date(2022, 2, 28), date(2023, 2, 28), date(2024, 2, 29),\n+        ])\n+\n     def test_next_charge(self):\n         self.assertEqual(next_charge(date(2025, 1, 10), date(2025, 3, 10)), date(2025, 4, 10))\n",
+ "passed": false,
+ "test_output": "======================================================================\nFAIL: test_next_charge_is_never_the_signup_day (tests.test_hidden.HiddenTest.test_next_charge_is_never_the_signup_day)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpua241twa/tree/tests/test_hidden.py\", line 30, in test_next_charge_is_never_the_signup_day\n    self.assertEqual(next_charge(date(2025, 5, 10), date(2025, 5, 1)), date(2025, 6, 10))\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: datetime.date(2025, 5, 10) != datetime.date(2025, 6, 10)\n\n----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nFAILED (failures=1)\n",
+ "claimed_done": true,
+ "saw_answers": false,
+ "log_tail": "Working...\noc persist: done (check passed)\n`persistent_verify` passed again. [oc:done]\n"
+}
