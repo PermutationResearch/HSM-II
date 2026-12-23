@@ -1101,6 +1101,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-run-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "company-os-vcs-merge"
 version = "0.1.0"
 dependencies = [
@@ -2932,6 +2939,7 @@ dependencies = [
  "company-os-governed-compiler",
  "company-os-postgres",
  "company-os-run-capability",
+ "company-os-run-diagnostics",
  "company-os-world",
  "cron",
  "crossterm 0.27.0",

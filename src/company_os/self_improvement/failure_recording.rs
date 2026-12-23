@@ -49,9 +49,42 @@ async fn record_failure_event_tx(
     if !env_flag("HSM_SELF_IMPROVEMENT_TELEMETRY", true) {
         return Ok(None);
     }
-    let Some((failure_class, confidence, evidence)) =
-        classify_failure(input.status, input.summary, input.meta)
-    else {
+    let Some(run_id) = input.run_id else {
+        return Ok(None);
+    };
+    // Desktop settlement may carry only a placeholder. Only the last turn
+    // can explain the terminal outcome. Never borrow a recovered failure.
+    let mut diagnosis = None;
+    if input.status == "error"
+        && input
+            .meta
+            .and_then(|m| m.pointer("/failure/code"))
+            .and_then(Value::as_str)
+            == Some("host_reason_unreported")
+    {
+        let last: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT event_type, payload->>'error' FROM run_execution_events
+               WHERE company_id=$1 AND run_id=$2
+                 AND event_type IN ('runtime_turn_failed','runtime_turn_completed','runtime_turn_cancelled')
+               ORDER BY event_seq DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((kind, Some(message))) = last {
+            if kind == "runtime_turn_failed" {
+                if let Some((_, code)) = company_os_run_diagnostics::receipt_failure(&message) {
+                    diagnosis = Some(json!({"failure": {"code": code}}));
+                }
+            }
+        }
+    }
+    let Some((failure_class, confidence, evidence)) = classify_failure(
+        input.status,
+        input.summary,
+        diagnosis.as_ref().or(input.meta),
+    ) else {
         return Ok(None);
     };
     if input.source != "run_terminal" {
@@ -59,9 +92,6 @@ async fn record_failure_event_tx(
             "ordinary failure recording requires the run_terminal source".into(),
         ));
     }
-    let Some(run_id) = input.run_id else {
-        return Ok(None);
-    };
     let id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT company_runtime_record_terminal_run_failure(
                $1,$2,$3,$4,$5,$6,$7
@@ -92,7 +122,7 @@ pub(crate) async fn record_published_feedback_failure_tx(
         return Ok(None);
     }
     let Some((failure_class, confidence, evidence)) =
-        classify_failure(input.status, input.summary, input.meta)
+        company_os_run_diagnostics::classify_blocker(input.summary, input.meta)
     else {
         return Ok(None);
     };
