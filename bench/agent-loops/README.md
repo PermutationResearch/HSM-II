@@ -31,6 +31,25 @@ python3 bench/agent-loops/run.py --out bench/agent-loops/results
 
 Run it again to continue after a stop: finished runs are kept. `--report DIR` rebuilds the table.
 
+## Our own agent and plain Claude Code
+
+Run on 2026-12-23 with Claude Haiku on a Claude subscription, six runs of each task. Not comparable
+with the table above, which used another model.
+
+| Agent | Hidden tests passed | Finished but failed | Median time | Median cost | Records |
+| --- | --- | --- | --- | --- | --- |
+| `tools/agent` | 29/36 | 7 | 28 s | $0.0057 | `results-claude-haiku` |
+| Claude Code alone | 25/36 | 11 | 29 s | $0.0089 | `results-claude-haiku` |
+| `tools/agent`, earlier rules | 17/36 | 19 | 15 s | $0.0028 | `results-claude-before`, `-before-2` |
+
+The earlier agent trusted a check that already passed. It is now told to reproduce the problem first
+and to try the neighbouring cases before it stops. `job-graph` (2/6) and `invoice-split` (3/6) remain
+its weak spots.
+
+```bash
+python3 bench/agent-loops/run.py --out DIR --agents code-agent,claude --model haiku
+```
+
 ## What is compared
 
 Six small bug reports, each with a repository, the tests its author would have, hidden tests and a

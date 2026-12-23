@@ -32,17 +32,21 @@ inbox when it is done or has stopped.
 
 ## Measured
 
-`bench/agent/compare.py` plants two bugs and asks for one feature in this
-repository's own scripts. On 2026-12-23 every run passed:
+With Haiku on 2026-12-23, on six bug reports scored by tests no agent sees
+([bench/agent-loops](../../bench/agent-loops/README.md)):
 
-| | Runs | Median time | Mean cost | Mean actions |
-|---|---|---|---|---|
-| This agent, Haiku | 18 | 7.8 s | $0.0031 | 5.6 |
-| Claude Code alone, Haiku | 12 | 10.4 s | $0.0103 | 10.4 |
-| This agent, Sonnet | 9 | 7.9 s | $0.0467 | 4.1 |
-| Claude Code alone, Sonnet | 9 | 12.1 s | $0.1302 | 10.1 |
+| | Hidden tests passed | Median time | Median cost |
+|---|---|---|---|
+| This agent | 29/36 | 28 s | $0.0057 |
+| This agent before it had to reproduce the problem | 17/36 | 15 s | $0.0028 |
+| Claude Code alone | 25/36 | 29 s | $0.0089 |
 
-These are small tasks; larger ones are not measured.
+29 against 25 is within chance; 29 against 17 is not. It says "done" when it
+is wrong about one time in five, so review the diff.
+
+On three simple tasks with a check that shows the problem
+(`bench/agent/compare.py`) both pass every time. This agent takes 16 s and
+$0.0061 a run, Claude Code alone 10 s and $0.0103.
 
 ## Which model
 

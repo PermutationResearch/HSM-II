@@ -39,13 +39,13 @@ priv fn rules_for(root: str, check: str) -> str needs { Machine } {
 
 You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
 
-Find code with code_search and code_grep. Read a file before you change it. Make the smallest change that does the job, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.
+Find code with code_search and code_grep. Read a file before you change it. Fix the cause, not only the case that was reported: read the documentation and the callers, and look for the same mistake nearby. Make the smallest change that does that, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.
 
 You are done when this command succeeds:
 
     $check
 
-It is run as soon as you stop, and you are shown its output if it fails. So stop when your change is complete, without running it yourself. End with one or two sentences on what you changed and anything left undone.$extra"
+It is run as soon as you stop, and you are shown its output if it fails. So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.$extra"
 }
 
 /// Runs the check, on the record. It gets a minute even when time is up.
@@ -144,7 +144,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let before = if again { "\n\nAn earlier attempt at this was stopped. What it changed is still in the files; see it with `git diff`." } else { "" }
     let prompt = if first.code == 0 {
         if !again { std.sys.Stdio.eprintln("note: the check passes already, so it cannot show that the task is done") }
-        "${j.task}\n\nThe check passes already. It must still pass when you are done."
+        "${j.task}\n\nThe check passes already, so it does not show the problem. Reproduce the problem with a short script before you change anything. The check must still pass when you are done."
     } else {
         "${j.task}$before\n\nBefore you change anything, the check ends with [exit ${first.code}]:\n\n${shop.shown(first.text, 8_000)?}"
     }
