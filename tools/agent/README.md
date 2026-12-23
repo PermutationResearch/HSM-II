@@ -23,6 +23,9 @@ extensions for this kind of work.
    is spent, or when a round changes nothing.
 5. Prints the diff and the commands to apply or discard it.
 
+A run that stopped early, say at a usage limit, goes on in the same checkout
+with `agent resume NAME`. `--engine` or `--model` goes on with another model.
+
 ## Which model
 
 - `--engine claude` (the default) runs the Claude program with your plan. All

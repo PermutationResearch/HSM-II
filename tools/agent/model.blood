@@ -1,6 +1,6 @@
 namespace agent
 
-@derive(Copy)
+@derive(Copy, Eq, std.Json)
 pub enum Engine { Claude, Codex, Local }
 
 /// How to reach a model, and what it was told.
@@ -72,7 +72,7 @@ priv fn Mind.claude(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, secon
     let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())}}}}"
     let cmd = std.sys.command("/usr/bin/env")
     // Our few tools are always needed, so they should not have to be looked up.
-    for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(budget, 2)] { std.sys.arg(mut cmd, a) }
+    for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--resume"); std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, "--")

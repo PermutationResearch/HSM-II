@@ -115,7 +115,7 @@ priv fn Site.today_rows(s: Site, rows: [TodayRow], tone: Tone) -> Vec<Row> {
             },
             .None => .Nothing,
         }
-        out.push(Row { text: r.text.clone(), detail: r.next.clone() ?? "", side: r.age.clone() ?? "", tone: tone.clone(), open })
+        out.push(Row { text: r.text.clone(), detail: r.next.clone() ?? "", side: r.age.clone() ?? "", tone: tone, open })
     }
     out
 }
@@ -270,7 +270,7 @@ priv fn Site.runs(s: Site, title: str, status: str, most: str, tone: Tone) -> Se
     let .Ok(r) = went else { if went is .Err(e) { out.trouble = e.why.clone() }; return out }
     for x in r.runs {
         let what = one_line(x.summary.clone() ?? "", 200)
-        out.rows.push(Row { text: if what.is_empty() { "Agent run" } else { what }, detail: x.external_system.clone() ?? "", side: since(if x.finished_at is .Some(_) { x.finished_at.clone() } else { x.started_at.clone() }), tone: tone.clone(), open: .Link { url: "${s.console}/workspace/runs/${x.id}" } })
+        out.rows.push(Row { text: if what.is_empty() { "Agent run" } else { what }, detail: x.external_system.clone() ?? "", side: since(if x.finished_at is .Some(_) { x.finished_at.clone() } else { x.started_at.clone() }), tone: tone, open: .Link { url: "${s.console}/workspace/runs/${x.id}" } })
     }
     if out.rows.is_empty() { out.note = "None." }
     out

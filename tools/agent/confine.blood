@@ -10,7 +10,7 @@ pub extern service Posix {
     fn pid() -> i32 = "getpid";
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 pub enum Network { None, Local, All }
 
 /// Where an agent works, and what it may reach.

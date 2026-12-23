@@ -5,8 +5,7 @@ pub struct Job {
     pub check: str
     pub dir: str
     pub rev: str
-    pub budget: f64
-    pub minutes: u64
+    pub limits: Limits
     pub network: Network
     pub engine: Engine
     pub model: str
@@ -14,6 +13,9 @@ pub struct Job {
     /// This program's own path.
     pub me: str
 }
+
+@derive(Copy)
+pub struct Limits { pub budget: f64, pub minutes: u64 }
 
 @derive(std.Json)
 priv struct Opened { path: str = "" }
@@ -53,50 +55,97 @@ priv fn Shop.check(s: Shop, check: str, until: i64) -> Ran needs { Machine } fai
     ran
 }
 
-/// Runs a task in a checkout of its own until the check passes, or the money,
-/// the time or the progress runs out. Leaves a diff to review.
+/// What it takes to go on with a run later.
+@derive(std.Json)
+pub struct Saved {
+    pub task: str
+    pub check: str
+    pub root: str
+    pub network: Network
+    pub engine: Engine
+    pub model: str
+    pub url: str
+    /// The conversation so far, or empty.
+    pub talk: str = ""
+}
+
+/// Our own folder for the run `name`, out of the agent's reach.
+priv fn desk_of(name: str) -> str needs { Machine } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
+}
+
+/// Runs a task in a checkout of its own.
 pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let started = std.sys.Clock.wall()
-    let until = started.ns + j.minutes.to_i64() * 60_000_000_000
-    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(started)[0..19].clone(), "-", ""), ":", ""), "T", "-")
+    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
     let name = "agent-$stamp-${Posix.pid()}"
     let words: Vec<str> = ["--json", "new", j.dir.clone(), "--name", name.clone()]
     if !j.rev.is_empty() { words.push("--rev"); words.push(j.rev.clone()) }
     let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
-    let root = made.checkout.path.clone()
-    std.sys.Stdio.eprintln("checkout: $root")
-
-    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
-    let desk = std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
-    let scratch = std.path.join(desk, "tmp")
+    let desk = desk_of(name)
     std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
     std.sys.Fs.create_dir_mode(desk, 448)?
-    std.sys.Fs.create_dir_mode(scratch, 448)?
-    let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network.clone(), log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
-    let mind = Mind { engine: j.engine.clone(), model: j.model.clone(), url: j.url.clone(), rules: rules_for(root, j.check), desk: desk.clone(), me: j.me.clone() }
+    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: made.checkout.path.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone() }
+    work(name, saved, false, j.limits, j.me)?
+}
+
+/// Goes on with a run that stopped, with fresh limits and, if named, another
+/// engine or model.
+pub fn resume_job(name: str, engine: Option<Engine>, model: str, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
+    let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "run.json")) ?? fail Failed { why: "there is no run $name to go on with" }
+    let saved = std.json.decode<Saved>(text) ?? fail Failed { why: "the record of $name is not understood" }
+    if !(std.sys.Fs.exists(saved.root) ?? false) { fail Failed { why: "the checkout of $name is gone" } }
+    if engine is .Some(other) && other != saved.engine {
+        // Another engine knows neither the conversation nor the model.
+        saved.engine = other
+        saved.talk = ""
+        saved.model = ""
+    }
+    if !model.is_empty() { saved.model = model.clone() }
+    work(name, saved, true, limits, me)?
+}
+
+priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(desk, "run.json"), std.json.encode(saved))?
+}
+
+/// Works until the check passes, or the money, the time or the progress runs
+/// out. Leaves a diff to review.
+priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let j = given.clone()
+    let until = std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000
+    let desk = desk_of(name)
+    let scratch = std.path.join(desk, "tmp")
+    std.sys.Stdio.eprintln("checkout: ${j.root}")
+    if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
+    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
+    let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check), desk: desk.clone(), me: me.clone() }
+    keep(desk, j)?
 
     // The model starts from what is wrong now, not from having to find it out.
     let first = shop.check(j.check, until)?
+    let passed = again && first.code == 0
+    let before = if again { "\n\nAn earlier attempt at this was stopped. What it changed is still in the files; see it with `git diff`." } else { "" }
     let prompt = if first.code == 0 {
-        std.sys.Stdio.eprintln("note: the check passes already, so it cannot show that the task is done")
+        if !again { std.sys.Stdio.eprintln("note: the check passes already, so it cannot show that the task is done") }
         "${j.task}\n\nThe check passes already. It must still pass when you are done."
     } else {
-        "${j.task}\n\nBefore any change, the check ends with [exit ${first.code}]:\n\n${shop.shown(first.text, 8_000)?}"
+        "${j.task}$before\n\nBefore you change anything, the check ends with [exit ${first.code}]:\n\n${shop.shown(first.text, 8_000)?}"
     }
-    let talk: str = ""
     let spent: f64 = 0.0
     let last: str = ""
-    let passed = false
     let why: str = ""
     let round: u64 = 0
-    while true {
+    while !passed {
         round += 1
         let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
         if left <= 0 { why = "out of time"; break }
-        if spent >= j.budget { why = "the budget of $$${std.text.fmt_f64_fixed(j.budget, 2)} is spent"; break }
-        let went = try mind.turn(shop, prompt, talk, j.budget - spent, left.to_u64())
+        if spent >= limits.budget { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
+        let went = try mind.turn(shop, prompt, j.talk, limits.budget - spent, left.to_u64())
         let turn = match went { .Ok(t) => t, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
         spent += turn.cost
+        if !turn.talk.is_empty() { j.talk = turn.talk.clone(); keep(desk, j)? }
         if !turn.said.is_empty() { std.sys.Stdio.eprintln("\n${turn.said}\n") }
         append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"round\":$round,\"said\":${std.json.encode(turn.said)},\"trouble\":${std.json.encode(turn.trouble)},\"cost_usd\":${turn.cost}}\n")?
         // Its own word is not evidence.
@@ -108,7 +157,6 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
         let now = checkout(["diff", name.clone(), "--patch"])?
         if round > 1 && now == last { why = "it changed nothing in its last round"; break }
         last = now
-        talk = turn.talk.clone()
         prompt = "The check still fails.\n\n    ${j.check}\n\n[exit ${ran.code}]\n${shop.shown(ran.text, 8_000)?}\n\nFind the cause and go on."
     }
 
@@ -122,7 +170,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     if passed {
         std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
     } else {
-        std.sys.Stdio.eprintln("check FAILED: ${j.check}")
+        std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
     if passed { 0 } else { 1 }

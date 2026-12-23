@@ -27,6 +27,16 @@ priv enum Command {
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
         url: str = "http://127.0.0.1:11434/v1",
     },
+    /// Go on with a run that stopped, in the same checkout.
+    Resume {
+        @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
+        name: str,
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
+        @cli.Command(help: "Go on with another engine: claude, codex or local")
+        engine: str = "",
+        model: str = "",
+    },
     /// Offer the tools, confined to a folder, over stdio (Model Context Protocol).
     Tools {
         root: str,
@@ -41,12 +51,19 @@ priv fn network_of(word: str) -> Network fails { Failed } {
     match word { "none" => .None, "local" => .Local, "all" => .All, _ => fail Failed { why: "--network is none, local or all" } }
 }
 
+priv fn engine_of(word: str) -> Engine fails { Failed } {
+    match word { "claude" => .Claude, "codex" => .Codex, "local" => .Local, _ => fail Failed { why: "--engine is claude, codex or local" } }
+}
+
 priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     match c.command {
         .Run { task, check, dir, rev, budget, minutes, network, engine, model, url } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            let with: Engine = match engine { "claude" => .Claude, "codex" => .Codex, "local" => .Local, _ => fail Failed { why: "--engine is claude, codex or local" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), budget, minutes, network: network_of(network)?, engine: with, model: model.clone(), url: url.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), me: me.clone() })?
+        },
+        .Resume { name, budget, minutes, engine, model } => {
+            let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
+            resume_job(name, other, model, Limits { budget, minutes }, me)?
         },
         .Tools { root, scratch, log, network } => {
             let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone() }

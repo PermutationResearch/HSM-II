@@ -159,12 +159,13 @@ else: print(json.dumps({"settled":"unsettled" not in c,"action_id":"a1"}))
 });
 
 /** Runs a task against a model that plays these steps, whatever it is asked. */
-async function play(t, l, steps, check = "grep -q goodbye greet.txt") {
+async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = null) {
   const asked = [];
   const server = createServer(async (req, res) => {
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
     const step = steps[asked.length - 1] ?? "I am done.";
+    if (step === 401) return res.writeHead(401).end("usage limit");
     if (step === 503) return res.writeHead(503).end("busy");
     const call = (name, args) => ({ id: `c${asked.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } });
     const message = typeof step === "string" ? { content: step } : { content: null, tool_calls: [call(...step)] };
@@ -173,7 +174,11 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt") {
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
-  const child = spawn(BIN, ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
+  if (resume) {
+    const file = join(l.root, "state", resume, "run.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), url }));
+  }
+  const child = spawn(BIN, resume ? ["resume", resume] : ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
     env: { ...l.env, AGENT_API_KEY: "k-1" }, stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -224,6 +229,25 @@ test("a busy model server is asked again", async (t) => {
   const r = await play(t, l, [503, ["write", { path: "greet.txt", content: "goodbye\n" }], "Done."]);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.asked.length, 3);
+});
+
+test("a run that was cut off goes on where it stopped", async (t) => {
+  const l = lab(t);
+  writeFileSync(join(l.src, "other.txt"), "x\n");
+  const cut = await play(t, l, [["write", { path: "other.txt", content: "half done\n" }], "Half.", 401]);
+  assert.equal(cut.code, 1);
+  assert.match(cut.err, /agent stopped: [^]*usage limit/);
+  assert.match(cut.err, /resume: {2}code-agent resume agent-/);
+  const on = await play(t, l, [["write", { path: "greet.txt", content: "goodbye\n" }], "Done."], undefined, cut.name);
+  assert.equal(on.code, 0, on.err);
+  const { messages } = on.asked[0].body;
+  assert.ok(messages.some((m) => m.content === "Half."), "it remembers the conversation");
+  assert.match(messages.at(-1).content, /earlier attempt/);
+  assert.match(on.out, /half done/);
+  assert.match(on.out, /\+goodbye/);
+  const done = await play(t, l, [], undefined, cut.name);
+  assert.equal(done.code, 0);
+  assert.equal(done.asked.length, 0, "a check that passes by now costs nothing");
 });
 
 test("a run that gets nowhere stops, and fails", async (t) => {
