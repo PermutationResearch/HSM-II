@@ -3,6 +3,7 @@
 
   run.py --verify                      prove every hidden test fails before and passes after the fix
   run.py --out DIR [--tasks a,b] [--agents persist] [--repeats N] [--jobs N] [--total-usd N]
+  run.py --out DIR --agents persist,roboomp,omp,code-agent    all four on one model, through one omp login
   run.py --out DIR --agents code-agent,claude --model haiku    our agent and plain Claude Code, on your Claude login
   run.py --report DIR                  rebuild the table from the saved records
 
@@ -28,9 +29,10 @@ HERE = Path(__file__).resolve().parent
 TASKS = HERE / "tasks"
 HOME = Path.home()
 ROBOOMP_PYTHON = Path(os.environ.get("ROBOOMP_PYTHON", HOME / "hsm-stack/roboomp-venv/bin/python"))
-AGENTS = ("persist", "roboomp")
+AGENTS = ("persist", "roboomp", "omp", "code-agent")
 ON_CLAUDE = ("code-agent", "claude")
 TOOLS = HERE.parents[1] / "tools"
+CODE_AGENT = (os.environ.get("AGENT_BIN") or str(TOOLS / "agent/agent"), "run")
 DEFAULT_MODEL, THINKING = "openai-codex/gpt-6-luna", "high"
 RUN_USD, RUN_MINUTES = 0.25, 10
 # The provider refused the account. That says nothing about the agent, so it is never scored.
@@ -144,12 +146,14 @@ def run_one(agent, task, repeat, model, keep):
     title, _, body = (TASKS / task / "issue.md").read_text().removeprefix("# ").partition("\n")
     body = f"{body.strip()}\n\nThe tests run with `{check}`."
 
-    if agent in ON_CLAUDE:
+    if agent in ON_CLAUDE and "/" not in model:
         return run_on_claude(agent, task, repeat, model, keep, work, seed, check, f"{title}\n\n{body}")
 
     omp = work / "bin/omp"
     omp.parent.mkdir()
-    limits = f"--session-dir '{work}/sessions'" if agent == "persist" else f"--max-cost {RUN_USD}"
+    # code-agent sets its own session folder and spending limit.
+    limits = {"persist": f"--session-dir '{work}/sessions'", "roboomp": f"--max-cost {RUN_USD}",
+              "omp": f"--session-dir '{work}/sessions' --max-cost {RUN_USD}", "code-agent": ""}[agent]
     # roboomp gives omp an empty data folder. Undo that, so both agents use the same omp login.
     omp.write_text(f"#!/bin/sh\nunset XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME\nexec '{shutil.which('omp')}' \"$@\" --thinking {THINKING} {limits}\n")
     omp.chmod(0o755)
@@ -161,6 +165,12 @@ def run_one(agent, task, repeat, model, keep):
     if agent == "persist":
         command = ["oc", "persist", "--print", "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
                    "--verify", check, "--model", model, f"{title}\n\n{body}"]
+    elif agent == "omp":
+        command = [str(omp), "--print", "--auto-approve", "--max-time", f"{RUN_MINUTES}m", "--model", model, f"{title}\n\n{body}"]
+    elif agent == "code-agent":
+        env |= code_agent_env(work)
+        command = [*CODE_AGENT, "--engine", "omp", "--model", model, "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
+                   "--dir", str(seed), "--check", check, f"{title}\n\n{body}"]
     else:
         git(work, "clone", "-q", "--bare", str(seed), str(work / "upstream.git"))
         (work / "job.json").write_text(json.dumps({"title": title, "body": body}))
@@ -203,15 +213,27 @@ def run_one(agent, task, repeat, model, keep):
         tree = work / "delivered"
         git(work, "clone", "-q", *(["-b", pulls[0]["head"]["ref"].split(":")[-1]] if pulls else []),
             str(work / "upstream.git"), str(tree))
+    elif agent == "code-agent":
+        tree = its_copy(work) or seed
     return finish(record, task, tree, work, keep)
+
+
+def code_agent_env(work):
+    return {"CHECKOUT_BIN": str(TOOLS / "checkout/checkout"), "CHECKOUTS_DIR": str(work / "copies"), "CHECKOUTS_STATE": str(work / "checkouts"),
+            "CODE_INDEX_BIN": str(TOOLS / "code-index/code-index"), "CODE_INDEX_DB": str(work / "index.sqlite"), "AGENT_STATE": str(work / "state")}
+
+
+def its_copy(work):
+    """code-agent works in a private copy, and that is what gets scored."""
+    copies = sorted((work / "copies").glob("*/.git"))
+    return copies[0].parent if copies else None
 
 
 def run_on_claude(agent, task, repeat, model, keep, work, seed, check, report):
     env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
     if agent == "code-agent":
-        env |= {"CHECKOUT_BIN": str(TOOLS / "checkout/checkout"), "CHECKOUTS_DIR": str(work / "copies"), "CHECKOUTS_STATE": str(work / "checkouts"),
-                "CODE_INDEX_BIN": str(TOOLS / "code-index/code-index"), "CODE_INDEX_DB": str(work / "index.sqlite"), "AGENT_STATE": str(work / "state")}
-        command = [os.environ.get("AGENT_BIN") or str(TOOLS / "agent/agent"), "run", "--model", model, "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
+        env |= code_agent_env(work)
+        command = [*CODE_AGENT, "--model", model, "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
                    "--dir", str(seed), "--check", check, report]
     else:
         program = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or os.environ["CLAUDE_CODE_EXECPATH"]
@@ -230,8 +252,7 @@ def run_on_claude(agent, task, repeat, model, keep, work, seed, check, report):
     if agent == "claude":
         shutil.copy(log, work / "agent.log")
     record = {"agent": agent, "task": task, "repeat": repeat, "model": model, "exit": code, "seconds": seconds, **claude_usage(work)}
-    copies = sorted((work / "copies").glob("*/.git")) if agent == "code-agent" else []
-    return finish(record, task, copies[0].parent if copies else seed, work, keep)
+    return finish(record, task, its_copy(work) or seed, work, keep)
 
 
 def finish(record, task, tree, work, keep):
@@ -258,7 +279,7 @@ def report(folder):
     records = [json.loads(path.read_text()) for path in sorted(folder.glob("*-*.json"))]
     print("| Agent | Hidden tests passed | Said done but failed | Median time | Median cost | Total cost |")
     print("| --- | --- | --- | --- | --- | --- |")
-    agents = [a for a in AGENTS + ON_CLAUDE if any(r["agent"] == a for r in records)]
+    agents = [a for a in (*AGENTS, "claude") if any(r["agent"] == a for r in records)]
     for agent in agents:
         mine = [r for r in records if r["agent"] == agent]
         if mine:
@@ -278,7 +299,7 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--tasks", default="")
-    parser.add_argument("--agents", default=",".join(AGENTS))
+    parser.add_argument("--agents", default="persist,roboomp")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--total-usd", type=float, default=3.0)

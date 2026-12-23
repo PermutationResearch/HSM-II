@@ -2,7 +2,7 @@
 
   python3 bench/agent-loops/test_run.py
 
-Both real agents run. The stand-in model applies the known fix through their own
+All four real agents run; build `tools/` first. The stand-in model applies the known fix through their own
 tools, so this proves that a correct fix is delivered, scored and recorded.
 """
 
@@ -62,7 +62,8 @@ class Model(BaseHTTPRequestHandler):
         if self.server.refuse:
             return self.reply(402, "application/json", b'{"error":{"message":"Insufficient Balance"}}')
         calls = [item for item in request["input"] if item.get("type") == "function_call"]
-        script = steps(json.dumps(request), self.server.solved)
+        offered = [tool.get("name", "") for tool in request.get("tools") or []]
+        script = [step for step in steps(json.dumps(request), self.server.solved) if step != VERIFY or VERIFY in offered]
         last = len(calls) >= len(script) - 1
         step = (script[-1] if last else script[len(calls)]) if request.get("tools") else "ok"
         if last or not request.get("tools"):
@@ -70,7 +71,7 @@ class Model(BaseHTTPRequestHandler):
                     "content": [{"type": "output_text", "text": step, "annotations": []}]}
         else:
             item = {"type": "function_call", "id": f"f{len(calls)}", "call_id": f"c{len(calls)}",
-                    "name": VERIFY if step == VERIFY else "bash",
+                    "name": VERIFY if step == VERIFY else next((name for name in offered if name.endswith("bash")), "bash"),
                     "arguments": json.dumps({} if step == VERIFY else {"command": step}), "status": "completed"}
         usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
                  "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}
