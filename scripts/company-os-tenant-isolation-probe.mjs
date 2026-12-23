@@ -19,6 +19,8 @@
 //
 // Usage:
 //   node scripts/company-os-tenant-isolation-probe.mjs --database-url URL [--company UUID] [--write FILE]
+// An empty table cannot leak, so fill a throwaway database first with
+// scripts/company-os-tenant-isolation-probe-seed.sql.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";

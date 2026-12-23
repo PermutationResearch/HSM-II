@@ -134,10 +134,16 @@ test("no database authority lane can bypass row-level security", () => {
     "every enforced table needs a tenant-bound policy",
   );
   // Policies that do not consult the signed tenant context widen reads across
-  // companies. Only the declared analytical read on spend_events is allowed
-  // (migrations/20260911020000__spend_events_tenant_write_rls.sql); adding
-  // another requires extending this allowlist in review.
-  const declaredCrossTenantPolicies = [["spend_events", "spend_events_global_read"]];
+  // companies. Two reasons are declared: the analytical read on spend_events
+  // (migrations/20260911020000__spend_events_tenant_write_rls.sql), and two
+  // tables whose runtime handlers do not all set a context yet, where only the
+  // read-only lane is bound (migrations/20261209010000__analytics_source_tenant_rls.sql).
+  // Adding another requires extending this allowlist in review.
+  const declaredCrossTenantPolicies = [
+    ["company_business_sources", "company_business_sources_unchanged_access"],
+    ["company_orders", "company_orders_unchanged_access"],
+    ["spend_events", "spend_events_global_read"],
+  ];
   const crossTenantPolicies = inventory.tables.flatMap((table) =>
     table.policies
       .filter((policy) => !policy.tenant_bound)
@@ -148,6 +154,16 @@ test("no database authority lane can bypass row-level security", () => {
     declaredCrossTenantPolicies,
     "undeclared policy without a tenant predicate",
   );
+  // Permissive policies are ORed, so an open one for every command cancels a tenant-bound one beside it.
+  const cancelled = inventory.tables
+    .filter(
+      (table) =>
+        table.policies.some(
+          (policy) => policy.permissive && policy.command === "*" && !policy.tenant_bound,
+        ) && table.policies.some((policy) => policy.permissive && policy.tenant_bound),
+    )
+    .map((table) => table.table);
+  assert.deepEqual(cancelled, [], "an open policy cancels this table's tenant isolation");
   assert.equal(
     inventory.summary.rls_without_policy,
     0,

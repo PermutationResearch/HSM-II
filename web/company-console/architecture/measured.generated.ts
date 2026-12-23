@@ -21,7 +21,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'console-server': { count: 264, loc: 54197 },
   'console-ui': { count: 334, loc: 92188 },
   'decision-engine': { count: 5, loc: 2101 },
-  'durable-state': { count: 586, loc: 131041 },
+  'durable-state': { count: 587, loc: 131050 },
   'executor': { count: 59, loc: 15344 },
   'extensions': { count: 25, loc: 24362 },
   'financial-directory': { count: 5, loc: 359 },
