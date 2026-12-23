@@ -1,0 +1,86 @@
+namespace desk
+
+/// What a row does when it is opened.
+@derive(std.Json)
+@std.Json(tag: "do")
+pub enum Open {
+    Nothing,
+    /// A page in the browser.
+    Link { url: str },
+    /// The Console, signed in with a one-time link.
+    Workspace,
+    /// A command in a new terminal tab.
+    Run { words: Vec<str> },
+    /// A governed chat that starts on this issue.
+    Issue { id: str, title: str },
+}
+
+@derive(std.Json)
+pub enum Tone { Plain, Quiet, Good, Warn, Bad }
+
+@derive(std.Json)
+pub struct Row {
+    pub text: str
+    /// Smaller, below the text.
+    pub detail: str = ""
+    /// At the right end: an age, a priority, a count.
+    pub side: str = ""
+    pub tone: Tone = .Plain
+    pub open: Open = .Nothing
+}
+
+@derive(std.Json)
+pub struct Section {
+    pub title: str
+    pub rows: Vec<Row> = []
+    /// Said when there are no rows, or after them.
+    pub note: str = ""
+    /// Why this could not be read.
+    pub trouble: str = ""
+}
+
+@derive(std.Json)
+pub struct Page {
+    pub name: str
+    pub count: u64 = 0
+    pub sections: Vec<Section> = []
+}
+
+/// Everything the window shows, as last read.
+@derive(std.Json)
+pub struct Board {
+    pub version: u64 = 1
+    pub read_at: str = ""
+    /// Still being read; pages appear as they are ready.
+    pub reading: bool = false
+    pub ready: bool = false
+    pub headline: str = "Not read yet"
+    pub needs: u64 = 0
+    pub logged_in: bool = false
+    pub pages: Vec<Page> = []
+}
+
+pub fn Board.put(mut b: Board, move page: Page) {
+    for i in 0..b.pages.len() {
+        if b.pages[i].name == page.name { b.pages[i] = move page; return }
+    }
+    b.pages.push(move page)
+}
+
+/// For a terminal.
+pub fn Board.text(b: Board) -> str {
+    let out = "${b.headline}\n"
+    for p in b.pages {
+        for s in p.sections {
+            out.push("\n${p.name}: ${s.title}\n")
+            if !s.trouble.is_empty() { out.push("  ! ${s.trouble}\n") }
+            for r in s.rows {
+                let side = if r.side.is_empty() { "" } else { "  [${r.side}]" }
+                let detail = if r.detail.is_empty() { "" } else { "  (${r.detail})" }
+                out.push("  ${r.text}$side$detail\n")
+            }
+            if !s.note.is_empty() { out.push("  ${s.note}\n") }
+        }
+    }
+    out
+}

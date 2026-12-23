@@ -1,0 +1,192 @@
+namespace desk
+
+pub enum Msg { Poll, Refresh, Tab(u64), Step(i64), Pick(u64), OpenPicked, OpenThis(Open) }
+
+pub struct State {
+    pub board: Board
+    pub tab: u64 = 0
+    /// The chosen row, counted over the whole page.
+    pub row: u64 = 0
+    /// The person chose that row, so doing it again opens it.
+    pub chosen: bool = false
+    /// The page is drawn from this row on, so that arrows keep the choice in sight.
+    pub first: u64 = 0
+    pub said: str = ""
+    pub at: str = ""
+    pub me: str
+    /// When reading was last started, to notice one that never ends.
+    pub asked_ns: i64 = 0
+}
+
+/// How far under the first row the choice may go; this many fit even when titles wrap.
+const ROWS_BELOW: u64 = 6
+
+/// A reading that takes longer than this has died.
+priv const LONGEST_NS: i64 = 180_000_000_000
+priv const EVERY_NS: i64 = 300_000_000_000
+
+priv fn State.page(s: State) -> Option<Page> { if s.tab < s.board.pages.len() { .Some(s.board.pages[s.tab].clone()) } else { .None } }
+
+pub fn Page.rows(p: Page) -> u64 {
+    let n: u64 = 0
+    for s in p.sections { n += s.rows.len() }
+    n
+}
+
+pub fn Page.row(p: Page, at: u64) -> Option<Row> {
+    let left = at
+    for s in p.sections {
+        if left < s.rows.len() { return .Some(s.rows[left].clone()) }
+        left -= s.rows.len()
+    }
+    .None
+}
+
+/// Where `page` draws the chosen row.
+pub fn State.row_id(s: State) -> Option<ui.Id> {
+    let .Some(p) = s.page() else { return .None }
+    let left = s.row
+    for i in 0..p.sections.len() {
+        if left < p.sections[i].rows.len() {
+            return .Some(ui.key("root").child("page-${s.tab}-${s.first}").index(i).child("rows").index(s.row))
+        }
+        left -= p.sections[i].rows.len()
+    }
+    .None
+}
+
+priv struct Ink { root: ui.StyleId, title: ui.StyleId, muted: ui.StyleId, head: ui.StyleId, card: ui.StyleId, plain: ui.StyleId, picked: ui.StyleId, text: ui.StyleId, small: ui.StyleId, good: ui.StyleId, warn: ui.StyleId, bad: ui.StyleId }
+
+priv fn color(r: f32, g: f32, b: f32) -> Option<ui.Color> { .Some(ui.Color { r, g, b, a: 1.0 }) }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let ink = Ink {
+        root: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) }),
+        title: v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }),
+        muted: v.style(ui.Style { font: small, color: .Some(t.muted) }),
+        head: v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) }),
+        card: v.style(ui.Style { radius: 10.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), clip_children: true }),
+        plain: v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), hover_bg: .Some(t.border) }),
+        picked: v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), bg: .Some(t.border) }),
+        text: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) }),
+        small: v.style(ui.Style { font: small, color: .Some(t.muted) }),
+        good: v.style(ui.Style { font: small, color: color(0.45, 0.80, 0.55) }),
+        warn: v.style(ui.Style { font: small, color: color(0.93, 0.74, 0.38) }),
+        bad: v.style(ui.Style { font: small, color: color(0.95, 0.50, 0.47) }),
+    }
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: ink.root }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("title", if s.board.needs > 0 { "Company OS · ${s.board.needs} need you" } else { "Company OS" }, ink.title)
+                v.text("headline", s.board.headline, if s.board.ready { ink.good } else { ink.warn })
+            }
+            ui.kit.button(mut v, "refresh", if s.board.reading { "Reading…" } else { "Refresh" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.board.reading }, .Dark, .Refresh)
+        }
+        let labels: Vec<str> = []
+        for p in s.board.pages { labels.push(if p.count > 0 { "${p.name} ${p.count}" } else { p.name.clone() }) }
+        if !labels.is_empty() { ui.kit.tabs(mut v, "tabs", labels, s.tab, .Pill, .Dark) { i => Msg.Tab(i) } }
+        v.scroll("page-${s.tab}-${s.first}", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+            if s.page() is .Some(p) { page(p, s.first, if s.chosen { .Some(s.row) } else { .None }, ink, mut v) }
+        }
+        v.row("foot", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("said", if s.said.is_empty() { "↑↓ choose   ↩ open   1–5 pages   R refresh   W Console" } else { s.said }, ink.muted)
+            v.space()
+            v.text("at", s.at, ink.muted)
+        }
+    }
+    v.key(.Up, ui.Mods {}, .Step(-1))
+    v.key(.Down, ui.Mods {}, .Step(1))
+    v.key(.Char { ch: 107 }, ui.Mods {}, .Step(-1))
+    v.key(.Char { ch: 106 }, ui.Mods {}, .Step(1))
+    v.key(.Enter, ui.Mods {}, .OpenPicked)
+    v.key(.Char { ch: 114 }, ui.Mods {}, .Refresh)
+    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
+    v.key(.Char { ch: 119 }, ui.Mods {}, .OpenThis(.Workspace))
+    for i in 0..5u64 { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods {}, .Tab(i)) }
+}
+
+/// When it was read, on the clock here.
+pub fn when_read(b: Board) -> str needs { std.sys.Clock } {
+    let t = try std.time.parse_rfc3339(b.read_at)
+    let .Ok(at) = t else { return "" }
+    let here = try { std.time.local(at)? } catch { _ => std.time.utc(at) }
+    let minute = here.time.minute.to_u64()
+    "read at ${here.time.hour.to_u64()}:${if minute < 10 { "0" } else { "" }}$minute"
+}
+
+priv fn page(p: Page, first: u64, picked: Option<u64>, ink: Ink, mut v: ui.View<Msg>) {
+    let at: u64 = 0
+    if first > 0 { v.text("above", "↑ $first more above", ink.muted) }
+    for i in 0..p.sections.len() {
+        let s: view Section = p.sections[i]
+        if at + s.rows.len() <= first && first > 0 { at += s.rows.len(); continue }
+        v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+            v.text("title", s.title, ink.head)
+            if !s.trouble.is_empty() { v.text("trouble", s.trouble, ink.bad) }
+            if !s.rows.is_empty() {
+                v.col("rows", ui.Box { style: ink.card }) { mut v =>
+                    for r in s.rows {
+                        if at >= first { row(r, at, picked is .Some(n) && n == at, ink, mut v) }
+                        at += 1
+                    }
+                }
+            }
+            if !s.note.is_empty() { v.text("note", s.note, ink.muted) }
+        }
+    }
+}
+
+priv fn row(r: Row, at: u64, picked: bool, ink: Ink, mut v: ui.View<Msg>) {
+    v.row_ix(at, ui.Box { align: .Center, gap: 10.0, style: if picked { ink.picked } else { ink.plain } }) { mut v =>
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("text", r.text, ink.text)
+            if !r.detail.is_empty() { v.text("detail", r.detail, ink.small) }
+        }
+        if !r.side.is_empty() { v.text("side", r.side, match r.tone { .Good => ink.good, .Warn => ink.warn, .Bad => ink.bad, _ => ink.small }) }
+    }
+    v.on_click(.Pick(at))
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk } {
+    match move msg {
+        .Poll => {
+            let now = std.sys.Clock.wall().ns
+            if s.board.reading || s.asked_ns == 0 || now - s.asked_ns < 3_000_000_000 {
+                s.board = load_board()
+                s.at = when_read(s.board)
+                if s.board.reading && now - s.asked_ns > LONGEST_NS { s.board.reading = false; s.said = "Reading did not finish; press R to try again" }
+            }
+            if s.asked_ns == 0 || now - s.asked_ns > EVERY_NS { start(mut s) }
+            cmds.after(std.time.millis(if s.board.reading { 300 } else { 1_000 }), .Poll)
+        },
+        .Refresh => if !s.board.reading { s.said = ""; start(mut s) },
+        .Tab(i) => if i < s.board.pages.len() { s.tab = i; s.row = 0; s.first = 0; s.chosen = false; s.said = "" },
+        .Step(by) => {
+            let rows = match s.page() { .Some(p) => p.rows(), .None => 0 }
+            if rows > 0 {
+                // The first press shows where the choice is.
+                if s.chosen { s.row = std.num.clamp(s.row.to_i64() + by, 0, rows.to_i64() - 1).to_u64() }
+                s.chosen = true
+                if s.row < s.first { s.first = s.row }
+                if s.row > s.first + ROWS_BELOW { s.first = s.row - ROWS_BELOW }
+            }
+        },
+        // One click chooses, a second on the same row opens.
+        .Pick(at) => if s.chosen && s.row == at { follow(mut s) } else { s.row = at; s.chosen = true },
+        .OpenPicked => if s.chosen { follow(mut s) },
+        .OpenThis(what) => s.said = site().open(what, s.board.logged_in),
+    }
+}
+
+priv fn follow(mut s: State) needs { Desk } {
+    let .Some(p) = s.page() else { return }
+    if p.row(s.row) is .Some(r) { s.said = site().open(r.open, s.board.logged_in) }
+}
+
+priv fn start(mut s: State) needs { Desk } {
+    s.asked_ns = std.sys.Clock.wall().ns
+    let went = try read_later(s.me)
+    match went { .Ok(_) => s.board.reading = true, .Err(e) => s.said = e.why.clone() }
+}

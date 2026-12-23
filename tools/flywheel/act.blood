@@ -167,6 +167,14 @@ pub fn act(dir: str, by: By, guard: Guard, command: Command, json: bool) -> Opti
             let made = edit(dir) { mut l => l.check(guard, [id.clone()])?; l.report_gate(by, l.resolve(id)?, report)? }?
             done(if json { std.json.encode(made) } else { "Recorded ${made.gate} by ${made.provider}: $status" })
         },
+        .Gate { action: .Import { file } } => {
+            let text = read_text(file)? ?? fail against("no such file: $file")
+            let rows = try { std.json.decode<Vec<BrResult>>(text)? } catch { e => fail invalid("file", e.format()) }
+            let made = edit(dir) { mut l => l.check(guard, [])?; let taken = rows.clone(); l.import_gates(by, mut taken)? }?
+            if json { return done(std.json.encode(made)) }
+            let skipped = if made.unknown_issues.is_empty() { "" } else { "\nSkipped issues not in the ledger: ${std.text.join(made.unknown_issues, ", ")}" }
+            done("Imported ${made.imported} gate results$skipped")
+        },
         .Repair => {
             let anchor = std.path.join(dir, "beads.base.jsonl")
             if !(std.sys.Fs.exists(anchor) ?? true) { write_text(anchor, "")? }

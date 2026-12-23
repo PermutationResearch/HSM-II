@@ -1,0 +1,38 @@
+namespace desk
+
+@derive(cli.Command)
+@cli.Command(name: "desk", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Print what the window shows.
+    Read {
+        json: bool,
+        @cli.Command(help: "Keep it for the window too")
+        save: bool,
+    },
+}
+
+priv fn window(me: str) -> u8 needs { Desk, ui.WindowHost } {
+    ui.app.run("Company OS", 860.0, 720.0, State { board: load_board(), at: when_read(load_board()), me: me.clone() }, draw) { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "desk" }
+    let words = std.os.args()
+    // The toolkit reads --headless-render itself: it draws to a picture, for tests.
+    if words.len() == 0 || words[0] == "--headless-render" { return provide { ui.WindowHost } { window(me) } }
+    try {
+        match cli.parse<Cli>(words)?.command {
+            .Read { json, save } => {
+                let b = read_all(save)?
+                std.sys.Stdio.write_out(if json { "${std.json.encode(b)}\n" } else { b.text() })?
+                0
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("desk: ${kind.message()}"); 1 },
+        u => cli.report(u),
+    }
+}

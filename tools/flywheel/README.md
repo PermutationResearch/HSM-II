@@ -27,6 +27,10 @@ what the installed tools print. No `br` or `bv` source was read or decompiled.
 The ledger is the nearest `.beads` folder, or `$BEADS_DIR`. In a Git worktree
 that is the worktree's own copy, so set `BEADS_DIR` to use the main one.
 
+`flywheel gate import FILE` brings over `br`'s gate results, once, from a JSON
+array of `gate_result_history` rows, each with the issue's `current_revision`.
+`history.sql` prints that array.
+
 ## What to do next
 
     flywheel next              the best thing to start, and why
@@ -39,10 +43,12 @@ marks at ten), and a tenth age (full marks at ninety days).
 
 ## Standing in for `br` and `bv`
 
-Scripts can keep calling the old names. Two small files on `PATH` do it, each
-running `exec flywheel "$@"`. Old `bv` options such as `--robot-triage` are
-translated; reports nothing of ours reads (sprints, forecast, suggestions,
-label flow, orphans, metrics, graph pictures) are refused by name.
+Scripts can keep calling the old names. `bash tools/install.sh --old-names` puts
+two small files in place of `br` and `bv`; `--undo` puts the real ones back,
+which stay next to them as `br-original` and `bv-original`. Old `bv` options
+such as `--robot-triage` are translated. Reports nothing of ours reads (sprints,
+forecast, suggestions, label flow, orphans, metrics) still come from the real
+`bv`, which only reads the ledger.
 
 ## Tests
 

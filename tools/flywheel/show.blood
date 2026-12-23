@@ -252,6 +252,7 @@ pub fn Epic.json(e: Epic) -> str {
 @derive(std.Json)
 priv struct Claim {
     assignee: Option<str>
+    owner_kind: str = "swarm_agent"
     updated_at: str
     updated_age_minutes: i64
     stale_threshold_minutes: i64 = 120
@@ -259,23 +260,24 @@ priv struct Claim {
     classification: str
 }
 
-/// Work someone has claimed, and how long since it last changed.
+/// Work someone has claimed, and how long since it last changed. Age alone does
+/// not show that a claim was given up, so an old one is only marked as unproven.
 pub fn Ledger.coordination_json(l: Ledger, now: str) -> str {
     let claims: Vec<str> = []
     let counts: Map<str, u64> = Map.new()
     for i in l.select(Filter {}) {
         if !i.open() || i.status != "in_progress" && i.assignee.is_empty() { continue }
         let age = minutes_between(i.updated_at, now) ?? 0
-        let classification = if i.assignee.is_empty() { "unassigned" } else if age < 120 { "fresh" } else if age < 480 { "stale_candidate" } else { "abandoned_likely" }
+        let classification = if i.assignee.is_empty() { "unassigned" } else if age < 120 { "fresh" } else { "no_mail_snapshot" }
         counts.insert(classification.clone(), (counts.lookup(classification) ?? 0) + 1)
         let assignee: Option<str> = if i.assignee.is_empty() { .None } else { .Some(i.assignee.clone()) }
         let recent: Vec<Comment> = []
-        for k in 0..std.num.min(i.comments.len(), 3) { recent.push(i.comments[i.comments.len() - 1 - k].clone()) }
+        for k in 0..std.num.min(i.comments.len(), 2) { recent.push(i.comments[i.comments.len() - 1 - k].clone()) }
         let claim = Claim { assignee, updated_at: i.updated_at.clone(), updated_age_minutes: age, classification }
         claims.push("{\"issue\":${plus(l.row_json(i), "latest_comments", std.json.encode(recent))},\"assessment\":${std.json.encode(claim)}}")
     }
     let summary = "{\"total_claims\":${claims.len()},\"workspace\":${l.workspace_json(now)}"
-    for name in ["unassigned", "fresh", "stale_candidate", "abandoned_likely"] { summary.push(",\"$name\":${counts.lookup(name) ?? 0}") }
+    for name in ["unassigned", "fresh", "no_mail_snapshot"] { summary.push(",\"$name\":${counts.lookup(name) ?? 0}") }
     "{\"schema_version\":\"br.coordination.v1\",\"generated_at\":\"$now\",\"summary\":$summary},\"claims\":${listed(claims)}}"
 }
 

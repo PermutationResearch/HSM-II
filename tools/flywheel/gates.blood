@@ -177,6 +177,65 @@ pub fn Ledger.moved(mut l: Ledger, by: By, id: str, from: str, to: str) {
     l.gates_changed = true
 }
 
+/// A row of br's `gate_result_history`, with how many times the issue's status
+/// has changed until now.
+@derive(std.Json)
+pub struct BrResult {
+    pub id: u64
+    pub issue_id: str
+    pub from_status: str
+    pub to_status: str
+    pub status_revision: u64
+    pub gate: str
+    pub provider: str
+    pub passed: u64
+    pub note: Option<str>
+    pub recorded_by: Option<str>
+    pub recorded_at: str
+    pub current_revision: u64
+}
+
+@derive(std.Json)
+pub struct Imported { pub imported: u64, pub unknown_issues: Vec<str> }
+
+/// Takes over br's results, in id order. A `Moved` goes wherever the status
+/// changed after a result, so that old passes stay old.
+pub fn Ledger.import_gates(mut l: Ledger, by: By, mut rows: Vec<BrResult>) -> Imported needs { std.sys.Clock } fails { Refused } {
+    for event in l.gates { if event is .Reported { .. } { fail against("there are gate results already; import only into a ledger without any") } }
+    rows.sort_by { a, b => a.id.cmp(b.id) }
+    let out = Imported { imported: 0, unknown_issues: [] }
+    // Where each issue's latest row is.
+    let latest: Map<str, u64> = Map.new()
+    for i in 0..rows.len() {
+        let row: view BrResult = rows[i]
+        if l.find(row.issue_id) is .None {
+            if !out.unknown_issues.contains(row.issue_id) { out.unknown_issues.push(row.issue_id.clone()) }
+            continue
+        }
+        if row.passed > 1 { fail invalid("passed", "result ${row.id} has ${row.passed}, not 0 or 1") }
+        if latest.lookup(row.issue_id) is .Some(before) && rows[before].status_revision != row.status_revision {
+            l.gates.push(.Moved { issue_id: row.issue_id.clone(), from_status: rows[before].from_status.clone(), to_status: row.from_status.clone(), recorded_at: by.now.clone() })
+        }
+        latest.insert(row.issue_id.clone(), i)
+        // SQLite writes `2026-11-16 01:12:54`, in UTC.
+        let at = if row.recorded_at.contains(" ") { "${row.recorded_at.replace(" ", "T")}Z" } else { row.recorded_at.clone() }
+        l.gates.push(.Reported {
+            id: row.id, issue_id: row.issue_id.clone(), from_status: row.from_status.clone(), to_status: row.to_status.clone(),
+            gate: row.gate.clone(), provider: row.provider.clone(), passed: row.passed == 1, note: row.note.clone() ?? "",
+            recorded_by: row.recorded_by.clone() ?? "", recorded_at: moment(at)?,
+        })
+        out.imported += 1
+    }
+    for i in latest.values_view() {
+        let row: view BrResult = rows[i]
+        if row.current_revision == row.status_revision { continue }
+        let now = l.get(row.issue_id)?.status
+        l.gates.push(.Moved { issue_id: row.issue_id.clone(), from_status: row.from_status.clone(), to_status: now, recorded_at: by.now.clone() })
+    }
+    l.gates_changed = out.imported > 0
+    out
+}
+
 /// Refuses while `issue` lacks a gate it needs to go to `to`.
 pub fn Ledger.enforce(l: Ledger, issue: Issue, to: str) fails { Refused } {
     let failing: Vec<str> = []

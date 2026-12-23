@@ -385,6 +385,8 @@ priv enum GateAction {
         to: Option<str>,
         note: Option<str>,
     },
+    /// Take over results from br's `gate_result_history`, given as a JSON array of rows.
+    Import { @cli.Command(positional: true) file: str },
     /// Show results and what is still needed.
     List { @cli.Command(positional: true) id: str },
 }
@@ -407,7 +409,7 @@ pub fn tidy(words: [str]) -> Vec<str> fails { Refused } {
         match word {
             "--json" | "--robot" => if !first.contains("--json") { first.push("--json") },
             "--unconditional" => first.push(word.to_owned()),
-            "--no-auto-import" | "--no-auto-flush" | "--no-daemon" | "--no-color" | "--quiet" | "-q" | "--wrap" => (),
+            "--no-auto-import" | "--no-auto-flush" | "--no-daemon" | "--no-color" | "--no-activity" | "--quiet" | "-q" | "--wrap" => (),
             "--actor" | "--if-revision" => if i + 1 < words.len() {
                 first.push(word.to_owned())
                 first.push(words[i + 1].clone())

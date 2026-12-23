@@ -100,6 +100,25 @@ test("a gate holds until it passes, and a pass does not outlive a status change"
   l.ok("close", id, "--reason", "x");
 });
 
+test("gate results brought over from br count only if the issue has not moved since", (t) => {
+  const l = ledger(t);
+  writeFileSync(l.file("policy.yaml"), POLICY);
+  const [fresh, moved, other] = ["a", "b", "c"].map((x) => l.add(x, "--labels", "checked"));
+  const row = (id, issue_id, more) => ({ id, issue_id, from_status: "open", to_status: "closed", status_revision: 0, current_revision: 0, gate: "suite", provider: "br", passed: 1, note: null, recorded_by: "old", recorded_at: "2026-11-16 01:12:54", ...more });
+  const from = join(l.dir, "rows.json");
+  const rows = [row(1, fresh, { passed: 0 }), row(2, moved, { current_revision: 2 }), row(3, fresh), row(4, "t-gone")];
+  writeFileSync(from, JSON.stringify(rows));
+  assert.deepEqual(l.json("gate", "import", from), { imported: 3, unknown_issues: ["t-gone"] });
+  const { history } = l.json("gate", "list", fresh);
+  assert.deepEqual(history.map((r) => [r.passed, r.provider, r.recorded_by, r.recorded_at]), [[false, "br", "old", "2026-11-16T01:12:54Z"], [true, "br", "old", "2026-11-16T01:12:54Z"]]);
+  l.ok("close", fresh, "--reason", "x");
+  assert.notEqual(l.run("close", moved, "--reason", "x").status, 0, "its status changed after the pass");
+  assert.notEqual(l.run("close", other, "--reason", "x").status, 0);
+  const before = readFileSync(l.file("gates.jsonl"), "utf8");
+  assert.equal(l.run("gate", "import", from).status, 4, "results are already there");
+  assert.equal(readFileSync(l.file("gates.jsonl"), "utf8"), before);
+});
+
 test("a policy that cannot be read stops everything", (t) => {
   const l = ledger(t);
   const id = l.add("a");
@@ -171,8 +190,22 @@ test("drift is measured from a baseline saved on purpose", (t) => {
   l.add("a");
   assert.equal(l.run("drift").status, 1);
   assert.notEqual(l.run("baseline").status, 0);
-  l.ok("baseline", "--why", "start");
+  l.ok("--save-baseline", "start");
   assert.equal(l.json("drift").has_drift, false);
   l.add("b");
   assert.equal(JSON.parse(l.run("drift", "--json").stdout).summary.critical, 0);
+});
+
+test("an old claim is unproven, not abandoned, and carries its two newest comments", (t) => {
+  const l = ledger(t);
+  const a = l.add("a");
+  l.ok("update", a, "--claim");
+  for (const text of ["one", "two", "three"]) l.ok("comments", "add", a, text);
+  const old = readFileSync(l.file("issues.jsonl"), "utf8").replace(/"updated_at":"[^"]*"/, '"updated_at":"2020-01-01T00:00:00Z"');
+  writeFileSync(l.file("issues.jsonl"), old);
+  const seen = l.json("coordination", "status");
+  assert.equal(seen.summary.no_mail_snapshot, 1);
+  assert.equal(seen.claims[0].assessment.classification, "no_mail_snapshot");
+  assert.deepEqual(seen.claims[0].issue.latest_comments.map((c) => c.text), ["three", "two"]);
+  assert.equal(l.json("stats", "--no-activity").summary.in_progress_issues, 1);
 });

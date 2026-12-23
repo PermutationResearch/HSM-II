@@ -1,0 +1,82 @@
+namespace desk
+
+/// Opens what a row points to. Nothing here decides or changes anything by
+/// itself: links open in the browser, commands in a terminal the person sees.
+pub fn Site.open(s: Site, what: Open, logged_in: bool) -> str needs { Desk } {
+    let went = try {
+        match what {
+            .Nothing => "",
+            .Link { url } => { s.quietly(["/usr/bin/open", url.clone()])?; "Opened $url" },
+            .Workspace => { s.quietly(["/usr/bin/open", s.signed_in()])?; "Opened the Console" },
+            .Run { words } => {
+                // A file to look at needs no terminal.
+                if words[0] == "/usr/bin/open" { s.quietly(words)? } else { s.terminal(words)? }
+                "Opened in a terminal"
+            },
+            .Issue { id, title } => {
+                if !logged_in { fail Failed { why: "Log this computer in first (Actions), then refresh" } }
+                if !plain(id) { fail Failed { why: "unexpected issue id" } }
+                s.terminal(s.os(["chat", "--start", start_on(id, title)]))?
+                "Started a governed chat on $id"
+            },
+        }
+    }
+    match went { .Ok(said) => said.clone(), .Err(e) => e.why.clone() }
+}
+
+priv fn plain(id: str) -> bool {
+    for i in 0..id.len() {
+        let c = id[i..i + 1]
+        if !"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-".contains(c) { return false }
+    }
+    !id.is_empty() && !id.starts_with("-")
+}
+
+priv fn start_on(id: str, title: str) -> str {
+    "Work on Beads issue $id: $title
+
+Read it first with `br show $id`, then its dependencies and the code it touches. Before changing anything, post the AGENTS.md preflight and a short plan, and wait for my go-ahead. When work starts, claim it through `node scripts/br-governed.mjs` (AGENTS.md, Beads Discipline)."
+}
+
+priv fn Site.quietly(s: Site, words: [str]) needs { Desk } fails { Failed } { let _ = worked(s.ask(words, 15)?, "open")? }
+
+/// `company-os open --print-url` gives a link that works once and signs the
+/// browser in, so the key never passes through here.
+priv fn Site.signed_in(s: Site) -> str needs { Desk } {
+    let got = try s.ask(s.os(["open", "--print-url"]), 15)
+    if got is .Ok(out) && out.status is .Code { code: 0 } {
+        let link = std.text.trim(out.stdout)
+        if link.starts_with("${s.console}/") && !link.contains("\n") { return link }
+    }
+    "${s.console}/workspace/start"
+}
+
+/// A new tab in Tern when it is installed, else a window of Terminal.
+priv fn Site.terminal(s: Site, words: [str]) needs { Desk } fails { Failed } {
+    if !s.tern.is_empty() {
+        // The words stay separate, so no title is ever read by a shell.
+        let tab: Vec<str> = [s.tern.clone(), "new", "tab", "--cwd", s.repo.clone(), "--keep-open", "--", "/bin/zsh", "-l", "-c", "exec \"$$0\" \"$$@\""]
+        for w in words { tab.push(w.clone()) }
+        let out = s.ask(tab, 10)?
+        if out.status is .Code { code: 0 } { return }
+    }
+    let line: str = "#!/bin/zsh -l\ncd ${quoted(s.repo)} &&"
+    for w in words { line.push(" "); line.push(quoted(w)) }
+    line.push("\nexec zsh -l\n")
+    let file = std.path.join(std.path.parent(board_path()) ?? "/tmp", "open.command")
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/tmp")?
+        std.sys.Fs.write_atomic(file, line)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $file: ${kind.message()}" } }
+    s.quietly(["/bin/chmod", "700", file.clone()])?
+    s.quietly(["/usr/bin/open", file])?
+}
+
+pub fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+/// Reads everything in the background; the window sees it through the file.
+pub fn read_later(me: str) needs { Desk } fails { Failed } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "\"$$0\" read --save >/dev/null 2>&1 &", me.clone()] { std.sys.arg(mut cmd, a) }
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => fail Failed { why: "could not start reading" } }
+}

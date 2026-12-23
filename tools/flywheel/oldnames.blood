@@ -26,6 +26,7 @@ pub fn from_bv(words: [str]) -> Option<Vec<str>> fails { Refused } {
             "--robot-drift" | "--check-drift" => name = ["drift"],
             "--bead-history" => { name = ["history", value]; i += 1 },
             "--history-since" => { rest.push("--since"); rest.push(value); i += 1 },
+            "--save-baseline" => { name = ["baseline", "--why", value]; i += 1 },
             "--as-of" => { rest.push("--as-of"); rest.push(value); i += 1 },
             "--agents" => { rest.push("--agents"); rest.push(value); i += 1 },
             "--hotspots-limit" => { rest.push("--limit"); rest.push(value); i += 1 },
