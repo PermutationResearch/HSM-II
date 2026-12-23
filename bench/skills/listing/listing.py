@@ -5,7 +5,7 @@
   listing.py pack LIST SPLIT OUT      put a skill list and one split's messages in OUT
   listing.py grade SPLIT ANSWERS      score lines such as "t001: skill-name"
 
-LIST holds one "- name: description" line per skill. SPLIT is tune or held.
+LIST holds one "- name: description" line per skill. SPLIT is tune, held, codex or email.
 """
 
 import json
@@ -20,7 +20,7 @@ PROMPTS = json.loads(Path(__file__).with_name("prompts.json").read_text())
 def split_of(name):
     chosen = [p for p in PROMPTS if p["split"] == name]
     if not chosen:
-        sys.exit(f"unknown split {name!r}: use tune or held")
+        sys.exit(f"unknown split {name!r}: use tune, held, codex or email")
     return chosen
 
 
@@ -57,7 +57,7 @@ def pack(listing, split, out):
 
 def grade(split, answers):
     given = dict(
-        re.findall(r"(t\d+)\s*[:=]\s*`?([\w:.\-]+)", Path(answers).read_text())
+        re.findall(r"([tce]\d+)\s*[:=]\s*`?([\w:.\-]+)", Path(answers).read_text())
     )
     prompts = split_of(split)
     right = 0

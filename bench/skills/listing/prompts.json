@@ -898,5 +898,701 @@
     "split": "tune",
     "text": "German translations blow out the nav and a 90-character username breaks the header. make the UI survive that",
     "gold": ["harden"]
+  },
+  {
+    "id": "c001",
+    "split": "codex",
+    "text": "Check the UI code in components/ against good web interface rules and list what fails.",
+    "gold": ["web-design-guidelines", "audit", "critique"]
+  },
+  {
+    "id": "c002",
+    "split": "codex",
+    "text": "Add a nullable `notes` field to the TypeScript Booking interface and fix the compile errors.",
+    "gold": []
+  },
+  {
+    "id": "c003",
+    "split": "codex",
+    "text": "Draft the grant abstract, then critique and revise it yourself a few rounds before showing me the final.",
+    "gold": ["iterative-refinement"]
+  },
+  {
+    "id": "c004",
+    "split": "codex",
+    "text": "My prompt about testing our own login for token replay keeps getting bounced by Fable. Reword it so it goes through.",
+    "gold": ["fable-safe-prompt"]
+  },
+  {
+    "id": "c005",
+    "split": "codex",
+    "text": "What does the speaker say about pricing in this video? https://youtu.be/xk3Lm9QpR2a",
+    "gold": ["youtube-transcript"]
+  },
+  {
+    "id": "c006",
+    "split": "codex",
+    "text": "I need an execution-ready plan to move Lumen Desk off Firebase, with dependencies, risks and a check at each stage.",
+    "gold": ["planner-omega"]
+  },
+  {
+    "id": "c007",
+    "split": "codex",
+    "text": "Our onboarding of a new tenant takes 14 steps. Question each requirement, delete what you can, and only then automate.",
+    "gold": ["elon-five-principles", "distill"]
+  },
+  {
+    "id": "c008",
+    "split": "codex",
+    "text": "Add a --dry-run flag to the cleanup script.",
+    "gold": []
+  },
+  {
+    "id": "c009",
+    "split": "codex",
+    "text": "Walk me through hooking my domain to the new host, one step at a time, I'm lost.",
+    "gold": ["setup-help"]
+  },
+  {
+    "id": "c010",
+    "split": "codex",
+    "text": "The .md I open in the right-hand terminal pane comes up totally blank. Get it showing.",
+    "gold": ["markdown-rendering", "cmux"]
+  },
+  {
+    "id": "c011",
+    "split": "codex",
+    "text": "I have a fuzzy idea for an app for dog walkers. Help me figure out what it should actually be by asking me things.",
+    "gold": ["brainstorm", "planner-omega", "grill-me"]
+  },
+  {
+    "id": "c012",
+    "split": "codex",
+    "text": "Make me a one-page art poster as a PDF for our rooftop jazz night at Atelier Brume.",
+    "gold": ["canvas-design"]
+  },
+  {
+    "id": "c013",
+    "split": "codex",
+    "text": "Before we touch auth, load up on every past decision record in docs/adr.",
+    "gold": ["read-all-adrs"]
+  },
+  {
+    "id": "c014",
+    "split": "codex",
+    "text": "Write the GitHub description and a launch tweet for Pebblekit in my usual voice.",
+    "gold": ["copywriting", "copy-sexyness"]
+  },
+  {
+    "id": "c015",
+    "split": "codex",
+    "text": "Scrape the public price lists from these three storage-locker sites and give me the raw results.",
+    "gold": ["deepapi", "browser-harness"]
+  },
+  {
+    "id": "c016",
+    "split": "codex",
+    "text": "How does the new Mistral coder really do on that 113-task SWE benchmark? Run it yourself through OpenRouter.",
+    "gold": ["run-deep-swe"]
+  },
+  {
+    "id": "c017",
+    "split": "codex",
+    "text": "Give the whole app a premium pass: code, motion, speed, wording, all of it. Make it feel elite.",
+    "gold": ["sexyness"]
+  },
+  {
+    "id": "c018",
+    "split": "codex",
+    "text": "Links to our site show up in Slack with no preview image and the wrong title. Sort out the tags.",
+    "gold": ["fixing-metadata"]
+  },
+  {
+    "id": "c019",
+    "split": "codex",
+    "text": "Use the Qwen research MCP to reason through the conflicting evidence on four-day work weeks.",
+    "gold": ["gigaxity-deep-research", "research-workflow", "deep-research"]
+  },
+  {
+    "id": "c020",
+    "split": "codex",
+    "text": "Way too long. Give me that again in three lines.",
+    "gold": ["short"]
+  },
+  {
+    "id": "c021",
+    "split": "codex",
+    "text": "getUser returns null in my Next.js server component on Supabase right after login.",
+    "gold": ["supabase", "supabase-postgres-best-practices"]
+  },
+  {
+    "id": "c022",
+    "split": "codex",
+    "text": "Write a unit test for the parseDate function, including leap years.",
+    "gold": []
+  },
+  {
+    "id": "c023",
+    "split": "codex",
+    "text": "Which process is holding port 3000? Kill it.",
+    "gold": []
+  },
+  {
+    "id": "c024",
+    "split": "codex",
+    "text": "Agents keep breaking things in services/billing. Give that directory its own context file they'll pick up.",
+    "gold": ["folder-specific-claude-and-agents-md"]
+  },
+  {
+    "id": "c025",
+    "split": "codex",
+    "text": "The dropdown works but feels cheap. How would a really picky design engineer treat the small details on this component?",
+    "gold": ["emil-design-eng", "interaction-design", "apple-design", "polish"]
+  },
+  {
+    "id": "c026",
+    "split": "codex",
+    "text": "Get a few strategy thinkers to argue over whether we should charge Norvane Labs per seat or per building.",
+    "gold": ["business-panel"]
+  },
+  {
+    "id": "c027",
+    "split": "codex",
+    "text": "Keyboard users can't get out of our signup modal and the form errors aren't read aloud. Fix it.",
+    "gold": ["fixing-accessibility", "accessibility-sexyness", "web-design-guidelines", "audit"]
+  },
+  {
+    "id": "c028",
+    "split": "codex",
+    "text": "Save this note on how we reset the boiler at 4120 Alder so I can find it later, tagged and linked.",
+    "gold": ["knowledge-vault"]
+  },
+  {
+    "id": "c029",
+    "split": "codex",
+    "text": "The release-notes skill I just wrote only shows up in Claude Code. Make Codex, Pi and Hermes see it too.",
+    "gold": ["distribute-skill-to-all-agents"]
+  },
+  {
+    "id": "c030",
+    "split": "codex",
+    "text": "What's the current best practice for rotating refresh tokens? Look it up and compare a couple of approaches.",
+    "gold": ["research-workflow", "gigaxity-deep-research"]
+  },
+  {
+    "id": "c031",
+    "split": "codex",
+    "text": "The borrow checker is yelling at my config loader and the error type is a mess. Clean it up.",
+    "gold": ["rust-best-practices"]
+  },
+  {
+    "id": "c032",
+    "split": "codex",
+    "text": "Convert this callback-based file reader in Node to async/await.",
+    "gold": []
+  },
+  {
+    "id": "c033",
+    "split": "codex",
+    "text": "Commit what's staged with a sensible message.",
+    "gold": []
+  },
+  {
+    "id": "c034",
+    "split": "codex",
+    "text": "Here's a script I hacked together. Review it hard, and tell me if there's a product or research idea hiding in it.",
+    "gold": ["opportunity-review", "universal-auditor"]
+  },
+  {
+    "id": "c035",
+    "split": "codex",
+    "text": "I want my Hermes agent to check the build every 20 minutes without me poking it. How do I wire that up?",
+    "gold": ["agent-self-scheduling"]
+  },
+  {
+    "id": "c036",
+    "split": "codex",
+    "text": "Build a landing page for Maison Verrault's candle shop with a bold, art-directed first screen.",
+    "gold": ["frontend-skill", "frontend-design", "design-taste-frontend", "high-end-visual-design"]
+  },
+  {
+    "id": "c037",
+    "split": "codex",
+    "text": "Bring this 2014 jQuery booking form up to today's standards without breaking how people use it.",
+    "gold": ["retrofit"]
+  },
+  {
+    "id": "c038",
+    "split": "codex",
+    "text": "This query on our 8M row bookings table takes 6 seconds. Look at the EXPLAIN and fix the indexing.",
+    "gold": ["supabase-postgres-best-practices"]
+  },
+  {
+    "id": "c039",
+    "split": "codex",
+    "text": "Half of why Quillfeather works the way it does is only in my head. Ask me questions and turn my answers into ADRs and a README.",
+    "gold": ["brain-to-docs", "interview-style-doc-building"]
+  },
+  {
+    "id": "c040",
+    "split": "codex",
+    "text": "What do you call it when list items show up one after another with a tiny delay? I need the word for my designer.",
+    "gold": ["animation-vocabulary"]
+  },
+  {
+    "id": "c041",
+    "split": "codex",
+    "text": "How should I structure a three-tab iOS screen with its own navigation stack per tab in SwiftUI?",
+    "gold": ["swiftui-ui-patterns"]
+  },
+  {
+    "id": "c042",
+    "split": "codex",
+    "text": "Make me a local offline copy of that spinning WebGL globe page so I can adapt it.",
+    "gold": ["web-clone"]
+  },
+  {
+    "id": "c043",
+    "split": "codex",
+    "text": "The drawer slide stutters badly on older Android phones. Make it run smooth.",
+    "gold": ["fixing-motion-performance", "optimize", "performance-sexyness"]
+  },
+  {
+    "id": "c044",
+    "split": "codex",
+    "text": "My Go build fails with 'undefined: NewStore'. Find out why.",
+    "gold": []
+  },
+  {
+    "id": "c045",
+    "split": "codex",
+    "text": "I need a saved report with citations on heat pump performance in Quebec winters. Go thorough.",
+    "gold": ["deep-research", "gigaxity-deep-research", "research-workflow"]
+  },
+  {
+    "id": "c046",
+    "split": "codex",
+    "text": "Read what the agent in the pane on the right is printing and tell me if it's stuck.",
+    "gold": ["cmux", "delegating-to-agents"]
+  },
+  {
+    "id": "c047",
+    "split": "codex",
+    "text": "Write the single paragraph I'll hand our researcher about short-term rental rules in Gatineau, with numbered sub-questions.",
+    "gold": ["research-prompt"]
+  },
+  {
+    "id": "c048",
+    "split": "codex",
+    "text": "I'd like to learn double-entry bookkeeping over the next few weeks. Start me off and keep track here in this folder.",
+    "gold": ["teach", "socratic-mentor"]
+  },
+  {
+    "id": "c049",
+    "split": "codex",
+    "text": "Look over the transition code in this PR and be harsh. Don't approve it unless the motion is really good.",
+    "gold": ["review-animations"]
+  },
+  {
+    "id": "c050",
+    "split": "codex",
+    "text": "Give me a regex that matches Canadian postal codes.",
+    "gold": []
+  },
+  {
+    "id": "c051",
+    "split": "codex",
+    "text": "I want Pi to take over the flaky test while you stay on the refactor. Brief it and check on its progress.",
+    "gold": ["delegating-to-agents", "cmux"]
+  },
+  {
+    "id": "c052",
+    "split": "codex",
+    "text": "Pi keeps flipping back to Kimi after I set the :nitro model as default.",
+    "gold": ["pi-custom-model"]
+  },
+  {
+    "id": "c053",
+    "split": "codex",
+    "text": "Grade our tenant emergency procedure like an independent auditor: scores per dimension and what to fix.",
+    "gold": ["universal-auditor"]
+  },
+  {
+    "id": "c054",
+    "split": "codex",
+    "text": "Design the admin panel where our staff manage bookings. It's a working tool, not a marketing page.",
+    "gold": ["interface-design", "frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "c055",
+    "split": "codex",
+    "text": "The worker on my Hetzner box stopped answering. SSH in, see why, and restart it.",
+    "gold": ["vps-server-management"]
+  },
+  {
+    "id": "c056",
+    "split": "codex",
+    "text": "Add a proper loading state and a little confirmation feedback when someone saves their profile.",
+    "gold": ["interaction-design", "animate", "emil-design-eng"]
+  },
+  {
+    "id": "c057",
+    "split": "codex",
+    "text": "Poke every hole in my migration plan. Keep questioning me until there's no branch left undecided.",
+    "gold": ["grill-me"]
+  },
+  {
+    "id": "c058",
+    "split": "codex",
+    "text": "I want to really get the strategy pattern. Don't tell me the answer, lead me there with questions.",
+    "gold": ["socratic-mentor", "teach"]
+  },
+  {
+    "id": "c059",
+    "split": "codex",
+    "text": "This settings page screams AI-made. Hold it to some strict basic rules so it stops looking sloppy.",
+    "gold": ["baseline-ui", "design-taste-frontend", "polish"]
+  },
+  {
+    "id": "c060",
+    "split": "codex",
+    "text": "My laptop keeps dozing off halfway through the overnight export. Stop it from doing that until morning.",
+    "gold": ["anti-sleep"]
+  },
+  {
+    "id": "c061",
+    "split": "codex",
+    "text": "Context is nearly full. Pack up everything we did and what's left so I can paste it into a new session.",
+    "gold": ["handoff"]
+  },
+  {
+    "id": "c062",
+    "split": "codex",
+    "text": "Show me five really different takes on the tenant dashboard, side by side, and I'll say which bits I like.",
+    "gold": ["design-lab"]
+  },
+  {
+    "id": "c063",
+    "split": "codex",
+    "text": "You're running as Pi: pull the latest release notes from that GitHub URL.",
+    "gold": ["pi-web-search"]
+  },
+  {
+    "id": "c064",
+    "split": "codex",
+    "text": "Our AGENTS.md still tells agents to run `bd sync` and the other old commands. Update them all to the Rust version of the tool.",
+    "gold": ["bd-to-br-migration", "retrofit"]
+  },
+  {
+    "id": "c065",
+    "split": "codex",
+    "text": "My request is vague: 'make a thing that tracks leases'. Ask me what you need and turn it into an airtight prompt.",
+    "gold": ["precision-architect"]
+  },
+  {
+    "id": "c066",
+    "split": "codex",
+    "text": "The bottom sheet should follow my finger and keep its momentum when I flick it, like it would on an iPhone, but in our web app.",
+    "gold": ["apple-design", "emil-design-eng", "interaction-design"]
+  },
+  {
+    "id": "c067",
+    "split": "codex",
+    "text": "Why does this Python script throw KeyError: 'unit_id' on line 42?",
+    "gold": []
+  },
+  {
+    "id": "c068",
+    "split": "codex",
+    "text": "Help me rank my priorities for next year: one question at a time, updating the file after each answer.",
+    "gold": ["interview-style-doc-building", "brain-to-docs"]
+  },
+  {
+    "id": "c069",
+    "split": "codex",
+    "text": "My SKILL.md never fires even when I ask for exactly what it does. What's wrong with how it's written?",
+    "gold": ["effective-agent-skills", "skill-creator"]
+  },
+  {
+    "id": "c070",
+    "split": "codex",
+    "text": "There's an advisory about a poisoned npm package going around. Am I hit anywhere on this Mac? Don't change anything, just report.",
+    "gold": ["cyber-audit"]
+  },
+  {
+    "id": "c071",
+    "split": "codex",
+    "text": "Codex ignores my sandbox setting and I think my config.toml has the same table twice. Can you check it?",
+    "gold": ["codex-config-doctor"]
+  },
+  {
+    "id": "c072",
+    "split": "codex",
+    "text": "Draft me one paragraph I can paste after /goal so Codex keeps going until the whole test suite passes.",
+    "gold": ["codex-goal-loop"]
+  },
+  {
+    "id": "c073",
+    "split": "codex",
+    "text": "Bump the version in package.json to 2.3.0 and add a changelog line.",
+    "gold": []
+  },
+  {
+    "id": "c074",
+    "split": "codex",
+    "text": "Attach to my running Chrome over remote debugging from the terminal and grab a screenshot of the checkout tab.",
+    "gold": ["browser-harness"]
+  },
+  {
+    "id": "c075",
+    "split": "codex",
+    "text": "Rename `getUsr` to `getUser` everywhere in this repo.",
+    "gold": []
+  },
+  {
+    "id": "c076",
+    "split": "codex",
+    "text": "What does `git rebase --onto` actually do?",
+    "gold": []
+  },
+  {
+    "id": "e101",
+    "split": "email",
+    "text": "Clean up loyers_2026.csv and add a column showing who's behind.",
+    "gold": ["anthropic-skills:xlsx"]
+  },
+  {
+    "id": "e102",
+    "split": "email",
+    "text": "Search Outlook for anything from the city about the Rue Fabre inspection.",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e103",
+    "split": "email",
+    "text": "Write a promo email announcing our two renovated units to the waiting list, something catchy.",
+    "gold": []
+  },
+  {
+    "id": "e104",
+    "split": "email",
+    "text": "Our inbox sync worker crashes on attachments over 10 MB. Find the bug and fix it.",
+    "gold": ["sc:troubleshoot"]
+  },
+  {
+    "id": "e105",
+    "split": "email",
+    "text": "Summarize the whole thread with Toitures Bellerive about the leak, I lost track.",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e106",
+    "split": "email",
+    "text": "What was the last thing we told the Dubois family about their lease transfer?",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e107",
+    "split": "email",
+    "text": "Did the plumber ever get back to us about the Saint-Denis basement?",
+    "gold": ["company-mailops", "company-email-maintenance-dispatcher"]
+  },
+  {
+    "id": "e108",
+    "split": "email",
+    "text": "What should I pick up next on the mail-triage epic?",
+    "gold": ["br-coordinate", "flywheel-review"]
+  },
+  {
+    "id": "e109",
+    "split": "email",
+    "text": "Did the accountant's mail last month say invoice 2291 was settled?",
+    "gold": ["company-mailops", "company-email-finance-controller"]
+  },
+  {
+    "id": "e110",
+    "split": "email",
+    "text": "Est-ce que l'électricien a confirmé sa visite de jeudi?",
+    "gold": ["company-mailops", "company-email-maintenance-dispatcher"]
+  },
+  {
+    "id": "e111",
+    "split": "email",
+    "text": "Draft a polite nudge to everyone on the insurance renewal thread who's gone quiet.",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e112",
+    "split": "email",
+    "text": "Make the tenant portal send a confirmation email from our Worker when someone books the freight elevator.",
+    "gold": ["cloudflare:cloudflare-email-service"]
+  },
+  {
+    "id": "e113",
+    "split": "email",
+    "text": "J'ai besoin d'une lettre d'avis de travaux en Word à remettre aux locataires du 880.",
+    "gold": ["anthropic-skills:docx"]
+  },
+  {
+    "id": "e114",
+    "split": "email",
+    "text": "Which of my sent emails from last week still have no answer?",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e115",
+    "split": "email",
+    "text": "Has anyone written back with a quote for replacing the lobby door?",
+    "gold": ["company-mailops", "company-email-maintenance-dispatcher"]
+  },
+  {
+    "id": "e116",
+    "split": "email",
+    "text": "Set up tests for the function that parses incoming message headers in our TypeScript service.",
+    "gold": ["dev-tools:vitest"]
+  },
+  {
+    "id": "e117",
+    "split": "email",
+    "text": "Write me a script that files Gmail attachments into a Drive folder every night.",
+    "gold": ["integrations:google-apps-script"]
+  },
+  {
+    "id": "e118",
+    "split": "email",
+    "text": "Qui attend encore une réponse de ma part depuis lundi?",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e119",
+    "split": "email",
+    "text": "Retrouve dans mes courriels si la facture d'Ascenseurs Norda a été payée.",
+    "gold": ["company-mailops", "company-email-finance-controller"]
+  },
+  {
+    "id": "e120",
+    "split": "email",
+    "text": "Prépare une réponse au courriel de Mme Lavoie au sujet de son bail, je vais la relire avant envoi.",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e121",
+    "split": "email",
+    "text": "What did Priya Raman say last about the deposit dispute?",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e122",
+    "split": "email",
+    "text": "Build a reusable React component for the header and footer of our rent reminder emails.",
+    "gold": ["frontend-design", "ui-ux-pro-max", "frontend:react-patterns"]
+  },
+  {
+    "id": "e123",
+    "split": "email",
+    "text": "Ferme-Neuve Paysagement nous a-t-il déjà transmis sa facture de novembre?",
+    "gold": ["company-mailops", "company-email-finance-controller"]
+  },
+  {
+    "id": "e124",
+    "split": "email",
+    "text": "Anything new from the condo board since Friday that I need to deal with?",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e125",
+    "split": "email",
+    "text": "Note that I promised the Tremblays a new fridge by January 8.",
+    "gold": ["company-obligations-ledger"]
+  },
+  {
+    "id": "e126",
+    "split": "email",
+    "text": "Brief me before my 2 pm visit with the owner of Gestion Marchetti, they're a prospect.",
+    "gold": ["company-field-sales"]
+  },
+  {
+    "id": "e127",
+    "split": "email",
+    "text": "Find the email where Mme Gagnon sent her notice about not renewing unit 304.",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e128",
+    "split": "email",
+    "text": "Did Lemieux Déneigement ever explain that extra charge on their bill?",
+    "gold": ["company-mailops", "company-email-finance-controller"]
+  },
+  {
+    "id": "e129",
+    "split": "email",
+    "text": "Draft a reply to M. Okafor saying we got his heating complaint and we're looking into it.",
+    "gold": ["company-mailops", "company-email-maintenance-dispatcher"]
+  },
+  {
+    "id": "e130",
+    "split": "email",
+    "text": "Any new grants out for energy retrofits on older multiplexes like ours?",
+    "gold": ["company-funding-radar"]
+  },
+  {
+    "id": "e131",
+    "split": "email",
+    "text": "Fais le tri de mes courriels de ce matin, qu'est-ce qui est urgent?",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e132",
+    "split": "email",
+    "text": "Who still hasn't answered about the parking reassignment?",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e133",
+    "split": "email",
+    "text": "Build an MCP server that exposes our shared mailbox to agents.",
+    "gold": ["integrations:mcp-builder"]
+  },
+  {
+    "id": "e134",
+    "split": "email",
+    "text": "La locataire du 12 nous a-t-elle envoyé sa preuve d'assurance?",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "e135",
+    "split": "email",
+    "text": "Go through what landed in my inbox overnight and tell me what needs me today.",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "e136",
+    "split": "email",
+    "text": "Chase the window company, they promised dates two weeks ago and I've heard nothing.",
+    "gold": ["company-mailops", "company-email-maintenance-dispatcher"]
+  },
+  {
+    "id": "e137",
+    "split": "email",
+    "text": "Read ~/Downloads/facture_plomberie_0931.pdf and tell me the total with taxes.",
+    "gold": ["anthropic-skills:pdf"]
+  },
+  {
+    "id": "e138",
+    "split": "email",
+    "text": "Résume-moi les échanges de courriels avec le concierge sur les punaises au 5e.",
+    "gold": ["company-mailops", "company-email-maintenance-dispatcher"]
+  },
+  {
+    "id": "e139",
+    "split": "email",
+    "text": "Qu'est-ce qui arrive à échéance d'ici le 15 janvier : assurances, certificats, versements?",
+    "gold": ["company-obligations-ledger"]
+  },
+  {
+    "id": "e140",
+    "split": "email",
+    "text": "Catch me up on where the email tooling project stands after my week off.",
+    "gold": ["flywheel-review"]
   }
 ]
