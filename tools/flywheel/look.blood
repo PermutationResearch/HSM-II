@@ -58,11 +58,14 @@ pub fn look(l: Ledger, by: By, command: Command, json: bool) -> str needs { Disk
             old.sort_by { a, b => a.updated_at.cmp(b.updated_at) }
             if json { listed([l.row_json(i) for i in old]) } else { l.show_page(old, 0, 0, false) }
         },
-        .Count => {
-            let n: u64 = 0
-            for row in l.rows { if row.issue.open() { n += 1 } }
-            if json { "{\"count\":$n}" } else { "$n" }
+        .Count { by: field, wanted } => {
+            let found = l.select(l.filter(wanted, true)?)
+            if field is .Some(name) { return count_by(found, name, json)? }
+            if json { "{\"count\":${found.len()}}" } else { "${found.len()}" }
         },
+        .Changelog { since } => l.changelog(since, by.now, json)?,
+        .Diff { since } => l.diff(since, by.now, json)?,
+        .Touched { paths } => l.touched(paths, by.now, json)?,
         .Stats => {
             let summary = l.summary_json(by.now)
             if json { "{\"summary\":$summary}" } else { std.json.format_pretty(summary) ?? summary }

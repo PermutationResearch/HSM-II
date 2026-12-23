@@ -2,7 +2,7 @@
 //   blood build -o flywheel && node --test cli.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -310,4 +310,67 @@ test("a list can be sorted, before it is cut to its limit", (t) => {
   assert.deepEqual(ids("--sort", "title"), [a, b, c]);
   assert.deepEqual(ids("--sort", "priority"), [c, a, b]);
   assert.notEqual(l.run("list", "--sort", "colour").status, 0);
+});
+
+test("lint wants a way to reproduce a bug and to tell when work is done", (t) => {
+  const l = ledger(t);
+  const bug = l.add("b", "--type", "bug", "--description", "## Steps to reproduce\nrun it");
+  l.add("t", "--acceptance", "it passes");
+  const epic = l.add("e", "--type", "epic", "--description", "success criteria, but no heading");
+  const r = l.run("lint", "--json");
+  assert.equal(r.status, 1);
+  assert.deepEqual(Object.fromEntries(JSON.parse(r.stdout).results.map((x) => [x.id, x.missing])), { [bug]: ["## Acceptance Criteria"], [epic]: ["## Success Criteria"] });
+  l.ok("close", bug, epic, "--force", "--reason", "done");
+  assert.equal(l.run("lint").status, 0);
+  assert.equal(l.run("lint", bug).status, 1);
+});
+
+test("counts can be split, with an issue under each of its labels", (t) => {
+  const l = ledger(t);
+  l.add("a", "--labels", "x,y");
+  l.add("b", "--labels", "x");
+  l.ok("close", l.add("c"), "--reason", "done");
+  assert.deepEqual(l.json("count", "--by", "label"), { total: 2, groups: [{ group: "x", count: 2 }, { group: "y", count: 1 }] });
+  assert.equal(l.json("count", "--all").count, 3);
+  assert.equal(l.run("count", "--by", "mood").status, 4);
+});
+
+test("a diff, a changelog and the issues behind a file come from Git", (t) => {
+  const l = ledger(t);
+  const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: l.dir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  const [a, b, c] = ["a", "b", "c"].map((x) => l.add(x));
+  l.ok("close", c, "--reason", "done");
+  git("add", ".beads");
+  git("commit", "-qm", "start");
+  l.ok("close", a, "--reason", "done");
+  l.ok("update", b, "--priority", "0", "--title", "bb");
+  l.ok("reopen", c);
+  const d = l.add("d");
+  writeFileSync(join(l.dir, "main.c"), "x");
+  const { diff } = l.json("diff", "HEAD");
+  const ids = (rows) => rows.map((i) => i.id);
+  assert.deepEqual([ids(diff.new_issues), ids(diff.closed_issues), ids(diff.reopened_issues)], [[d], [a], [c]]);
+  assert.deepEqual(diff.modified_issues, [{ issue_id: b, title: "bb", changes: ["title", "priority P2 to P0"] }]);
+  assert.deepEqual(JSON.parse(l.ok("--robot-diff", "--diff-since", "HEAD")).diff, diff);
+  git("add", ".");
+  git("commit", "-qm", `work\n\nFor ${b}, not ${d}.1 or ${d}x.`);
+  assert.deepEqual(ids(l.json("touched", "main.c").issues).sort(), [a, b, c].sort());
+  assert.equal(l.json("touched", ".beads/none").total, 0);
+  assert.equal(l.json("changelog", "--since", "HEAD~1").groups[0].issues[0].id, a);
+  assert.match(l.ok("changelog"), /1 closed issues[^]*Tasks:\n- \[P2\] /);
+  for (const bad of ["nonsense", "--output=x", "1999-01-01"]) assert.notEqual(l.run("diff", "--", bad).status, 0, bad);
+  assert.ok(!existsSync(join(l.dir, "x")));
+});
+
+test("people get the ranking in words", (t) => {
+  const l = ledger(t);
+  assert.match(l.ok("next"), /Nothing can start/);
+  const a = l.add("first", "--priority", "0", "--description", "why it matters");
+  const b = l.add("second");
+  l.ok("dep", "add", b, a);
+  assert.match(l.ok("next"), new RegExp(`${a} [^]*lets 1 more start[^]*why it matters[^]*flywheel update ${a} --claim`));
+  assert.match(l.ok("triage"), /^2 unfinished: 1 can go on, 0 in progress, 1 blocked/);
+  assert.match(l.ok("plan"), new RegExp(`^Track 1\n.*${a}`));
+  assert.equal(l.ok("alerts"), "No alerts.");
 });

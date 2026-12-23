@@ -187,7 +187,19 @@ priv enum Command {
     /// List issues nobody has changed for a while.
     Stale { days: i64 = 30 },
     /// Count unfinished issues.
-    Count,
+    Count {
+        @cli.Command(help: "Split by status, priority, type, assignee or label", value_name: "FIELD")
+        by: Option<str>,
+        wanted: Wanted,
+    },
+    /// List issues that leave out how to reproduce them or when they are done. Exit 1 if there are any.
+    Lint { @cli.Command(positional: true) ids: Vec<str>, wanted: Wanted },
+    /// List closed issues by type, for release notes.
+    Changelog { @cli.Command(help: "A commit, a tag, a date, or an age such as 7d") since: str = "" },
+    /// Show what became of the issues since a commit, a date, or an age such as 7d.
+    Diff { @cli.Command(positional: true) since: str },
+    /// List issues claimed, closed or named in commits that changed these files.
+    Touched { @cli.Command(positional: true) paths: Vec<str> },
     /// Count issues by state.
     @cli.Command(alias: "status")
     Stats,
@@ -534,6 +546,14 @@ priv fn changed_json(i: Issue) -> str {
 priv fn report(dir: str, by: By, command: Command, json: bool) -> Option<(str, u8)> needs { Disk } fails { Refused } {
     let text = match command {
         .Verify { action } => return .Some(verify(dir, by, action)?),
+        .Lint { ids, wanted } => {
+            let l = load(dir)?
+            let f = l.filter(wanted, true)?
+            for id in ids { f.ids.push(l.resolve(id)?) }
+            if wanted.status.is_empty() && !wanted.all { f.statuses = if ids.is_empty() { ["open"] } else { [] } }
+            let found = [i.clone() for i in l.select(f) if i.status != "tombstone"]
+            return .Some(missing_sections(found, json))
+        },
         .Baseline { why } => load(dir)?.save_baseline(by, why)?,
         .Citations { files } => {
             let lessons = std.path.join(std.path.parent(dir) ?? ".", "tasks/lessons.md")
@@ -546,14 +566,14 @@ priv fn report(dir: str, by: By, command: Command, json: bool) -> Option<(str, u
             if json { "{\"schema\":\"hsm.bead_cite.v1\",\"bead_id\":\"${i.id}\",\"token\":\"${i.token()}\",\"revision\":\"${i.revision()}\",\"status\":\"${i.status}\"}" } else { i.token() }
         },
         .Drift => { let l = load(dir)?; let d = l.drift(by.now)?; return .Some((shown("${l.origin(by.now)},${d.members()}}", json), d.exit())) },
-        .Next => shown(load(dir)?.next_json(by.now), json),
-        .Triage { by_label } => { let l = load(dir)?; shown(if by_label { l.labels_json(by.now) } else { l.triage_json(by.now) }, json) },
-        .Plan => shown(load(dir)?.plan_json(by.now), json),
+        .Next => { let l = load(dir)?; if json { l.next_json(by.now) } else { l.next_text(by.now) } },
+        .Triage { by_label } => { let l = load(dir)?; if by_label { shown(l.labels_json(by.now), json) } else if json { l.triage_json(by.now) } else { l.triage_text(by.now) } },
+        .Plan => { let l = load(dir)?; if json { l.plan_json(by.now) } else { l.plan_text(by.now) } },
         .Priority => shown(load(dir)?.priority_json(by.now), json),
         .Scheduler { limit } => shown(load(dir)?.schedule_json(limit, by.now), json),
         .Graph => shown(load(dir)?.graph_json(by.now), json),
         .Insights => shown(load(dir)?.insights_json(by.now), json),
-        .Alerts => { let l = load(dir)?; let found = l.alerts(by.now); shown("${l.origin(by.now)},\"alerts\":${std.json.encode(found)},\"summary\":${alerts_summary(found)}}", json) },
+        .Alerts => { let l = load(dir)?; let found = l.alerts(by.now); if !json { return .Some((alerts_text(found), 0)) }; shown("${l.origin(by.now)},\"alerts\":${std.json.encode(found)},\"summary\":${alerts_summary(found)}}", json) },
         .Capacity { agents } => shown(load(dir)?.capacity_json(agents, by.now), json),
         .History { id, since, as_of } => { let l = load(dir)?; let only = match id { .Some(given) => l.resolve(given)?, .None => "" }; shown(l.history_json(only, since, as_of, by.now)?, json) },
         .Hotspots { limit } => shown(load(dir)?.hotspots_json(limit, by.now)?, json),
@@ -591,7 +611,7 @@ priv fn capabilities(me: str) -> str needs { Disk } fails { Refused } {
     "{\"tool\":\"flywheel\",\"version\":\"0.1.0\",\"contract_version\":\"br.capabilities.v1\",\"machine_output\":\"--json\",\"commands\":${listed(out)}}"
 }
 
-/// Reports are JSON either way; for a person, one field to a line.
+/// Other reports are JSON either way; for a person, one field to a line.
 priv fn shown(text: str, json: bool) -> str { if json { text.clone() } else { std.json.format_pretty(text) ?? text.clone() } }
 
 priv fn run(c: Cli, me: str) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {

@@ -83,7 +83,7 @@ priv struct Pick {
     ready: bool
 }
 
-priv fn Work.pick(w: Work) -> Pick {
+pub fn Work.pick(w: Work) -> Pick {
     let i: view Issue = w.issue
     Pick {
         id: i.id.clone(), title: i.title.clone(), kind: i.issue_type.clone(), status: i.status.clone(), priority: i.priority, labels: i.labels.clone(),
@@ -92,7 +92,7 @@ priv fn Work.pick(w: Work) -> Pick {
 }
 
 /// Work that can go on now. An epic is a heading, so its children count instead.
-priv fn startable(works: [Work]) -> Vec<Work> { [w.clone() for w in works if w.ready && w.issue.issue_type != "epic"] }
+pub fn startable(works: [Work]) -> Vec<Work> { [w.clone() for w in works if w.ready && w.issue.issue_type != "epic"] }
 
 pub fn Ledger.triage_json(l: Ledger, now: str) -> str {
     let works = l.weigh(now)
@@ -158,7 +158,7 @@ pub fn Ledger.priority_json(l: Ledger, now: str) -> str {
 
 /// Ready work in tracks: issues in different tracks share no link, so
 /// different agents can take them without meeting.
-pub fn Ledger.plan_json(l: Ledger, now: str) -> str {
+pub fn Ledger.tracks(l: Ledger, now: str) -> Vec<Vec<Work>> {
     let works = l.weigh(now)
     let links: Map<str, Vec<str>> = Map.new()
     for w in works {
@@ -170,19 +170,28 @@ pub fn Ledger.plan_json(l: Ledger, now: str) -> str {
         }
     }
     let placed: Vec<str> = []
-    let tracks: Vec<str> = []
-    let total: u64 = 0
+    let tracks: Vec<Vec<Work>> = []
     for w in works {
         if !w.ready || placed.contains(w.issue.id) { continue }
         let group = reach(links, w.issue.id)
         group.push(w.issue.id.clone())
-        let items: Vec<Pick> = []
-        for member in works { if member.ready && group.contains(member.issue.id) { items.push(member.pick()); placed.push(member.issue.id.clone()) } }
-        total += items.len()
-        tracks.push("{\"track_id\":\"track-${tracks.len() + 1}\",\"items\":${std.json.encode(items)}}")
+        let items = [m.clone() for m in works if m.ready && group.contains(m.issue.id)]
+        for m in items { placed.push(m.issue.id.clone()) }
+        tracks.push(items)
     }
+    tracks
+}
+
+pub fn Ledger.plan_json(l: Ledger, now: str) -> str {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for track in l.tracks(now) {
+        total += track.len()
+        out.push("{\"track_id\":\"track-${out.len() + 1}\",\"items\":${std.json.encode([w.pick() for w in track])}}")
+    }
+    let works = l.weigh(now)
     let top = if works.is_empty() { "null" } else { std.json.encode(works[0].issue.id) }
-    "${l.origin(now)},\"plan\":{\"tracks\":${listed(tracks)},\"total_actionable\":$total,\"total_blocked\":${l.blocked().len()},\"summary\":{\"highest_impact\":$top,\"track_count\":${tracks.len()}}}}"
+    "${l.origin(now)},\"plan\":{\"tracks\":${listed(out)},\"total_actionable\":$total,\"total_blocked\":${l.blocked().len()},\"summary\":{\"highest_impact\":$top,\"track_count\":${out.len()}}}}"
 }
 
 @derive(std.Json)

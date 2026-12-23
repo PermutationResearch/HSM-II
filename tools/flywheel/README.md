@@ -36,10 +36,22 @@ array of `gate_result_history` rows, each with the issue's `current_revision`.
     flywheel next              the best thing to start, and why
     flywheel triage            everything that matters, ranked
     flywheel plan              ready work in tracks that do not touch
+    flywheel alerts            loops, forgotten claims, stale work
     flywheel verify --help     checks that record a gate result
+
+These answer in words, and with `--json` in full.
 
 The score is half priority, four tenths how much waits for the issue (full
 marks at ten), and a tenth age (full marks at ninety days).
+
+## Looking back
+
+    flywheel diff 7d           what became of the issues since a commit, date or age
+    flywheel changelog --since v1.2
+    flywheel touched src/api   the issues whose work changed these files
+    flywheel count --by label
+    flywheel lint              issues that do not say how to reproduce them, or
+                               when they are done; exit 1 if there are any
 
 ## Standing in for `br` and `bv`
 
@@ -49,6 +61,10 @@ which stay next to them as `br-original` and `bv-original`. Old `bv` options
 such as `--robot-triage` are translated, and every report and export the Console
 and our scripts call is answered here. The formulas are our own, so rankings,
 forecasts and suggestions differ from `bv`'s. This ledger has no sprints.
+
+Left out, as nothing here uses them: saved queries, shell completions, JSON
+schemas, the interaction log, feedback on commit links, causality and impact
+networks, the static site, and self-updates. `desk` is the full-screen view.
 
 ## Tests
 

@@ -28,6 +28,13 @@ pub fn from_bv(words: [str]) -> Option<Vec<str>> fails { Refused } {
             "--robot-orphans" => name = ["orphans"],
             "--robot-suggest" => name = ["suggest"],
             "--robot-label-flow" => name = ["label-flow"],
+            "--robot-diff" => (),
+            "--diff-since" => { name = ["diff", value]; i += 1 },
+            "--robot-file-beads" | "--robot-impact" => {
+                name = ["touched"]
+                for path in std.text.split(value, ",") { name.push(path.clone()) }
+                i += 1
+            },
             "--robot-sprint-list" => name = ["sprints"],
             "--robot-metrics" => name = ["metrics"],
             "--robot-forecast" => { name = if value.is_empty() || value == "all" { ["forecast"] } else { ["forecast", value] }; i += 1 },
