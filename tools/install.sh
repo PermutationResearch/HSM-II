@@ -24,11 +24,15 @@ keep() { # The first original only: a second install must not keep ours.
 mkdir -p "$bin"
 keep code-index
 # `agent` is already the name of Cursor's program.
-for pair in code-index:code-index flywheel:flywheel checkout:checkout agent:code-agent desk:desk; do
+for pair in code-index:code-index flywheel:flywheel checkout:checkout agent:code-agent desk:desk microvm:microvm; do
   dir=${pair%%:*}
   [ -d "$here/$dir" ] || continue
-  if [ -x "$here/$dir/build-native.sh" ]; then (cd "$here/$dir" && ./build-native.sh); fi
-  (cd "$here/$dir" && blood build -o "$dir")
+  if [ -x "$here/$dir/build.sh" ]; then
+    (cd "$here/$dir" && ./build.sh)
+  else
+    if [ -x "$here/$dir/build-native.sh" ]; then (cd "$here/$dir" && ./build-native.sh); fi
+    (cd "$here/$dir" && blood build -o "$dir")
+  fi
   put "$here/$dir/$dir" "${pair##*:}"
 done
 
