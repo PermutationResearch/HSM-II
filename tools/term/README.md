@@ -24,7 +24,12 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
   (OSC 7501), as omp and `code-agent` do: blue works, amber needs you, green is
   done, red stopped. Out of sight, the last three also come as a Mac
-  notification. The reader is `status.blood`.
+  notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
+- Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
+  pane or tab ends its program; closing the window or quitting does not, and the
+  next start shows each one in a tab. ⌘⇧T brings back those of a window closed
+  while others stayed open. Splits come back as tabs, and the quick terminal
+  still ends its program.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
 - The panel reads Company OS every five minutes only while its window has the
@@ -32,7 +37,6 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 
 ## What Tern has and this does not
 
-Programs end with the window; there is no background service that keeps them.
 There are no browser, file or git panes, no side tabs, and no phone access.
 
 ## Changing it

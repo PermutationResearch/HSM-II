@@ -1,26 +1,26 @@
 /// What programs say about how they are doing, in the Program Status Protocol
 /// (OSC 7501): an agent works, waits for you, is done or has failed. The tab
 /// shows it. Rules: https://www.superlogical.com/rex/docs/build/program-status
-namespace bterm
+namespace keep
 
 /// From least to most in need of a look.
 @derive(Eq, Show, Copy)
-priv enum BtMood { Idle, Working, Done, Error, Blocked }
+pub enum Mood { Idle, Working, Done, Error, Blocked }
 
 @derive(Eq, Show)
-priv struct BtReport { id: str, mood: BtMood, title: str, said: str }
+pub struct Report { pub id: str, pub mood: Mood, pub title: str, pub said: str }
 
 @derive(Eq, Show, Copy)
-priv enum BtOscAt { Out, Escape, In, InEscape }
+priv enum OscAt { Out, Escape, In, InEscape }
 
-priv const ST_MOST_BYTES: u64 = 4096u64
-priv const ST_MOST_REPORTS: u64 = 64u64
-priv const ST_ESC: u8 = 27u8
+priv const MOST_BYTES: u64 = 4096u64
+priv const MOST_REPORTS: u64 = 64u64
+priv const ESC: u8 = 27u8
 
 /// All that one terminal's programs have reported and not taken back.
-priv struct BtReports {
-    all: Vec<BtReport> = [],
-    at: BtOscAt = .Out,
+pub struct Reports {
+    pub all: Vec<Report> = [],
+    at: OscAt = .Out,
     held: Vec<u8> = [],
     /// Longer than any report may be, so it is something else.
     over: bool = false,
@@ -28,31 +28,31 @@ priv struct BtReports {
 
 /// What a piece of output changed.
 @derive(Eq, Show)
-priv struct BtNews {
-    changed: bool = false,
+pub struct News {
+    pub changed: bool = false,
     /// How often a program asked whether this terminal knows the protocol.
-    asked: u64 = 0u64,
+    pub asked: u64 = 0u64,
     /// The last report that wants the person: waiting, done or failed.
-    calls: Option<BtReport> = .None,
+    pub calls: Option<Report> = .None,
 }
 
-priv const ST_ANSWER: str = "\u{1b}]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\u{1b}\\"
+pub const ANSWER: str = "\u{1b}]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\u{1b}\\"
 
-priv fn st_rank(m: BtMood) -> u64 { match m { .Idle => 0, .Working => 1, .Done => 2, .Error => 3, .Blocked => 4 } }
+priv fn rank(m: Mood) -> u64 { match m { .Idle => 0, .Working => 1, .Done => 2, .Error => 3, .Blocked => 4 } }
 
 /// The one that matters most, the newest first among equals.
-priv fn st_top(r: BtReports) -> Option<BtReport> {
-    let best: Option<BtReport> = .None
+pub fn most_urgent(r: Reports) -> Option<Report> {
+    let best: Option<Report> = .None
     for x in r.all {
-        let better: bool = match best { .Some(b) => st_rank(x.mood) >= st_rank(b.mood), .None => true }
+        let better: bool = match best { .Some(b) => rank(x.mood) >= rank(b.mood), .None => true }
         if better { best = .Some(x.clone()) }
     }
     best
 }
 
 /// The program has ended or the shell is back: nothing works or waits any more.
-priv fn st_ended(mut r: BtReports) -> bool {
-    let left: Vec<BtReport> = []
+pub fn program_ended(mut r: Reports) -> bool {
+    let left: Vec<Report> = []
     for x in r.all { if x.mood is .Done | .Error { left.push(x.clone()) } }
     let changed: bool = left.len() != r.all.len()
     r.all = left
@@ -60,8 +60,8 @@ priv fn st_ended(mut r: BtReports) -> bool {
 }
 
 /// The person has looked, so what is over needs no mark.
-priv fn st_seen(mut r: BtReports) -> bool {
-    let left: Vec<BtReport> = []
+pub fn mark_seen(mut r: Reports) -> bool {
+    let left: Vec<Report> = []
     for x in r.all { if !(x.mood is .Done | .Error) { left.push(x.clone()) } }
     let changed: bool = left.len() != r.all.len()
     r.all = left
@@ -69,19 +69,19 @@ priv fn st_seen(mut r: BtReports) -> bool {
 }
 
 /// Looks through output for reports. A sequence may be cut anywhere between two pieces.
-priv fn st_read(mut r: BtReports, data: [u8]) -> BtNews {
-    let news = BtNews {}
+pub fn read_reports(mut r: Reports, data: [u8]) -> News {
+    let news = News {}
     let i: u64 = 0u64
     while i < data.len() {
         match r.at {
             .Out => {
-                i = std.bytes.find_byte(data, i, data.len(), ST_ESC)
+                i = std.bytes.find_byte(data, i, data.len(), ESC)
                 if i < data.len() { r.at = .Escape; i += 1u64 }
             },
             .Escape => {
                 let b: u8 = data[i]
                 i += 1u64
-                if b == 93u8 { r.at = .In; r.held = []; r.over = false } else if b != ST_ESC {
+                if b == 93u8 { r.at = .In; r.held = []; r.over = false } else if b != ESC {
                     r.at = .Out
                     // A full reset, ESC c.
                     if b == 99u8 && r.all.len() > 0u64 { r.all = []; news.changed = true }
@@ -90,26 +90,26 @@ priv fn st_read(mut r: BtReports, data: [u8]) -> BtNews {
             .In => {
                 let b: u8 = data[i]
                 i += 1u64
-                if b == 7u8 { st_take(mut r, mut news); r.at = .Out }
-                else if b == ST_ESC { r.at = .InEscape }
+                if b == 7u8 { take(mut r, mut news); r.at = .Out }
+                else if b == ESC { r.at = .InEscape }
                 else if b == 24u8 || b == 26u8 { r.at = .Out }
-                else if r.held.len() >= ST_MOST_BYTES { r.over = true }
+                else if r.held.len() >= MOST_BYTES { r.over = true }
                 else { r.held.push(b) }
             },
             .InEscape => {
                 // Without the backslash the sequence was broken off, and this begins another.
-                if data[i] == 92u8 { st_take(mut r, mut news); r.at = .Out; i += 1u64 } else { r.at = .Escape }
+                if data[i] == 92u8 { take(mut r, mut news); r.at = .Out; i += 1u64 } else { r.at = .Escape }
             },
         }
     }
     news
 }
 
-priv fn st_take(mut r: BtReports, mut news: BtNews) {
+priv fn take(mut r: Reports, mut news: News) {
     if r.over { return }
-    let text: str = dm_try_utf8(r.held.view_of()) ?? return
+    let text: str = utf8(r.held.view_of()) ?? return
     if text == "133;A" || text.starts_with("133;A;") {
-        if st_ended(mut r) { news.changed = true }
+        if program_ended(mut r) { news.changed = true }
         return
     }
     if !text.starts_with("7501;") { return }
@@ -124,33 +124,33 @@ priv fn st_take(mut r: BtReports, mut news: BtNews) {
         let value: str = pair[eq + 1u64..pair.len()].clone()
         match pair[0u64..eq] {
             "state" => state = value,
-            "id" => { if !st_id_ok(value) { return }; id = value },
-            "title" => title = st_text(value, 256u64) ?? return,
-            "msg" => said = st_text(value, 2732u64) ?? return,
+            "id" => { if !id_ok(value) { return }; id = value },
+            "title" => title = text_of(value, 256u64) ?? return,
+            "msg" => said = text_of(value, 2732u64) ?? return,
             _ => {},
         }
     }
     if state == "clear" {
         let under: str = "$id/"
-        let left: Vec<BtReport> = []
+        let left: Vec<Report> = []
         for x in r.all { if !id.is_empty() && x.id != id && !x.id.starts_with(under) { left.push(x.clone()) } }
         if left.len() != r.all.len() { news.changed = true }
         r.all = left
         return
     }
-    let mood: BtMood = match state { "idle" => .Idle, "working" => .Working, "done" => .Done, "blocked" => .Blocked, "error" => .Error, _ => return }
-    let next = BtReport { id, mood, title, said }
-    let was: Option<BtMood> = .None
-    let left: Vec<BtReport> = []
+    let mood: Mood = match state { "idle" => .Idle, "working" => .Working, "done" => .Done, "blocked" => .Blocked, "error" => .Error, _ => return }
+    let next = Report { id, mood, title, said }
+    let was: Option<Mood> = .None
+    let left: Vec<Report> = []
     for x in r.all { if x.id == next.id { was = .Some(x.mood) } else { left.push(x.clone()) } }
-    if left.len() >= ST_MOST_REPORTS { let _ = left.try_remove(0u64) }
+    if left.len() >= MOST_REPORTS { let _ = left.try_remove(0u64) }
     left.push(next.clone())
     r.all = left
     news.changed = true
-    if st_rank(mood) >= 2u64 && was != .Some(mood) { news.calls = .Some(next) }
+    if rank(mood) >= 2u64 && was != .Some(mood) { news.calls = .Some(next) }
 }
 
-priv fn st_id_ok(id: str) -> bool {
+priv fn id_ok(id: str) -> bool {
     if id.is_empty() || id.len() > 128u64 { return false }
     let deep: u64 = 0u64
     for part in std.text.split(id, "/") {
@@ -165,14 +165,28 @@ priv fn st_id_ok(id: str) -> bool {
 }
 
 /// Base64 of one line of text. Control characters could fake other output.
-priv fn st_text(coded: str, most: u64) -> Option<str> {
+priv fn text_of(coded: str, most: u64) -> Option<str> {
     if coded.len() > most { return .None }
     let went = try std.enc.base64_decode_vec_with(std.bytes.of_str(coded).view_of(), .Standard, .Lenient)
     let .Ok(raw) = went else { return .None }
-    let text: str = dm_try_utf8(raw.view_of()) ?? return .None
+    let text: str = utf8(raw.view_of()) ?? return .None
     for i in 0u64..raw.len() {
         // In UTF-8, U+0080 to U+009F are C2 and a byte below A0.
         if raw[i] < 32u8 || raw[i] == 127u8 || (raw[i] == 0xC2u8 && raw[i + 1u64] < 0xA0u8) { return .None }
     }
     .Some(text)
+}
+
+priv fn utf8(raw: [u8]) -> Option<str> { try { .Some(std.bytes.to_str(raw)?) } catch { std.Malformed { .. } => .None } }
+
+/// The same reports as a program would send them, for a window that was not there.
+pub fn said_again(r: Reports) -> str {
+    let out: str = ""
+    for x in r.all {
+        let state = match x.mood { .Idle => "idle", .Working => "working", .Done => "done", .Error => "error", .Blocked => "blocked" }
+        out.push("\u{1b}]7501;state=$state")
+        if !x.id.is_empty() { out.push(":id=${x.id}") }
+        out.push(":title=${std.enc.base64_str(x.title, .Standard)}:msg=${std.enc.base64_str(x.said, .Standard)}\u{1b}\\")
+    }
+    out
 }
