@@ -9167,6 +9167,42 @@
       }
     },
     {
+      "id": "script:scripts/company-os-agentchat-open-signed-in.test.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-agentchat-open-signed-in.test.sh",
+      "capability": "runtime-lifecycle",
+      "classification": "contract-verifier-test",
+      "owner": "hsm-agent-runtime",
+      "inputs": ["Fixture stack, curl and operator secret"],
+      "outputs": ["Signed-in open, one-time ticket and secret handling assertions"],
+      "side_effects": ["filesystem", "process"],
+      "authority": "local-workspace-write",
+      "approval_class": "none",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
       "id": "script:scripts/company-os-agentchat-operator-probe.test.sh",
       "version": "1.0.0",
       "path": "scripts/company-os-agentchat-operator-probe.test.sh",

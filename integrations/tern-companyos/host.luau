@@ -2,6 +2,8 @@
 
 -- The company sections of the cockpit (waiting on you, agents, setup).
 local ops = require("./ops")
+-- The Today block (what needs you, ranked); defined at the end of this file.
+local today = require("./today")
 local usage = require("./usage")
 
 type BeadsCounts = {
@@ -188,8 +190,10 @@ local function run_br(args: { string }, options: ProcessOptions, done: (ProcessR
 	return last
 end
 
--- The status line's data. The host polls `company-os status` and publishes
--- the phase in the plugin's kv store; the window half only reads it. The
+-- The status line's data. Once a minute the host reads today's report
+-- (today.luau), which checks `company-os status` itself, and publishes the
+-- phase and how many rows need the user in the plugin's kv store; the window
+-- half only reads it. Without a report it falls back to the status check. The
 -- window runs on Tern's UI thread, where spawning the check from a timer
 -- pushed that hook past its 50 ms budget under memory pressure and Tern
 -- disabled it until reload, freezing the segment.
@@ -197,6 +201,9 @@ local STATUS_KEY = "status"
 local STATUS_POLL_MS = 60000
 local STATUS_TIMEOUT_MS = 15000
 local status_seq: number? = nil
+-- The last count read; a publish that brings none (the cockpit's own status
+-- check) keeps it.
+local status_needs: number? = nil
 
 local function status_url(result: ProcessResult): string?
 	if result.status ~= 0 then
@@ -207,36 +214,55 @@ end
 
 -- `seq` changes on every publish so the window can tell a fresh "ready"
 -- from a poller that stopped; the two VMs share no clock.
-local function publish_status(phase: "ready" | "error")
+local function publish_status(phase: "ready" | "error", needs: number?)
+	if needs ~= nil then
+		status_needs = needs
+	end
 	if status_seq == nil then
 		local ok, previous = pcall(tern.kv.get, STATUS_KEY)
 		status_seq = if ok and type(previous) == "table" and type(previous.seq) == "number" then previous.seq else 0
 	end
 	local seq = (status_seq :: number) + 1
 	status_seq = seq
-	local ok, failure = pcall(tern.kv.set, STATUS_KEY, { phase = phase, seq = seq })
+	local ok, failure = pcall(tern.kv.set, STATUS_KEY, { phase = phase, seq = seq, needs = status_needs })
 	if not ok then
 		tern.log.warn("companyos: could not publish status", failure)
 	end
 end
 
-local function poll_status()
+local poll_status: () -> ()
+
+-- The status check alone, for when today's report could not be read (Node
+-- missing, say): the status line still shows whether the stack is up.
+local function poll_status_only()
+	-- The count goes back to 0 here: without a report it would be an old one.
 	local argv = companyos_argv({ "status" })
 	if argv == nil then
-		publish_status("error")
+		publish_status("error", 0)
 		tern.timer(STATUS_POLL_MS, poll_status)
 		return
 	end
 	local ok = pcall(function()
 		tern.process.run(argv, { timeout_ms = STATUS_TIMEOUT_MS }, function(result: ProcessResult)
-			publish_status(if status_url(result) ~= nil then "ready" else "error")
+			publish_status(if status_url(result) ~= nil then "ready" else "error", 0)
 			tern.timer(STATUS_POLL_MS, poll_status)
 		end)
 	end)
 	if not ok then
-		publish_status("error")
+		publish_status("error", 0)
 		tern.timer(STATUS_POLL_MS, poll_status)
 	end
+end
+
+poll_status = function()
+	-- A report publishes itself (today.luau), so only the fallback is left.
+	today.read(function(report)
+		if report ~= nil then
+			tern.timer(STATUS_POLL_MS, poll_status)
+		else
+			poll_status_only()
+		end
+	end)
 end
 
 local BEADS_VIEWS: { BeadsView } = { "ready", "in_progress", "blocked", "open" }
@@ -571,7 +597,10 @@ end
 
 -- `company-os status` needs both the API host and the Console, and reports a
 -- single "not ready". These probes say which one is down; window.luau's
--- status() export checks the same two URLs.
+-- status() export checks the same two URLs. Neither probe carries a
+-- credential, so a Console whose operator routes fail closed answers this one
+-- 401 (or 403): the Console is up and enforcing sign-in, which counts as
+-- answering. `company-os status` makes the authorized check.
 local PROBE_TIMEOUT_MS = 5000
 
 local function api_base(): string
@@ -597,7 +626,8 @@ local function probe_component(state: ReadinessState, cx: BlockCx, attempt: numb
 			return
 		end
 		local check: ComponentCheck
-		if result.error == nil and result.status >= 200 and result.status < 300 then
+		local refused_unsigned = name == "console" and (result.status == 401 or result.status == 403)
+		if result.error == nil and ((result.status >= 200 and result.status < 300) or refused_unsigned) then
 			check = { ok = true, detail = "answers" }
 		elseif result.timed_out then
 			check = { ok = false, detail = "accepts connections but never answers" }
@@ -1033,6 +1063,31 @@ local function workspace_target(state: ReadinessState): string
 	return state.url or (console_base() .. "/workspace/start")
 end
 
+-- The Console asks a browser for the operator key. `company-os open --print-url`
+-- trades that key for a one-time link that signs the browser in, so the plugin
+-- never reads the key. The link is opened here, in whichever browser Tern uses
+-- for web links, because that browser is the one that needs the session. If
+-- the launcher gives no link, the plain URL opens and the Console asks for
+-- the key as before.
+local SIGNED_IN_OPEN_TIMEOUT_MS = 15000
+
+local function open_workspace_signed_in(state: ReadinessState, cx: BlockCx)
+	local fallback = workspace_target(state)
+	local argv = companyos_argv({ "open", "--print-url" })
+	local started = argv ~= nil
+		and pcall(tern.process.run, argv :: { string }, { timeout_ms = SIGNED_IN_OPEN_TIMEOUT_MS }, function(result: ProcessResult)
+			local link = if result.status == 0 then string.match(trim(result.stdout), "^https?://%S+$") else nil
+			if link ~= nil and string.sub(link, 1, #console_base() + 1) == console_base() .. "/" then
+				cx:open(link)
+			else
+				cx:open(fallback)
+			end
+		end)
+	if not started then
+		cx:open(fallback)
+	end
+end
+
 local function dock(state: ReadinessState): Node
 	local hints: { Span | string } = {}
 	local function add(parts: { Span })
@@ -1192,7 +1247,7 @@ tern.block.define("readiness", {
 			return true
 		elseif key.name == "w" then
 			usage.record("host", "cockpit:key:workspace")
-			cx:open(workspace_target(state))
+			open_workspace_signed_in(state, cx)
 			return true
 		elseif key.name == "a" then
 			usage.record("host", "cockpit:key:approvals")
@@ -1346,6 +1401,15 @@ open_in_omp = function(state: ReadinessState, issue: BeadsIssue, cx: BlockCx)
 		cx:toast("error", "Could not open an OMP tab for " .. issue.id, tostring(failure))
 	end
 end
+
+today.define({
+	repo = companyos_repo,
+	companyos_argv = companyos_argv,
+	beads_candidates = beads_candidates,
+	tern_binary = tern_binary,
+	console_base = console_base,
+	publish_status = publish_status,
+})
 
 local function read_heal_state(): HealState?
 	local ok, stored = pcall(tern.kv.get, HEAL_KEY)

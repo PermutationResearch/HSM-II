@@ -107,7 +107,7 @@ build_source_artifacts() {
     (
       cd "$ROOT"
       RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= \
-        CARGO_TARGET_DIR="$SOURCE_TARGET_DIR" cargo build --locked --bin hsm_console
+        CARGO_TARGET_DIR="$SOURCE_TARGET_DIR" cargo build --locked --bin hsm_console --features otlp-telemetry
       # Run from the desktop workspace so rustup observes its pinned GPUI
       # toolchain instead of silently using the repository's default Rust.
       cd "$ROOT/external/company-os-desktop"
