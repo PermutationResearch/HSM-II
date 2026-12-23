@@ -28,13 +28,13 @@ pub struct Frame { kind: u8, body: Vec<u8> }
 /// Each is opened by `meet` or `call` and closed by `leave`.
 priv fn send(to: i32, kind: u8, body: [u8]) -> bool needs { std.sys.Net } {
     let n: u64 = body.len()
-    let head: [u8; 5] = [kind, (n & 255u64).to_u8(), ((n >> 8u64) & 255u64).to_u8(), ((n >> 16u64) & 255u64).to_u8(), ((n >> 24u64) & 255u64).to_u8()]
+    let whole: Vec<u8> = Vec.with_capacity<u8>(n + 5u64)
+    whole.push_bytes([kind, (n & 255u64).to_u8(), ((n >> 8u64) & 255u64).to_u8(), ((n >> 16u64) & 255u64).to_u8(), ((n >> 24u64) & 255u64).to_u8()])
+    whole.push_bytes(body)
     let fd: std.os.Fd = std.os.from_raw(to)
-    let went = try std.sys.Net.send(fd, head[0..5])
-    let good: bool = went is .Ok(_)
-    if good && n > 0u64 { let more = try std.sys.Net.send(fd, body); good = more is .Ok(_) }
+    let went = try std.sys.Net.send(fd, whole.view_of())
     let _ = std.os.into_raw(move fd)
-    good
+    went is .Ok(_)
 }
 
 /// What has come. Empty when the other side has left.
