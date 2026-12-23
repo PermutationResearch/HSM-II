@@ -151,7 +151,7 @@ test("a sign-in ticket is minted only for the secret in a header and redeemed on
   );
   assert.match(
     login,
-    /searchParams\.delete\("ticket"\)[\s\S]*replaceState[\s\S]*openSession\(\{ ticket \}/,
+    /searchParams\.delete\("ticket"\)[\s\S]*replaceState[\s\S]*openSession\(\s*\{ ticket \}/,
     "the ticket leaves the address before it is used",
   );
 });
