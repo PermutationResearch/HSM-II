@@ -5,6 +5,7 @@ import { ApprovalRequiredError, CompanyOsMcpApiError, CompanyOsMcpClient } from 
 import { main, type CliIo } from "./cli.js";
 import { approvalPendingOutcome, classifyError, CliUsageError, EXIT_CODES } from "./cli-errors.js";
 import { buildToday } from "./cli-today.js";
+import { createCompanyOsMcpServer } from "./tool-definitions.js";
 
 type Recorded = { url: string; method: string; body?: unknown; headers: Record<string, string> };
 
@@ -337,6 +338,14 @@ test("receipt list --limit keeps the newest and says how many it left out", asyn
   assert.deepEqual(await read(), reply);
   assert.deepEqual(await read("--limit", "3"), reply);
   assert.deepEqual(await read("--limit", "1"), { schema: "s", receipts: [{ id: "c" }], omitted: 2 });
+});
+
+test("an agent gets the 20 newest receipts unless it asks for more", async () => {
+  const receipts = Array.from({ length: 30 }, (_, index) => ({ id: `r-${index}` }));
+  const { client } = host({ "/api/company/companies/company-1/receipts": { receipts } });
+  const list = createCompanyOsMcpServer({ client, loadAuthFiles: false, reloadAuth: async () => {} }).toolDefinitions.get("company_os_list_receipts");
+  assert.deepEqual(await list?.handler({}), { receipts: receipts.slice(0, 20), omitted: 10 });
+  assert.deepEqual(await list?.handler({ limit: 30 }), { receipts });
 });
 
 test("today reads far enough back to see past a repeated failure", async () => {

@@ -637,18 +637,27 @@ export function createCompanyOsMcpErrorResult(
   };
 }
 
+/** The data as text. Indented when that fits; otherwise compact, so that the limit is spent on data. */
+function canonicalText(envelope: CompanyOsResultEnvelope, omitted: string, seeAlso: string): string {
+  if (envelope.bounds.truncated) return omitted;
+  const indented = JSON.stringify(envelope.data, null, 2) ?? "null";
+  if (indented.length <= MAX_TEXT_CHARS) return indented;
+  const compact = JSON.stringify(envelope.data);
+  if (compact.length <= MAX_TEXT_CHARS) return compact;
+  return `${compact.slice(0, MAX_TEXT_CHARS)}\n… canonical data truncated; ${seeAlso}`;
+}
+
 export function formatCompanyOsResultText(
   envelope: CompanyOsResultEnvelope,
   options: { verbose?: boolean } = {},
 ): string {
   if (options.verbose === false) {
     const head = `${envelope.presentation.status_label}${envelope.outcome.code ? ` · ${envelope.outcome.code}` : ""}`;
-    let canonical = JSON.stringify(envelope.data, null, 2) ?? "null";
-    if (envelope.bounds.truncated) {
-      canonical = "Canonical payload omitted because it exceeded the structured result budget.";
-    } else if (canonical.length > MAX_TEXT_CHARS) {
-      canonical = `${canonical.slice(0, MAX_TEXT_CHARS)}\n… canonical data truncated; use structuredContent.data.`;
-    }
+    const canonical = canonicalText(
+      envelope,
+      "Canonical payload omitted because it exceeded the structured result budget.",
+      "use structuredContent.data.",
+    );
     return [head, envelope.presentation.summary, "", "```json", canonical, "```"].join("\n");
   }
   const lines = [
@@ -670,12 +679,11 @@ export function formatCompanyOsResultText(
     lines.push("", "**Related Company OS surfaces**");
     for (const link of related) lines.push(`- [${link.label}](${link.href})${link.id ? ` · ${link.id}` : ""}`);
   }
-  let canonical = JSON.stringify(envelope.data, null, 2) ?? "null";
-  if (envelope.bounds.truncated) {
-    canonical = "Canonical payload omitted because it exceeded the structured result budget; use the Console link for the full bounded projection.";
-  } else if (canonical.length > MAX_TEXT_CHARS) {
-    canonical = `${canonical.slice(0, MAX_TEXT_CHARS)}\n… canonical data truncated; use structuredContent.data or the Console link.`;
-  }
+  const canonical = canonicalText(
+    envelope,
+    "Canonical payload omitted because it exceeded the structured result budget; use the Console link for the full bounded projection.",
+    "use structuredContent.data or the Console link.",
+  );
   lines.push("", "### Canonical data", "", "```json", canonical, "```");
   return lines.join("\n");
 }

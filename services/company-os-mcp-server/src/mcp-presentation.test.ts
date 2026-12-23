@@ -201,3 +201,18 @@ test("verbose defaults to the full operator brief", () => {
   assert.match(result.content[0].text, /^# List Tasks/);
   assert.match(result.content[0].text, /Subject:/);
 });
+
+test("the text spends its limit on data, not on indentation", () => {
+  const text = (rows: number) => {
+    const tasks = Array.from({ length: rows }, (_, id) => ({ id, state: "open", tags: ["a", "b"] }));
+    const shown = createCompanyOsMcpSuccessResult("company_os_list_tasks", {}, { tasks }, context).content[0].text;
+    return { tasks, body: shown.split("```json\n")[1].split("\n```")[0] };
+  };
+  const few = text(2);
+  assert.equal(few.body, JSON.stringify({ tasks: few.tasks }, null, 2));
+  const many = text(150);
+  assert.deepEqual(JSON.parse(many.body), { tasks: many.tasks }, "all of it, since it fits when compact");
+  const tooMany = text(900);
+  assert.ok(tooMany.body.startsWith(JSON.stringify({ tasks: tooMany.tasks }).slice(0, 8_000)));
+  assert.match(tooMany.body, /canonical data truncated/);
+});
