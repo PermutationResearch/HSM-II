@@ -5,12 +5,12 @@ The existing `workspace_colgrep` tool and
 Company OS workspace-search surface. The route now selects a local backend at
 runtime:
 
-| Setting | Behaviour |
-| --- | --- |
-| `HSM_WORKSPACE_SEARCH_BACKEND=auto` (default) | Use `zg` when available, then an available ColGREP installation, then `code-index`. |
-| `HSM_WORKSPACE_SEARCH_BACKEND=zvec-grep` | Require `zg`; never fall back. `zg` and `zvec` are accepted aliases. |
-| `HSM_WORKSPACE_SEARCH_BACKEND=colgrep` | Require the legacy ColGREP backend; never fall back. |
-| `HSM_WORKSPACE_SEARCH_BACKEND=code-index` | Require this repository's own index (`cargo install --path crates/company-os-code-index`); never fall back. `HSM_CODE_INDEX_BIN` names another binary. Supports `path`, not `pattern`, `include` or `code_only`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                        |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HSM_WORKSPACE_SEARCH_BACKEND=auto` (default) | Use `zg` when available, then an available ColGREP installation, then `code-index`.                                                                                                                              |
+| `HSM_WORKSPACE_SEARCH_BACKEND=zvec-grep`      | Require `zg`; never fall back. `zg` and `zvec` are accepted aliases.                                                                                                                                             |
+| `HSM_WORKSPACE_SEARCH_BACKEND=colgrep`        | Require the legacy ColGREP backend; never fall back.                                                                                                                                                             |
+| `HSM_WORKSPACE_SEARCH_BACKEND=code-index`     | Require this repository's own index (`cargo install --path crates/company-os-code-index`); never fall back. `HSM_CODE_INDEX_BIN` names another binary. Supports `path`, not `pattern`, `include` or `code_only`. |
 
 Every backend runs on the host that runs `hsm_console`, against the resolved
 company `hsmii_home`. Company OS still owns tenant resolution, path validation,
@@ -217,7 +217,7 @@ curl -sS -X POST \
 For semantic-only zvec retrieval:
 
 ```json
-{"query":"where are refused dispatches recorded?","semantic_only":true,"k":8}
+{ "query": "where are refused dispatches recorded?", "semantic_only": true, "k": 8 }
 ```
 
 `path` is a relative subdirectory under `hsmii_home`; `include` is translated
@@ -229,13 +229,13 @@ shell.
 
 The action and request envelope remain unchanged:
 
-| Field | zvec-grep | ColGREP |
-| --- | --- | --- |
-| `query`, `k`, `include`, `path` | Supported | Supported |
-| `semantic_only` | Maps to `zg query --vector` | Supported by ColGREP |
-| `pattern` | Rejected explicitly; zvec has no indexed regex pre-filter | Supported |
-| `code_only` | Rejected explicitly; use a code glob or select ColGREP | Supported |
-| `action=init/status/search` | Supported | Supported |
+| Field                           | zvec-grep                                                 | ColGREP              |
+| ------------------------------- | --------------------------------------------------------- | -------------------- |
+| `query`, `k`, `include`, `path` | Supported                                                 | Supported            |
+| `semantic_only`                 | Maps to `zg query --vector`                               | Supported by ColGREP |
+| `pattern`                       | Rejected explicitly; zvec has no indexed regex pre-filter | Supported            |
+| `code_only`                     | Rejected explicitly; use a code glob or select ColGREP    | Supported            |
+| `action=init/status/search`     | Supported                                                 | Supported            |
 
 zvec's agent-Markdown output is normalized into the existing `results` field.
 Each recognized hit contains `unit.file`, `unit.range`, `rank`,

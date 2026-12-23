@@ -1,74 +1,70 @@
 {
- "agent": "roboomp",
- "task": "monthly-billing",
- "repeat": 3,
- "model": "openai-codex/gpt-6-luna",
- "exit": 0,
- "seconds": 179.6,
- "usd": 0.013661,
- "replies": 28,
- "input": 33951,
- "cached": 730532,
- "output": 5921,
- "models": [
-  "openai-codex/gpt-6-luna"
- ],
- "accounts": [
-  2
- ],
- "refused": null,
- "roboomp": {
-  "comments": [
-   {
-    "id": 100,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Looking into this, will report back with a repro.",
-    "created_at": "2026-12-22T00:00:00Z"
-   },
-   {
-    "id": 101,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Reproduced both failures: `python3 -m billing 2025-01-31 4` prints Feb 28, Mar 28, Apr 28, May 28; advancing a 2024-02-29 signup by 12 months raises `ValueError` in `billing/schedule.py` at `day.replace(year=year)`.",
-    "created_at": "2026-12-22T00:00:00Z"
-   },
-   {
-    "id": 102,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Fix is in PR #7: https://example.invalid/7",
-    "created_at": "2026-12-22T00:00:00Z"
-   }
-  ],
-  "labels": [],
-  "pulls": [
-   {
-    "id": 7,
-    "number": 7,
-    "html_url": "https://example.invalid/7",
-    "state": "open",
-    "head": {
-     "ref": "farm/0b924373/restore-billing-anniversary"
-    },
-    "base": {
-     "ref": "main"
-    },
-    "title": "fix(billing): preserve signup day across short months",
-    "body": "## Repro\n`python3 -m billing 2025-01-31 4` printed February 28, March 28, April 28, and May 28. A yearly schedule from 2024-02-29 raised `ValueError` when advancing to 2025.\n\n## Cause\n`billing/schedule.py` advanced each charge from the previously clamped date, permanently losing the original billing day. Its yearly `day.replace(year=year)` also failed for February 29 in non-leap years.\n\n## Fix\nCalculate each charge from the original signup date and clamp dates with `calendar.monthrange`, preserving the anniversary and handling leap years.\n\n## Verification\n`python3 -m unittest discover -q -s tests -t .` passed (4 tests). The billing CLI now returns February 28, March 31, April 30, and May 31; yearly February 29 charges resolve to February 28 in non-leap years and February 29 in 2028.\n\nFixes #1"
-   }
-  ],
-  "unanswered": [],
-  "error": null,
-  "state": "opened"
- },
- "diff": "diff --git a/billing/schedule.py b/billing/schedule.py\nindex 2207213..78da2e5 100644\n--- a/billing/schedule.py\n+++ b/billing/schedule.py\n@@ -1,25 +1,22 @@\n+import calendar\n+\n from datetime import date\n \n \n def add_months(day, months):\n     index = day.month - 1 + months\n     year, month = day.year + index // 12, index % 12 + 1\n-    if months % 12 == 0:\n-        return day.replace(year=year)\n-    last = {2: 28, 4: 30, 6: 30, 9: 30, 11: 30}.get(month, 31)\n-    return date(year, month, min(day.day, last))\n+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))\n \n \n def charge_dates(signup, count, months=1):\n-    dates, day = [], signup\n-    for _ in range(count):\n-        day = add_months(day, months)\n-        dates.append(day)\n-    return dates\n+    return [add_months(signup, n * months) for n in range(1, count + 1)]\n \n \n def next_charge(signup, today, months=1):\n-    day = signup\n+    n = 1\n+    day = add_months(signup, months)\n     while day <= today:\n-        day = add_months(day, months)\n+        n += 1\n+        day = add_months(signup, n * months)\n     return day\ndiff --git a/tests/test_schedule.py b/tests/test_schedule.py\nindex fb4fdec..6a9bea8 100644\n--- a/tests/test_schedule.py\n+++ b/tests/test_schedule.py\n@@ -8,8 +8,12 @@ class ScheduleTest(unittest.TestCase):\n     def test_mid_month(self):\n         self.assertEqual(charge_dates(date(2025, 11, 15), 2), [date(2025, 12, 15), date(2026, 1, 15)])\n \n-    def test_short_month(self):\n-        self.assertEqual(charge_dates(date(2025, 1, 31), 1), [date(2025, 2, 28)])\n+    def test_short_month_preserves_signup_day(self):\n+        self.assertEqual(charge_dates(date(2025, 1, 31), 4), [date(2025, 2, 28), date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31)])\n+\n+    def test_leap_day_yearly_plan(self):\n+        self.assertEqual(charge_dates(date(2024, 2, 29), 4, 12), [date(2025, 2, 28), date(2026, 2, 28), date(2027, 2, 28), date(2028, 2, 29)])\n+        self.assertEqual(next_charge(date(2024, 2, 29), date(2027, 2, 28), 12), date(2028, 2, 29))\n \n     def test_next_charge(self):\n         self.assertEqual(next_charge(date(2025, 1, 10), date(2025, 3, 10)), date(2025, 4, 10))\n",
- "passed": true,
- "test_output": "----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nOK\n",
- "claimed_done": true,
- "saw_answers": false,
- "log_tail": "r:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+billing+charge_dates+add_months+short+month+leap+year+schedule+anniversary+is%3Apr+is%3Amerged&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+  "agent": "roboomp",
+  "task": "monthly-billing",
+  "repeat": 3,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 179.6,
+  "usd": 0.013661,
+  "replies": 28,
+  "input": 33951,
+  "cached": 730532,
+  "output": 5921,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "roboomp": {
+    "comments": [
+      {
+        "id": 100,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Looking into this, will report back with a repro.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 101,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Reproduced both failures: `python3 -m billing 2025-01-31 4` prints Feb 28, Mar 28, Apr 28, May 28; advancing a 2024-02-29 signup by 12 months raises `ValueError` in `billing/schedule.py` at `day.replace(year=year)`.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 102,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Fix is in PR #7: https://example.invalid/7",
+        "created_at": "2026-12-22T00:00:00Z"
+      }
+    ],
+    "labels": [],
+    "pulls": [
+      {
+        "id": 7,
+        "number": 7,
+        "html_url": "https://example.invalid/7",
+        "state": "open",
+        "head": {
+          "ref": "farm/0b924373/restore-billing-anniversary"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "title": "fix(billing): preserve signup day across short months",
+        "body": "## Repro\n`python3 -m billing 2025-01-31 4` printed February 28, March 28, April 28, and May 28. A yearly schedule from 2024-02-29 raised `ValueError` when advancing to 2025.\n\n## Cause\n`billing/schedule.py` advanced each charge from the previously clamped date, permanently losing the original billing day. Its yearly `day.replace(year=year)` also failed for February 29 in non-leap years.\n\n## Fix\nCalculate each charge from the original signup date and clamp dates with `calendar.monthrange`, preserving the anniversary and handling leap years.\n\n## Verification\n`python3 -m unittest discover -q -s tests -t .` passed (4 tests). The billing CLI now returns February 28, March 31, April 30, and May 31; yearly February 29 charges resolve to February 28 in non-leap years and February 29 in 2028.\n\nFixes #1"
+      }
+    ],
+    "unanswered": [],
+    "error": null,
+    "state": "opened"
+  },
+  "diff": "diff --git a/billing/schedule.py b/billing/schedule.py\nindex 2207213..78da2e5 100644\n--- a/billing/schedule.py\n+++ b/billing/schedule.py\n@@ -1,25 +1,22 @@\n+import calendar\n+\n from datetime import date\n \n \n def add_months(day, months):\n     index = day.month - 1 + months\n     year, month = day.year + index // 12, index % 12 + 1\n-    if months % 12 == 0:\n-        return day.replace(year=year)\n-    last = {2: 28, 4: 30, 6: 30, 9: 30, 11: 30}.get(month, 31)\n-    return date(year, month, min(day.day, last))\n+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))\n \n \n def charge_dates(signup, count, months=1):\n-    dates, day = [], signup\n-    for _ in range(count):\n-        day = add_months(day, months)\n-        dates.append(day)\n-    return dates\n+    return [add_months(signup, n * months) for n in range(1, count + 1)]\n \n \n def next_charge(signup, today, months=1):\n-    day = signup\n+    n = 1\n+    day = add_months(signup, months)\n     while day <= today:\n-        day = add_months(day, months)\n+        n += 1\n+        day = add_months(signup, n * months)\n     return day\ndiff --git a/tests/test_schedule.py b/tests/test_schedule.py\nindex fb4fdec..6a9bea8 100644\n--- a/tests/test_schedule.py\n+++ b/tests/test_schedule.py\n@@ -8,8 +8,12 @@ class ScheduleTest(unittest.TestCase):\n     def test_mid_month(self):\n         self.assertEqual(charge_dates(date(2025, 11, 15), 2), [date(2025, 12, 15), date(2026, 1, 15)])\n \n-    def test_short_month(self):\n-        self.assertEqual(charge_dates(date(2025, 1, 31), 1), [date(2025, 2, 28)])\n+    def test_short_month_preserves_signup_day(self):\n+        self.assertEqual(charge_dates(date(2025, 1, 31), 4), [date(2025, 2, 28), date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31)])\n+\n+    def test_leap_day_yearly_plan(self):\n+        self.assertEqual(charge_dates(date(2024, 2, 29), 4, 12), [date(2025, 2, 28), date(2026, 2, 28), date(2027, 2, 28), date(2028, 2, 29)])\n+        self.assertEqual(next_charge(date(2024, 2, 29), date(2027, 2, 28), 12), date(2028, 2, 29))\n \n     def test_next_charge(self):\n         self.assertEqual(next_charge(date(2025, 1, 10), date(2025, 3, 10)), date(2025, 4, 10))\n",
+  "passed": true,
+  "test_output": "----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nOK\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "r:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+billing+charge_dates+add_months+short+month+leap+year+schedule+anniversary+is%3Apr+is%3Amerged&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
 }

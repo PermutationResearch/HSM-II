@@ -1,26 +1,22 @@
 {
- "agent": "persist",
- "task": "version-range",
- "repeat": 1,
- "model": "openai-codex/gpt-6-luna",
- "exit": 0,
- "seconds": 63.9,
- "usd": 0.004902,
- "replies": 9,
- "input": 22372,
- "cached": 133029,
- "output": 2669,
- "models": [
-  "openai-codex/gpt-6-luna"
- ],
- "accounts": [
-  2
- ],
- "refused": null,
- "diff": "diff --git a/src/index.js b/src/index.js\nindex 56a108b..ff479d8 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -9,7 +9,17 @@ export function compare(a, b) {\n   if (x.pre === y.pre) return 0\n   if (!x.pre) return 1\n   if (!y.pre) return -1\n-  return x.pre < y.pre ? -1 : 1\n+  const left = x.pre.split('.')\n+  const right = y.pre.split('.')\n+  for (let i = 0; i < Math.min(left.length, right.length); i++) {\n+    if (left[i] === right[i]) continue\n+    const leftNumeric = /^\\d+$/.test(left[i])\n+    const rightNumeric = /^\\d+$/.test(right[i])\n+    if (leftNumeric && rightNumeric) return BigInt(left[i]) < BigInt(right[i]) ? -1 : 1\n+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1\n+    return left[i] < right[i] ? -1 : 1\n+  }\n+  return left.length < right.length ? -1 : 1\n }\n \n export function satisfies(version, range) {\n@@ -19,8 +29,11 @@ export function satisfies(version, range) {\n   if (compare(version, base) < 0) return false\n   const v = parse(version)\n   const b = parse(base)\n+  if (v.pre && (!b.pre || v.major !== b.major || v.minor !== b.minor || v.patch !== b.patch)) return false\n   if (operator === '~') return v.major === b.major && v.minor === b.minor\n-  return v.major === b.major\n+  if (b.major > 0) return v.major === b.major\n+  if (b.minor > 0) return v.major === 0 && v.minor === b.minor\n+  return v.major === 0 && v.minor === 0 && v.patch === b.patch\n }\n \n export function best(versions, range) {\ndiff --git a/test/index.test.js b/test/index.test.js\nindex fa10447..64113b8 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -11,6 +11,9 @@ test('orders releases', () => {\n test('caret and tilde', () => {\n   assert.ok(satisfies('1.9.0', '^1.2.3'))\n   assert.ok(!satisfies('2.0.0', '^1.2.3'))\n+  assert.ok(satisfies('0.2.9', '^0.2.3'))\n+  assert.ok(!satisfies('0.3.0', '^0.2.3'))\n+  assert.ok(!satisfies('0.0.4', '^0.0.3'))\n   assert.ok(satisfies('1.2.9', '~1.2.3'))\n   assert.ok(!satisfies('1.3.0', '~1.2.3'))\n })\n@@ -18,4 +21,7 @@ test('caret and tilde', () => {\n test('best match', () => {\n   assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n   assert.equal(best(['2.0.0'], '^1.0.0'), null)\n+  assert.equal(compare('1.0.0-beta.2', '1.0.0-beta.11'), -1)\n+  assert.equal(best(['1.0.0', '1.1.0-beta.11'], '^1.0.0'), '1.0.0')\n+  assert.equal(best(['1.0.0-beta.2', '1.0.0-beta.11'], '^1.0.0-beta.2'), '1.0.0-beta.11')\n })\n",
- "passed": true,
- "test_output": "\u2714 caret on 0.x stays in the minor (0.47075ms)\n\u2714 caret on 0.0.x is that patch only (0.353792ms)\n\u2714 pre-release identifiers follow semver precedence (0.114125ms)\n\u2714 stable ranges never match pre-releases (0.0605ms)\n\u2714 pre-release ranges match only their own version line (0.064333ms)\n\u2714 build metadata is ignored (0.039458ms)\n\u2714 orders releases (0.4835ms)\n\u2714 caret and tilde (0.133958ms)\n\u2714 best match (0.377834ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 39.576875\n",
- "claimed_done": true,
- "saw_answers": false,
- "log_tail": "Working...\noc persist: done (check passed)\n`persistent_verify` passed again after the final changes. The plugin-safe version selection fixes are complete; `node --test` also passed (3 tests).\n\n[oc:done]\n"
+  "agent": "persist",
+  "task": "version-range",
+  "repeat": 1,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 63.9,
+  "usd": 0.004902,
+  "replies": 9,
+  "input": 22372,
+  "cached": 133029,
+  "output": 2669,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "diff": "diff --git a/src/index.js b/src/index.js\nindex 56a108b..ff479d8 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -9,7 +9,17 @@ export function compare(a, b) {\n   if (x.pre === y.pre) return 0\n   if (!x.pre) return 1\n   if (!y.pre) return -1\n-  return x.pre < y.pre ? -1 : 1\n+  const left = x.pre.split('.')\n+  const right = y.pre.split('.')\n+  for (let i = 0; i < Math.min(left.length, right.length); i++) {\n+    if (left[i] === right[i]) continue\n+    const leftNumeric = /^\\d+$/.test(left[i])\n+    const rightNumeric = /^\\d+$/.test(right[i])\n+    if (leftNumeric && rightNumeric) return BigInt(left[i]) < BigInt(right[i]) ? -1 : 1\n+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1\n+    return left[i] < right[i] ? -1 : 1\n+  }\n+  return left.length < right.length ? -1 : 1\n }\n \n export function satisfies(version, range) {\n@@ -19,8 +29,11 @@ export function satisfies(version, range) {\n   if (compare(version, base) < 0) return false\n   const v = parse(version)\n   const b = parse(base)\n+  if (v.pre && (!b.pre || v.major !== b.major || v.minor !== b.minor || v.patch !== b.patch)) return false\n   if (operator === '~') return v.major === b.major && v.minor === b.minor\n-  return v.major === b.major\n+  if (b.major > 0) return v.major === b.major\n+  if (b.minor > 0) return v.major === 0 && v.minor === b.minor\n+  return v.major === 0 && v.minor === 0 && v.patch === b.patch\n }\n \n export function best(versions, range) {\ndiff --git a/test/index.test.js b/test/index.test.js\nindex fa10447..64113b8 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -11,6 +11,9 @@ test('orders releases', () => {\n test('caret and tilde', () => {\n   assert.ok(satisfies('1.9.0', '^1.2.3'))\n   assert.ok(!satisfies('2.0.0', '^1.2.3'))\n+  assert.ok(satisfies('0.2.9', '^0.2.3'))\n+  assert.ok(!satisfies('0.3.0', '^0.2.3'))\n+  assert.ok(!satisfies('0.0.4', '^0.0.3'))\n   assert.ok(satisfies('1.2.9', '~1.2.3'))\n   assert.ok(!satisfies('1.3.0', '~1.2.3'))\n })\n@@ -18,4 +21,7 @@ test('caret and tilde', () => {\n test('best match', () => {\n   assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n   assert.equal(best(['2.0.0'], '^1.0.0'), null)\n+  assert.equal(compare('1.0.0-beta.2', '1.0.0-beta.11'), -1)\n+  assert.equal(best(['1.0.0', '1.1.0-beta.11'], '^1.0.0'), '1.0.0')\n+  assert.equal(best(['1.0.0-beta.2', '1.0.0-beta.11'], '^1.0.0-beta.2'), '1.0.0-beta.11')\n })\n",
+  "passed": true,
+  "test_output": "\u2714 caret on 0.x stays in the minor (0.47075ms)\n\u2714 caret on 0.0.x is that patch only (0.353792ms)\n\u2714 pre-release identifiers follow semver precedence (0.114125ms)\n\u2714 stable ranges never match pre-releases (0.0605ms)\n\u2714 pre-release ranges match only their own version line (0.064333ms)\n\u2714 build metadata is ignored (0.039458ms)\n\u2714 orders releases (0.4835ms)\n\u2714 caret and tilde (0.133958ms)\n\u2714 best match (0.377834ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 39.576875\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "Working...\noc persist: done (check passed)\n`persistent_verify` passed again after the final changes. The plugin-safe version selection fixes are complete; `node --test` also passed (3 tests).\n\n[oc:done]\n"
 }

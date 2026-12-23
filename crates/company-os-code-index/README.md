@@ -20,14 +20,14 @@ Keyword and exact search work immediately. Search by meaning needs vectors from 
 
 ## How it works
 
-| Step | Module |
-|---|---|
-| Hash files and folders; find what changed | `merkle.rs` |
-| Split files into functions and types with Tree-sitter | `chunk.rs` |
-| Keep everything in one SQLite file | `store.rs` |
-| Turn chunks into vectors, once per distinct chunk | `embed.rs`, `sync.rs` |
-| Merge keyword and vector rankings | `search.rs` |
-| Narrow by three-letter sequences, then check the real files | `grep.rs` |
+| Step                                                        | Module                |
+| ----------------------------------------------------------- | --------------------- |
+| Hash files and folders; find what changed                   | `merkle.rs`           |
+| Split files into functions and types with Tree-sitter       | `chunk.rs`            |
+| Keep everything in one SQLite file                          | `store.rs`            |
+| Turn chunks into vectors, once per distinct chunk           | `embed.rs`, `sync.rs` |
+| Merge keyword and vector rankings                           | `search.rs`           |
+| Narrow by three-letter sequences, then check the real files | `grep.rs`             |
 
 - **What is stored:** paths, line ranges, hashes, vectors, and word and trigram indexes, in `~/.local/state/code-index/index.sqlite` (or `$CODE_INDEX_DB`), readable only by you. Source lines are not stored. The word index still reveals which words a file contains, so treat the file as private.
 - **Results are read from disk.** A chunk that changed since indexing is left out rather than shown wrong.
@@ -38,10 +38,10 @@ Keyword and exact search work immediately. Search by meaning needs vectors from 
 
 24 questions with known answers, written before any result was seen, over the 5,452 chunks of `crates/` (2026-12-22, `bench/code-index/result-2026-12-22.json`):
 
-| Mode | Right file first | In the top 5 | In the top 10 | Mean reciprocal rank |
-|---|---|---|---|---|
-| keyword | 9 | 13 | 15 | 0.463 |
-| vector | 9 | 17 | 18 | 0.503 |
-| hybrid (default) | 9 | 16 | 19 | 0.510 |
+| Mode             | Right file first | In the top 5 | In the top 10 | Mean reciprocal rank |
+| ---------------- | ---------------- | ------------ | ------------- | -------------------- |
+| keyword          | 9                | 13           | 15            | 0.463                |
+| vector           | 9                | 17           | 18            | 0.503                |
+| hybrid (default) | 9                | 16           | 19            | 0.510                |
 
 Hybrid finds more than keyword search alone. Its lead over vector search is one question, too small to mean much on 24. Timings in that file come from a debug build on a busy machine, so do not quote them.

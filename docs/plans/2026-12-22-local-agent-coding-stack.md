@@ -10,20 +10,20 @@ An agent on this Mac can find code by meaning, by keyword and by exact text; wor
 
 ## Reference design, and what changes locally
 
-| Cursor-style part | Here | Reason |
-|---|---|---|
-| Merkle tree of SHA-256 hashes | Same (G1) | Cheap change detection |
-| Tree-sitter chunking | Same (G2) | Chunks match functions and types |
-| Turbopuffer namespaces | One SQLite file, one namespace per checkout (G3) | Free, local, no service to run |
-| Dense + BM25, fused with RRF | Same (G4) | |
-| Hosted embedding model | Ollama `qwen3-embedding:0.6b`, already installed (G3) | |
-| Instant Grep | Trigram index, then confirm against the file (G5) | |
-| No plaintext on the server | Store keeps hashes, paths, line ranges, vectors and contentless word indexes; text is read from disk and hash-checked (G4) | A stale index can never show wrong lines |
-| Teammate index copy, simhash, proofs | **Not built.** Vectors are keyed by chunk hash and shared by all namespaces, so a second checkout re-embeds only what differs | One user, one machine |
-| Sync every few minutes | `watch` (G6) | |
-| Path obfuscation | **Not built** | The index is on the same disk as the code |
-| Cloud agents (Anyrun) | vibemon microVMs behind the existing `SandboxProvider` (G9) | |
-| Model router, multi-agent coordinator | **Already in Company OS** (`model_gateway`, subagent grants) | No second router |
+| Cursor-style part                     | Here                                                                                                                          | Reason                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Merkle tree of SHA-256 hashes         | Same (G1)                                                                                                                     | Cheap change detection                    |
+| Tree-sitter chunking                  | Same (G2)                                                                                                                     | Chunks match functions and types          |
+| Turbopuffer namespaces                | One SQLite file, one namespace per checkout (G3)                                                                              | Free, local, no service to run            |
+| Dense + BM25, fused with RRF          | Same (G4)                                                                                                                     |                                           |
+| Hosted embedding model                | Ollama `qwen3-embedding:0.6b`, already installed (G3)                                                                         |                                           |
+| Instant Grep                          | Trigram index, then confirm against the file (G5)                                                                             |                                           |
+| No plaintext on the server            | Store keeps hashes, paths, line ranges, vectors and contentless word indexes; text is read from disk and hash-checked (G4)    | A stale index can never show wrong lines  |
+| Teammate index copy, simhash, proofs  | **Not built.** Vectors are keyed by chunk hash and shared by all namespaces, so a second checkout re-embeds only what differs | One user, one machine                     |
+| Sync every few minutes                | `watch` (G6)                                                                                                                  |                                           |
+| Path obfuscation                      | **Not built**                                                                                                                 | The index is on the same disk as the code |
+| Cloud agents (Anyrun)                 | vibemon microVMs behind the existing `SandboxProvider` (G9)                                                                   |                                           |
+| Model router, multi-agent coordinator | **Already in Company OS** (`model_gateway`, subagent grants)                                                                  | No second router                          |
 
 Not used: **dquickts** (no durable-JavaScript need yet) and **abkit** as a separate dependency (omp and Tern already use it when it is installed).
 
@@ -132,9 +132,9 @@ G1 → G2 → G3 → G4 → G5 → G7 → G6 → G8, then G11, G13, G9, G10, G12
 
 ## Risks
 
-| Risk | Response |
-|---|---|
-| First embedding pass slows the Mac | Batches, resumable, a `--max-chunks` limit, never automatic |
-| Exact vector scan gets slow | Measure in G8; add an approximate index only past a measured limit |
-| Vector search does not help | G8 decides; keyword plus exact search stands alone |
-| vibemon will not build here | G11 runs on the existing Seatbelt sandbox meanwhile |
+| Risk                               | Response                                                           |
+| ---------------------------------- | ------------------------------------------------------------------ |
+| First embedding pass slows the Mac | Batches, resumable, a `--max-chunks` limit, never automatic        |
+| Exact vector scan gets slow        | Measure in G8; add an approximate index only past a measured limit |
+| Vector search does not help        | G8 decides; keyword plus exact search stands alone                 |
+| vibemon will not build here        | G11 runs on the existing Seatbelt sandbox meanwhile                |

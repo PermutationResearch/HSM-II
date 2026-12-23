@@ -2,7 +2,16 @@
 //   ./build.sh && MICROVM_KERNEL=... node --test cli.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
@@ -16,21 +25,45 @@ execFileSync(join(here, "build-native.sh"), [join(here, "native/probe.c"), join(
 function box(t) {
   const top = mkdtempSync(join(tmpdir(), "microvm-test-"));
   t.after(() => rmSync(top, { recursive: true, force: true }));
-  const dir = join(top, "work"), temp = join(top, "temp");
+  const dir = join(top, "work"),
+    temp = join(top, "temp");
   mkdirSync(dir);
   mkdirSync(temp);
   writeFileSync(join(dir, "probe"), readFileSync(join(kit, "probe")), { mode: 0o755 });
   writeFileSync(join(top, "secret"), "secret");
   const run = (options, ...words) => {
-    const r = spawnSync(BIN, ["run", "--dir", dir, ...(options.includes("--seconds") ? [] : ["--seconds", "30"]), ...options, "--", "/work/probe", ...words], { env: { ...process.env, TMPDIR: temp }, maxBuffer: 1e8 });
-    return { code: r.status, out: r.stdout.toString(), err: r.stderr.toString(), size: r.stdout.length };
+    const r = spawnSync(
+      BIN,
+      [
+        "run",
+        "--dir",
+        dir,
+        ...(options.includes("--seconds") ? [] : ["--seconds", "30"]),
+        ...options,
+        "--",
+        "/work/probe",
+        ...words,
+      ],
+      { env: { ...process.env, TMPDIR: temp }, maxBuffer: 1e8 },
+    );
+    return {
+      code: r.status,
+      out: r.stdout.toString(),
+      err: r.stderr.toString(),
+      size: r.stdout.length,
+    };
   };
   return { top, dir, temp, run };
 }
 
 test("a command's words, output and exit code come through", (t) => {
   const b = box(t);
-  assert.deepEqual(b.run([], "words", "two words", "$HOME", "é", ""), { code: 0, out: "two words\n$HOME\né\n\n", err: "", size: 20 });
+  assert.deepEqual(b.run([], "words", "two words", "$HOME", "é", ""), {
+    code: 0,
+    out: "two words\n$HOME\né\n\n",
+    err: "",
+    size: 20,
+  });
   assert.equal(b.run([], "seven").code, 7);
   assert.deepEqual(readdirSync(b.temp), []);
 });
@@ -53,7 +86,8 @@ test("nothing else of the Mac is there, not even through a link or ..", (t) => {
   const b = box(t);
   symlinkSync(join(b.top, "secret"), join(b.dir, "link"));
   symlinkSync("../secret", join(b.dir, "near"));
-  for (const path of ["/work/link", "/work/near", "/work/../secret", join(b.top, "secret")]) assert.equal(b.run([], "read", path).code, 1, path);
+  for (const path of ["/work/link", "/work/near", "/work/../secret", join(b.top, "secret")])
+    assert.equal(b.run([], "read", path).code, 1, path);
   assert.equal(b.run([], "list", homedir()).code, 1);
 });
 
@@ -82,27 +116,52 @@ test("a command cannot make up how it ended", (t) => {
   assert.equal(b.run(["--seconds", "3"], "forge", "wait").code, 124);
 });
 
-const mke2fs = ["/opt/homebrew/opt/e2fsprogs/sbin/mke2fs", "/usr/local/opt/e2fsprogs/sbin/mke2fs"].find(existsSync);
-test("a disk image is the system it runs in, and stays as it was", { skip: !mke2fs && "needs mke2fs (brew install e2fsprogs)" }, (t) => {
-  const b = box(t);
-  const root = join(b.top, "root"), disk = join(b.top, "disk.ext4");
-  mkdirSync(join(root, "opt"), { recursive: true });
-  writeFileSync(join(root, "opt/note"), "on the disk\n");
-  execFileSync(mke2fs, ["-q", "-t", "ext4", "-d", root, "-E", "root_owner=0:0", disk, "16M"], { stdio: "pipe" });
-  const before = readFileSync(disk);
-  const got = b.run(["--disk", disk], "read", "/opt/note");
-  assert.deepEqual([got.code, got.out], [0, "on the disk\n"], got.err);
-  assert.equal(b.run(["--disk", disk], "write", "/tmp/x").code, 0);
-  assert.ok(before.equals(readFileSync(disk)));
-});
+const mke2fs = [
+  "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs",
+  "/usr/local/opt/e2fsprogs/sbin/mke2fs",
+].find(existsSync);
+test(
+  "a disk image is the system it runs in, and stays as it was",
+  { skip: !mke2fs && "needs mke2fs (brew install e2fsprogs)" },
+  (t) => {
+    const b = box(t);
+    const root = join(b.top, "root"),
+      disk = join(b.top, "disk.ext4");
+    mkdirSync(join(root, "opt"), { recursive: true });
+    writeFileSync(join(root, "opt/note"), "on the disk\n");
+    execFileSync(mke2fs, ["-q", "-t", "ext4", "-d", root, "-E", "root_owner=0:0", disk, "16M"], {
+      stdio: "pipe",
+    });
+    const before = readFileSync(disk);
+    const got = b.run(["--disk", disk], "read", "/opt/note");
+    assert.deepEqual([got.code, got.out], [0, "on the disk\n"], got.err);
+    assert.equal(b.run(["--disk", disk], "write", "/tmp/x").code, 0);
+    assert.ok(before.equals(readFileSync(disk)));
+  },
+);
 
 test("a missing program, a bad kernel and a folder that is too wide are refused", (t) => {
   const b = box(t);
-  const run = (args, env = {}) => { const r = spawnSync(BIN, ["run", ...args], { encoding: "utf8", env: { ...process.env, ...env } }); return [r.status, r.stderr + r.stdout]; };
+  const run = (args, env = {}) => {
+    const r = spawnSync(BIN, ["run", ...args], {
+      encoding: "utf8",
+      env: { ...process.env, ...env },
+    });
+    return [r.status, r.stderr + r.stdout];
+  };
   const missing = run(["--dir", b.dir, "--", "/work/none"]);
   assert.equal(missing[0], 127);
   assert.match(missing[1], /cannot run \/work\/none/);
-  for (const dir of [homedir(), "/", "/Users"]) assert.match(run(["--dir", dir, "--", "x"])[1], /holds your home folder/);
-  assert.match(run(["--dir", b.dir, "--", "x"], { MICROVM_KERNEL: "/nowhere" })[1], /no guest kernel/);
-  assert.equal(run(["--dir", b.dir, "--seconds", "5", "--", "x"], { MICROVM_KERNEL: join(b.dir, "probe") })[0] === 0, false);
+  for (const dir of [homedir(), "/", "/Users"])
+    assert.match(run(["--dir", dir, "--", "x"])[1], /holds your home folder/);
+  assert.match(
+    run(["--dir", b.dir, "--", "x"], { MICROVM_KERNEL: "/nowhere" })[1],
+    /no guest kernel/,
+  );
+  assert.equal(
+    run(["--dir", b.dir, "--seconds", "5", "--", "x"], {
+      MICROVM_KERNEL: join(b.dir, "probe"),
+    })[0] === 0,
+    false,
+  );
 });

@@ -47,20 +47,20 @@ The answer appears as it is written, with its lists, code and headings laid out,
 each command and change as it happens, and at the end the time and the tokens or
 the cost.
 
-| | |
-|---|---|
-| Ctrl-C | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves |
-| Ctrl-J, Alt-Enter | A new line. A paste keeps its lines too |
-| Up, Down | What you sent before |
-| `!git diff` | Runs a command yourself, with the same limits. The model does not see it |
-| Tab | Completes paths and commands |
-| `@src/main.c` | Gives the model that file or folder with the question |
-| `/plan`, `/go` | Look and plan with the files locked, then carry it out |
-| `/chats`, `/resume 2`, `/fork` | The list of earlier chats, going to one, and going on in a copy |
-| `/model`, `/think high` | Another model from the server's list, more or less thinking |
-| `/export talk.md` | Writes the chat to a file |
-| `/release v2` | Works by the project's skill `release`, from `.claude/skills`, `.agents/skills` or `skills`. The model also picks them by itself |
-| `/new`, `/help`, `/quit` | |
+|                                |                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| Ctrl-C                         | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves      |
+| Ctrl-J, Alt-Enter              | A new line. A paste keeps its lines too                                                                                          |
+| Up, Down                       | What you sent before                                                                                                             |
+| `!git diff`                    | Runs a command yourself, with the same limits. The model does not see it                                                         |
+| Tab                            | Completes paths and commands                                                                                                     |
+| `@src/main.c`                  | Gives the model that file or folder with the question                                                                            |
+| `/plan`, `/go`                 | Look and plan with the files locked, then carry it out                                                                           |
+| `/chats`, `/resume 2`, `/fork` | The list of earlier chats, going to one, and going on in a copy                                                                  |
+| `/model`, `/think high`        | Another model from the server's list, more or less thinking                                                                      |
+| `/export talk.md`              | Writes the chat to a file                                                                                                        |
+| `/release v2`                  | Works by the project's skill `release`, from `.claude/skills`, `.agents/skills` or `skills`. The model also picks them by itself |
+| `/new`, `/help`, `/quit`       |                                                                                                                                  |
 
 What you type during an answer waits for the next prompt. `--resume last` goes on
 with the newest chat in this folder, `--resume NAME` with another one. Lines from
@@ -81,11 +81,11 @@ answer only when it is finished.
 With Haiku on 2026-12-23, on six bug reports scored by tests no agent sees
 ([bench/agent-loops](../../bench/agent-loops/README.md)):
 
-| | Hidden tests passed | Median time | Median cost |
-|---|---|---|---|
-| This agent | 29/36 | 28 s | $0.0057 |
-| This agent before it had to reproduce the problem | 17/36 | 15 s | $0.0028 |
-| Claude Code alone | 25/36 | 29 s | $0.0089 |
+|                                                   | Hidden tests passed | Median time | Median cost |
+| ------------------------------------------------- | ------------------- | ----------- | ----------- |
+| This agent                                        | 29/36               | 28 s        | $0.0057     |
+| This agent before it had to reproduce the problem | 17/36               | 15 s        | $0.0028     |
+| Claude Code alone                                 | 25/36               | 29 s        | $0.0089     |
 
 29 against 25 is within chance; 29 against 17 is not. On Haiku it says "done"
 when it is wrong about one time in five, so review the diff.

@@ -1,26 +1,22 @@
 {
- "agent": "persist",
- "task": "version-range",
- "repeat": 2,
- "model": "openai-codex/gpt-6-luna",
- "exit": 4,
- "seconds": 143.8,
- "usd": 0.009708,
- "replies": 28,
- "input": 19620,
- "cached": 561420,
- "output": 4264,
- "models": [
-  "openai-codex/gpt-6-luna"
- ],
- "accounts": [
-  2
- ],
- "refused": null,
- "diff": "diff --git a/src/index.js b/src/index.js\nindex 56a108b..b7c9d29 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -9,7 +9,21 @@ export function compare(a, b) {\n   if (x.pre === y.pre) return 0\n   if (!x.pre) return 1\n   if (!y.pre) return -1\n-  return x.pre < y.pre ? -1 : 1\n+  const aIds = x.pre.split('.')\n+  const bIds = y.pre.split('.')\n+  for (let i = 0; i < Math.min(aIds.length, bIds.length); i++) {\n+    if (aIds[i] === bIds[i]) continue\n+    const aNumeric = /^\\d+$/.test(aIds[i])\n+    const bNumeric = /^\\d+$/.test(bIds[i])\n+    if (aNumeric && bNumeric) {\n+      return aIds[i].length !== bIds[i].length\n+        ? (aIds[i].length < bIds[i].length ? -1 : 1)\n+        : (aIds[i] < bIds[i] ? -1 : 1)\n+    }\n+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1\n+    return aIds[i] < bIds[i] ? -1 : 1\n+  }\n+  return aIds.length < bIds.length ? -1 : 1\n }\n \n export function satisfies(version, range) {\n@@ -19,8 +33,11 @@ export function satisfies(version, range) {\n   if (compare(version, base) < 0) return false\n   const v = parse(version)\n   const b = parse(base)\n+  if (v.pre && (!b.pre || v.major !== b.major || v.minor !== b.minor || v.patch !== b.patch)) return false\n   if (operator === '~') return v.major === b.major && v.minor === b.minor\n-  return v.major === b.major\n+  if (b.major > 0) return v.major === b.major\n+  if (b.minor > 0) return v.major === 0 && v.minor === b.minor\n+  return v.major === 0 && v.minor === 0 && v.patch === b.patch\n }\n \n export function best(versions, range) {\ndiff --git a/test/index.test.js b/test/index.test.js\nindex fa10447..bec2671 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -6,11 +6,18 @@ test('orders releases', () => {\n   assert.equal(compare('1.2.3', '1.10.0'), -1)\n   assert.equal(compare('2.0.0', '2.0.0'), 0)\n   assert.equal(compare('1.0.0', '1.0.0-rc.1'), 1)\n+  assert.equal(compare('1.0.0-beta.11', '1.0.0-beta.2'), 1)\n+  assert.equal(compare('1.0.0-beta.11', '1.0.0-beta.2'), 1)\n+  assert.equal(compare('1.0.0-99999999999999999999', '1.0.0-99999999999999999998'), 1)\n })\n \n test('caret and tilde', () => {\n   assert.ok(satisfies('1.9.0', '^1.2.3'))\n   assert.ok(!satisfies('2.0.0', '^1.2.3'))\n+  assert.ok(satisfies('0.2.9', '^0.2.3'))\n+  assert.ok(!satisfies('0.3.0', '^0.2.3'))\n+  assert.ok(!satisfies('0.0.4', '^0.0.3'))\n+  assert.ok(!satisfies('0.0.5', '^0.0.3'))\n   assert.ok(satisfies('1.2.9', '~1.2.3'))\n   assert.ok(!satisfies('1.3.0', '~1.2.3'))\n })\n@@ -18,4 +25,7 @@ test('caret and tilde', () => {\n test('best match', () => {\n   assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n   assert.equal(best(['2.0.0'], '^1.0.0'), null)\n+  assert.equal(best(['1.0.0-beta.11', '1.0.0-beta.2'], '^1.0.0-beta.2'), '1.0.0-beta.11')\n+  assert.equal(best(['1.0.0', '1.1.0-beta.1'], '^1.0.0'), '1.0.0')\n+  assert.equal(best(['1.0.0-beta.1'], '^1.0.0'), null)\n })\n",
- "passed": true,
- "test_output": "\u2714 caret on 0.x stays in the minor (0.42225ms)\n\u2714 caret on 0.0.x is that patch only (0.538083ms)\n\u2714 pre-release identifiers follow semver precedence (0.152167ms)\n\u2714 stable ranges never match pre-releases (0.076416ms)\n\u2714 pre-release ranges match only their own version line (0.068167ms)\n\u2714 build metadata is ignored (0.04175ms)\n\u2714 orders releases (0.390916ms)\n\u2714 caret and tilde (0.127417ms)\n\u2714 best match (0.449ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 36.689125\n",
- "claimed_done": false,
- "saw_answers": false,
- "log_tail": "Working...\noc persist: paused (round-limit)\nSession 30fe8c3a-a255-4186-9d75-61c0cc052aef\nNo missing or failed checks remain. `node --test` passed (3/3), and `persistent_verify` passed.\n\n[oc:done]\n"
+  "agent": "persist",
+  "task": "version-range",
+  "repeat": 2,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 4,
+  "seconds": 143.8,
+  "usd": 0.009708,
+  "replies": 28,
+  "input": 19620,
+  "cached": 561420,
+  "output": 4264,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "diff": "diff --git a/src/index.js b/src/index.js\nindex 56a108b..b7c9d29 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -9,7 +9,21 @@ export function compare(a, b) {\n   if (x.pre === y.pre) return 0\n   if (!x.pre) return 1\n   if (!y.pre) return -1\n-  return x.pre < y.pre ? -1 : 1\n+  const aIds = x.pre.split('.')\n+  const bIds = y.pre.split('.')\n+  for (let i = 0; i < Math.min(aIds.length, bIds.length); i++) {\n+    if (aIds[i] === bIds[i]) continue\n+    const aNumeric = /^\\d+$/.test(aIds[i])\n+    const bNumeric = /^\\d+$/.test(bIds[i])\n+    if (aNumeric && bNumeric) {\n+      return aIds[i].length !== bIds[i].length\n+        ? (aIds[i].length < bIds[i].length ? -1 : 1)\n+        : (aIds[i] < bIds[i] ? -1 : 1)\n+    }\n+    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1\n+    return aIds[i] < bIds[i] ? -1 : 1\n+  }\n+  return aIds.length < bIds.length ? -1 : 1\n }\n \n export function satisfies(version, range) {\n@@ -19,8 +33,11 @@ export function satisfies(version, range) {\n   if (compare(version, base) < 0) return false\n   const v = parse(version)\n   const b = parse(base)\n+  if (v.pre && (!b.pre || v.major !== b.major || v.minor !== b.minor || v.patch !== b.patch)) return false\n   if (operator === '~') return v.major === b.major && v.minor === b.minor\n-  return v.major === b.major\n+  if (b.major > 0) return v.major === b.major\n+  if (b.minor > 0) return v.major === 0 && v.minor === b.minor\n+  return v.major === 0 && v.minor === 0 && v.patch === b.patch\n }\n \n export function best(versions, range) {\ndiff --git a/test/index.test.js b/test/index.test.js\nindex fa10447..bec2671 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -6,11 +6,18 @@ test('orders releases', () => {\n   assert.equal(compare('1.2.3', '1.10.0'), -1)\n   assert.equal(compare('2.0.0', '2.0.0'), 0)\n   assert.equal(compare('1.0.0', '1.0.0-rc.1'), 1)\n+  assert.equal(compare('1.0.0-beta.11', '1.0.0-beta.2'), 1)\n+  assert.equal(compare('1.0.0-beta.11', '1.0.0-beta.2'), 1)\n+  assert.equal(compare('1.0.0-99999999999999999999', '1.0.0-99999999999999999998'), 1)\n })\n \n test('caret and tilde', () => {\n   assert.ok(satisfies('1.9.0', '^1.2.3'))\n   assert.ok(!satisfies('2.0.0', '^1.2.3'))\n+  assert.ok(satisfies('0.2.9', '^0.2.3'))\n+  assert.ok(!satisfies('0.3.0', '^0.2.3'))\n+  assert.ok(!satisfies('0.0.4', '^0.0.3'))\n+  assert.ok(!satisfies('0.0.5', '^0.0.3'))\n   assert.ok(satisfies('1.2.9', '~1.2.3'))\n   assert.ok(!satisfies('1.3.0', '~1.2.3'))\n })\n@@ -18,4 +25,7 @@ test('caret and tilde', () => {\n test('best match', () => {\n   assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n   assert.equal(best(['2.0.0'], '^1.0.0'), null)\n+  assert.equal(best(['1.0.0-beta.11', '1.0.0-beta.2'], '^1.0.0-beta.2'), '1.0.0-beta.11')\n+  assert.equal(best(['1.0.0', '1.1.0-beta.1'], '^1.0.0'), '1.0.0')\n+  assert.equal(best(['1.0.0-beta.1'], '^1.0.0'), null)\n })\n",
+  "passed": true,
+  "test_output": "\u2714 caret on 0.x stays in the minor (0.42225ms)\n\u2714 caret on 0.0.x is that patch only (0.538083ms)\n\u2714 pre-release identifiers follow semver precedence (0.152167ms)\n\u2714 stable ranges never match pre-releases (0.076416ms)\n\u2714 pre-release ranges match only their own version line (0.068167ms)\n\u2714 build metadata is ignored (0.04175ms)\n\u2714 orders releases (0.390916ms)\n\u2714 caret and tilde (0.127417ms)\n\u2714 best match (0.449ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 36.689125\n",
+  "claimed_done": false,
+  "saw_answers": false,
+  "log_tail": "Working...\noc persist: paused (round-limit)\nSession 30fe8c3a-a255-4186-9d75-61c0cc052aef\nNo missing or failed checks remain. `node --test` passed (3/3), and `persistent_verify` passed.\n\n[oc:done]\n"
 }
