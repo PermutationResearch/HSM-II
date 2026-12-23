@@ -1,7 +1,8 @@
 # desk
 
 The Company OS cockpit as a desktop app, written in Blood. It replaces the
-cockpit panels of `integrations/tern-companyos`; Tern stays the terminal.
+cockpit panels of `integrations/tern-companyos`; [`tools/term`](../term/README.md) shows
+the same panel inside a terminal of our own.
 
     desk                 open the window
     desk read            print the same thing in a terminal
