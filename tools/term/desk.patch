@@ -478,7 +478,7 @@ index 6708c04..c40d9ce 100644
      assert other_entries[0u64].shortcut == "Ctrl+Shift+T"
  
 diff --git a/main.blood b/main.blood
-index edeeab9..b937585 100644
+index edeeab9..4566aac 100644
 --- a/main.blood
 +++ b/main.blood
 @@ -1715,6 +1715,7 @@ priv struct BtWin {
@@ -542,7 +542,17 @@ index edeeab9..b937585 100644
      let surface_mode: ui.SurfaceMode = if app.is_headless {
          ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
      } else if is_quick {
-@@ -3066,6 +3069,7 @@ priv fn bt_open_window(
+@@ -3042,7 +3045,8 @@ priv fn bt_open_window(
+     let model: BtWinModel = BtWinModel {
+         win_id,
+         is_quick,
+-        is_focused: !is_quick,
++        // macOS says when a window gets the keyboard, and one opened in the background has not.
++        is_focused: !is_quick && app.is_headless,
+         win_w,
+         win_h,
+         top_inset,
+@@ -3066,6 +3070,7 @@ priv fn bt_open_window(
          dirty: true,
          pending_msgs: Vec.new<BtMsg>(),
          config_is_default: app.cfg_store.status is BtConfigStatus.Default,
@@ -550,7 +560,7 @@ index edeeab9..b937585 100644
      }
      let win: BtWin = BtWin {
          sh: move sh,
-@@ -3100,8 +3104,8 @@ priv fn bt_open_window(
+@@ -3100,8 +3105,8 @@ priv fn bt_open_window(
          )
      }
      bt_apply_glass(mut win, app.cfg, is_dark, theme)
@@ -561,7 +571,7 @@ index edeeab9..b937585 100644
      app.wins.push(move win)
      if !bt_spawn_pane(mut app, win_id, first_pane_id, initial_size, cwd, cmd, allow_cwd_fallback, mux, now_ns) {
          let prev_sync: bool = app.hotkey_needs_sync
-@@ -3971,23 +3975,113 @@ priv fn bt_exec_new_tab(
+@@ -3971,23 +3976,122 @@ priv fn bt_exec_new_tab(
      win_id: u64,
      mux: view BtMux,
      now_ns: u64,
@@ -663,11 +673,20 @@ index edeeab9..b937585 100644
 +    bt_drain_win_msgs(mut app, win_id, mux, now_ns)
 +}
 +
++/// Reading Company OS takes seconds of work, so a panel nobody looks at waits
++/// until its window has the keyboard again.
++priv fn bt_desk_rests(m: BtWinModel, busy: bool) -> bool { !m.is_focused && !busy && m.desk.asked_ns != 0 }
++
 +/// Keeps open panels up to date.
 +priv fn bt_tick_desks(mut app: BtApp, now_ns: u64) needs { desk.Desk } {
 +    for i in 0..app.wins.len() {
 +        if !app.wins[i].model.desk_open || now_ns < app.wins[i].desk_next_ns { continue }
 +        let was_busy: bool = app.wins[i].model.desk.busy()
++        if bt_desk_rests(app.wins[i].model, was_busy) {
++            // The main loop sleeps until this moment, so it must not lie in the past.
++            app.wins[i].desk_next_ns = now_ns.saturating_add(5_000_000_000u64)
++            continue
++        }
 +        desk.on(mut app.wins[i].model.desk, .Poll)
 +        let busy: bool = app.wins[i].model.desk.busy()
 +        if was_busy || busy { app.wins[i].model.dirty = true }
@@ -678,7 +697,7 @@ index edeeab9..b937585 100644
  priv fn bt_exec_split(
      mut app: BtApp,
      win_id: u64,
-@@ -4198,6 +4292,7 @@ priv fn bt_exec_action(
+@@ -4198,6 +4302,7 @@ priv fn bt_exec_action(
              }
          }
          .ToggleQuickTerminal => bt_toggle_quick_terminal(mut app, mux, now_ns),
@@ -686,7 +705,7 @@ index edeeab9..b937585 100644
          .OpenSettings => {
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                  bt_clear_pending_clipboard_if_overlay(mut app, wi)
-@@ -4273,6 +4368,8 @@ priv fn bt_handle_msg(
+@@ -4273,6 +4378,8 @@ priv fn bt_handle_msg(
  ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
      match msg {
          .Noop => {}
@@ -695,7 +714,7 @@ index edeeab9..b937585 100644
          .SelectTab(idx) => bt_exec_action(mut app, win_id, BtAction.SelectTab(idx), mux, now_ns),
          .CloseTab(idx) => bt_request_close_tab(mut app, win_id, idx, mux, now_ns),
          .NewTab => bt_exec_action(mut app, win_id, BtAction.NewTab, mux, now_ns),
-@@ -5074,6 +5171,14 @@ priv fn bt_handle_host_event(
+@@ -5074,6 +5181,14 @@ priv fn bt_handle_host_event(
              return true
          }
      }
@@ -710,7 +729,7 @@ index edeeab9..b937585 100644
      if !(app.wins[wi].model.overlay is BtOverlay.None) {
          if ev.kind == ui.engine.EV_MODS {
              bt_sync_tracker_mods(mut app.wins[wi].tracker, ev, app.platform)
-@@ -5083,9 +5188,24 @@ priv fn bt_handle_host_event(
+@@ -5083,9 +5198,24 @@ priv fn bt_handle_host_event(
          return true
      }
      let bar_h: f32 = bt_chrome_bar_height(app.wins[wi].model)
@@ -735,7 +754,7 @@ index edeeab9..b937585 100644
                  bt_exec_action(mut app, win_id, action, mux, now_ns)
                  return true
              }
-@@ -5095,6 +5215,11 @@ priv fn bt_handle_host_event(
+@@ -5095,6 +5225,11 @@ priv fn bt_handle_host_event(
              .Unmatched => {}
          }
      }
@@ -747,7 +766,7 @@ index edeeab9..b937585 100644
      if ev.kind == ui.engine.EV_KEY {
          if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
              if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
-@@ -5133,7 +5258,9 @@ priv fn bt_handle_host_event(
+@@ -5133,7 +5268,9 @@ priv fn bt_handle_host_event(
          app.wins[wi].has_ptr = true
          app.wins[wi].pointer_x = px
          app.wins[wi].pointer_y = py
@@ -758,7 +777,7 @@ index edeeab9..b937585 100644
              app.wins[wi].bar_press_active = true
              app.wins[wi].last_ptr_in_bar = true
              let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
-@@ -5180,7 +5307,7 @@ priv fn bt_handle_host_event(
+@@ -5180,7 +5317,7 @@ priv fn bt_handle_host_event(
              }
              return true
          }
@@ -767,7 +786,7 @@ index edeeab9..b937585 100644
          let bar_pressed: bool = app.wins[wi].bar_press_active
          if in_bar || bar_pressed || app.wins[wi].last_ptr_in_bar {
              app.wins[wi].last_ptr_in_bar = in_bar
-@@ -5229,6 +5356,12 @@ priv fn bt_handle_host_event(
+@@ -5229,6 +5366,12 @@ priv fn bt_handle_host_event(
      if ev.kind == ui.engine.EV_SCROLL {
          let px: f32 = app.wins[wi].pointer_x
          let py: f32 = app.wins[wi].pointer_y
@@ -780,7 +799,7 @@ index edeeab9..b937585 100644
          if !app.wins[wi].has_ptr || py >= bar_h {
              let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
              let res: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bounds, BT_DIVIDER_PT)
-@@ -5269,7 +5402,7 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
+@@ -5269,7 +5412,7 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
          }
      } else if win.model.overlay is BtOverlay.None {
          let bar_h: f32 = bt_chrome_bar_height(win.model)
@@ -789,7 +808,7 @@ index edeeab9..b937585 100644
              want_kind = 0u8
              want_cursor = ui.PointerCursor.Default
          } else {
-@@ -5315,7 +5448,13 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
+@@ -5315,7 +5458,13 @@ priv fn bt_sync_cursor_and_ime(mut win: BtWin, update_ime: bool) needs { ui.Wind
          return
      }
      let next_ime: DmImeSnap = DmImeSnap {}
@@ -804,7 +823,7 @@ index edeeab9..b937585 100644
          if ly_active_pane(win.model.ws) is .Some(pid) {
              if bt_find_pane_idx(win.model.panes.view_of(), pid) is .Some(pi) {
                  let rect: LyRect = bt_pane_rect_for(win.model, pid)
-@@ -5671,6 +5810,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
+@@ -5671,6 +5820,7 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
          return 0u64
      }
      let wait: u64 = if w.scene.wants_frame() && cur_wait > 16u64 { 16u64 } else { cur_wait }
@@ -812,7 +831,7 @@ index edeeab9..b937585 100644
      if w.model.bell_flash {
          wait = dm_clamp_deadline_ms(wait, now_ns, .Some(w.bell_until_ns))
      }
-@@ -5801,6 +5941,7 @@ priv fn bt_run_headless_demo(
+@@ -5801,6 +5951,7 @@ priv fn bt_run_headless_demo(
      }
      match parsed.headless_mode {
          .Terminal => {}
@@ -820,7 +839,7 @@ index edeeab9..b937585 100644
          .Splits => {
              bt_exec_new_tab(mut app, win_id, mux, now0)
              if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
-@@ -5864,6 +6005,7 @@ priv fn bt_run_app_inner(
+@@ -5864,6 +6015,7 @@ priv fn bt_run_app_inner(
          return 1u8
      }
      if bt_find_win_idx(app.wins.view_of(), first_id) is .Some(wi) {
@@ -828,7 +847,7 @@ index edeeab9..b937585 100644
          bt_step_present_window(mut app.wins[wi], now0, false, true)
      }
      bt_sync_hotkey(mut app, mux, now0)
-@@ -5927,6 +6069,7 @@ priv fn bt_run_app_inner(
+@@ -5927,6 +6079,7 @@ priv fn bt_run_app_inner(
              break
          }
          bt_tick_windows(mut app, mux, post_ns)
@@ -836,7 +855,7 @@ index edeeab9..b937585 100644
          if !app.cfg_store.path.is_empty() && dm_elapsed_ns(app.last_cfg_poll_ns, post_ns) >= bt_CONFIG_POLL_NS {
              app.last_cfg_poll_ns = post_ns
              let target_id: u64 = if app.focused_win_id != 0u64 { app.focused_win_id } else { app.wins[0u64].model.win_id }
-@@ -6016,7 +6159,11 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6016,7 +6169,11 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
      }
      let initial_cwd: str = match parsed.cwd {
          .Some(d) => d.clone(),

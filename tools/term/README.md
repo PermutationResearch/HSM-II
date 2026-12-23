@@ -22,6 +22,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   has a blue edge, and tabs are as wide as their names.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
+- The panel reads Company OS every five minutes only while its window has the
+  keyboard. A window opened in the background does not pretend to have it.
 
 ## What Tern has and this does not
 
