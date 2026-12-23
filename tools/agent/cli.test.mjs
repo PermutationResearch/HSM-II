@@ -112,6 +112,15 @@ test("commands end: on time, when flooding, and with what they started", (t) => 
   assert.ok(!existsSync(join(l.src, "late")));
 });
 
+test("all of a long output can be read afterwards", (t) => {
+  const l = lab(t);
+  const [long] = tools(l, [sh("seq 20000")]);
+  assert.match(long.text, /characters left out/);
+  const path = /all of it is in (\S+)\]/.exec(long.text)?.[1];
+  const [middle] = tools(l, [sh(`sed -n 10000p '${path}'`)]);
+  assert.equal(middle.text.trim(), "10000");
+});
+
 test("Git commands that lose uncommitted work are refused", (t) => {
   const l = lab(t);
   execFileSync("git", ["init", "-q"], { cwd: l.src });
@@ -150,12 +159,13 @@ else: print(json.dumps({"settled":"unsettled" not in c,"action_id":"a1"}))
 });
 
 /** Runs a task against a model that plays these steps, whatever it is asked. */
-async function play(t, l, steps) {
+async function play(t, l, steps, check = "grep -q goodbye greet.txt") {
   const asked = [];
   const server = createServer(async (req, res) => {
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
     const step = steps[asked.length - 1] ?? "I am done.";
+    if (step === 503) return res.writeHead(503).end("busy");
     const call = (name, args) => ({ id: `c${asked.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } });
     const message = typeof step === "string" ? { content: step } : { content: null, tool_calls: [call(...step)] };
     res.end(JSON.stringify({ choices: [{ message }] }));
@@ -163,7 +173,7 @@ async function play(t, l, steps) {
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
-  const child = spawn(BIN, ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], {
+  const child = spawn(BIN, ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
     env: { ...l.env, AGENT_API_KEY: "k-1" }, stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -198,6 +208,22 @@ test("a claim of being done is checked, and the model is sent back", async (t) =
   assert.equal(r.code, 0, r.err);
   assert.match(r.err, /check failed \(exit 1\), round 1/);
   assert.match(r.asked[1].body.messages.at(-1).content, /still fails/);
+});
+
+test("the model starts from the failing check, and a check that passes already is called out", async (t) => {
+  const l = lab(t);
+  const failing = await play(t, l, [], "echo no goodbye here; exit 3");
+  assert.match(failing.asked[0].body.messages[1].content, /Change the greeting[^]*exit 3[^]*no goodbye here/);
+  assert.doesNotMatch(failing.err, /passes already/);
+  const passing = await play(t, l, [], "true");
+  assert.match(passing.err, /the check passes already/);
+});
+
+test("a busy model server is asked again", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, [503, ["write", { path: "greet.txt", content: "goodbye\n" }], "Done."]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.asked.length, 3);
 });
 
 test("a run that gets nowhere stops, and fails", async (t) => {

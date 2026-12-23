@@ -46,7 +46,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str) -> str needs { Machine } fa
             if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
             let ran = s.run(["/bin/bash", "-c", a.command], std.num.clamp(a.timeout_seconds, 1, LONGEST))?
             let end = if !ran.note.is_empty() { "\n[${ran.note}]" } else if ran.code != 0 { "\n[exit ${ran.code}]" } else { "" }
-            let text = "${clip(ran.text, SHOWN)}$end"
+            let text = "${s.shown(ran.text, SHOWN)?}$end"
             if ran.code != 0 { fail Failed { why: text } }
             if text.is_empty() { "[no output]" } else { text }
         },
@@ -154,6 +154,15 @@ pub fn clip(text: str, most: u64) -> str {
     let tail = text.len() - (most - most / 3)
     while !std.text.is_char_boundary(text, tail) { tail += 1 }
     "${text[0..head]}\n[... ${tail - head} characters left out ...]\n${text[tail..text.len()]}"
+}
+
+/// A long text cut short, with all of it in a file the agent can read, so that
+/// it need not run the command again.
+pub fn Shop.shown(s: Shop, text: str, most: u64) -> str needs { Machine } fails { Failed } {
+    if text.len() <= most { return text.clone() }
+    let path = std.path.join(s.scratch, "output-${std.sys.Clock.wall().ns}.txt")
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    "${clip(text, most)}\n[all of it is in $path]"
 }
 
 pub fn append(path: str, line: str) needs { Machine } fails { Failed } {

@@ -46,6 +46,13 @@ You are done when this command succeeds in $root:
 Run it yourself before you stop. It is run again after you stop. End with one or two sentences on what you changed and anything left undone.$extra"
 }
 
+/// Runs the check, on the record. It gets a minute even when time is up.
+priv fn Shop.check(s: Shop, check: str, until: i64) -> Ran needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/bash", "-c", check.clone()], std.num.max((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60).to_u64())?
+    append(s.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"check\":${std.json.encode(check)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
+    ran
+}
+
 /// Runs a task in a checkout of its own until the check passes, or the money,
 /// the time or the progress runs out. Leaves a diff to review.
 pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
@@ -68,7 +75,14 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network.clone(), log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
     let mind = Mind { engine: j.engine.clone(), model: j.model.clone(), url: j.url.clone(), rules: rules_for(root, j.check), desk: desk.clone(), me: j.me.clone() }
 
-    let prompt = j.task.clone()
+    // The model starts from what is wrong now, not from having to find it out.
+    let first = shop.check(j.check, until)?
+    let prompt = if first.code == 0 {
+        std.sys.Stdio.eprintln("note: the check passes already, so it cannot show that the task is done")
+        "${j.task}\n\nThe check passes already. It must still pass when you are done."
+    } else {
+        "${j.task}\n\nBefore any change, the check ends with [exit ${first.code}]:\n\n${shop.shown(first.text, 8_000)?}"
+    }
     let talk: str = ""
     let spent: f64 = 0.0
     let last: str = ""
@@ -86,8 +100,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
         if !turn.said.is_empty() { std.sys.Stdio.eprintln("\n${turn.said}\n") }
         append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"round\":$round,\"said\":${std.json.encode(turn.said)},\"trouble\":${std.json.encode(turn.trouble)},\"cost_usd\":${turn.cost}}\n")?
         // Its own word is not evidence.
-        let ran = shop.run(["/bin/bash", "-c", j.check.clone()], std.num.max((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60).to_u64())?
-        append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"check\":${std.json.encode(j.check)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
+        let ran = shop.check(j.check, until)?
         passed = ran.code == 0
         if passed { why = turn.trouble.clone(); break }
         std.sys.Stdio.eprintln("check failed (exit ${ran.code}), round $round:\n${clip(std.text.trim(ran.text), 2_000)}")
@@ -96,7 +109,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
         if round > 1 && now == last { why = "it changed nothing in its last round"; break }
         last = now
         talk = turn.talk.clone()
-        prompt = "The check still fails.\n\n    ${j.check}\n\n[exit ${ran.code}]\n${clip(ran.text, 8_000)}\n\nFind the cause and go on."
+        prompt = "The check still fails.\n\n    ${j.check}\n\n[exit ${ran.code}]\n${shop.shown(ran.text, 8_000)?}\n\nFind the cause and go on."
     }
 
     let _ = try shop.forget()

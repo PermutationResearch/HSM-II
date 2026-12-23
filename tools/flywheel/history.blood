@@ -110,12 +110,16 @@ priv struct Hotspot { file_path: str, total_beads: u64, open_beads: u64, closed_
 /// Files most often committed together with a change of some issue's status.
 pub fn Ledger.hotspots_json(l: Ledger, limit: u64, now: str) -> str needs { Disk } fails { Refused } {
     let beads: Map<str, Vec<str>> = Map.new()
-    for e in events(l.dir, "", "")? { note(mut beads, e.commit_sha, e.bead_id) }
+    let ask: Vec<str> = ["log", "--no-walk", "--no-color", "--format=%x01%H", "--name-only"]
+    for e in events(l.dir, "", "")? {
+        if beads.lookup(e.commit_sha) is .None { ask.push(e.commit_sha.clone()) }
+        note(mut beads, e.commit_sha, e.bead_id)
+    }
     let files: Map<str, Vec<str>> = Map.new()
     let names: Vec<str> = []
     let commit = ""
     let top = std.text.trim(git(l.dir, ["rev-parse", "--show-toplevel"])?)
-    for line in std.text.lines(git(top, ["log", "--no-color", "--format=%x01%H", "--name-only"])?) {
+    for line in std.text.lines(if beads.is_empty() { "" } else { git(top, ask)? }) {
         if line.starts_with("\x01") { commit = line[1..line.len()].clone(); continue }
         if line.is_empty() || line.starts_with(".beads/") { continue }
         for id in beads.lookup(commit) ?? [] {

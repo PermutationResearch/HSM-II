@@ -218,11 +218,13 @@ priv fn shorten(mut messages: Vec<str>) {
     }
 }
 
-/// Sends a request with curl, which has a tested TLS. The key goes in a file
+/// Sends a request with curl, which has a tested TLS and tries again when the
+/// server is busy. The key goes in a file
 /// only we can read, not on the command line.
 priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     let data = std.path.join(m.desk, "request.json")
     let config = std.path.join(m.desk, "curl")
+    let answer = std.path.join(m.desk, "answer.json")
     let key = std.sys.Env.var("AGENT_API_KEY") ?? ""
     if key.contains("\n") || key.contains("\"") { fail Failed { why: "AGENT_API_KEY has characters no key has" } }
     let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
@@ -231,11 +233,14 @@ priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fai
         std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n$sign")?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
     let went = try listen(cmd, seconds + 5)
     // It may hold the server's key.
     try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }
     let out = went?
-    if !(out.status is .Code { code: 0 }) { fail Failed { why: "the model server: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
-    out.stdout.clone()
+    // curl makes no file when it cannot connect.
+    let text = std.sys.Fs.read_text(answer) ?? ""
+    let _ = try std.sys.Fs.remove(answer)
+    if !(out.status is .Code { code: 0 }) { fail Failed { why: "the model server: ${clip(std.text.trim("${out.stderr}\n$text"), 600)}" } }
+    text
 }

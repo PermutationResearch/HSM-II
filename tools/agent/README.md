@@ -14,12 +14,14 @@ extensions for this kind of work.
 ## How it works
 
 1. Opens a checkout of the folder.
-2. Gives a model the task and seven tools: `bash`, `read`, `edit`, `write`,
+2. Runs the check once, so that the model starts from what fails now. If it
+   passes already, says so: such a check cannot show that the task is done.
+3. Gives a model the task and seven tools: `bash`, `read`, `edit`, `write`,
    `code_search`, `code_grep` and `papercut`.
-3. When the model stops, runs the check. If it fails, the model gets the output
+4. When the model stops, runs the check. If it fails, the model gets the output
    and goes on. The run ends when the check passes, when the money or the time
    is spent, or when a round changes nothing.
-4. Prints the diff and the commands to apply or discard it.
+5. Prints the diff and the commands to apply or discard it.
 
 ## Which model
 
@@ -49,6 +51,8 @@ It can still read your other files, and what it reads goes to the model.
 Git commands that throw away uncommitted work are refused. If
 `HSM_COMPANY_OS_NATIVE_GUARD_HOOK` is set, as in a governed run, that hook must
 allow each action and record it, or the action fails.
+
+Long output is cut short for the model, with all of it in a file it can read.
 
 Every action is written to `~/.local/state/agent/NAME/log.jsonl`, which the
 agent cannot change.
