@@ -1,0 +1,61 @@
+namespace agent
+
+priv fn typed(l: Line, keys: str) -> Line { let m = l.clone(); let _ = m.take(std.bytes.of_str(keys)); m }
+
+test "typing, moving and deleting, with characters of more than one byte" {
+    let l = typed(Line {}, "héllo\u{1b}[D\u{1b}[D\u{7f}X")
+    assert l.text == "héXlo"
+    assert typed(l, "\u{1}é\u{1b}[3~").text == "ééXlo"
+    assert typed(l, "\u{5} two words\u{17}").text == "héXlo two "
+    assert typed(l, "\u{15}").text == "lo"
+    assert typed(l, "\u{b}").text == "héX"
+}
+
+test "a key that arrives in pieces is one key" {
+    let l = Line {}
+    assert l.take([195]) == .Nothing
+    assert l.text == ""
+    let _ = l.take([169, 27])
+    let _ = l.take([91])
+    let _ = l.take([68, 97])
+    assert l.text == "aé"
+}
+
+test "enter sends, a paste with line breaks does not" {
+    let l = Line {}
+    assert l.take(std.bytes.of_str("a\u{1b}[200~x\r\ty\n\u{1b}[201~")) == .Nothing
+    assert l.text == "ax\n\ty\n"
+    assert l.take(std.bytes.of_str("\rnext")) == .Send
+    l.next()
+    assert l.take([]) == .Nothing
+    assert l.text == "next"
+}
+
+test "what was sent before comes back, and what was being typed too" {
+    let l = Line.with(["one", "two"])
+    assert typed(l, "dra\u{1b}[A").text == "two"
+    assert typed(l, "dra\u{1b}[A\u{1b}[A\u{1b}[A").text == "one"
+    assert typed(l, "dra\u{1b}[A\u{1b}[A\u{1b}[B\u{1b}[B").text == "dra"
+}
+
+test "ctrl-c drops the text first and leaves when there is none" {
+    let l = Line {}
+    assert l.take(std.bytes.of_str("abc\u{3}")) == .Drop
+    let empty = Line {}
+    assert empty.take([3]) == .Quit
+    assert empty.take([4]) == .Quit
+}
+
+test "long and wide text is broken into rows, with the cursor in the right one" {
+    let l = typed(Line {}, "abcdefgh")
+    let r = l.rows(8)
+    assert r.rows == ["› abcde", "  fgh"]
+    assert r.row == 1 && r.col == 5
+    let wide = typed(Line {}, "漢字漢").rows(8)
+    assert wide.rows == ["› 漢字", "  漢"]
+    assert typed(Line {}, "a\nb").rows(20).rows == ["› a", "  b"]
+}
+
+test "text from elsewhere cannot steer the terminal" {
+    assert plain("a\u{1b}]0;x\u{7}b\u{9b}2Jé\n\tz") == "a]0;xb2Jé\n\tz"
+}

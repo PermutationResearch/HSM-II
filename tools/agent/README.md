@@ -1,9 +1,11 @@
 # agent
 
 Does one coding task in a private copy of a folder, checks the result itself,
-and leaves a diff for you to review.
+and leaves a diff for you to review. Or talks with you while it works in the
+folder itself, as omp does.
 
     agent run --check "npm test" "Fix the date parser"
+    agent chat
 
 It needs [`checkout`](../checkout) and [`code-index`](../code-index) on the
 `PATH`. It takes the place of `scripts/agent-stack.sh`, `oc persist` and our omp
@@ -11,7 +13,9 @@ extensions for this kind of work.
 
     blood build -o agent
 
-## How it works
+Cursor also has a program named `agent`, so ours is installed as `code-agent`.
+
+## How a run works
 
 1. Opens a checkout of the folder.
 2. Runs the check once, so that the model starts from what fails now. If it
@@ -29,6 +33,38 @@ with `agent resume NAME`. `--engine`, `--model` and
 
 In a Tern tab the run shows on the tab while it works, and lands in Tern's
 inbox when it is done or has stopped.
+
+## Chat
+
+`agent chat [DIR]` changes the files in DIR directly, so commit first what you
+do not want touched. It has the same tools and the same limits as a run; see
+[What it may do](#what-it-may-do). The project's `AGENTS.md` is part of what the
+model is told.
+
+The answer appears as it is written, with its lists, code and headings laid out,
+each command and change as it happens, and at the end the time and the tokens or
+the cost.
+
+| | |
+|---|---|
+| Ctrl-C | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves |
+| Ctrl-J, Alt-Enter | A new line. A paste keeps its lines too |
+| Up, Down | What you sent before |
+| `!git diff` | Runs a command yourself, with the same limits. The model does not see it |
+| `/model NAME`, `/new`, `/chats`, `/help`, `/quit` | |
+
+What you type during an answer waits for the next prompt. `--resume last` goes on
+with the newest chat in this folder, `--resume NAME` with another one. Lines from
+a pipe are taken as prompts, one each.
+
+It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
+DeepSeek or another server given with `--url`, store the key once, where only
+your login can read it:
+
+    security add-generic-password -s agent-chat -a api.deepseek.com -w
+
+`$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Codex and omp show their
+answer only when it is finished.
 
 ## Measured
 
@@ -57,7 +93,7 @@ $0.0061 a run, Claude Code alone 10 s and $0.0103.
 
 ## Which model
 
-- `--engine claude` (the default) runs the Claude program with your plan. All
+- `--engine claude` (the default of a run) runs the Claude program with your plan. All
   its own tools are off. It is found on the `PATH`, in `$CLAUDE_BIN`, or in the
   desktop app. `--budget` stops it by cost.
 - `--engine codex` does the same with Codex. It does not say what it costs, so
@@ -95,10 +131,11 @@ agent cannot change.
 - Allowing single websites. The network is off, local or on.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
-- A chat window. Use omp or Claude for that.
+- From omp: its `eval` sessions that stay open (`bash` runs Python), images,
+  subagents, themes and the choice of model from a list.
 
 ## Tests
 
-    blood build -o agent && node --test cli.test.mjs
+    blood build -o agent && node --test cli.test.mjs chat.test.mjs
 
 A stand-in model plays the steps, so the tests cost nothing.

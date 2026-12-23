@@ -1,0 +1,151 @@
+namespace agent
+
+/// Turns an answer in Markdown, as it arrives, into text for a terminal: whole
+/// words, wrapped, a little in from the edge. It holds back only the word that
+/// is still coming.
+pub struct Paint {
+    /// The width of the terminal.
+    pub cols: u64 = 80
+    priv rest: str = ""
+    priv at: u64 = 0
+    /// Where the rows after the first of a paragraph or list item begin.
+    priv indent: u64 = 2
+    priv fresh: bool = true
+    priv spaces: u64 = 0
+    priv bold: bool = false
+    priv code: bool = false
+    priv heading: bool = false
+    priv fence: bool = false
+    /// A table row, which wrapping would ruin.
+    priv rigid: bool = false
+    /// The line is only a mark, so nothing of it is shown.
+    priv hidden: bool = false
+    /// The next word comes without the space before it.
+    priv glued: bool = false
+    /// Empty lines wait for what follows them, as nothing may.
+    priv blank: bool = false
+    priv started: bool = false
+}
+
+pub const CODE: str = "\u{1b}[36m"
+
+pub fn Paint.feed(mut p: Paint, text: str) -> str {
+    p.rest.push(plain(text))
+    let out: str = ""
+    let from: u64 = 0
+    while true {
+        let end = from
+        // In a code block a line is taken whole, elsewhere a word.
+        while end < p.rest.len() && p.rest.byte(end) != 10 && (p.fence || p.rest.byte(end) != 32) { end += 1 }
+        if end >= p.rest.len() { break }
+        let word = p.rest[from..end].clone()
+        let ends = p.rest.byte(end) == 10
+        if p.fresh && !p.fence && word.starts_with("```") && !ends {
+            // The name of the language may still be coming.
+            let stop = std.text.find_byte_from(p.rest, end, { b => b == 10 }) ?? break
+            end = stop
+            ends = true
+        }
+        from = end + 1
+        p.word(word, mut out)
+        if ends { p.close(mut out) } else { p.spaces += 1 }
+    }
+    p.rest = p.rest[from..p.rest.len()].clone()
+    out
+}
+
+/// What was held back, and the end of the line.
+pub fn Paint.end(mut p: Paint) -> str {
+    let out: str = ""
+    let word = p.rest.clone()
+    p.rest = ""
+    if !word.is_empty() { p.word(word, mut out) }
+    if !p.fresh || p.fence || p.hidden { p.close(mut out) }
+    p.fence = false
+    out
+}
+
+priv fn Paint.close(mut p: Paint, mut out: str) {
+    if p.fresh && !p.fence && !p.hidden { p.blank = p.started; p.spaces = 0; return }
+    if p.bold || p.heading { out.push("\u{1b}[22m") }
+    if p.code { out.push("\u{1b}[39m") }
+    if !p.hidden { out.push("\n") }
+    p.hidden = false
+    p.glued = false
+    p.at = 0
+    p.indent = 2
+    p.fresh = true
+    p.spaces = 0
+    p.bold = false
+    p.code = false
+    p.heading = false
+    p.rigid = false
+}
+
+priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
+    if !word.is_empty() && !p.fence {
+        if p.blank { out.push("\n") }
+        p.blank = false
+        p.started = true
+    }
+    if p.fence {
+        if std.text.trim(word).starts_with("```") { p.fence = false; p.hidden = true } else { out.push("  $CODE$word\u{1b}[39m") }
+        return
+    }
+    if word.is_empty() { return }
+    if p.fresh {
+        if word.starts_with("```") { p.fence = true; p.hidden = true; return }
+        p.fresh = false
+        p.indent = 2 + std.num.min(p.spaces, 12)
+        p.spaces = 0
+        out.push(std.text.repeat(" ", p.indent))
+        p.at = p.indent
+        let marks: u64 = 0
+        while marks < word.len() && word.byte(marks) == 35 { marks += 1 }
+        if marks == word.len() && marks <= 6 { p.heading = true; out.push("\u{1b}[1m"); p.glued = true; return }
+        if word == "-" || word == "*" || word == "+" { out.push("•"); p.at += 1; p.indent += 2; return }
+        if word == ">" { out.push("│"); p.at += 1; p.indent += 2; return }
+        if word.starts_with("|") { p.rigid = true }
+        let digits: u64 = 0
+        while digits < word.len() && word.byte(digits) >= 48 && word.byte(digits) <= 57 { digits += 1 }
+        if digits > 0 && digits < 4 && word[digits..word.len()] == "." { p.indent += digits + 2 }
+    }
+    let shown: str = ""
+    let wide: u64 = 0
+    let k: u64 = 0
+    while k < word.len() {
+        if word.byte(k) == 96 && !p.rigid {
+            p.code = !p.code
+            shown.push(if p.code { CODE } else { "\u{1b}[39m" })
+            k += 1
+            continue
+        }
+        if !p.code && !p.heading && !p.rigid && k + 1 < word.len() && word.byte(k) == 42 && word.byte(k + 1) == 42 {
+            // `2**3` is not bold: that starts only where a word does.
+            let opens = k == 0 || "([\"'".contains(word[k - 1..k])
+            if p.bold || opens {
+                p.bold = !p.bold
+                shown.push(if p.bold { "\u{1b}[1m" } else { "\u{1b}[22m" })
+                k += 2
+                continue
+            }
+        }
+        if p.heading && word.byte(k) == 42 { k += 1; continue }
+        let to = k + 1
+        while !std.text.is_char_boundary(word, to) { to += 1 }
+        shown.push(word[k..to])
+        wide += std.text.str_width(word[k..to])
+        k = to
+    }
+    let gap = if p.glued { 0 } else { p.spaces }
+    p.glued = false
+    p.spaces = 0
+    if !p.rigid && p.at + gap + wide >= p.cols && p.at > p.indent {
+        out.push("\n${std.text.repeat(" ", p.indent)}")
+        p.at = p.indent
+        gap = 0
+    }
+    out.push(std.text.repeat(" ", gap))
+    out.push(shown)
+    p.at += gap + wide
+}
