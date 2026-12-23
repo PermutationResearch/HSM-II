@@ -227,6 +227,7 @@ pub async fn write_trace(path: &Path, trace: &SftTrace) -> Result<()> {
         .open(path)
         .await?;
     f.write_all(line.as_bytes()).await?;
+    f.flush().await?;
     Ok(())
 }
 
