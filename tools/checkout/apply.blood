@@ -1,0 +1,204 @@
+namespace checkout
+
+/// Kept to the checkout: an agent's notes in its copy of the issue ledger
+/// would overwrite what others wrote meanwhile.
+priv fn is_local(path: str) -> bool { path.starts_with(".beads/") }
+
+/// What was changed in the checkout, and how many changes stay there.
+pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs { Disk } fails { Refused } {
+    let repo = p.repo(r)
+    let now = repo.snapshot()?
+    let out: Vec<Change> = []
+    let local: u64 = 0
+    for c in repo.changes(r.base, now)? { if is_local(c.path) { local += 1 } else { out.push(c.clone()) } }
+    (now, out, local)
+}
+
+/// Prints the changed lines.
+pub fn Places.patch(p: Places, r: Record, binary: bool) needs { Disk } fails { Refused } {
+    let repo = p.repo(r)
+    let now = repo.snapshot()?
+    let args: Vec<str> = ["diff-tree", "-r", "-p", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"]
+    if binary { args.push("--binary") }
+    args.push(r.base.clone())
+    args.push(now)
+    args.push("--")
+    let any = false
+    for c in repo.changes(r.base, args[args.len() - 2])? { if !is_local(c.path) { args.push(c.path.clone()); any = true } }
+    if any { repo.show(args)? }
+}
+
+pub struct Outcome {
+    /// Changes written to the folder, or that would be.
+    pub written: Vec<Change>
+    /// Both sides changed these. The checkout now holds them with markers.
+    pub marked: Vec<str>
+    /// Both sides changed these and lines cannot be merged.
+    pub clashing: Vec<str>
+}
+
+/// Merges what the checkout changed into its source folder. If anything
+/// conflicts the folder is left as it was.
+pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome needs { Disk } fails { Refused } {
+    let lock = hold(std.path.join(p.state, "apply.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let record = r.clone()
+    let mine = p.repo(record)
+    let done = p.work_done(record)?
+    let theirs = done.0
+    let still = marked(mine, done.1, record.unresolved)?
+    if !still.is_empty() { fail Refused { why: "conflict markers are left in ${std.text.join(still, ", ")}; resolve them in ${record.path} first", exit: 1 } }
+    for c in done.1 {
+        if c.before == "160000" || c.after == "160000" { fail Refused { why: "${c.path} is a repository of its own, which cannot be applied", exit: 1 } }
+    }
+    if done.1.is_empty() { return Outcome { written: [], marked: [], clashing: [] } }
+
+    // The same paths as they are in the folder now, and nothing else.
+    let real = Repo { store: mine.store.clone(), tree: record.source.clone(), index: std.path.join(mine.store, "apply.index") }
+    let paths = [c.path.clone() for c in done.1]
+    let wanted = real.with(record.base, [(c.path.clone(), c.after.clone(), c.blob.clone()) for c in done.1])?
+    real.git(["read-tree", record.base.clone()])?
+    real.feed(["update-index", "-z", "--add", "--remove", "--replace", "--stdin"], paths)?
+    let folder_now = std.text.trim(real.git(["write-tree"])?)
+
+    let out = Outcome { written: [], marked: [], clashing: [] }
+    let base = record.base.clone()
+    let merged = real.merge(base, folder_now, wanted)?
+    if !merged.1.is_empty() {
+        let seen = real.changes(base, folder_now)?
+        let mixed = real.changes(base, merged.0)?
+        for path in merged.1 {
+            if out.marked.contains(path) || out.clashing.contains(path) { continue }
+            let text = real.text_at(mixed, path)?
+            // Text that is not UTF-8 would not survive being written back.
+            if text is .Some(t) && has_markers(t) && !t.contains("\u{FFFD}") { out.marked.push(path.clone()) } else { out.clashing.push(path.clone()) }
+        }
+        if force {
+            // The checkout's version of these wins.
+            base = real.with(base, [(c.path.clone(), c.after.clone(), c.blob.clone()) for c in seen if out.clashing.contains(c.path)])?
+            merged = real.merge(base, folder_now, wanted)?
+        }
+        if !out.marked.is_empty() && !dry {
+            // They are settled in the checkout, against the folder as it is now.
+            for path in out.marked {
+                let text = real.text_at(mixed, path)? ?? continue
+                write_through(std.path.join(record.path, path), relabel(text))?
+            }
+            record.base = real.with(record.base, [(c.path.clone(), c.after.clone(), c.blob.clone()) for c in seen if out.marked.contains(c.path)])?
+            record.unresolved = out.marked.clone()
+            p.save(record)?
+        }
+        if !out.marked.is_empty() || !merged.1.is_empty() { return out }
+        out.clashing = []
+    }
+
+    out.written = real.changes(folder_now, merged.0)?
+    real.check_room(out.written)?
+    if dry { return out }
+    let gone = [c.path.clone() for c in out.written if c.kind == "D"]
+    let put = [c.path.clone() for c in out.written if c.kind != "D"]
+    for path in gone { real.take_away(path)? }
+    real.git(["read-tree", merged.0])?
+    if !put.is_empty() {
+        let went = try real.feed(["checkout-index", "-f", "-q", "-z", "--stdin"], put)
+        if went is .Err(e) { fail Refused { why: "stopped part way through writing to ${record.source}: ${e.why}. The files as they were are in tree $folder_now of ${real.store}" } }
+    }
+    record.base = theirs
+    record.unresolved = []
+    p.save(record)?
+    out
+}
+
+/// Merges two trees: the result, and the paths that conflict.
+priv fn Repo.merge(r: Repo, base: str, folder_side: str, checkout_side: str) -> (str, Vec<str>) needs { Disk } fails { Refused } {
+    let done = r.try_git(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--merge-base=$base", folder_side.clone(), checkout_side.clone()])?
+    let parts = items(done.1)
+    if done.0 > 1 || parts.is_empty() { fail Refused { why: "git merge-tree: ${std.text.trim(done.2)}" } }
+    let clashes: Vec<str> = []
+    for k in 1..parts.len() { clashes.push(parts[k].clone()) }
+    (parts[0].clone(), clashes)
+}
+
+/// `tree` with these paths set to a mode and blob, or removed at mode 000000.
+priv fn Repo.with(r: Repo, tree: str, entries: Vec<(str, str, str)>) -> str needs { Disk } fails { Refused } {
+    r.git(["read-tree", tree.clone()])?
+    // Removals first, so that a folder can take the place of a file.
+    let lines: Vec<str> = []
+    for e in entries { if e.1 == "000000" { lines.push("0 0000000000000000000000000000000000000000\t${e.0}") } }
+    for e in entries { if e.1 != "000000" { lines.push("${e.1} ${e.2}\t${e.0}") } }
+    r.feed(["update-index", "-z", "--add", "--replace", "--index-info"], lines)?
+    std.text.trim(r.git(["write-tree"])?)
+}
+
+priv fn Repo.text_at(r: Repo, changed: Vec<Change>, path: str) -> Option<str> needs { Disk } fails { Refused } {
+    for c in changed {
+        if c.path == path && c.kind != "D" && c.after != "120000" { return .Some(r.git(["cat-file", "blob", c.blob.clone()])?) }
+    }
+    .None
+}
+
+/// Conflict markers as git writes them: all three, in order, at line starts.
+pub fn has_markers(text: str) -> bool {
+    let step: u64 = 0
+    for line in std.text.lines(text) {
+        if step == 0 && line.starts_with("<<<<<<< ") { step = 1 }
+        else if step == 1 && line == "=======" { step = 2 }
+        else if step == 2 && line.starts_with(">>>>>>> ") { return true }
+    }
+    false
+}
+
+/// Names the two sides instead of giving their ids.
+priv fn relabel(text: str) -> str {
+    let out: Vec<str> = []
+    for line in std.text.split(text, "\n") {
+        out.push(if line.starts_with("<<<<<<< ") { "<<<<<<< folder" } else if line.starts_with(">>>>>>> ") { ">>>>>>> checkout" } else { line.clone() })
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn marked(r: Repo, changed: Vec<Change>, before: Vec<str>) -> Vec<str> needs { Disk } fails { Refused } {
+    let out: Vec<str> = []
+    for path in before { if r.text_at(changed, path)? is .Some(t) && has_markers(t) { out.push(path.clone()) } }
+    out
+}
+
+/// Refuses before anything is written if a file would have to replace
+/// something git does not know of, such as an ignored folder or a link.
+priv fn Repo.check_room(r: Repo, changes: Vec<Change>) needs { Disk } fails { Refused } {
+    let leaving = [c.path.clone() for c in changes if c.kind == "D"]
+    for c in changes {
+        if c.kind == "D" { continue }
+        if kind_of(std.path.join(r.tree, c.path)) is .Some(k) && k is .Dir { fail Refused { why: "${c.path} is a folder in ${r.tree}, and a file in the checkout", exit: 1 } }
+        let above = std.path.parent(c.path) ?? ""
+        while !above.is_empty() {
+            if kind_of(std.path.join(r.tree, above)) is .Some(k) && !(k is .Dir) && !leaving.contains(above) {
+                fail Refused { why: "$above is not a folder in ${r.tree}, and ${c.path} belongs inside it", exit: 1 }
+            }
+            above = std.path.parent(above) ?? ""
+        }
+    }
+}
+
+/// Removes a file, and the folders that leaves empty.
+priv fn Repo.take_away(r: Repo, path: str) needs { Disk } fails { Refused } {
+    let full = std.path.join(r.tree, path)
+    try { std.sys.Fs.remove(full)? } catch { std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { why: "cannot remove $full: ${kind.message()}" } } }
+    let above = std.path.parent(path) ?? ""
+    while !above.is_empty() {
+        let dir = std.path.join(r.tree, above)
+        let left = try std.sys.Fs.list(dir)
+        if left is .Ok(found) && found.is_empty() { let _ = try std.sys.Fs.remove(dir) } else { return }
+        above = std.path.parent(above) ?? ""
+    }
+}
+
+/// Writes a file in the checkout, keeping its mode.
+priv fn write_through(path: str, text: str) needs { Disk } fails { Refused } {
+    try {
+        let fd = std.sys.Fs.open(path, .WriteOnlyNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.truncate(fd, 0)?
+        std.sys.Fs.write_all(fd, text)?
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write $path: ${kind.message()}" } }
+}
