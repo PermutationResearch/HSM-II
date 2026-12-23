@@ -305,6 +305,19 @@ for (const [behavior, body, expected] of [
   });
 }
 
+test("the real sandbox test stays out of the ordinary scripts suite", (t) => {
+  const ordinary = "scripts/plain.test.mjs";
+  const sandbox = "scripts/srt-run.test.mjs";
+  const repo = fixture(t, { [ordinary]: pass, [sandbox]: pass });
+
+  const result = listing(repo.root);
+  assert.deepEqual(result.suites.find(({ id }) => id === "node:scripts").inputs, [ordinary]);
+  const suite = result.suites.find(({ id }) => id === "node:scripts:srt");
+  assert.deepEqual(suite.inputs, [sandbox]);
+  assert.equal(suite.profile, "scenario");
+  assert.ok(suite.requirements.notes.some((note) => note.includes("tools/srt")));
+});
+
 test("live Research series remain inventoried separately from offline Research tests", (t) => {
   const offline = "web/research/tests/series-catalog.test.mjs";
   const live = "web/research/tests/series-catalog-live.test.mjs";
