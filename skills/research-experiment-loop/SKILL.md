@@ -1,6 +1,6 @@
 ---
 name: research-experiment-loop
-description: Run a researcher-style collaboration with an agent—from ideation and literature review through a locked experiment spec, data and artifact pipelines, experiment launch, and an active monitoring loop (logs, profiling, metrics, debugging, code fixes, merge requests, smoke tests). Use for ML/MLops experiments, eval harness work, and reproducible research loops in this repo.
+description: Run a researcher-style collaboration with an agent—from ideation and literature review through a locked experiment spec, data and artifact pipelines, experiment launch, and an active monitoring loop (logs, profiling, metrics, debugging, code fixes, merge requests, smoke tests). Use for ML/MLops experiments, eval harness work, reproducible research loops, and autoresearch: improving a prompt, skill or setting by scored trials.
 license: MIT
 compatibility: Uses repo tools (Rust cargo, scripts), optional GPUs/clusters, API keys for LLMs and paper search. Requires human gates for merge/push and production-impacting changes unless explicitly delegated.
 metadata:
@@ -11,11 +11,7 @@ metadata:
 
 # Research experiment loop (researcher + agent)
 
-This skill describes an **end-to-end collaboration pattern**: a researcher starts from an experimental idea; the agent helps **shape the idea**, **survey literature**, **hold the line on a written experiment spec**, **wire data and artifacts**, **launch runs**, and during execution runs a **tight monitoring loop**—logs, profiling, metric analysis, targeted debugging, small code fixes, merge requests, and smoke tests—surfacing **subtle but high-leverage** config or code changes.
-
-It is **not** a single tool: it is an **operating protocol** you follow with whatever tools the host gives you (`bash`, `read_file`, `grep`, git, CI, cluster CLIs, `hsm-eval`, notebooks, etc.).
-
----
+An operating protocol, not a tool: shape the idea, survey prior work, fix a written spec, launch, then watch the run closely and make small, evidenced changes.
 
 ## When to use
 
@@ -29,22 +25,18 @@ It is **not** a single tool: it is an **operating protocol** you follow with wha
 - Production incidents (use incident playbooks instead).
 - Tasks that skip **reproducibility** (no spec, no versioned commands) unless the user explicitly accepts scratch mode.
 
----
-
 ## Repo anchors (HSM-II)
 
 Point the researcher (and the agent) at these **canonical** locations:
 
-| Topic | Where |
-|--------|--------|
-| Eval vs meta-harness vs outer loop | `docs/EVAL_AND_META_HARNESS.md` |
-| Agent OS milestone smoke | `docs/agent-os-program/OPERATING_SUMMARY.md`, `bash scripts/agent-os-milestone1-smoke.sh` |
-| Execution discipline / todos | `tasks/todo.md`, `AGENTS.md` |
-| Company OS intelligence vs ledger | `docs/company-os/world-model-and-intelligence.md` |
+| Topic                              | Where                                                                                     |
+| ---------------------------------- | ----------------------------------------------------------------------------------------- |
+| Eval vs meta-harness vs outer loop | `docs/EVAL_AND_META_HARNESS.md`                                                           |
+| Agent OS milestone smoke           | `docs/agent-os-program/OPERATING_SUMMARY.md`, `bash scripts/agent-os-milestone1-smoke.sh` |
+| Execution discipline / todos       | `tasks/todo.md`, `AGENTS.md`                                                              |
+| Company OS intelligence vs ledger  | `docs/company-os/world-model-and-intelligence.md`                                         |
 
 Treat promoted harness JSON (**`best_config.json`**, `config/hsm_harness.default.json`) as **eval-side artifacts** unless the user has explicitly wired them into a live runtime—see the eval doc’s “promoted config vs production runtime” section.
-
----
 
 ## Phase A — Ideation and literature (interactive)
 
@@ -56,8 +48,6 @@ Treat promoted harness JSON (**`best_config.json`**, `config/hsm_harness.default
 4. **Deliverable:** a short **research memo** (markdown) the user can approve—**no** locked spec yet.
 
 Check in with the user before locking Phase B.
-
----
 
 ## Phase B — Experiment spec (frozen interface)
 
@@ -82,8 +72,6 @@ The spec must include at minimum:
 
 Optional template bullets: `skill_resource_read` with `slug` `research-experiment-loop`, `relative_path` `references/EXPERIMENT_SPEC_CHECKLIST.md`.
 
----
-
 ## Phase C — Pipelines, artifacts, launch
 
 **Goals:** reproducible inputs and a clean launch trail.
@@ -94,8 +82,6 @@ Optional template bullets: `skill_resource_read` with `slug` `research-experimen
 4. **Launch:** run the spec commands; capture **command line**, **git SHA**, **env** (redact secrets), and **start timestamp** in the run directory or run index.
 
 For HSM-II eval workflows, align command lines and artifact layout with `docs/EVAL_AND_META_HARNESS.md` (e.g. `hsm-eval` artifacts under `--artifacts`, meta-harness `runs/run_*`, outer-loop index if used).
-
----
 
 ## Phase D — Active monitoring loop (during experiments)
 
@@ -112,9 +98,20 @@ Run a **repeatable loop** (every N minutes or after each checkpoint), adapted to
 7. **Merge requests:** one MR per coherent fix; description ties to spec section + observed symptom + verification.
 8. **Smoke / regression:** re-run the minimal smoke from Phase C plus any spec-mandated checks.
 
-**Subtle-but-key changes:** explicitly list what moved (learning rate schedule, eval frequency, tokenizer setting, harness threshold, seed handling, batch norm mode, etc.) and **why** evidence supports it—avoid “vibes-based” tuning without metric linkage.
+Say what each change moved (learning rate, eval frequency, threshold, seed handling) and which metric supports it.
 
----
+## Improving a prompt, skill or setting by search (autoresearch)
+
+Use this loop when one artifact can be edited and scored automatically.
+
+1. **Look for evidence first.** Read real use and earlier trials in `claudedocs/`. A past win that was never applied is the cheapest gain.
+2. **Write the grader before the first edit.** Fix the cases, the expected answers and the budget. Split cases into _tune_ and _held_; never read held results until the end.
+3. **Measure three arms:** nothing, a one-sentence control, and the current version. If "nothing" already scores full marks, the cases are too easy or the artifact adds no accuracy: make them harder, or optimize its cost instead.
+4. **Check that every run received its version.** A missing file silently turns an arm into the baseline.
+5. **Change one thing per round.** Take it from a failed run, not from taste. Keep it only for a strict gain on the tune cases, or for equal results at a lower cost. Log discarded rounds too.
+6. **Freeze, then run the held cases once** for each arm, at least twice per arm, on the model that will use it. Report counts, tokens and time, and say when the sample is too small to separate the arms.
+
+Working examples: `bench/skills/verify/` (graded cases for one skill), `scripts/skill_routing_eval/` (does the right skill load), `bench/recovery/AUTORESEARCH.md` (GEPA, then keep-or-discard rounds).
 
 ## Governance and safety
 
@@ -123,18 +120,11 @@ Run a **repeatable loop** (every N minutes or after each checkpoint), adapted to
 - **Compute:** do not scale clusters or spend budget silently—confirm caps.
 - **Human in the loop** for IRB-sensitive data, destructive migrations, or production deploys.
 
----
+## Done when
 
-## Verification (definition of done)
-
-A loop is “working” when:
-
-- The **approved spec** matches what was actually run (commands + SHA + artifact paths).
-- **Primary metrics** are recorded and interpretable.
-- **Failures** produced a timestamped log excerpt and either a fix MR or a documented “blocked” state.
-- A **smoke** path still passes on the post-change tree (or the user accepted the breakage with a revised spec).
-
----
+- What ran matches the approved spec: commands, SHA, artifact paths.
+- Primary metrics are recorded, and every failure has a log excerpt plus a fix or a documented blocker.
+- The smoke check still passes on the changed tree.
 
 ## Handoff to other skills
 
