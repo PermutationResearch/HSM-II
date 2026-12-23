@@ -39,6 +39,8 @@ It builds on macOS, where it uses the SQLite that comes with the system.
 - **Results are read from disk.** A chunk that changed since indexing is left out rather than shown wrong.
 - **Never indexed:** gitignored files, symlinks, binaries, files over 1 MiB, `.env` files, keys and credential files.
 - **Vector search compares every vector.** There is no approximate index. `bench/code-index` measures speed and accuracy.
+- **Reading takes no lock.** The index is locked for writing only when a file changed, so any number of agents can search at once.
+- **Copies count once.** A piece of code is shown in its shortest place. As in Git, a checkout inside the checkout is not part of it.
 - **C code:** Tree-sitter, its grammars and SQLite are C. `native/bridge.c` is the only C written here. `build-native.sh` takes the grammars from the crates pinned in the root `Cargo.lock` and checks their checksums.
 
 ## Tests
@@ -62,7 +64,17 @@ Measured 2026-12-23 on one Mac, both as optimized builds.
 | Most memory during that index | Blood 157 MB, Rust 83 MB |
 | Six processes creating one new index at once | Blood never failed in 60 rounds; Rust failed in 12 of 25 |
 
-Accuracy on 24 questions with known answers over the 5,489 chunks of `crates/` (`bench/code-index/result-2026-12-23.json`). The Rust version scores the same:
+On a checkout of 11,229 files (three old copies of it, 27,190 files, were indexed before), medians of five:
+
+| | Before | Now |
+|---|---|---|
+| `search`, both signals | 4,788 ms (Rust version) | 253 ms |
+| `status` | 573 ms (Rust version) | 80 ms |
+| `grep` while other programs used the index | 160 s (Rust version) | 0.23 s |
+
+`bench/code-index/history.mjs` asks 240 times for a file that a past commit changed, from the commit's subject (`history-2026-12-23.json`). The default search puts one first 146 times, and 200 times in the first five; before the ranking was tuned on half of these questions it was 135 and 189.
+
+Accuracy on 24 questions with known answers over the 5,489 chunks of `crates/` (`bench/code-index/result-2026-12-23.json`). The Rust version scored the same; since then the default search went to 11, 16, 19 and 0.538:
 
 | Mode | Right file first | In the top 5 | In the top 10 | Mean reciprocal rank | Median time |
 |---|---|---|---|---|---|

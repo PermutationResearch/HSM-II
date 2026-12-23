@@ -1,0 +1,25 @@
+{
+ "questions": 240,
+ "commit": "f503526c7c9da291f54d98281d57659a9000f2e8",
+ "folder": "src",
+ "modes": {
+  "keyword": {
+   "recall_at_1": 149,
+   "recall_at_5": 195,
+   "recall_at_10": 206,
+   "mrr": 0.705
+  },
+  "vector": {
+   "recall_at_1": 94,
+   "recall_at_5": 142,
+   "recall_at_10": 160,
+   "mrr": 0.488
+  },
+  "hybrid": {
+   "recall_at_1": 146,
+   "recall_at_5": 200,
+   "recall_at_10": 208,
+   "mrr": 0.706
+  }
+ }
+}
