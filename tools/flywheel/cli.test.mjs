@@ -72,6 +72,19 @@ test("work waits for its blocker, its parent's blocker, and an epic for its chil
   assert.deepEqual(l.json("ready").map((i) => i.id), [epic]);
 });
 
+test("a closed epic no longer holds back what is under it", (t) => {
+  const l = ledger(t);
+  const blocker = l.add("blocker");
+  const epic = l.add("epic", "--type", "epic");
+  const part = l.add("part", "--parent", epic);
+  const step = l.add("step", "--parent", part);
+  l.ok("dep", "add", epic, blocker);
+  assert.deepEqual(l.json("ready").map((i) => i.id), [blocker]);
+  l.ok("close", epic, "--force");
+  assert.deepEqual(l.json("ready").map((i) => i.id).sort(), [blocker, part, step].sort());
+  assert.deepEqual(l.json("blocked").issues, []);
+});
+
 test("a loop of blockers is refused", (t) => {
   const l = ledger(t);
   const [a, b, c] = ["a", "b", "c"].map((x) => l.add(x));
