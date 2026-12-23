@@ -30,6 +30,18 @@ with `agent resume NAME`. `--engine`, `--model` and
 In a Tern tab the run shows on the tab while it works, and lands in Tern's
 inbox when it is done or has stopped.
 
+## Measured
+
+`bench/agent/compare.py` plants two bugs and asks for one feature in this
+repository's own scripts. With Haiku on 2026-12-23, every run passed:
+
+| | Runs | Median time | Mean cost | Mean actions |
+|---|---|---|---|---|
+| This agent | 18 | 7.8 s | $0.0031 | 5.6 |
+| Claude Code alone | 12 | 10.4 s | $0.0103 | 10.4 |
+
+These are small tasks; larger ones are not measured.
+
 ## Which model
 
 - `--engine claude` (the default) runs the Claude program with your plan. All

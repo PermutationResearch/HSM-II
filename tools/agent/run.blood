@@ -37,15 +37,15 @@ priv fn rules_for(root: str, check: str) -> str needs { Machine } {
     let extra = if project.is_empty() { "" } else { "\n\nThe project's own rules, from AGENTS.md:\n\n${clip(project, 40_000)}" }
     "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
 
-You work in a private copy of the project, $root. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
+You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
 
 Find code with code_search and code_grep. Read a file before you change it. Make the smallest change that does the job, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.
 
-You are done when this command succeeds in $root:
+You are done when this command succeeds:
 
     $check
 
-Run it yourself before you stop. It is run again after you stop. End with one or two sentences on what you changed and anything left undone.$extra"
+It is run as soon as you stop, and you are shown its output if it fails. So stop when your change is complete, without running it yourself. End with one or two sentences on what you changed and anything left undone.$extra"
 }
 
 /// Runs the check, on the record. It gets a minute even when time is up.
