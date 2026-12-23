@@ -25,7 +25,10 @@ const ID_PREFIX = {
   general_business: "gb.",
 };
 const EFFECTS = new Set(Object.keys(library.effect_classes));
-const WORKS_WITH = new Set([...library.works_with_vocabulary.connectors, ...library.works_with_vocabulary.surfaces]);
+const WORKS_WITH = new Set([
+  ...library.works_with_vocabulary.connectors,
+  ...library.works_with_vocabulary.surfaces,
+]);
 const CATEGORIES = new Set(library.categories.map((c) => c.id));
 const APPROVALS = new Set([
   "external_communication",
@@ -34,7 +37,12 @@ const APPROVALS = new Set([
   "board_document_distribution",
   "payment",
 ]);
-const esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const esc = (s) =>
+  s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 
 test("library schema, size, and identity", () => {
   assert.equal(library.schema, "hsm.company_os.task_template_library.v1");
@@ -62,7 +70,10 @@ test("every industry pack gets eight templates and every category is covered", (
     for (const pack of t.pack_ids) {
       assert.ok(PACK_ROSTERS[pack], `${t.id}: unknown pack ${pack}`);
       assert.ok(t.id.startsWith(ID_PREFIX[pack]), `${t.id}: id prefix must match pack ${pack}`);
-      assert.ok(PACK_ROSTERS[pack].has(t.roster_default), `${t.id}: agent ${t.roster_default} is not in the ${pack} roster`);
+      assert.ok(
+        PACK_ROSTERS[pack].has(t.roster_default),
+        `${t.id}: agent ${t.roster_default} is not in the ${pack} roster`,
+      );
       perPack[pack] = (perPack[pack] ?? 0) + 1;
     }
   }
@@ -70,9 +81,15 @@ test("every industry pack gets eight templates and every category is covered", (
     assert.equal(perPack[pack], 8, `pack ${pack} must carry eight templates`);
   }
   for (const category of CATEGORIES) {
-    assert.ok((perCategory[category] ?? 0) >= 3, `category ${category} needs at least three templates`);
+    assert.ok(
+      (perCategory[category] ?? 0) >= 3,
+      `category ${category} needs at least three templates`,
+    );
   }
-  assert.ok(perCategory.personal >= 3 && perCategory.marketing >= 3, "personal and marketing are not skipped");
+  assert.ok(
+    perCategory.personal >= 3 && perCategory.marketing >= 3,
+    "personal and marketing are not skipped",
+  );
 });
 
 test("inputs, placeholders, and works-with vocabulary line up", () => {
@@ -80,17 +97,27 @@ test("inputs, placeholders, and works-with vocabulary line up", () => {
     const declared = new Set(t.inputs.map((i) => i.key));
     assert.equal(declared.size, t.inputs.length, `${t.id}: duplicate input keys`);
     const used = new Set([...t.prompt.matchAll(/\{\{([a-z0-9_]+)\}\}/g)].map((m) => m[1]));
-    for (const key of used) assert.ok(declared.has(key), `${t.id}: placeholder {{${key}}} is not a declared input`);
-    for (const key of declared) assert.ok(used.has(key), `${t.id}: input ${key} is never used in the prompt`);
+    for (const key of used)
+      assert.ok(declared.has(key), `${t.id}: placeholder {{${key}}} is not a declared input`);
+    for (const key of declared)
+      assert.ok(used.has(key), `${t.id}: input ${key} is never used in the prompt`);
     for (const input of t.inputs) {
-      assert.ok(["string", "url", "integer", "enum", "date"].includes(input.type), `${t.id}: input type ${input.type}`);
+      assert.ok(
+        ["string", "url", "integer", "enum", "date"].includes(input.type),
+        `${t.id}: input type ${input.type}`,
+      );
       if (input.type === "enum") {
-        assert.ok(Array.isArray(input.values) && input.values.length >= 2, `${t.id}: enum ${input.key} needs values`);
-        if (input.default !== undefined) assert.ok(input.values.includes(input.default), `${t.id}: enum default in values`);
+        assert.ok(
+          Array.isArray(input.values) && input.values.length >= 2,
+          `${t.id}: enum ${input.key} needs values`,
+        );
+        if (input.default !== undefined)
+          assert.ok(input.values.includes(input.default), `${t.id}: enum default in values`);
       }
     }
     assert.ok(t.works_with.length >= 1, `${t.id}: works_with`);
-    for (const w of t.works_with) assert.ok(WORKS_WITH.has(w), `${t.id}: works_with ${w} is not in the vocabulary`);
+    for (const w of t.works_with)
+      assert.ok(WORKS_WITH.has(w), `${t.id}: works_with ${w} is not in the vocabulary`);
   }
 });
 
@@ -99,15 +126,29 @@ test("effect class drives approvals, and prompts never claim to execute", () => 
     assert.ok(EFFECTS.has(t.effect_class), `${t.id}: effect class`);
     for (const a of t.required_approvals) assert.ok(APPROVALS.has(a), `${t.id}: approval ${a}`);
     if (t.effect_class === "read_only" || t.effect_class === "network_request") {
-      assert.equal(t.required_approvals.length, 0, `${t.id}: ${t.effect_class} carries no approval class`);
+      assert.equal(
+        t.required_approvals.length,
+        0,
+        `${t.id}: ${t.effect_class} carries no approval class`,
+      );
     }
     if (t.effect_class === "external_mutation") {
-      assert.ok(t.required_approvals.length >= 1, `${t.id}: external mutation needs an approval class`);
+      assert.ok(
+        t.required_approvals.length >= 1,
+        `${t.id}: external mutation needs an approval class`,
+      );
       assert.match(t.prompt, /approval/i, `${t.id}: external mutation prompt stages for approval`);
     }
     if (t.effect_class === "financial") {
-      assert.ok(t.required_approvals.includes("payment"), `${t.id}: financial needs the payment class`);
-      assert.match(t.prompt, /execute no|never .*(buy|pay)|do not .*pay/i, `${t.id}: financial prompt forbids execution`);
+      assert.ok(
+        t.required_approvals.includes("payment"),
+        `${t.id}: financial needs the payment class`,
+      );
+      assert.match(
+        t.prompt,
+        /execute no|never .*(buy|pay)|do not .*pay/i,
+        `${t.id}: financial prompt forbids execution`,
+      );
     }
   }
 });
@@ -121,24 +162,41 @@ test("schedules are five-field cron with a human label, and on-demand templates 
     }
     scheduled += 1;
     assert.equal(t.schedule.trim().split(/\s+/).length, 5, `${t.id}: cron has five fields`);
-    assert.ok(typeof t.schedule_label === "string" && t.schedule_label.length > 4, `${t.id}: schedule label`);
+    assert.ok(
+      typeof t.schedule_label === "string" && t.schedule_label.length > 4,
+      `${t.id}: schedule label`,
+    );
   }
   assert.ok(scheduled >= 15, "a meaningful share of the library is schedulable");
 });
 
 test("generated marketing pages are current and carry every template", () => {
-  execFileSync("node", [path.join(root, "web_interface/company-os-site/render-pages.mjs"), "--check"], { stdio: "pipe" });
+  execFileSync(
+    "node",
+    [path.join(root, "web_interface/company-os-site/render-pages.mjs"), "--check"],
+    { stdio: "pipe" },
+  );
   const templatesHtml = read("web_interface/templates.html");
   const pricingHtml = read("web_interface/pricing.html");
   const downloadHtml = read("web_interface/download.html");
   for (const t of library.templates) {
-    assert.ok(templatesHtml.includes(`href="templates/${t.id}.html"`), `templates.html links to ${t.id}`);
+    assert.ok(
+      templatesHtml.includes(`href="templates/${t.id}.html"`),
+      `templates.html links to ${t.id}`,
+    );
     assert.ok(templatesHtml.includes(esc(t.title)), `templates.html shows ${t.id} title`);
     const detail = read(`web_interface/templates/${t.id}.html`);
     assert.ok(detail.includes(`>${esc(t.title)}</h1>`), `${t.id} detail page has its title`);
-    assert.ok(detail.includes(`download.html#template=${t.id}`), `${t.id} detail page routes Use to download`);
+    assert.ok(
+      detail.includes(`download.html#template=${t.id}`),
+      `${t.id} detail page routes Use to download`,
+    );
     assert.ok(!/\{\{[a-z0-9_]+\}\}/.test(detail), `${t.id} detail page renders every placeholder`);
-    for (const input of t.inputs) assert.ok(detail.includes(`[${esc(input.label)}]`), `${t.id} shows placeholder for ${input.key}`);
+    for (const input of t.inputs)
+      assert.ok(
+        detail.includes(`[${esc(input.label)}]`),
+        `${t.id} shows placeholder for ${input.key}`,
+      );
   }
   for (const c of library.categories) {
     assert.ok(templatesHtml.includes(`data-cat="${c.id}"`), `category chip ${c.id}`);
@@ -146,19 +204,38 @@ test("generated marketing pages are current and carry every template", () => {
   }
   for (const tier of pages.pricing.tiers) {
     assert.ok(pricingHtml.includes(`id="plan-${tier.id}"`), `pricing shows ${tier.id}`);
-    assert.ok(pricingHtml.includes(`$${tier.variants[0].monthly}`), `pricing shows ${tier.name} price`);
+    assert.ok(
+      pricingHtml.includes(`$${tier.variants[0].monthly}`),
+      `pricing shows ${tier.name} price`,
+    );
   }
   assert.ok(downloadHtml.includes('id="dl-button"'), "download page has the button");
   if (manifest.published) {
-    assert.ok(downloadHtml.includes(`href="downloads/${manifest.file}"`), "published button points at the dmg");
-    assert.ok(fs.existsSync(path.join(root, "web_interface/downloads", manifest.file)), "published dmg exists on disk");
+    assert.ok(
+      downloadHtml.includes(`href="downloads/${manifest.file}"`),
+      "published button points at the dmg",
+    );
+    assert.ok(
+      fs.existsSync(path.join(root, "web_interface/downloads", manifest.file)),
+      "published dmg exists on disk",
+    );
     assert.match(manifest.sha256, /^[0-9a-f]{64}$/);
   } else {
-    assert.ok(downloadHtml.includes('data-state="unpublished"'), "unpublished manifest renders a fail-closed button");
-    assert.ok(!downloadHtml.includes('href="downloads/company-os-desktop'), "no dead download link when nothing is published");
+    assert.ok(
+      downloadHtml.includes('data-state="unpublished"'),
+      "unpublished manifest renders a fail-closed button",
+    );
+    assert.ok(
+      !downloadHtml.includes('href="downloads/company-os-desktop'),
+      "no dead download link when nothing is published",
+    );
   }
   for (const forbidden of ["127.0.0.1", "localhost", "AgentChat", "HSM-II"]) {
-    for (const [name, html] of [["templates", templatesHtml], ["pricing", pricingHtml], ["download", downloadHtml]]) {
+    for (const [name, html] of [
+      ["templates", templatesHtml],
+      ["pricing", pricingHtml],
+      ["download", downloadHtml],
+    ]) {
       assert.ok(!html.includes(forbidden), `${name}.html contains forbidden text ${forbidden}`);
     }
   }

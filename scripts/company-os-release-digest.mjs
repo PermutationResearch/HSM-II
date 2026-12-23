@@ -33,7 +33,11 @@ function sha256(bytes) {
 function sortJson(value) {
   if (Array.isArray(value)) return value.map(sortJson);
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortJson(value[key])]));
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sortJson(value[key])]),
+    );
   }
   return value;
 }
@@ -111,7 +115,11 @@ function latestMigration(root) {
   };
 }
 
-export function buildReleaseManifest({ rootDir = process.cwd(), allowDirty = false, readinessReportId = null } = {}) {
+export function buildReleaseManifest({
+  rootDir = process.cwd(),
+  allowDirty = false,
+  readinessReportId = null,
+} = {}) {
   const root = resolve(rootDir);
   const desktopRoot = resolve(root, "external/company-os-desktop");
   const sdkRoot = resolve(root, "company-os-sdk");
@@ -154,8 +162,16 @@ export function buildReleaseManifest({ rootDir = process.cwd(), allowDirty = fal
       provider_config: {
         path: DEFAULT_PROVIDER_CONFIG,
         schema: providerConfig.schema ?? null,
-        provider: providerConfig?.runtime?.provider ?? providerConfig?.default_profile?.provider ?? providerConfig?.provider ?? null,
-        model: providerConfig?.runtime?.model ?? providerConfig?.default_profile?.model ?? providerConfig?.model ?? null,
+        provider:
+          providerConfig?.runtime?.provider ??
+          providerConfig?.default_profile?.provider ??
+          providerConfig?.provider ??
+          null,
+        model:
+          providerConfig?.runtime?.model ??
+          providerConfig?.default_profile?.model ??
+          providerConfig?.model ??
+          null,
         sha256: providerConfigDigest,
       },
       migration_head: migration,
@@ -172,15 +188,23 @@ export function buildReleaseManifest({ rootDir = process.cwd(), allowDirty = fal
 }
 
 function parseArgs(argv) {
-  const options = { allowDirty: false, write: null, check: null, readinessReportId: process.env.HSM_RELEASE_READINESS_REPORT_ID ?? null };
+  const options = {
+    allowDirty: false,
+    write: null,
+    check: null,
+    readinessReportId: process.env.HSM_RELEASE_READINESS_REPORT_ID ?? null,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--allow-dirty") options.allowDirty = true;
     else if (arg === "--write") options.write = argv[++index] ?? fail("--write requires a path");
     else if (arg === "--check") options.check = argv[++index] ?? fail("--check requires a path");
-    else if (arg === "--readiness-report-id") options.readinessReportId = argv[++index] ?? fail("--readiness-report-id requires a value");
+    else if (arg === "--readiness-report-id")
+      options.readinessReportId = argv[++index] ?? fail("--readiness-report-id requires a value");
     else if (arg === "--help") {
-      console.log("Usage: node scripts/company-os-release-digest.mjs [--write PATH | --check PATH] [--readiness-report-id ID] [--allow-dirty]");
+      console.log(
+        "Usage: node scripts/company-os-release-digest.mjs [--write PATH | --check PATH] [--readiness-report-id ID] [--allow-dirty]",
+      );
       process.exit(0);
     } else fail(`unknown argument: ${arg}`);
   }
@@ -196,7 +220,8 @@ export function main(argv = process.argv.slice(2)) {
   });
   if (options.check) {
     const expected = JSON.parse(readFileSync(resolve(options.check), "utf8"));
-    if (stableJson(expected) !== stableJson(manifest)) fail(`release manifest mismatch: ${options.check}`);
+    if (stableJson(expected) !== stableJson(manifest))
+      fail(`release manifest mismatch: ${options.check}`);
   }
   const output = `${JSON.stringify(manifest, null, 2)}\n`;
   if (options.write) {
