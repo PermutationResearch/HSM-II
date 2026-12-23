@@ -71,3 +71,8 @@ Accuracy on 24 questions with known answers over the 5,489 chunks of `crates/` (
 | hybrid (default) | 10 | 16 | 19 | 0.526 | 70 ms |
 
 Hybrid finds more than keyword search alone. Its lead over vector search is one question, too small to mean much on 24.
+
+Measured on this repository on 2026-12-23: both stored the same 457,629 rows,
+and 147 `grep` cases gave the same answers. Those took 1,584 s in total with
+the Rust program and 159 s with this one. A first index took 146 s and 74 MB in
+Rust, 187 s and 157 MB here; a repeat sync 1.9 s and 1.8 s.
