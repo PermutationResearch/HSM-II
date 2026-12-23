@@ -1,0 +1,316 @@
+namespace e2b
+
+pub struct Api { pub key: str, pub base: str, pub boxes: str }
+
+pub struct Job {
+    pub jobs: u64
+    pub minutes: u64
+    pub template: str
+    pub send: Vec<str>
+    pub rev: str
+    pub folder: str
+    pub get: Vec<str>
+    pub env: Vec<str>
+    pub offline: bool
+    pub snapshot: bool
+    pub record: str
+    pub line: str
+}
+
+@derive(std.Json)
+priv struct Made { sandboxID: str, envdAccessToken: str = "", cpuCount: u64 = 0, memoryMB: u64 = 0 }
+@derive(std.Json)
+pub struct Listed { pub sandboxID: str, pub templateID: str = "", pub state: str = "", pub startedAt: str = "" }
+@derive(std.Json)
+priv struct Kept { snapshotID: str }
+
+@derive(std.Json)
+pub struct Result {
+    pub job: u64
+    pub sandbox: str = ""
+    /// None: the command did not come to an end.
+    pub exit: Option<i64> = .None
+    pub trouble: str = ""
+    pub snapshot: str = ""
+    pub create_ms: u64 = 0
+    pub upload_ms: u64 = 0
+    pub command_ms: u64 = 0
+    pub cpus: u64 = 0
+    pub memory_mb: u64 = 0
+    pub estimated_usd: f64 = 0.0
+}
+
+/// One sandbox at work.
+priv struct Box {
+    made: Made
+    result: Result
+    born: u64
+    alive: bool = true
+    done: bool = false
+    arrived: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: Marker
+    err: Marker
+}
+
+priv fn ms_since(t: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t) / 1_000_000 }
+
+priv fn Api.ask(a: Api, method: str, path: str, body: str) -> Request {
+    let headers: Vec<str> = ["X-API-KEY: ${a.key}"]
+    if !body.is_empty() { headers.push("Content-Type: application/json") }
+    Request { url: "${a.base}$path", method: method.clone(), headers, body: body.clone() }
+}
+
+/// A request to the sandbox itself, not to E2B.
+priv fn Api.tell(a: Api, m: Made, method: str, path: str) -> Request {
+    Request { url: "${a.boxes}$path", method: method.clone(), headers: ["X-Access-Token: ${m.envdAccessToken}", "E2b-Sandbox-Id: ${m.sandboxID}", "E2b-Sandbox-Port: 49983"] }
+}
+
+pub fn Api.mine(a: Api) -> Vec<Listed> needs { std.sys.Process, std.sys.Clock } fails { Failed } {
+    let r = once(a.ask("GET", "/v2/sandboxes?limit=100&metadata=${escaped("owner=$OWNER").replace("/", "%2F")}", ""), true)
+    if !r.good() { fail Failed { why: "cannot list the sandboxes: ${r.why()}" } }
+    let read = try std.json.decode<Vec<Listed>>(r.body)
+    let .Ok(found) = read else { fail Failed { why: "the list is not understood: ${r.body}" } }
+    found
+}
+
+/// Gives back those that may still be running.
+pub fn Api.destroy(a: Api, ids: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Clock } {
+    let replies = together([a.ask("DELETE", "/sandboxes/$id", "") for id in ids], true)
+    let left: Vec<str> = []
+    // 404: it had already ended.
+    for i in 0..ids.len() { if !replies[i].good() && replies[i].status != 404 { left.push(ids[i].clone()) } }
+    left
+}
+
+priv fn Job.wish(j: Job, k: u64) -> str fails { Failed } {
+    let vars: Vec<str> = ["\"JOB_INDEX\":\"$k\""]
+    for e in j.env {
+        let cut = e.find("=") ?? fail Failed { why: "--env takes NAME=VALUE" }
+        vars.push("${std.json.encode(e[0..cut].clone())}:${std.json.encode(e[cut + 1..e.len()].clone())}")
+    }
+    // A failed folder must stop the command, not run it somewhere else.
+    let line = "mkdir -p ${quoted(j.folder)} && cd ${quoted(j.folder)} || exit 125\n${j.line}"
+    "{\"process\":{\"cmd\":\"/bin/bash\",\"args\":[\"-l\",\"-c\",${std.json.encode(line)}],\"envs\":{${std.text.join(vars, ",")}}},\"stdin\":false}"
+}
+
+/// Committed files only, so that nothing untracked can leave this computer.
+priv fn Job.pack(j: Job, file: str) -> u64 needs { std.sys.Process, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for w in ["git", "archive", "--format=tar.gz", "-o", file.clone(), j.rev.clone(), "--"] { std.sys.arg(mut cmd, w) }
+    for p in j.send { std.sys.arg(mut cmd, p) }
+    let out = std.sys.run_bytes(cmd, 1 << 20)?
+    if !(out.status is .Code { code: 0 }) { fail Failed { why: "git archive: ${std.text.trim(std.text.from_utf8_lossy(out.stderr))}" } }
+    std.sys.Fs.stat(file)?.len
+}
+
+pub fn Api.run(a: Api, j: Job) -> u8 needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    // Everything that can be wrong with the request comes before anything costs money.
+    let wishes: Vec<str> = []
+    for k in 0..j.jobs { wishes.push(j.wish(k)?) }
+    let files: Vec<(str, str)> = []
+    for g in j.get {
+        let cut = g.find("=") ?? fail Failed { why: "--get takes PATH=FILE" }
+        let to: str = g[cut + 1..g.len()].clone()
+        if j.jobs > 1 && !to.contains("{job}") { fail Failed { why: "--get with several jobs needs {job} in FILE, or they overwrite each other" } }
+        files.push((g[0..cut].clone(), to))
+    }
+    let desk = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "e2b-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(desk, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(desk) }
+    let source = std.path.join(desk, "source.tar.gz")
+    if !j.send.is_empty() {
+        let size = j.pack(source)?
+        std.sys.Stdio.eprintln("uploading ${size / 1000} kB of ${j.rev} to ${j.jobs} sandbox(es)")
+    }
+
+    let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
+    let boxes: Vec<Box> = []
+    let trouble: str = ""
+    let halted = try { a.work(j, wishes, files, desk, mut boxes, watcher)? } catch {
+        Failed { why } => { trouble = why; false },
+        std.sys.IoError { kind, .. } => { trouble = kind.message(); false },
+    }
+    // Whatever happened, they must not go on costing money.
+    let ids: Vec<str> = []
+    for b in boxes { if b.alive { ids.push(b.made.sandboxID.clone()) } }
+    let left = a.destroy(ids)
+    watcher.close()?
+    if !left.is_empty() { std.sys.Stdio.eprintln("e2b: could not destroy ${std.text.join(left, ", ")}; try `e2b rm --all`, or E2B does it within ${j.minutes} minutes") }
+    for b in mut boxes { if b.alive { b.result.estimated_usd = dollars(b.result.cpus, b.result.memory_mb, ms_since(b.born)) } }
+    let results: Vec<Result> = [b.result.clone() for b in boxes]
+    let total = 0.0
+    for r in results { total += r.estimated_usd; std.sys.Stdio.eprintln(std.json.encode(r)) }
+    if !results.is_empty() { std.sys.Stdio.eprintln("estimated cost: $$${std.text.fmt_f64_fixed(total, 4)}") }
+    if !j.record.is_empty() { std.sys.Fs.write_atomic(j.record, "{\"command\":${std.json.encode(j.line)},\"estimated_usd\":${std.text.fmt_f64_fixed(total, 6)},\"jobs\":${std.json.encode(results)}}\n")? }
+    if !trouble.is_empty() { fail Failed { why: trouble } }
+    if halted { return 130 }
+    verdict(results)
+}
+
+/// One job's exit code is ours. Of several, 1 says that some failed.
+pub fn verdict(results: Vec<Result>) -> u8 {
+    let code: i64 = 0
+    for r in results {
+        let .Some(exit) = r.exit else { return 125 }
+        if !r.trouble.is_empty() { return 125 }
+        if exit != 0 { code = if results.len() == 1 && exit > 0 && exit < 256 { exit } else { 1 } }
+    }
+    code.to_u8()
+}
+
+/// True if the person stopped it.
+priv fn Api.work(a: Api, j: Job, wishes: Vec<str>, files: Vec<(str, str)>, desk: str, mut boxes: Vec<Box>, watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    let t = std.sys.Clock.now()
+    let body = "{\"templateID\":${std.json.encode(j.template)},\"timeout\":${j.minutes * 60},\"allow_internet_access\":${!j.offline},\"metadata\":{\"owner\":\"$OWNER\"}}"
+    let orders: Vec<Request> = []
+    for k in 0..j.jobs {
+        let r = a.ask("POST", "/v2/sandboxes", body)
+        // With this, a repeated request makes no second sandbox.
+        r.headers.push("Idempotency-Key: $OWNER-${std.sys.Clock.wall().ns}-$k")
+        r.seconds = 120
+        orders.push(r)
+    }
+    let refused: str = ""
+    let k: u64 = 0
+    for r in together(orders, true) {
+        let read = try std.json.decode<Made>(r.body)
+        if r.good() && read is .Ok(made) {
+            let mark = if j.jobs == 1 { "" } else { "[$k] " }
+            boxes.push(Box { made, born: std.sys.Clock.now(), out: Marker { mark: mark.clone() }, err: Marker { mark },
+                result: Result { job: k, sandbox: made.sandboxID.clone(), create_ms: ms_since(t), cpus: made.cpuCount, memory_mb: made.memoryMB } })
+        } else { refused = r.why() }
+        k += 1
+    }
+    if !refused.is_empty() { fail Failed { why: "E2B made ${boxes.len()} of ${j.jobs} sandboxes: $refused" } }
+    if watcher_heard(watcher)? { return true }
+
+    if !j.send.is_empty() {
+        let sent = std.sys.Clock.now()
+        let parcels: Vec<Request> = []
+        for b in boxes {
+            let r = a.tell(b.made, "POST", "/files?path=/tmp/source.tar.gz")
+            r.headers.push("Content-Type: application/octet-stream")
+            r.upload = std.path.join(desk, "source.tar.gz")
+            r.seconds = 900
+            parcels.push(r)
+        }
+        for r in together(parcels, true) { if !r.good() { fail Failed { why: "the upload failed: ${r.why()}" } } }
+        for b in mut boxes { b.result.upload_ms = ms_since(sent) }
+        if watcher_heard(watcher)? { return true }
+    }
+
+    let running: Vec<std.sys.IoChild> = []
+    defer { for c in move running { c.abort() } }
+    let began = std.sys.Clock.now()
+    for i in 0..boxes.len() {
+        let unpack = if j.send.is_empty() { "" } else { "mkdir -p ${quoted(j.folder)} && tar xzf /tmp/source.tar.gz -C ${quoted(j.folder)} && rm /tmp/source.tar.gz || exit 125\n" }
+        let order = std.path.join(desk, "start-$i")
+        let wish = if unpack.is_empty() { wishes[i].clone() } else { wishes[i].replace("\"-c\",\"", "\"-c\",\"${inner(unpack)}") }
+        std.sys.Fs.write_atomic(order, frame(wish))?
+        let r = a.tell(boxes[i].made, "POST", "/process.Process/Start")
+        for h in ["Content-Type: application/connect+json", "Connect-Protocol-Version: 1", "Keepalive-Ping-Interval: 50"] { r.headers.push(h.clone()) }
+        r.seconds = j.minutes * 60 + 30
+        running.push(r.start(["-N", "--fail-with-body", "--data-binary", "@$order"])?)
+    }
+    let open = boxes.len()
+    while open > 0 {
+        if watcher_heard(watcher)? { return true }
+        let quiet = true
+        let ended: Vec<u64> = []
+        for i in 0..boxes.len() {
+            if boxes[i].done { continue }
+            // No bytes means that curl closed its output, which is not the same as none yet.
+            let closed = try { running[i].read_stdout_within(mut boxes[i].arrived, 1_000_000)? == 0 } catch {
+                std.sys.IoError { kind, .. } if kind is .TimedOut => { continue },
+                _ => ?,
+            }
+            quiet = false
+            let over = boxes[i].listen()?
+            if !over && closed {
+                // curl ended, and its last words are read: the stream broke off.
+                let said = std.bytes.Bytes.new()
+                let _ = running[i].read_stderr_within(mut said, 1_000_000) ?? 0
+                let rest = std.text.from_utf8_lossy(boxes[i].arrived.view_of())
+                if boxes[i].result.trouble.is_empty() { boxes[i].result.trouble = std.text.trim("the connection to the sandbox ended early. ${std.text.from_utf8_lossy(said.view_of())} $rest") }
+                over = true
+            }
+            if over {
+                boxes[i].done = true
+                open -= 1
+                boxes[i].result.command_ms = ms_since(began)
+                ended.push(i)
+            }
+        }
+        if !ended.is_empty() { a.finish(j, files, mut boxes, ended)? }
+        if quiet { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+    false
+}
+
+/// `text` as it stands inside a JSON string.
+priv fn inner(text: str) -> str { let e = std.json.encode(text); e[1..e.len() - 1].clone() }
+
+priv fn watcher_heard(w: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } fails { std.sys.IoError } { std.sys.Signals.try_recv(w)? is .Some(_) }
+
+/// Shows what has arrived. True once the command has ended.
+priv fn Box.listen(mut b: Box) -> bool needs { std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let (all, used) = frames(b.arrived.view_of())?
+    if used == 0 { return false }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(b.arrived.view_of()[used..b.arrived.len()])
+    b.arrived = rest
+    for f in all {
+        if f.last { b.result.trouble = f.trouble(); return true }
+        let e = f.event()?
+        if e.data is .Some(d) {
+            if !d.stdout.is_empty() { std.sys.Stdio.write_out(b.out.lines(plain(d.stdout)?))? }
+            if !d.stderr.is_empty() { std.sys.Stdio.write_err_bytes(b.err.lines(plain(d.stderr)?))? }
+        }
+        if e.end is .Some(end) { b.result.exit = .Some(end.exitCode); return true }
+    }
+    false
+}
+
+/// For those whose command just ended: copies files back, keeps the state if
+/// asked, and destroys them, while the others work on.
+priv fn Api.finish(a: Api, j: Job, files: Vec<(str, str)>, mut boxes: Vec<Box>, ended: Vec<u64>) needs { std.sys.Host } fails { std.sys.IoError } {
+    for f in files {
+        let wanted: Vec<Request> = []
+        for i in ended {
+            let to = f.1.replace("{job}", "$i")
+            let dir = std.path.parent(to) ?? ""
+            if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+            let r = a.tell(boxes[i].made, "GET", "/files?path=${escaped(f.0)}")
+            r.save = "$to.part"
+            r.seconds = 900
+            wanted.push(r)
+        }
+        let got = together(wanted, true)
+        for k in 0..ended.len() {
+            let part: str = wanted[k].save.clone()
+            if got[k].good() { std.sys.Fs.rename(part, part[0..part.len() - 5].clone())?; continue }
+            boxes[ended[k]].result.trouble = "cannot copy ${f.0} back: HTTP ${got[k].status} ${got[k].trouble}"
+            // curl writes the refusal there; without an answer there is no file.
+            if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        }
+    }
+    if j.snapshot {
+        let kept = [i for i in ended if boxes[i].result.exit == .Some(0)]
+        let orders: Vec<Request> = []
+        for i in kept {
+            let r = a.ask("POST", "/sandboxes/${boxes[i].made.sandboxID}/snapshots", "{}")
+            r.seconds = 600
+            orders.push(r)
+        }
+        let got = together(orders, false)
+        for k in 0..kept.len() {
+            let read = try std.json.decode<Kept>(got[k].body)
+            if got[k].good() && read is .Ok(s) { boxes[kept[k]].result.snapshot = s.snapshotID.clone() } else { boxes[kept[k]].result.trouble = "no snapshot: ${got[k].why()}" }
+        }
+    }
+    let left = a.destroy([boxes[i].made.sandboxID.clone() for i in ended])
+    for i in ended {
+        boxes[i].alive = left.contains(boxes[i].made.sandboxID)
+        if !boxes[i].alive { boxes[i].result.estimated_usd = dollars(boxes[i].result.cpus, boxes[i].result.memory_mb, ms_since(boxes[i].born)) }
+    }
+}

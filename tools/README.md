@@ -11,6 +11,7 @@ Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0
 | [desk](desk/README.md) | the Company OS cockpit | the Tern plugin's panels |
 | [term](term/README.md) | a terminal with that cockpit in it | Tern, in part |
 | [microvm](microvm/README.md) | one command in a throwaway Linux machine | `vmon vmm` |
+| [e2b](e2b/README.md) | commands in Linux sandboxes at E2B | `scripts/e2b/sandbox.py run` |
 
     bash tools/install.sh               # build and install into ~/.local/bin
     bash tools/install.sh --old-names   # also answer to `br` and `bv`
