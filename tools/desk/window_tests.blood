@@ -44,8 +44,7 @@ fn press(mut w: ui.Scene<desk.Msg>, mut h: Heard, key: ui.KeyIn) needs { desk.De
     h.msgs = []
     w.input_with(mut h, ui.Input.Key { key }, heard_draw) { mut h, move msg, move cmds => h.msgs.push(move msg); cmds }
     assert h.msgs.len() == 1
-    let cmds = ui.Cmds.new<desk.Msg>()
-    desk.on(mut h.s, h.msgs[0].clone(), mut cmds)
+    desk.on(mut h.s, h.msgs[0].clone())
     w.invalidate()
     let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
 }
@@ -83,14 +82,13 @@ test "arrows choose, and keep the choice in view" { provide { std.sys.Host } { a
 
 fn clicks() needs { desk.Desk } {
     let s = state()
-    let cmds = ui.Cmds.new<desk.Msg>()
-    desk.on(mut s, .Pick(0), mut cmds)
+    desk.on(mut s, .Pick(0))
     assert s.row == 0 && s.chosen && s.said == ""
-    desk.on(mut s, .Pick(1), mut cmds)
+    desk.on(mut s, .Pick(1))
     assert s.row == 1
-    desk.on(mut s, .Tab(1), mut cmds)
+    desk.on(mut s, .Tab(1))
     assert s.tab == 1 && s.row == 0 && !s.chosen
-    desk.on(mut s, .Tab(9), mut cmds)
+    desk.on(mut s, .Tab(9))
     assert s.tab == 1
 }
 

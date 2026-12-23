@@ -1,7 +1,7 @@
 // Runs the built program against a made-up Company OS. Build first:
 //   blood build -o desk && node --test cli.test.mjs
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -115,4 +115,16 @@ test("only --save touches the window's file", (t) => {
   assert.equal(existsSync(s.env.DESK_BOARD), false);
   s.read("--save");
   assert.equal(JSON.parse(readFileSync(s.env.DESK_BOARD, "utf8")).reading, false);
+});
+
+test("the window reads by itself once it is open", async (t) => {
+  const s = site(t);
+  // Runs the real window loop without showing it.
+  const app = spawn(BIN, ["--headless-daemon"], { env: s.env, stdio: "ignore" });
+  t.after(() => app.kill());
+  const read = () => existsSync(s.env.DESK_BOARD) && JSON.parse(readFileSync(s.env.DESK_BOARD, "utf8"));
+  for (let i = 0; i < 100 && !(read() && !read().reading); i++) await new Promise((done) => setTimeout(done, 100));
+  assert.equal(read().reading, false);
+  assert.equal(read().needs, 1);
+  assert.equal(app.exitCode, null);
 });

@@ -149,7 +149,7 @@ priv fn row(r: Row, at: u64, picked: bool, ink: Ink, mut v: ui.View<Msg>) {
     v.on_click(.Pick(at))
 }
 
-pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk } {
+pub fn on(mut s: State, move msg: Msg) needs { Desk } {
     match move msg {
         .Poll => {
             let now = std.sys.Clock.wall().ns
@@ -159,7 +159,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Desk } {
                 if s.board.reading && now - s.asked_ns > LONGEST_NS { s.board.reading = false; s.said = "Reading did not finish; press R to try again" }
             }
             if s.asked_ns == 0 || now - s.asked_ns > EVERY_NS { start(mut s) }
-            cmds.after(std.time.millis(if s.board.reading { 300 } else { 1_000 }), .Poll)
         },
         .Refresh => if !s.board.reading { s.said = ""; start(mut s) },
         .Tab(i) => if i < s.board.pages.len() { s.tab = i; s.row = 0; s.first = 0; s.chosen = false; s.said = "" },
