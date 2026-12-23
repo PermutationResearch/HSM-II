@@ -33,12 +33,14 @@ inbox when it is done or has stopped.
 ## Measured
 
 `bench/agent/compare.py` plants two bugs and asks for one feature in this
-repository's own scripts. With Haiku on 2026-12-23, every run passed:
+repository's own scripts. On 2026-12-23 every run passed:
 
 | | Runs | Median time | Mean cost | Mean actions |
 |---|---|---|---|---|
-| This agent | 18 | 7.8 s | $0.0031 | 5.6 |
-| Claude Code alone | 12 | 10.4 s | $0.0103 | 10.4 |
+| This agent, Haiku | 18 | 7.8 s | $0.0031 | 5.6 |
+| Claude Code alone, Haiku | 12 | 10.4 s | $0.0103 | 10.4 |
+| This agent, Sonnet | 9 | 7.9 s | $0.0467 | 4.1 |
+| Claude Code alone, Sonnet | 9 | 12.1 s | $0.1302 | 10.1 |
 
 These are small tasks; larger ones are not measured.
 
