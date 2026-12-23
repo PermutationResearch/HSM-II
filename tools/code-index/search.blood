@@ -1,0 +1,212 @@
+namespace codeindex
+
+priv const RRF_K: u64 = 60
+/// How deep each signal is read before fusion.
+priv const DEPTH: u64 = 100
+
+@derive(Copy, Eq, cli.Value)
+pub enum Mode { Hybrid, Keyword, Vector }
+
+pub struct Query {
+    pub text: str
+    pub mode: Mode = .Hybrid
+    /// Only this file or directory, relative to the checkout.
+    pub within: Option<str> = .None
+    pub limit: u64
+}
+
+@derive(std.Json)
+pub struct Hit {
+    pub path: str
+    pub start_line: u64
+    pub end_line: u64
+    pub score: f64
+    /// Which signals ranked this chunk: `keyword`, `vector`.
+    pub signals: Vec<str>
+    pub text: str
+}
+
+@derive(std.Json)
+pub struct Results {
+    pub hits: Vec<Hit>
+    /// Why the vector signal is missing, when it is.
+    pub note: Option<str>
+}
+
+priv const STOPWORDS: [str; 30] = [
+    "a", "an", "and", "are", "as", "at", "be", "by", "code", "do", "does", "for", "from", "how", "in", "is",
+    "it", "of", "on", "or", "that", "the", "this", "to", "we", "what", "when", "where", "which", "with",
+]
+
+priv fn is_upper(c: std.text.Char) -> bool { std.text.lower_char(c) != c }
+priv fn is_lower(c: std.text.Char) -> bool { std.text.upper_char(c) != c }
+
+/// Adds the lowercase words of one identifier to `out`: its parts, and when it
+/// has several, the parts joined. `parseHTTPHeader` gives `parsehttpheader`,
+/// `parse`, `http` and `header`.
+priv fn push_words(token: [std.text.Char], mut out: Vec<str>) {
+    let parts: Vec<str> = []
+    let part: str = ""
+    for i in 0..token.len() {
+        let c = token[i]
+        let starts = c == '_' || (i > 0 && is_upper(c) && (!is_upper(token[i - 1]) || (i + 1 < token.len() && is_lower(token[i + 1]))))
+        if starts && !part.is_empty() {
+            parts.push(part.clone())
+            part.clear()
+        }
+        if c != '_' { part.push_char(std.text.lower_char(c)) }
+    }
+    if !part.is_empty() { parts.push(move part) }
+    if parts.len() > 1 { out.push(std.text.join(parts, "")) }
+    out.append_move(move parts)
+}
+
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let token: Vec<std.text.Char> = []
+    for c in text.chars() {
+        if c == '_' || std.text.is_alphanumeric(c) {
+            token.push(c)
+        } else if token.len() > 0 {
+            push_words(token, mut out)
+            token.clear()
+        }
+    }
+    if token.len() > 0 { push_words(token, mut out) }
+    out
+}
+
+pub fn index_words(text: str) -> str { std.text.join(words(text), " ") }
+
+/// An FTS5 query matching any word of `query`, or none when no word is left.
+priv fn match_any(query: str) -> Option<str> {
+    let terms = words(query)
+    terms.sort()
+    terms.dedup()
+    let out: str = ""
+    for term in terms {
+        let stop = false
+        for word in STOPWORDS { if term == word { stop = true } }
+        if stop { continue }
+        if !out.is_empty() { out.push(" OR ") }
+        out.push("\"$term\"")
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// SQL that keeps files at or under parameter `?3`, or all when it is null.
+priv const WITHIN: str = "(?3 IS NULL OR f.path = ?3 OR substr(f.path, 1, length(?3) + 1) = ?3 || '/')"
+
+/// A chunk that one signal found.
+priv struct Ranked { priv id: i64, priv at: Location }
+
+priv fn by_keyword(mut db: Db, checkout: i64, query: Query) -> Vec<Ranked> needs { Sqlite } fails { Failed } {
+    let .Some(terms) = match_any(query.text) else { return [] }
+    let q = db.prepare("SELECT f.path, c.start_line, c.end_line, c.hash, c.id FROM words w JOIN chunks c ON c.id = w.rowid JOIN files f ON f.id = c.file WHERE words MATCH ?1 AND f.namespace = ?2 AND $WITHIN ORDER BY bm25(words, 1.0, 2.0), f.path, c.start_line LIMIT $DEPTH")?
+    q.bind_text(1, terms)
+    q.bind_int(2, checkout)
+    q.bind_option(3, query.within)
+    let out: Vec<Ranked> = []
+    while db.next(q)? { out.push(Ranked { id: q.int(4), at: read_location(q) }) }
+    out
+}
+
+@derive(Copy)
+priv struct Scored { priv score: f32, priv id: i64 }
+
+/// Compares the query with every vector. There is no approximate index.
+priv fn by_vector(mut db: Db, checkout: i64, query: Query) -> Vec<Ranked> needs { Sqlite, Embedder } fails { Failed } {
+    let model = Embedder.space()
+    let any = db.prepare("SELECT 1 FROM vectors WHERE model = ?1 LIMIT 1")?
+    any.bind_text(1, model)
+    if db.one(any)? is .None { return [] }
+    let target = pack(Embedder.embed([Embedder.query_text(query.text)])?[0])?
+    let q = db.prepare("SELECT c.id, v.vector FROM files f JOIN chunks c ON c.file = f.id JOIN vectors v ON v.model = ?1 AND v.hash = c.hash WHERE f.namespace = ?2 AND $WITHIN")?
+    q.bind_text(1, model)
+    q.bind_int(2, checkout)
+    q.bind_option(3, query.within)
+    let vector = std.bytes.Bytes.zeroed(target.len())
+    let scored: Vec<Scored> = []
+    while db.next(q)? {
+        // A vector of another width cannot be compared.
+        if q.bytes(1, mut vector.slice_mut(0, target.len())) != target.len() { continue }
+        scored.push(Scored { score: cosine(target, vector), id: q.int(0) })
+    }
+    scored.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.id.cmp(b.id) } }
+    scored.truncate(DEPTH)
+    let out: Vec<Ranked> = []
+    for best in scored {
+        let find = db.prepare("SELECT f.path, c.start_line, c.end_line, c.hash FROM chunks c JOIN files f ON f.id = c.file WHERE c.id = ?1")?
+        find.bind_int(1, best.id)
+        if db.next(find)? { out.push(Ranked { id: best.id, at: read_location(find) }) }
+        let _ = db.next(find)?
+    }
+    out
+}
+
+priv struct Fused { priv id: i64, priv score: f64, priv signals: Vec<str>, priv at: Location }
+
+/// Adds one signal's ranking to the total. A chunk scores 1/(60 + rank) in each
+/// list it appears in.
+priv fn fuse(mut all: Vec<Fused>, signal: str, move ranked: Vec<Ranked>) {
+    let rank: u64 = 0
+    for item in move ranked {
+        rank += 1
+        let score = 1.0 / (RRF_K + rank).to_f64()
+        let Ranked { id, at } = move item
+        if all.find_index({ x => x.id == id }) is .Some(i) {
+            all[i].score += score
+            all[i].signals.push(signal.clone())
+        } else {
+            all.push(Fused { id, score, signals: [signal.clone()], at })
+        }
+    }
+}
+
+/// Finds chunks for `query`. Text comes from disk; a chunk whose lines changed
+/// since the last sync is left out rather than shown wrong.
+pub fn search(mut db: Db, checkout: i64, root: str, move query: Query) -> Results
+    needs { Sqlite, Embedder, std.sys.Fs } fails { Failed } {
+    query.within = clean_folder(query.within)
+    let all: Vec<Fused> = []
+    let note: Option<str> = .None
+    if query.mode != .Vector { fuse(mut all, "keyword", by_keyword(mut db, checkout, query)?) }
+    if query.mode != .Keyword {
+        let ranked = try by_vector(mut db, checkout, query)
+        match move ranked {
+            .Ok(ranked) => {
+                if ranked.is_empty() { note = .Some("no vectors yet; run `code-index sync --embed`") }
+                fuse(mut all, "vector", ranked)
+            },
+            .Err(e) => {
+                if query.mode == .Vector { fail e }
+                note = .Some("vector search unavailable: ${e.why}")
+            },
+        }
+    }
+    all.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else {
+            let by_path = std.text.cmp(a.at.path, b.at.path)
+            if by_path is .Equal { a.at.first.cmp(b.at.first) } else { by_path }
+        }
+    }
+    let hits: Vec<Hit> = []
+    for found in move all {
+        if hits.len() == query.limit { break }
+        let .Some(whole) = read_text(std.path.join(root, found.at.path))? else { continue }
+        let .Some(text) = slice(whole, Lines.of(whole), found.at) else { continue }
+        hits.push(Hit {
+            path: found.at.path.clone(), start_line: found.at.first, end_line: found.at.last,
+            score: found.score, signals: found.signals.clone(), text,
+        })
+    }
+    Results { hits, note }
+}
+
+/// `src/` and `src` mean the same folder, and an empty one means everything.
+pub fn clean_folder(within: Option<str>) -> Option<str> {
+    let .Some(path) = within else { return .None }
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 { .None } else { .Some(path[0..end].clone()) }
+}

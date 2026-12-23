@@ -1,0 +1,63 @@
+namespace codeindex
+
+priv fn scan(root: str, previous: Tree = Tree { files: [] }) -> Tree needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    Tree.scan(root, previous)?
+}
+
+test "a scan reports exactly the files that changed" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let root = checkout(dir, "one", [("a.rs", "a"), ("src/b.rs", "b"), ("src/deep/c.rs", "c")])?
+        let first = scan(root)?
+        let same = first.changes(scan(root, first)?)
+        assert same.upserted.is_empty() && same.removed.is_empty()
+        put(root, "a.rs", "edited")?
+        put(root, "src/new.rs", "n")?
+        std.sys.Fs.remove(std.path.join(root, "src/b.rs"))?
+        std.sys.Fs.rename(std.path.join(root, "src/deep/c.rs"), std.path.join(root, "src/deep/d.rs"))?
+        let second = scan(root, first)?
+        let changes = first.changes(second)
+        let upserted: Vec<str> = []
+        for i in changes.upserted { upserted.push(second.files[i].path.clone()) }
+        assert std.text.join(upserted, " ") == "a.rs src/deep/d.rs src/new.rs"
+        assert std.text.join(changes.removed, " ") == "src/b.rs src/deep/c.rs"
+    }
+}
+
+test "same content gives the same root hash anywhere" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let one = checkout(dir, "one", [("a.rs", "a"), ("src/b.rs", "b"), ("src.rs", "c")])?
+        let two = checkout(dir, "two", [("a.rs", "a"), ("src/b.rs", "b"), ("src.rs", "c")])?
+        let before = scan(one)?.root_hash()
+        assert before == scan(two)?.root_hash()
+        put(two, "src/b.rs", "changed")?
+        assert before != scan(two)?.root_hash()
+    }
+}
+
+test "a scan never reads ignored, secret, binary or linked files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let root = checkout(dir, "one", [
+            ("keep.rs", "k"),
+            (".env.example", "NAME=value"),
+            (".gitignore", "build/\n"),
+            ("build/out.rs", "generated"),
+            (".env", "TOKEN=x"),
+            (".env.local", "TOKEN=x"),
+            ("certs/server.key", "private"),
+            ("image.dat", "a\0b"),
+            (".git/config", "[core]"),
+        ])?
+        put(dir.path(), "outside.rs", "outside")?
+        std.sys.Fs.symlink(dir.join("outside.rs")?, std.path.join(root, "link.rs"))?
+        assert read_text(std.path.join(root, "link.rs"))? is .None
+        let found: Vec<str> = []
+        for file in scan(root)?.files { found.push(file.path.clone()) }
+        assert std.text.join(found, " ") == ".env.example .gitignore keep.rs"
+    }
+}

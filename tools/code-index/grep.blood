@@ -1,0 +1,93 @@
+namespace codeindex
+
+pub struct Match { pub path: str, pub line: u64, pub text: str }
+
+/// What a line must look like.
+pub enum Pattern {
+    Text(str)
+    Regex { matcher: regex.Matcher, needed: Option<str> }
+}
+
+pub fn Pattern.literal(text: str) -> Pattern { .Text(text.clone()) }
+
+pub fn Pattern.regex(text: str) -> Pattern fails { Failed } {
+    try {
+        let parsed = regex.parse_runtime(text)?
+        // Every match holds at least one literal of each set.
+        let sets = parsed.required_literal_sets()
+        let literals: Vec<str> = []
+        for one in parsed.info().required_literals { literals.push(one.text.clone()) }
+        sets.push(move literals)
+        let needed: Vec<str> = []
+        for either in sets {
+            let arms: Vec<str> = []
+            for arm in either { if grams_of(arm) is .Some(q) { arms.push("($q)") } }
+            // An arm too short to look up could match any file.
+            if arms.len() > 0 && arms.len() == either.len() { needed.push("(${std.text.join(arms, " OR ")})") }
+        }
+        // Only whether a line matches is asked, so lazy repeats need no special care.
+        parsed.clear_lazy()
+        let options = regex.CompileOptions { budget: .Runtime }
+        let query: Option<str> = if needed.is_empty() { .None } else { .Some(std.text.join(needed, " AND ")) }
+        Pattern.Regex { matcher: regex.Matcher.from_parsed(parsed, options)?, needed: query }
+    } catch {
+        regex.Refused { why, .. } => fail Failed { why: "invalid pattern: $why" },
+    }
+}
+
+/// An FTS5 query for files holding every three-character sequence of `text`, or
+/// none when it is shorter than that.
+priv fn grams_of(text: str) -> Option<str> {
+    let starts: Vec<u64> = []
+    for i in 0..text.len() { if text.is_char_boundary(i) { starts.push(i) } }
+    if starts.len() < 3 { return .None }
+    starts.push(text.len())
+    let grams: Vec<str> = []
+    for i in 0..starts.len() - 3 {
+        let three: str = text[starts[i]..starts[i + 3]].clone()
+        let gram = three.replace("\"", "\"\"")
+        grams.push("\"$gram\"")
+    }
+    grams.sort()
+    grams.dedup()
+    .Some(std.text.join(grams, " AND "))
+}
+
+/// Lines matching `pattern`, in path and line order. A three-letter index picks
+/// candidate files and the files decide. `within` limits the search to one
+/// relative file or directory.
+pub fn grep(mut db: Db, checkout: i64, root: str, pattern: Pattern, within: Option<str>, limit: u64) -> Vec<Match>
+    needs { Sqlite, std.sys.Fs } fails { Failed } {
+    let grams: Option<str> = match pattern {
+        .Text(text) => grams_of(text),
+        .Regex { needed, .. } => needed.clone(),
+    }
+    let q = if grams is .Some(terms) {
+        let q = db.prepare("SELECT f.path FROM trigrams t JOIN files f ON f.id = t.rowid WHERE trigrams MATCH ?1 AND f.namespace = ?2 AND $WITHIN ORDER BY f.path")?
+        q.bind_text(1, terms)
+        q
+    } else {
+        db.prepare("SELECT f.path FROM files f WHERE ?1 IS NULL AND f.namespace = ?2 AND $WITHIN ORDER BY f.path")?
+    }
+    q.bind_int(2, checkout)
+    q.bind_option(3, clean_folder(within))
+    let paths: Vec<str> = []
+    while db.next(q)? { paths.push(q.text(0)) }
+    let found: Vec<Match> = []
+    for path in paths {
+        let .Some(text) = read_text(std.path.join(root, path))? else { continue }
+        if pattern is .Text(wanted) && !text.contains(wanted) { continue }
+        let lines = Lines.of(text)
+        for i in 0..lines.len() {
+            let line: view str = lines.get(text, i)
+            let hit = match pattern {
+                .Text(wanted) => line.contains(wanted),
+                .Regex { matcher, .. } => matcher.is_match_bytes_at(line, 0),
+            }
+            if !hit { continue }
+            if found.len() == limit { return found }
+            found.push(Match { path: path.clone(), line: i + 1, text: line.to_owned() })
+        }
+    }
+    found
+}

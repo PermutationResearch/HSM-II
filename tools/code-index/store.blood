@@ -1,0 +1,228 @@
+namespace codeindex
+
+/// The index file. Its format is the one `crates/company-os-code-index` writes.
+/// It holds paths, hashes, line ranges, vectors and word indexes, never source
+/// lines: `content=''` makes SQLite keep only the inverted index.
+priv const SCHEMA: [str; 7] = [
+    "CREATE TABLE IF NOT EXISTS namespaces(id INTEGER PRIMARY KEY, root TEXT NOT NULL UNIQUE, root_hash TEXT NOT NULL DEFAULT '', synced_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, namespace INTEGER NOT NULL REFERENCES namespaces(id) ON DELETE CASCADE, path TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, inode INTEGER NOT NULL, UNIQUE(namespace, path))",
+    "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, hash TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file)",
+    "CREATE INDEX IF NOT EXISTS chunks_hash ON chunks(hash)",
+    "CREATE TABLE IF NOT EXISTS vectors(model TEXT NOT NULL, hash TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(model, hash)) WITHOUT ROWID",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body, path, content='', contentless_delete=1)",
+]
+priv const TRIGRAMS: str = "CREATE VIRTUAL TABLE IF NOT EXISTS trigrams USING fts5(body, content='', contentless_delete=1, detail=none, tokenize='trigram')"
+
+/// Where one chunk lives.
+pub struct Location {
+    pub path: str
+    pub first: u64
+    pub last: u64
+    pub hash: str
+}
+
+@derive(std.Json)
+pub struct Status {
+    pub root: str
+    pub root_hash: str
+    pub synced_at_unix: Option<i64>
+    pub files: i64
+    pub chunks: i64
+    pub chunks_with_vectors: i64
+}
+
+/// `$CODE_INDEX_DB`, else a file in the user's state directory.
+pub fn default_db() -> str needs { std.sys.Env } fails { Failed } {
+    if std.sys.Env.var("CODE_INDEX_DB") is .Some(path) { return path }
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(state) { return std.path.join(state, "code-index/index.sqlite") }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Failed { why: "HOME is not set" } }
+    std.path.join(home, ".local/state/code-index/index.sqlite")
+}
+
+/// Opens the index, creating it readable only by its owner.
+pub fn open_store(path: str) -> Db needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    try {
+        let folder = std.path.parent(path) ?? "."
+        if !std.sys.Fs.exists(folder)? {
+            std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?
+            try { std.sys.Fs.create_dir_mode(folder, 448)? } catch {
+                // Another process made it first.
+                std.sys.IoError { kind, .. } if kind is .Exists => (),
+                e => fail e,
+            }
+        }
+        // SQLite gives its side files the same mode as this one.
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 384)?
+        std.sys.Fs.close_quiet(move fd)
+    } catch {
+        e => fail io_failed("open the index", e),
+    }
+    let db = Db.open(path)?
+    errdefer db.close()
+    use_wal(mut db)?
+    db.exec("PRAGMA synchronous=NORMAL")?
+    db.exec("PRAGMA foreign_keys=ON")?
+    for statement in SCHEMA { db.exec(statement)? }
+    db.exec(TRIGRAMS)?
+    db
+}
+
+/// Lets readers work while another process writes. The switch happens once in
+/// the life of the file, and SQLite does not wait for other openers to finish it.
+priv fn use_wal(mut db: Db) needs { Sqlite, std.sys.Clock } fails { Failed } {
+    let tries: u64 = 0
+    while true {
+        let .Err(e) = try db.exec("PRAGMA journal_mode=WAL") else { return }
+        if tries == 200 || !e.why.contains("locked") { fail e }
+        tries += 1
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+/// Starts a transaction. It takes the write lock at once, so two processes
+/// syncing the same checkout run one after the other.
+pub fn begin(mut db: Db) needs { Sqlite } fails { Failed } { db.exec("BEGIN IMMEDIATE")? }
+pub fn commit(mut db: Db) needs { Sqlite } fails { Failed } { db.exec("COMMIT")? }
+pub fn rollback(mut db: Db) needs { Sqlite } { let _ = try db.exec("ROLLBACK") }
+
+pub fn find_checkout(mut db: Db, root: str) -> Option<i64> needs { Sqlite } fails { Failed } {
+    let q = db.prepare("SELECT id FROM namespaces WHERE root = ?1")?
+    q.bind_text(1, root)
+    db.one(q)?
+}
+
+pub fn ensure_checkout(mut db: Db, root: str) -> i64 needs { Sqlite } fails { Failed } {
+    if find_checkout(mut db, root)? is .Some(id) { return id }
+    let q = db.prepare("INSERT INTO namespaces(root) VALUES(?1)")?
+    q.bind_text(1, root)
+    db.run(q)?
+    db.last_insert()
+}
+
+pub fn read_status(mut db: Db, checkout: i64, model: str) -> Status needs { Sqlite } fails { Failed } {
+    let q = db.prepare("SELECT n.root, n.root_hash, n.synced_at, (SELECT count(*) FROM files WHERE namespace = n.id), (SELECT count(*) FROM chunks c JOIN files f ON f.id = c.file WHERE f.namespace = n.id), (SELECT count(*) FROM chunks c JOIN files f ON f.id = c.file JOIN vectors v ON v.model = ?2 AND v.hash = c.hash WHERE f.namespace = n.id) FROM namespaces n WHERE n.id = ?1")?
+    q.bind_int(1, checkout)
+    q.bind_text(2, model)
+    if !db.next(q)? { fail Failed { why: "the checkout is no longer indexed" } }
+    let synced_at_unix: Option<i64> = if q.is_null(2) { .None } else { .Some(q.int(2)) }
+    let status = Status {
+        root: q.text(0), root_hash: q.text(1), synced_at_unix, files: q.int(3), chunks: q.int(4), chunks_with_vectors: q.int(5),
+    }
+    let _ = db.next(q)?
+    status
+}
+
+/// Forgets a checkout and any vectors no other checkout uses.
+pub fn forget(mut db: Db, checkout: i64) needs { Sqlite } fails { Failed } {
+    begin(mut db)?
+    errdefer rollback(mut db)
+    for sql in [
+        "DELETE FROM words WHERE rowid IN (SELECT c.id FROM chunks c JOIN files f ON f.id = c.file WHERE f.namespace = ?1)",
+        "DELETE FROM trigrams WHERE rowid IN (SELECT id FROM files WHERE namespace = ?1)",
+        "DELETE FROM namespaces WHERE id = ?1",
+    ] {
+        let q = db.prepare(sql)?
+        q.bind_int(1, checkout)
+        db.run(q)?
+    }
+    db.exec("DELETE FROM vectors WHERE hash NOT IN (SELECT hash FROM chunks)")?
+    commit(mut db)?
+}
+
+pub fn load_tree(mut db: Db, checkout: i64) -> Tree needs { Sqlite } fails { Failed } {
+    let q = db.prepare("SELECT path, hash, size, mtime_ns, ctime_ns, inode FROM files WHERE namespace = ?1 ORDER BY path")?
+    q.bind_int(1, checkout)
+    let files: Vec<File> = []
+    while db.next(q)? {
+        let stat = Stat { size: q.int(2), mtime_ns: q.int(3), ctime_ns: q.int(4), inode: q.int(5) }
+        files.push(File { path: q.text(0), hash: q.text(1), stat })
+    }
+    Tree { files }
+}
+
+pub fn remove_file(mut db: Db, checkout: i64, path: str) needs { Sqlite } fails { Failed } {
+    let find = db.prepare("SELECT id FROM files WHERE namespace = ?1 AND path = ?2")?
+    find.bind_int(1, checkout)
+    find.bind_text(2, path)
+    let .Some(file) = db.one(find)? else { return }
+    for sql in [
+        "DELETE FROM words WHERE rowid IN (SELECT id FROM chunks WHERE file = ?1)",
+        "DELETE FROM trigrams WHERE rowid = ?1",
+        "DELETE FROM files WHERE id = ?1",
+    ] {
+        let q = db.prepare(sql)?
+        q.bind_int(1, file)
+        db.run(q)?
+    }
+}
+
+pub fn insert_file(mut db: Db, checkout: i64, file: File, text: str, pieces: [Chunk]) needs { Sqlite } fails { Failed } {
+    remove_file(mut db, checkout, file.path)?
+    let q = db.prepare("INSERT INTO files(namespace, path, hash, size, mtime_ns, ctime_ns, inode) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+    q.bind_int(1, checkout)
+    q.bind_text(2, file.path)
+    q.bind_text(3, file.hash)
+    bind_stat(q, 4, file.stat)
+    db.run(q)?
+    let id = db.last_insert()
+    let grams = db.prepare("INSERT INTO trigrams(rowid, body) VALUES(?1, ?2)")?
+    grams.bind_int(1, id)
+    grams.bind_text(2, text)
+    db.run(grams)?
+    let path_words = index_words(file.path)
+    for piece in pieces {
+        let chunk = db.prepare("INSERT INTO chunks(file, start_line, end_line, hash) VALUES(?1, ?2, ?3, ?4)")?
+        chunk.bind_int(1, id)
+        chunk.bind_int(2, piece.first.to_i64())
+        chunk.bind_int(3, piece.last.to_i64())
+        chunk.bind_text(4, piece.hash)
+        db.run(chunk)?
+        let row = db.last_insert()
+        let words = db.prepare("INSERT INTO words(rowid, body, path) VALUES(?1, ?2, ?3)")?
+        words.bind_int(1, row)
+        words.bind_text(2, index_words(piece.text))
+        words.bind_text(3, path_words)
+        db.run(words)?
+    }
+}
+
+priv fn bind_stat(q: Stmt, at: i32, stat: Stat) needs { Sqlite } {
+    q.bind_int(at, stat.size)
+    q.bind_int(at + 1, stat.mtime_ns)
+    q.bind_int(at + 2, stat.ctime_ns)
+    q.bind_int(at + 3, stat.inode)
+}
+
+/// Records new times for a file whose content did not change.
+pub fn refresh_stat(mut db: Db, checkout: i64, file: File) needs { Sqlite } fails { Failed } {
+    let q = db.prepare("UPDATE files SET size = ?3, mtime_ns = ?4, ctime_ns = ?5, inode = ?6 WHERE namespace = ?1 AND path = ?2")?
+    q.bind_int(1, checkout)
+    q.bind_text(2, file.path)
+    bind_stat(q, 3, file.stat)
+    db.run(q)?
+}
+
+/// Reads `(path, first, last, hash)` from the first four columns.
+pub fn read_location(q: Stmt) -> Location needs { Sqlite } {
+    Location { path: q.text(0), first: q.int(1).to_u64(), last: q.int(2).to_u64(), hash: q.text(3) }
+}
+
+/// Chunks of a checkout that have no vector yet, one per distinct hash, by file.
+pub fn missing_vectors(mut db: Db, checkout: i64, model: str, limit: i64) -> Vec<Location> needs { Sqlite } fails { Failed } {
+    let q = db.prepare("SELECT f.path, min(c.start_line), c.end_line, c.hash FROM chunks c JOIN files f ON f.id = c.file WHERE f.namespace = ?1 AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.model = ?2 AND v.hash = c.hash) GROUP BY c.hash ORDER BY f.path, c.start_line LIMIT ?3")?
+    q.bind_int(1, checkout)
+    q.bind_text(2, model)
+    q.bind_int(3, limit)
+    let out: Vec<Location> = []
+    while db.next(q)? { out.push(read_location(q)) }
+    out
+}
+
+pub fn put_vector(mut db: Db, model: str, hash: str, vector: [u8]) needs { Sqlite } fails { Failed } {
+    let q = db.prepare("INSERT OR REPLACE INTO vectors(model, hash, vector) VALUES(?1, ?2, ?3)")?
+    q.bind_text(1, model)
+    q.bind_text(2, hash)
+    q.bind_blob(3, vector)
+    db.run(q)?
+}
