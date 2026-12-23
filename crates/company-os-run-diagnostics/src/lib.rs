@@ -14,13 +14,13 @@ pub fn classify_failure(
     // schemas, prior attempts, policy versions and unrelated routing hints.
     let failure = meta.and_then(|m| m.get("failure"));
     let code = failure.and_then(|f| f.get("code")).and_then(Value::as_str);
-    let message = failure
-        .and_then(|f| f.get("message"))
+    let detail = failure
+        .and_then(|f| f.get("detail"))
         .and_then(Value::as_str);
     let text = format!(
         "{}\n{}",
         summary.unwrap_or_default(),
-        message.unwrap_or_default()
+        detail.unwrap_or_default()
     )
     .to_ascii_lowercase();
     let diagnosis = code.and_then(known_code).or_else(|| receipt_failure(&text));
@@ -119,6 +119,17 @@ pub fn classify_failure(
             "summary_excerpt": summary.unwrap_or("").chars().take(240).collect::<String>(),
         }),
     ))
+}
+
+/// Classify a run that a person marked as blocked.
+///
+/// The blocker is itself the verdict, so unlike [`classify_failure`] a host that
+/// gave no reason cannot make it disappear.
+pub fn classify_blocker(
+    summary: Option<&str>,
+    meta: Option<&Value>,
+) -> Option<(String, f32, Value)> {
+    classify_failure("error", summary, meta).or_else(|| classify_failure("error", summary, None))
 }
 
 type Diagnosis = (&'static str, &'static str);
