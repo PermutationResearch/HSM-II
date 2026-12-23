@@ -52,7 +52,7 @@ priv fn put(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sy
 }
 
 priv fn embed_all(mut db: Db, root: str) -> u64
-    needs { Sqlite, TreeSitter, Embedder, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
+    needs { Sqlite, TreeSitter, Embedder, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
     let synced = sync(mut db, root)?
     embed_missing(mut db, synced.checkout, root, -1, { _, _ => () })?
 }
@@ -70,7 +70,7 @@ priv fn paths(results: Results) -> str {
 }
 
 test "sync updates only what changed" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("a.rs", HELLO), ("b.rs", INVOICE)])?
@@ -90,7 +90,7 @@ test "sync updates only what changed" {
 }
 
 test "a second checkout reuses every vector and survives the first" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let one = checkout(dir, "one", [("a.rs", HELLO), ("b.rs", INVOICE)])?
@@ -107,7 +107,7 @@ test "a second checkout reuses every vector and survives the first" {
 }
 
 test "interrupted embedding keeps finished batches" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [])?
@@ -126,7 +126,7 @@ test "interrupted embedding keeps finished batches" {
 }
 
 test "hybrid combines both signals and names them" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("a.rs", HELLO), ("b.rs", INVOICE)])?
@@ -143,7 +143,7 @@ test "hybrid combines both signals and names them" {
 }
 
 test "a copy is shown once, in its shortest place" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("backup/2026/a.rs", HELLO), ("src/a.rs", HELLO), ("b.rs", INVOICE)])?
@@ -158,7 +158,7 @@ test "a copy is shown once, in its shortest place" {
 }
 
 test "a folder scope applies to both signals" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("src/a.rs", HELLO), ("src2/a.rs", HELLO), ("b.rs", INVOICE)])?
@@ -173,7 +173,7 @@ test "a folder scope applies to both signals" {
 }
 
 test "search works without vectors or a model" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("a.rs", HELLO)])?
@@ -195,7 +195,7 @@ test "search works without vectors or a model" {
 }
 
 test "stale text is never shown" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("a.rs", HELLO)])?
@@ -209,7 +209,7 @@ test "stale text is never shown" {
 
 test "keywords match inside identifiers" {
     assert index_words("parseHTTPHeader my_var x2 Été") == "parsehttpheader parse http header myvar my var x2 été"
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("a.ts", "function parseHTTPHeader() {}\n"), ("b.rs", "fn unrelated() {}\n")])?
@@ -229,7 +229,7 @@ priv fn lines_found(found: [Match]) -> str {
 }
 
 test "grep finds every matching line and no other" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [

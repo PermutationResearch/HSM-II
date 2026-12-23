@@ -47,11 +47,9 @@ pub fn open_store(path: str) -> Db needs { Sqlite, std.sys.Fs, std.sys.Clock } f
         let folder = std.path.parent(path) ?? "."
         if !std.sys.Fs.exists(folder)? {
             std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?
-            try { std.sys.Fs.create_dir_mode(folder, 448)? } catch {
-                // Another process made it first.
-                std.sys.IoError { kind, .. } if kind is .Exists => (),
-                e => fail e,
-            }
+            let made = try std.sys.Fs.create_dir_mode(folder, 448)
+            // Another process may have made it first.
+            if made is .Err(e) { if !(e.kind is .Exists) { fail e } }
         }
         // SQLite gives its side files the same mode as this one.
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 384)?

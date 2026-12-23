@@ -32,7 +32,7 @@ const ROWS_BELOW: u64 = 6
 priv const LONGEST_NS: i64 = 180_000_000_000
 priv const EVERY_NS: i64 = 300_000_000_000
 
-priv fn State.page(s: State) -> Option<Page> {
+pub fn State.page(s: State) -> Option<Page> {
     if s.tab >= s.board.pages.len() { return .None }
     let p = s.board.pages[s.tab].clone()
     if p.name == "Agent" && s.found is .Some(f) {
@@ -56,19 +56,6 @@ pub fn Page.row(p: Page, at: u64) -> Option<Row> {
     for s in p.sections {
         if left < s.rows.len() { return .Some(s.rows[left].clone()) }
         left -= s.rows.len()
-    }
-    .None
-}
-
-/// Where `page` draws the chosen row.
-pub fn State.row_id(s: State) -> Option<ui.Id> {
-    let .Some(p) = s.page() else { return .None }
-    let left = s.row
-    for i in 0..p.sections.len() {
-        if left < p.sections[i].rows.len() {
-            return .Some(ui.key("root").child("page-${s.tab}-${s.first}").index(i).child("rows").index(s.row))
-        }
-        left -= p.sections[i].rows.len()
     }
     .None
 }

@@ -27,6 +27,9 @@ A run that stopped early, say at a usage limit, goes on in the same checkout
 with `agent resume NAME`. `--engine`, `--model` and
 `--url` go on with another model, which is told the whole task.
 
+In a Tern tab the run shows on the tab while it works, and lands in Tern's
+inbox when it is done or has stopped.
+
 ## Which model
 
 - `--engine claude` (the default) runs the Claude program with your plan. All

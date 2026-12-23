@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
@@ -259,6 +259,34 @@ test("another engine can take over a run", async (t) => {
   assert.equal(on.code, 0, on.err);
   assert.equal(on.asked[0].body.model, "m");
   assert.match(on.asked[0].body.messages[1].content, /Change the greeting/, "the new model is told the whole task");
+});
+
+test("Tern is told how a run goes, and nothing else is", (t) => {
+  const l = lab(t);
+  const claude = join(l.root, "claude");
+  writeFileSync(claude, `#!/bin/sh\necho goodbye > greet.txt\necho '{"result":"Done.","session_id":"s-1"}'\n`, { mode: 0o755 });
+  const states = (env) => {
+    // `script` gives the program a terminal.
+    const ran = spawnSync("/usr/bin/script", ["-q", "/dev/null", BIN, "run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, CLAUDE_BIN: claude, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.equal(ran.status, 0, ran.stdout);
+    return [...ran.stdout.matchAll(/\x1b\]7501;state=(\w+):title=([^:]+):msg=([^:]+)\x1b\\/g)].map((m) => [m[1], ...m.slice(2).map((x) => Buffer.from(x, "base64").toString())]);
+  };
+  assert.deepEqual(states({ TERN_PANE: "1" }), [["working", "Agent", "Change the greeting"], ["done", "Agent", "Ready to review: Change the greeting"]]);
+  assert.deepEqual(states({ TERN_PANE: undefined }), []);
+});
+
+test("the newest Claude of the desktop app is found", (t) => {
+  const l = lab(t);
+  for (const [slot, says, day] of [["a", "newer", 2], ["b", "older", 1]]) {
+    const dir = join(l.root, "Library/Application Support/Claude/claude-code-fixed", slot, "claude.app/Contents/MacOS");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "claude"), `#!/bin/sh\necho goodbye > greet.txt\necho '{"result":"${says}","session_id":"s-1"}'\n`, { mode: 0o755 });
+    utimesSync(join(dir, "claude"), day * 86400, day * 86400);
+  }
+  const env = { ...l.env, HOME: l.root, CLAUDE_BIN: "", CLAUDE_CODE_EXECPATH: "", PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
+  const ran = spawnSync(BIN, ["run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /newer/);
 });
 
 test("a run that gets nowhere stops, and fails", async (t) => {

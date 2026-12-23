@@ -35,11 +35,16 @@ pub fn claude_program() -> Option<str> needs { Machine } {
     if std.sys.Env.var("CLAUDE_BIN") is .Some(given) && !given.is_empty() { return .Some(given) }
     if std.sys.which("claude", .BinaryOnly) is .Some(found) { return .Some(found) }
     if std.sys.Env.var("CLAUDE_CODE_EXECPATH") is .Some(given) && !given.is_empty() { return .Some(given) }
-    let apps = std.path.join(std.sys.Env.var("HOME") ?? "", "Library/Application Support/Claude/claude-code")
+    // The app has kept its versions in one folder and then in the other.
+    let app = std.path.join(std.sys.Env.var("HOME") ?? "", "Library/Application Support/Claude")
     let newest: Option<str> = .None
-    for e in std.sys.Fs.list(apps) ?? [] {
-        let program = std.path.join(apps, "${e.name}/claude.app/Contents/MacOS/claude")
-        if std.sys.Fs.exists(program) ?? false { newest = .Some(program) }
+    let at: i64 = 0
+    for folder in ["claude-code-fixed", "claude-code"] {
+        for e in std.sys.Fs.list(std.path.join(app, folder)) ?? [] {
+            let program = std.path.join(app, "$folder/${e.name}/claude.app/Contents/MacOS/claude")
+            let .Ok(found) = try std.sys.Fs.stat(program) else { continue }
+            if newest is .None || found.modified.ns > at { newest = .Some(program); at = found.modified.ns }
+        }
     }
     newest
 }

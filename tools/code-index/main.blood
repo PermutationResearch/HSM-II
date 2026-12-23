@@ -152,7 +152,7 @@ priv fn watch_pass(mut db: Db, root: str, embed: bool) needs { Machine, std.sys.
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Sqlite, TreeSitter, Embedder.Ollama } {
+    provide { Sqlite, TreeSitter, Embedder.Ollama, std.tasks.Tasks = std.tasks.PoolTasks } {
         try {
             run(cli.parse<Cli>(globals_first(std.os.args()))?)?
             0

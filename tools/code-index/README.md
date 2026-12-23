@@ -41,6 +41,7 @@ It builds on macOS, where it uses the SQLite that comes with the system.
 - **Vector search compares every vector.** There is no approximate index. `bench/code-index` measures speed and accuracy.
 - **Reading takes no lock.** The index is locked for writing only when a file changed, so any number of agents can search at once.
 - **Copies count once.** A piece of code is shown in its shortest place. As in Git, a checkout inside the checkout is not part of it.
+- **Not Stencil's parallel walker.** Listing the folders of a large checkout takes 38 ms, so it could save 30 at most, for ignore rules shared between threads.
 - **Not Stencil's own SQLite.** `bsqlite` cannot read a word index that keeps no text, and took 30 ms against 11 ms to count the pieces of a large checkout.
 - **C code:** Tree-sitter, its grammars and SQLite are C. `native/bridge.c` is the only C written here. `build-native.sh` takes the grammars from the crates pinned in the root `Cargo.lock` and checks their checksums.
 
@@ -69,9 +70,9 @@ On a checkout of 11,229 files (three old copies of it, 27,190 files, were indexe
 
 | | Before | Now |
 |---|---|---|
-| `search`, both signals | 4,788 ms (Rust version) | 180 ms |
+| `search`, both signals | 4,788 ms (Rust version) | 150 ms |
 | `status` | 573 ms (Rust version) | 80 ms |
-| `grep` while other programs used the index | 160 s (Rust version) | 0.13 s |
+| `grep` while other programs used the index | 160 s (Rust version) | 0.12 s |
 
 `bench/code-index/history.mjs` asks 240 times for a file that a past commit changed, from the commit's subject (`history-2026-12-23.json`). The default search puts one first 146 times, and 200 times in the first five; before the ranking was tuned on half of these questions it was 135 and 189.
 

@@ -50,9 +50,22 @@ fn press(mut w: ui.Scene<desk.Msg>, mut h: Heard, key: ui.KeyIn) needs { desk.De
     let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
 }
 
+/// Where `page` draws the chosen row.
+fn row_id(s: desk.State) -> Option<ui.Id> {
+    let .Some(p) = s.page() else { return .None }
+    let left = s.row
+    for i in 0..p.sections.len() {
+        if left < p.sections[i].rows.len() {
+            return .Some(ui.key("root").child("page-${s.tab}-${s.first}").index(i).child("rows").index(s.row))
+        }
+        left -= p.sections[i].rows.len()
+    }
+    .None
+}
+
 /// The chosen row is drawn, wholly inside the page.
 fn in_sight(w: ui.Scene<desk.Msg>, s: desk.State) -> bool {
-    let .Some(id) = s.row_id() else { return false }
+    let .Some(id) = row_id(s) else { return false }
     let .Some(row) = w.rect_of(id) else { return false }
     let .Some(page) = w.rect_of(ui.key("root").child("page-${s.tab}-${s.first}")) else { return false }
     row.h > 0.0 && row.y >= page.y && row.y + row.h <= page.y + page.h

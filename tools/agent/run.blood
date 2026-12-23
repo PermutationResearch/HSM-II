@@ -111,6 +111,19 @@ priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError 
     std.sys.Fs.write_atomic(std.path.join(desk, "run.json"), std.json.encode(saved))?
 }
 
+/// Tells the terminal how the run is going, in the Program Status Protocol.
+/// Tern shows it on the tab, and in its inbox once a run out of sight ends.
+priv fn tell(state: str, said: str) needs { Machine, std.sys.Stdio } {
+    if std.sys.Env.var("TERN_PANE") is .None || !std.sys.Stdio.is_tty(2) { return }
+    let _ = try std.sys.Stdio.write_err_bytes(status_line(state, said))
+}
+
+priv fn coded(text: str) -> str { std.enc.base64_str(text, .Standard) }
+
+priv fn status_line(state: str, said: str) -> str {
+    "\u{1b}]7501;state=$state:title=${coded("Agent")}:msg=${coded(clip(said, 200))}\u{1b}\\"
+}
+
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
 priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
@@ -124,6 +137,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check), desk: desk.clone(), me: me.clone() }
     keep(desk, j)?
 
+    tell("working", j.task)
     // The model starts from what is wrong now, not from having to find it out.
     let first = shop.check(j.check, until)?
     let passed = again && first.code == 0
@@ -153,6 +167,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         let ran = shop.check(j.check, until)?
         passed = ran.code == 0
         if passed { why = turn.trouble.clone(); break }
+        tell("working", "round $round did not pass the check yet: ${j.task}")
         std.sys.Stdio.eprintln("check failed (exit ${ran.code}), round $round:\n${clip(std.text.trim(ran.text), 2_000)}")
         if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
         let now = checkout(["diff", name.clone(), "--patch"])?
@@ -174,5 +189,5 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
-    if passed { 0 } else { 1 }
+    if passed { tell("done", "Ready to review: ${j.task}"); 0 } else { tell("error", "Not done, ${if why.is_empty() { "the check fails" } else { why }}: ${j.task}"); 1 }
 }

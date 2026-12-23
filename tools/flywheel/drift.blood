@@ -26,12 +26,13 @@ priv fn Ledger.top(l: Ledger) -> Vec<Scored> {
 pub fn Ledger.save_baseline(l: Ledger, by: By, why: str) -> str needs { Disk } fails { Refused } {
     if why.is_empty() { fail against("say why with --why; a baseline is a deliberate decision") }
     let path = baseline_path(l)
-    let commit_sha = try { head(l.dir)? } catch { Refused { .. } => "" }
+    let found = try head(l.dir)
+    let commit_sha = match found { .Ok(sha) => sha.clone(), .Err(_) => "" }
     let b = Baseline { created_at: by.now.clone(), commit_sha, description: why.clone(), stats: l.graph_stats(by.now), top_metrics: TopMetrics { pagerank: l.top() } }
     let dir = std.path.parent(path) ?? "."
     try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail unreadable("create $dir", e) }
     write_text(path, std.json.encode_pretty(b))?
-    "Saved $path"
+    if found is .Err(e) { "Saved $path, without a commit: ${e.why}" } else { "Saved $path" }
 }
 
 pub struct Drift { pub alerts: Vec<Alert>, pub since: Baseline }
