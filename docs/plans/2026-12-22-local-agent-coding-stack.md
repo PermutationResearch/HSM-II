@@ -128,7 +128,7 @@ Add index status, search and "start agent run" to `integrations/tern-companyos`,
 
 ## Port to Blood (2026-12-23)
 
-The owner asked for this stack, and the parts of Stencil's and omp's tools we use, in Blood. It is on branch `feat/code-index-blood`, in `tools/`; `tools/README.md` lists the programs and what each replaces. The Tern panel work planned in G12 became the desktop app `desk`. G13 is still open. `br` and `bv` stay installed until the owner switches them with `bash tools/install.sh --old-names`. roboomp is not ported, because G10 kept `oc persist`.
+The owner asked for this stack, and the parts of Stencil's and omp's tools we use, in Blood. It is on branch `feat/code-index-blood`, in `tools/`; `tools/README.md` lists the programs and what each replaces. G12 (index status, search, start an agent) is the Agent page of the desktop app `desk`, not a Tern panel. G13's code is committed, and its exact calls work with the Blood `code-index`; the live route itself has not been tried, because that needs a rebuilt `hsm_console`. `br` and `bv` stay installed until the owner switches them with `bash tools/install.sh --old-names`. roboomp is not ported, because G10 kept `oc persist`.
 
 ## Order
 
