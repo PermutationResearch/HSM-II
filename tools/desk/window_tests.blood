@@ -25,7 +25,7 @@ fn faults(w: ui.Scene<desk.Msg>) -> str {
 
 test "every page is laid out without overlaps, cut text or tiny targets" {
     for tab in 0..3u64 {
-        for width in [860.0f32, 480.0f32] {
+        for width in [860.0f32, 480.0f32, 360.0f32] {
             let s = state()
             s.tab = tab
             let w = ui.Scene.open<desk.Msg>(2048, width, 720.0)
@@ -104,6 +104,35 @@ fn clicks() needs { desk.Desk } {
     assert s.tab == 1 && s.row == 0 && !s.chosen
     desk.on(mut s, .Tab(9))
     assert s.tab == 1
+}
+
+fn click_title() needs { desk.Desk } {
+    let h = Heard { s: state() }
+    let w = ui.Scene.open<desk.Msg>(2048, 480.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+    let .Some(id) = row_id(desk.State { row: 1, ..state() }) else { assert false; return }
+    let .Some(row) = w.rect_of(id) else { assert false; return }
+    // Far from the label at its right end.
+    send(mut w, mut h, .Down { x: row.x + 20.0, y: row.y + row.h / 2.0 })
+    send(mut w, mut h, .Up { x: row.x + 20.0, y: row.y + row.h / 2.0 })
+    assert h.s.chosen && h.s.row == 1
+}
+
+test "a row can be clicked anywhere" { provide { std.sys.Host } { click_title() } }
+
+test "beside a terminal, all six page names fit" {
+    let s = state()
+    s.hosted = true
+    s.board.pages = []
+    for name in ["Today", "Work", "Company", "Code", "Actions", "Agent"] { s.board.pages.push(desk.Page { name: name.clone(), count: 88 }) }
+    for tab in 0..6u64 {
+        s.tab = tab
+        let w = ui.Scene.open<desk.Msg>(2048, 380.0, 720.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, desk.draw)
+        assert faults(w) == ""
+    }
 }
 
 test "one click chooses and a new page forgets the choice" { provide { std.sys.Host } { clicks() } }

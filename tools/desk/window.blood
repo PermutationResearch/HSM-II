@@ -23,10 +23,15 @@ pub struct State {
     pub finding_ns: i64 = 0
     pub task: str = ""
     pub check: str = ""
+    /// Shown inside a terminal, which takes the commands in `run` and opens them itself.
+    pub hosted: bool = false
+    pub run: Vec<str> = []
 }
 
 /// How far under the first row the choice may go; this many fit even when titles wrap.
 const ROWS_BELOW: u64 = 6
+/// How much of a detail fits on one line beside a terminal.
+priv const ONE_LINE: u64 = 40
 
 /// A reading that takes longer than this has died.
 priv const LONGEST_NS: i64 = 180_000_000_000
@@ -60,14 +65,56 @@ pub fn Page.row(p: Page, at: u64) -> Option<Row> {
     .None
 }
 
-priv struct Ink { root: ui.StyleId, title: ui.StyleId, muted: ui.StyleId, head: ui.StyleId, card: ui.StyleId, plain: ui.StyleId, picked: ui.StyleId, text: ui.StyleId, small: ui.StyleId, good: ui.StyleId, warn: ui.StyleId, bad: ui.StyleId }
+priv struct Ink { root: ui.StyleId, title: ui.StyleId, muted: ui.StyleId, head: ui.StyleId, card: ui.StyleId, plain: ui.StyleId, picked: ui.StyleId, text: ui.StyleId, small: ui.StyleId, good: ui.StyleId, warn: ui.StyleId, bad: ui.StyleId, field: ui.StyleId, empty: ui.StyleId }
 
 priv fn color(r: f32, g: f32, b: f32) -> Option<ui.Color> { .Some(ui.Color { r, g, b, a: 1.0 }) }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
+pub fn draw(s: State, mut v: ui.View<Msg>) { draw_in(s, mut v, |move m| m) }
+
+/// `wrap` turns what is clicked into a message of the window this is drawn in.
+pub fn draw_in<M>(s: State, mut v: ui.View<M>, wrap: |move Msg| -> M) {
     let t = ui.Theme.dark()
+    let ink = if s.hosted { beside(mut v, t) } else { alone(mut v, t) }
+    v.col("root", ui.Box { h: .Fill, gap: if s.hosted { 12.0 } else { 14.0 }, style: ink.root }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("title", if s.board.needs > 0 { "Company OS · ${s.board.needs} need you" } else { "Company OS" }, ink.title)
+                v.text("headline", s.board.headline, if s.board.ready { ink.good } else { ink.warn })
+            }
+            ui.kit.button(mut v, "refresh", if s.board.reading { "Reading…" } else { "Refresh" }, ui.kit.ButtonStyle { kind: if s.hosted { .Ghost } else { .Secondary }, size: .Sm, disabled: s.board.reading }, .Dark, wrap(.Refresh))
+        }
+        if s.hosted { tab_line(s, t, mut v, wrap) } else {
+            let labels: Vec<str> = []
+            for p in s.board.pages { labels.push(if p.count > 0 { "${p.name} ${p.count}" } else { p.name.clone() }) }
+            ui.kit.tabs(mut v, "tabs", labels, s.tab, .Pill, .Dark) { i => wrap(.Tab(i)) }
+        }
+        if s.on_agent() { forms(s, ink, mut v, wrap) }
+        v.scroll("page-${s.tab}-${s.first}", ui.Box { w: .Fill, h: .Fill, gap: if s.hosted { 16.0 } else { 14.0 } }) { mut v =>
+            if s.page() is .Some(p) { page(p, s.first, if s.chosen { .Some(s.row) } else { .None }, s.hosted, ink, mut v, wrap) }
+        }
+        v.row("foot", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("said", if !s.said.is_empty() { s.said } else if s.on_agent() { if s.hosted { "An agent works on a copy, for at most $$2" } else { "↑↓ choose   ↩ find or open   F5 refresh" } } else if s.hosted { "↑↓ choose   ↩ open   1–6 pages" } else { "↑↓ choose   ↩ open   1–6 pages   R refresh   W Console" }, ink.muted)
+            v.space()
+            v.text("at", s.at, ink.muted)
+        }
+    }
+    v.key(.Up, ui.Mods {}, wrap(.Step(-1)))
+    v.key(.Down, ui.Mods {}, wrap(.Step(1)))
+    v.key(.Enter, ui.Mods {}, wrap(.OpenPicked))
+    v.key(.F { n: 5 }, ui.Mods {}, wrap(.Refresh))
+    // These would be taken from the text fields, which come second to the window.
+    if s.on_agent() { return }
+    v.key(.Char { ch: 107 }, ui.Mods {}, wrap(.Step(-1)))
+    v.key(.Char { ch: 106 }, ui.Mods {}, wrap(.Step(1)))
+    v.key(.Char { ch: 114 }, ui.Mods {}, wrap(.Refresh))
+    v.key(.Char { ch: 119 }, ui.Mods {}, wrap(.OpenThis(.Workspace)))
+    for i in 0..6u64 { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods {}, wrap(.Tab(i))) }
+}
+
+/// In a window of its own.
+priv fn alone<M>(mut v: ui.View<M>, t: ui.Theme) -> Ink {
     let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
-    let ink = Ink {
+    Ink {
         root: v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) }),
         title: v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }),
         muted: v.style(ui.Style { font: small, color: .Some(t.muted) }),
@@ -80,53 +127,91 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         good: v.style(ui.Style { font: small, color: color(0.45, 0.80, 0.55) }),
         warn: v.style(ui.Style { font: small, color: color(0.93, 0.74, 0.38) }),
         bad: v.style(ui.Style { font: small, color: color(0.95, 0.50, 0.47) }),
+        field: v.style(field(t, t.text)),
+        empty: v.style(field(t, t.subtle)),
     }
-    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: ink.root }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.col("words", ui.Box { gap: 3.0 }) { mut v =>
-                v.text("title", if s.board.needs > 0 { "Company OS · ${s.board.needs} need you" } else { "Company OS" }, ink.title)
-                v.text("headline", s.board.headline, if s.board.ready { ink.good } else { ink.warn })
-            }
-            ui.kit.button(mut v, "refresh", if s.board.reading { "Reading…" } else { "Refresh" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.board.reading }, .Dark, .Refresh)
-        }
-        let labels: Vec<str> = []
-        for p in s.board.pages { labels.push(if p.count > 0 { "${p.name} ${p.count}" } else { p.name.clone() }) }
-        if !labels.is_empty() { ui.kit.tabs(mut v, "tabs", labels, s.tab, .Pill, .Dark) { i => Msg.Tab(i) } }
-        if s.on_agent() { forms(s, ink, mut v) }
-        v.scroll("page-${s.tab}-${s.first}", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
-            if s.page() is .Some(p) { page(p, s.first, if s.chosen { .Some(s.row) } else { .None }, ink, mut v) }
-        }
-        v.row("foot", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text("said", if !s.said.is_empty() { s.said } else if s.on_agent() { "↑↓ choose   ↩ find or open   F5 refresh" } else { "↑↓ choose   ↩ open   1–6 pages   R refresh   W Console" }, ink.muted)
-            v.space()
-            v.text("at", s.at, ink.muted)
-        }
-    }
-    v.key(.Up, ui.Mods {}, .Step(-1))
-    v.key(.Down, ui.Mods {}, .Step(1))
-    v.key(.Enter, ui.Mods {}, .OpenPicked)
-    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
-    // These would be taken from the text fields, which come second to the window.
-    if s.on_agent() { return }
-    v.key(.Char { ch: 107 }, ui.Mods {}, .Step(-1))
-    v.key(.Char { ch: 106 }, ui.Mods {}, .Step(1))
-    v.key(.Char { ch: 114 }, ui.Mods {}, .Refresh)
-    v.key(.Char { ch: 119 }, ui.Mods {}, .OpenThis(.Workspace))
-    for i in 0..6u64 { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods {}, .Tab(i)) }
 }
 
-priv fn forms(s: State, ink: Ink, mut v: ui.View<Msg>) {
+priv fn field(t: ui.Theme, words: ui.Color) -> ui.Style {
+    ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(words), caret_ink: .Some(t.text), pad: ui.Insets.xy(10.0, 9.0),
+        radius: 7.0, bg: .Some(t.text.with_alpha(0.012)), border_w: 1.0, border: .Some(t.text.with_alpha(0.06)), pressed_border: color(0.34, 0.61, 0.84),
+    }
+}
+
+/// Beside a terminal: smaller, and flat on the pane it is given, with no boxes of its own.
+priv fn beside<M>(mut v: ui.View<M>, t: ui.Theme) -> Ink {
+    let small = ui.Font.sized(11.5, ui.FACE_REGULAR)
+    let light = t.text.with_alpha(0.03)
+    let row = ui.Insets.xy(8.0, 6.0)
+    Ink {
+        root: v.style(ui.Style { pad: ui.Insets.xy(14.0, 12.0) }),
+        title: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }),
+        muted: v.style(ui.Style { font: small, color: .Some(t.subtle) }),
+        head: v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(t.subtle), pad: ui.Insets.xy(8.0, 0.0) }),
+        card: v.style(ui.Style {}),
+        plain: v.style(ui.Style { pad: row, radius: 7.0, hover_bg: .Some(t.text.with_alpha(0.015)) }),
+        picked: v.style(ui.Style { pad: row, radius: 7.0, bg: .Some(light) }),
+        small: v.style(ui.Style { font: small, color: .Some(t.muted.with_alpha(0.85)) }),
+        ..alone(mut v, t)
+    }
+}
+
+/// All page names on one line, the shown one underlined.
+priv fn tab_line<M>(s: State, t: ui.Theme, mut v: ui.View<M>, wrap: |move Msg| -> M) {
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let on = v.style(ui.Style { font, color: .Some(t.text) })
+    let off = v.style(ui.Style { font, color: .Some(t.subtle) })
+    let count = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(t.subtle) })
+    let line = v.style(ui.Style { bg: .Some(t.text.with_alpha(0.85)), radius: 1.0 })
+    let none = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let rule = v.style(ui.Style { bg: .Some(t.text.with_alpha(0.08)) })
+    v.col("tabs", ui.Box {}) { mut v =>
+        v.row("names", ui.Box { justify: .SpaceBetween }) { mut v =>
+            for i in 0..s.board.pages.len() {
+                let p: view Page = s.board.pages[i]
+                v.col_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.on_click(wrap(.Tab(i)))
+                    v.describe(if i == s.tab { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, p.name)
+                    v.row("words", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                        v.decorative()
+                        v.text("name", p.name, if i == s.tab { on } else { off })
+                        v.decorative()
+                        if p.count > 0 { v.text("count", "${p.count}", count); v.decorative() }
+                    }
+                    v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if i == s.tab { line } else { none } })
+                    v.decorative()
+                }
+            }
+        }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+        v.decorative()
+    }
+}
+
+/// The start of `t`, when all of it is too long for one line.
+fn short(t: str) -> str {
+    let n: u64 = 0
+    for i in 0..t.len() {
+        if (t.byte(i) & 0xC0) == 0x80 { continue }
+        if n == ONE_LINE { return "${t[0..i]}…" }
+        n += 1
+    }
+    t.clone()
+}
+
+priv fn forms<M>(s: State, ink: Ink, mut v: ui.View<M>, wrap: |move Msg| -> M) {
     v.col("forms", ui.Box { gap: 6.0 }) { mut v =>
         v.text("find-title", "Find code by words or meaning", ink.head)
         v.row("find", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.field("words", "What to find", s.words, ui.FieldSpec {}, |move t| Msg.Words(t))
-            ui.kit.button(mut v, "go", if s.finding_ns > 0 { "Searching…" } else { "Find" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.finding_ns > 0 }, .Dark, .Find)
+            v.field("words", "What to find", s.words, ui.FieldSpec { style: if s.words.is_empty() { ink.empty } else { ink.field } }, |move t| wrap(.Words(t)))
+            ui.kit.button(mut v, "go", if s.finding_ns > 0 { "Searching…" } else { "Find" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.finding_ns > 0 }, .Dark, wrap(.Find))
         }
-        v.text("task-title", "Give an agent a task (Claude, at most $$2; it works on a copy)", ink.head)
-        v.field("task", "What to do", s.task, ui.FieldSpec {}, |move t| Msg.Task(t))
+        v.text("task-title", if s.hosted { "Give an agent a task" } else { "Give an agent a task (Claude, at most $$2; it works on a copy)" }, ink.head)
+        v.field("task", "What to do", s.task, ui.FieldSpec { style: if s.task.is_empty() { ink.empty } else { ink.field } }, |move t| wrap(.Task(t)))
         v.row("start", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.field("check", "Command that succeeds when it is done", s.check, ui.FieldSpec {}, |move t| Msg.Check(t))
-            ui.kit.button(mut v, "go", "Start", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Start)
+            v.field("check", "Command that succeeds when it is done", s.check, ui.FieldSpec { style: if s.check.is_empty() { ink.empty } else { ink.field } }, |move t| wrap(.Check(t)))
+            ui.kit.button(mut v, "go", "Start", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, wrap(.Start))
         }
     }
 }
@@ -140,19 +225,19 @@ pub fn when_read(b: Board) -> str needs { std.sys.Clock } {
     "read at ${here.time.hour.to_u64()}:${if minute < 10 { "0" } else { "" }}$minute"
 }
 
-priv fn page(p: Page, first: u64, picked: Option<u64>, ink: Ink, mut v: ui.View<Msg>) {
+priv fn page<M>(p: Page, first: u64, picked: Option<u64>, hosted: bool, ink: Ink, mut v: ui.View<M>, wrap: |move Msg| -> M) {
     let at: u64 = 0
     if first > 0 { v.text("above", "↑ $first more above", ink.muted) }
     for i in 0..p.sections.len() {
         let s: view Section = p.sections[i]
         if at + s.rows.len() <= first && first > 0 { at += s.rows.len(); continue }
-        v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+        v.col_ix(i, ui.Box { gap: if hosted { 4.0 } else { 6.0 } }) { mut v =>
             v.text("title", s.title, ink.head)
             if !s.trouble.is_empty() { v.text("trouble", s.trouble, ink.bad) }
             if !s.rows.is_empty() {
                 v.col("rows", ui.Box { style: ink.card }) { mut v =>
                     for r in s.rows {
-                        if at >= first { row(r, at, picked is .Some(n) && n == at, ink, mut v) }
+                        if at >= first { row(r, at, picked is .Some(n) && n == at, hosted, ink, mut v, wrap) }
                         at += 1
                     }
                 }
@@ -162,15 +247,20 @@ priv fn page(p: Page, first: u64, picked: Option<u64>, ink: Ink, mut v: ui.View<
     }
 }
 
-priv fn row(r: Row, at: u64, picked: bool, ink: Ink, mut v: ui.View<Msg>) {
+priv fn row<M>(r: Row, at: u64, picked: bool, hosted: bool, ink: Ink, mut v: ui.View<M>, wrap: |move Msg| -> M) {
     v.row_ix(at, ui.Box { align: .Center, gap: 10.0, style: if picked { ink.picked } else { ink.plain } }) { mut v =>
+        // First inside the row, so that it is the row that can be clicked.
+        v.on_click(wrap(.Pick(at)))
+        // Read out as one button, whose parts are not things of their own.
+        v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if r.side.is_empty() { r.text.clone() } else { "${r.text}, ${r.side}" })
         v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            v.decorative()
             v.text("text", r.text, ink.text)
-            if !r.detail.is_empty() { v.text("detail", r.detail, ink.small) }
+            v.decorative()
+            if !r.detail.is_empty() { v.text("detail", if hosted { short(r.detail) } else { r.detail.clone() }, ink.small); v.decorative() }
         }
-        if !r.side.is_empty() { v.text("side", r.side, match r.tone { .Good => ink.good, .Warn => ink.warn, .Bad => ink.bad, _ => ink.small }) }
+        if !r.side.is_empty() { v.text("side", r.side, match r.tone { .Good => ink.good, .Warn => ink.warn, .Bad => ink.bad, _ => ink.small }); v.decorative() }
     }
-    v.on_click(.Pick(at))
 }
 
 pub fn on(mut s: State, move msg: Msg) needs { Desk } {
@@ -208,14 +298,22 @@ pub fn on(mut s: State, move msg: Msg) needs { Desk } {
         .Find => find(mut s),
         .Task(t) => s.task = t,
         .Check(t) => s.check = t,
-        .Start => s.said = site().start_agent(s.task, s.check),
-        .OpenThis(what) => s.said = site().open(what, s.board.logged_in),
+        .Start => settle(mut s, site().start_agent(s.task, s.check)),
+        .OpenThis(what) => settle(mut s, site().open(what, s.board.logged_in)),
     }
+}
+
+priv fn settle(mut s: State, move w: Went) needs { Desk } {
+    s.said = w.said.clone()
+    if w.run.is_empty() { return }
+    if s.hosted { s.run = w.run.clone(); return }
+    let opened = try site().terminal(w.run)
+    if opened is .Err(e) { s.said = e.why.clone() }
 }
 
 priv fn follow(mut s: State) needs { Desk } {
     let .Some(p) = s.page() else { return }
-    if p.row(s.row) is .Some(r) { s.said = site().open(r.open, s.board.logged_in) }
+    if p.row(s.row) is .Some(r) { settle(mut s, site().open(r.open, s.board.logged_in)) }
 }
 
 priv fn find(mut s: State) needs { Desk } {
@@ -238,4 +336,17 @@ priv fn start(mut s: State) needs { Desk } {
     s.asked_ns = std.sys.Clock.wall().ns
     let went = try later(s.me, ["read", "--save"])
     match went { .Ok(_) => s.board.reading = true, .Err(e) => s.said = e.why.clone() }
+}
+
+/// For a terminal that shows this beside its panes. The reading itself is
+/// done by the installed `desk`.
+pub fn State.inside() -> State needs { Desk } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let board = load_board()
+    State { at: when_read(board), board, me: setting("DESK_BIN", first_of([std.path.join(home, ".local/bin/desk")], "desk")), hosted: true }
+}
+
+/// Something is under way that will change what is shown.
+pub fn State.busy(s: State) -> bool needs { std.sys.Clock } {
+    s.board.reading || s.finding_ns > 0 || std.sys.Clock.wall().ns - s.asked_ns < 3_000_000_000
 }

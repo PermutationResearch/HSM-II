@@ -1,7 +1,7 @@
 namespace agent
 
 @derive(Copy, Eq, std.Json)
-pub enum Engine { Claude, Codex, Local }
+pub enum Engine { Claude, Codex, Omp, Local }
 
 /// How to reach a model, and what it was told.
 pub struct Mind {
@@ -67,6 +67,7 @@ pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
     match m.engine {
         .Claude => m.claude(s, prompt, talk, budget, seconds)?,
         .Codex => m.codex(s, prompt, talk, seconds)?,
+        .Omp => m.omp(s, prompt, talk, budget, seconds)?,
         .Local => m.local(s, prompt, talk, seconds)?,
     }
 }
@@ -129,6 +130,53 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
         }
     }
     if turn.talk.is_empty() { fail Failed { why: "codex: ${clip(std.text.trim(out.stderr), 600)}" } }
+    turn
+}
+
+@derive(std.Json)
+priv struct OmpPart { type: str = "", text: str = "" }
+@derive(Copy, std.Json)
+priv struct OmpCost { total: f64 = 0.0 }
+@derive(Copy, std.Json)
+priv struct OmpUsage { cost: OmpCost = OmpCost {} }
+@derive(std.Json)
+priv struct OmpMessage { role: str = "", content: Vec<OmpPart> = [], usage: OmpUsage = OmpUsage {}, errorMessage: str = "" }
+@derive(std.Json)
+priv struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {} }
+
+/// omp runs its own loop, with any model it is logged in to and no tools but
+/// ours. It works in our folder, where it finds them and keeps its session.
+priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let named = std.sys.Env.var("OMP_BIN") ?? ""
+    let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
+    let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000}}}"
+    let home = std.path.join(m.desk, "omp")
+    let settings = std.path.join(home, ".omp")
+    try {
+        if !std.sys.Fs.exists(home)? { std.sys.Fs.create_dir_mode(home, 448)? }
+        if !std.sys.Fs.exists(settings)? { std.sys.Fs.create_dir_mode(settings, 448)? }
+        std.sys.Fs.write_atomic(std.path.join(settings, "mcp.json"), servers)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $home: ${kind.message()}" } }
+    let cmd = std.sys.command(program)
+    for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
+        "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
+    if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
+    std.sys.arg(mut cmd, prompt)
+    std.sys.in_dir(mut cmd, home)
+    let out = listen(cmd, seconds)?
+    let turn = Turn { said: "", talk: "", cost: 0.0 }
+    for line in std.text.lines(out.stdout) {
+        let read = try std.json.decode<OmpEvent>(line)
+        let .Ok(e) = read else { continue }
+        if e.type != "message_end" || e.message.role != "assistant" { continue }
+        turn.talk = "omp"
+        turn.cost += e.message.usage.cost.total
+        // An answer after an error means that trying again worked.
+        turn.trouble = e.message.errorMessage.clone()
+        for part in e.message.content { if part.type == "text" { turn.said = part.text.clone() } }
+    }
+    if turn.talk.is_empty() { fail Failed { why: "omp: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
     turn
 }
 

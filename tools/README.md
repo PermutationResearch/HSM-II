@@ -9,6 +9,7 @@ Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0
 | [checkout](checkout/README.md) | private copies of a folder, diff, merge back | `ovnfs` |
 | [agent](agent/README.md) | a coding agent confined to a checkout (installed as `code-agent`) | `omp`, `oc persist` |
 | [desk](desk/README.md) | the Company OS cockpit | the Tern plugin's panels |
+| [term](term/README.md) | a terminal with that cockpit in it | Tern, in part |
 | [microvm](microvm/README.md) | one command in a throwaway Linux machine | `vmon vmm` |
 
     bash tools/install.sh               # build and install into ~/.local/bin
