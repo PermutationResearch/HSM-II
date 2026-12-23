@@ -1,0 +1,116 @@
+namespace agent
+
+pub struct Job {
+    pub task: str
+    pub check: str
+    pub dir: str
+    pub rev: str
+    pub budget: f64
+    pub minutes: u64
+    pub network: Network
+    pub engine: Engine
+    pub model: str
+    pub url: str
+    /// This program's own path.
+    pub me: str
+}
+
+@derive(std.Json)
+priv struct Opened { path: str = "" }
+@derive(std.Json)
+priv struct NewReply { checkout: Opened = Opened {} }
+
+/// Runs the checkout program and gives back what it prints.
+priv fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(std.sys.Env.var("CHECKOUT_BIN") ?? "checkout")
+    for w in words { std.sys.arg(mut cmd, w) }
+    try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => fail Failed { why: std.text.trim(output.stderr) },
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run checkout: ${kind.message()}" },
+    }
+}
+
+priv fn rules_for(root: str, check: str) -> str needs { Machine } {
+    let project = std.sys.Fs.read_text(std.path.join(root, "AGENTS.md")) ?? ""
+    let extra = if project.is_empty() { "" } else { "\n\nThe project's own rules, from AGENTS.md:\n\n${clip(project, 40_000)}" }
+    "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
+
+You work in a private copy of the project, $root. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
+
+Find code with code_search and code_grep. Read a file before you change it. Make the smallest change that does the job, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.
+
+You are done when this command succeeds in $root:
+
+    $check
+
+Run it yourself before you stop. It is run again after you stop. End with one or two sentences on what you changed and anything left undone.$extra"
+}
+
+/// Runs a task in a checkout of its own until the check passes, or the money,
+/// the time or the progress runs out. Leaves a diff to review.
+pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let started = std.sys.Clock.wall()
+    let until = started.ns + j.minutes.to_i64() * 60_000_000_000
+    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(started)[0..19].clone(), "-", ""), ":", ""), "T", "-")
+    let name = "agent-$stamp-${Posix.pid()}"
+    let words: Vec<str> = ["--json", "new", j.dir.clone(), "--name", name.clone()]
+    if !j.rev.is_empty() { words.push("--rev"); words.push(j.rev.clone()) }
+    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    let root = made.checkout.path.clone()
+    std.sys.Stdio.eprintln("checkout: $root")
+
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    let desk = std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
+    let scratch = std.path.join(desk, "tmp")
+    std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
+    std.sys.Fs.create_dir_mode(desk, 448)?
+    std.sys.Fs.create_dir_mode(scratch, 448)?
+    let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network.clone(), log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
+    let mind = Mind { engine: j.engine.clone(), model: j.model.clone(), url: j.url.clone(), rules: rules_for(root, j.check), desk: desk.clone(), me: j.me.clone() }
+
+    let prompt = j.task.clone()
+    let talk: str = ""
+    let spent: f64 = 0.0
+    let last: str = ""
+    let passed = false
+    let why: str = ""
+    let round: u64 = 0
+    while true {
+        round += 1
+        let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+        if left <= 0 { why = "out of time"; break }
+        if spent >= j.budget { why = "the budget of $$${std.text.fmt_f64_fixed(j.budget, 2)} is spent"; break }
+        let went = try mind.turn(shop, prompt, talk, j.budget - spent, left.to_u64())
+        let turn = match went { .Ok(t) => t, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
+        spent += turn.cost
+        if !turn.said.is_empty() { std.sys.Stdio.eprintln("\n${turn.said}\n") }
+        append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"round\":$round,\"said\":${std.json.encode(turn.said)},\"trouble\":${std.json.encode(turn.trouble)},\"cost_usd\":${turn.cost}}\n")?
+        // Its own word is not evidence.
+        let ran = shop.run(["/bin/bash", "-c", j.check.clone()], std.num.max((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60).to_u64())?
+        append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"check\":${std.json.encode(j.check)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
+        passed = ran.code == 0
+        if passed { why = turn.trouble.clone(); break }
+        std.sys.Stdio.eprintln("check failed (exit ${ran.code}), round $round:\n${clip(std.text.trim(ran.text), 2_000)}")
+        if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
+        let now = checkout(["diff", name.clone(), "--patch"])?
+        if round > 1 && now == last { why = "it changed nothing in its last round"; break }
+        last = now
+        talk = turn.talk.clone()
+        prompt = "The check still fails.\n\n    ${j.check}\n\n[exit ${ran.code}]\n${clip(ran.text, 8_000)}\n\nFind the cause and go on."
+    }
+
+    let _ = try shop.forget()
+    let _ = try std.sys.Fs.remove_tree(scratch)
+    std.sys.Stdio.write_out(checkout(["diff", name.clone(), "--patch"])?)?
+    std.sys.Stdio.eprintln("")
+    if !why.is_empty() { std.sys.Stdio.eprintln("agent stopped: $why") }
+    if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
+    std.sys.Stdio.eprintln("log:     ${shop.log}")
+    if passed {
+        std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
+    } else {
+        std.sys.Stdio.eprintln("check FAILED: ${j.check}")
+    }
+    std.sys.Stdio.eprintln("discard: checkout rm $name --force")
+    if passed { 0 } else { 1 }
+}

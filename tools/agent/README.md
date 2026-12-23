@@ -1,0 +1,68 @@
+# agent
+
+Does one coding task in a private copy of a folder, checks the result itself,
+and leaves a diff for you to review.
+
+    agent run --check "npm test" "Fix the date parser"
+
+It needs [`checkout`](../checkout) and [`code-index`](../code-index) on the
+`PATH`. It takes the place of `scripts/agent-stack.sh`, `oc persist` and our omp
+extensions for this kind of work.
+
+    blood build -o agent
+
+## How it works
+
+1. Opens a checkout of the folder.
+2. Gives a model the task and seven tools: `bash`, `read`, `edit`, `write`,
+   `code_search`, `code_grep` and `papercut`.
+3. When the model stops, runs the check. If it fails, the model gets the output
+   and goes on. The run ends when the check passes, when the money or the time
+   is spent, or when a round changes nothing.
+4. Prints the diff and the commands to apply or discard it.
+
+## Which model
+
+- `--engine claude` (the default) runs the Claude program with your plan. All
+  its own tools are off. It is found on the `PATH`, in `$CLAUDE_BIN`, or in the
+  desktop app. `--budget` stops it by cost.
+- `--engine codex` does the same with Codex. It does not say what it costs, so
+  only `--minutes` limits it.
+- `--engine local --model NAME --url URL` talks to an OpenAI-style server such
+  as Ollama, and runs the loop itself. `$AGENT_API_KEY` is its key.
+
+## What it may do
+
+Every command, read and write runs under macOS `sandbox-exec`, so a link or `..`
+does not lead out:
+
+- Writes only in the checkout and a temporary folder of its own.
+- No network, unless you say `--network local` or `--network all`.
+- No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files.
+- None of your environment variables except `PATH`, `HOME`, the user name and
+  the language.
+- No starting apps or background jobs, and no signals to other programs. What a
+  command leaves running is stopped when it ends.
+
+It can still read your other files, and what it reads goes to the model.
+
+Git commands that throw away uncommitted work are refused. If
+`HSM_COMPANY_OS_NATIVE_GUARD_HOOK` is set, as in a governed run, that hook must
+allow each action and record it, or the action fails.
+
+Every action is written to `~/.local/state/agent/NAME/log.jsonl`, which the
+agent cannot change.
+
+## Not carried over
+
+- The row-script edit format. `edit` replaces exact text.
+- Allowing single websites. The network is off, local or on.
+- The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
+  Actions are recorded through the hook; model turns are only in the log.
+- A chat window. Use omp or Claude for that.
+
+## Tests
+
+    blood build -o agent && node --test cli.test.mjs
+
+A stand-in model plays the steps, so the tests cost nothing.

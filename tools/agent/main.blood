@@ -1,0 +1,67 @@
+namespace agent
+
+@derive(cli.Command)
+@cli.Command(name: "agent", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Do one task in a private checkout, and leave a diff to review.
+    Run {
+        @cli.Command(positional: true, help: "What to do")
+        task: str,
+        @cli.Command(help: "A command that succeeds when the task is done")
+        check: str,
+        @cli.Command(help: "The folder to work on")
+        dir: str = ".",
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Stop at this many dollars. Only Claude says what it costs")
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
+        @cli.Command(help: "What commands may reach: none, local (this computer) or all")
+        network: str = "none",
+        @cli.Command(help: "claude, codex or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// Offer the tools, confined to a folder, over stdio (Model Context Protocol).
+    Tools {
+        root: str,
+        @cli.Command(help: "A folder for temporary files")
+        scratch: str,
+        log: str,
+        network: str = "none",
+    },
+}
+
+priv fn network_of(word: str) -> Network fails { Failed } {
+    match word { "none" => .None, "local" => .Local, "all" => .All, _ => fail Failed { why: "--network is none, local or all" } }
+}
+
+priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match c.command {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url } => {
+            if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
+            let with: Engine = match engine { "claude" => .Claude, "codex" => .Codex, "local" => .Local, _ => fail Failed { why: "--engine is claude, codex or local" } }
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), budget, minutes, network: network_of(network)?, engine: with, model: model.clone(), url: url.clone(), me: me.clone() })?
+        },
+        .Tools { root, scratch, log, network } => {
+            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone() }
+            s.serve()?
+            0
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
+    provide { Posix } { try { run(cli.parse<Cli>(std.os.args())?, me)? } catch {
+        Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
+        std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },
+        u => cli.report(u),
+    } }
+}
