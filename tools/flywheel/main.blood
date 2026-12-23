@@ -395,7 +395,7 @@ priv enum DepAction {
     Cycles,
 }
 
-@derive(cli.Command)
+@derive(cli.Command, Copy)
 priv enum EpicAction {
     /// Show open epics and how many children are done.
     Status,
@@ -422,7 +422,7 @@ priv enum GateAction {
     List { @cli.Command(positional: true) id: str },
 }
 
-@derive(cli.Command)
+@derive(cli.Command, Copy)
 priv enum CoordinationAction {
     /// Show claims and how old they are.
     Status,

@@ -1,5 +1,6 @@
 namespace agent
 
+@derive(Copy)
 pub enum Engine { Claude, Codex, Local }
 
 /// How to reach a model, and what it was told.
@@ -232,7 +233,8 @@ priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fai
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
     let went = try listen(cmd, seconds + 5)
-    let _ = try std.sys.Fs.remove(config)
+    // It may hold the server's key.
+    try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }
     let out = went?
     if !(out.status is .Code { code: 0 }) { fail Failed { why: "the model server: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
     out.stdout.clone()

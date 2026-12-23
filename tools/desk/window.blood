@@ -241,7 +241,10 @@ priv fn find(mut s: State) needs { Desk } {
         later(s.me, ["find", "--", words.clone()])?
         s.words_asked = words
         s.finding_ns = std.sys.Clock.wall().ns
-    } catch { _ => s.said = "Could not start the search" }
+    } catch {
+        Failed { why } => s.said = why.clone(),
+        std.sys.IoError { kind, .. } => s.said = "Could not start the search: ${kind.message()}",
+    }
 }
 
 priv fn start(mut s: State) needs { Desk } {

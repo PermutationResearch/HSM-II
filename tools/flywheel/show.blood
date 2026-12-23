@@ -182,7 +182,7 @@ pub fn minutes_between(from: str, to: str) -> Option<i64> {
         let a = std.time.parse_rfc3339(from)?
         let b = std.time.parse_rfc3339(to)?
         .Some((b.ns - a.ns) / 60_000_000_000)
-    } catch { _ => .None }
+    } catch { std.Malformed { .. } => .None }
 }
 
 @derive(std.Json)

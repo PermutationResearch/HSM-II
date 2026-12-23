@@ -171,7 +171,7 @@ pub fn edit<R>(dir: str, change: (mut Ledger) -> R fails E) -> R needs { Disk } 
     result
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Owner { pid: i64 }
 
 /// The older wrapper, scripts/br-governed.mjs, locks with a folder and then

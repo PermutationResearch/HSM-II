@@ -214,7 +214,7 @@ pub fn Ledger.page_rank(l: Ledger) -> Vec<Scored> {
     out
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct GraphStats {
     pub node_count: u64 = 0
     pub edge_count: u64 = 0
@@ -276,7 +276,7 @@ pub fn days_before(now: str, days: i64) -> str {
     try {
         let t = std.time.parse_rfc3339(now)?
         std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - days * 86_400_000_000_000 })[0..10].clone()
-    } catch { _ => now.clone() }
+    } catch { std.Malformed { .. } => now.clone() }
 }
 
 pub fn Ledger.graph_json(l: Ledger, now: str) -> str {

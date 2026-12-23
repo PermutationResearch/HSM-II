@@ -121,7 +121,7 @@ pub fn look(l: Ledger, by: By, command: Command, json: bool) -> str needs { Disk
             if json { text } else { std.json.format_pretty(text) ?? text }
         },
         .Where | .Info => {
-            let size = try { std.sys.Fs.stat(l.path())?.len } catch { _ => 0 }
+            let size = try { std.sys.Fs.stat(l.path())?.len } catch { std.sys.IoError { .. } => 0 }
             let text = "{\"path\":${std.json.encode(l.dir)},\"prefix\":${std.json.encode(l.prefix())},\"jsonl_path\":${std.json.encode(l.path())},\"beads_dir\":${std.json.encode(l.dir)},\"mode\":\"direct\",\"issue_count\":${l.rows.len()},\"jsonl_size\":$size,\"config\":{\"issue_prefix\":${std.json.encode(l.prefix())}}}"
             if json { text } else { l.dir.clone() }
         },

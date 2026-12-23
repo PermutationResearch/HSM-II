@@ -15,7 +15,7 @@ pub enum Open {
     Issue { id: str, title: str },
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub enum Tone { Plain, Quiet, Good, Warn, Bad }
 
 @derive(std.Json)

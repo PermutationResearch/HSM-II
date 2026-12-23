@@ -227,7 +227,7 @@ priv struct Run { id: str, summary: Option<str> = .None, external_system: Option
 priv struct Runs { runs: Vec<Run> = [] }
 @derive(std.Json)
 priv struct Check { id: str = "", ok: bool = false }
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Services { enabled: u64 = 0 }
 @derive(std.Json)
 priv struct Setup { checks: Vec<Check> = [], company_name: Option<str> = .None, connectors: Option<Services> = .None }
@@ -315,7 +315,7 @@ pub fn Site.company_page(s: Site, mut b: Board) needs { Desk } {
 priv struct Hot { path: str, lines: u64, edits: u64 }
 @derive(std.Json)
 priv struct Area { name: str, edits: u64 }
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Totals { files: u64 = 0, lines: u64 = 0, testLines: u64 = 0, edits: u64 = 0 }
 @derive(std.Json)
 priv struct Heat { days: u64 = 60, totals: Totals = Totals {}, hottest: Vec<Hot> = [], areas: Vec<Area> = [] }
@@ -354,7 +354,7 @@ pub fn Site.code(s: Site, mut b: Board) needs { Desk } {
 
 // Agent ---------------------------------------------------------------------
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Indexed { files: u64, chunks: u64, chunks_with_vectors: u64, synced_at_unix: i64 }
 
 pub fn Site.agent_page(s: Site, mut b: Board) needs { Desk } {
@@ -363,7 +363,7 @@ pub fn Site.agent_page(s: Site, mut b: Board) needs { Desk } {
         .Err(e) => Section { title: "Code index", trouble: e.why.clone() },
         .Ok(i) => Section { title: "Code index", rows: [Row {
             text: "${grouped(i.files)} files in ${grouped(i.chunks)} pieces", detail: "${grouped(i.chunks_with_vectors)} can be found by meaning, all by words",
-            side: span(std.num.max(std.sys.Clock.wall().ns / 1_000_000_000 - i.synced_at_unix, 0)),
+            side: "last change ${span(std.num.max(std.sys.Clock.wall().ns / 1_000_000_000 - i.synced_at_unix, 0))}",
             open: .Run { words: [s.index.clone(), "--root", s.repo.clone(), "sync"] },
         }], note: "Open the row to bring it up to date. Every search does that too." },
     }

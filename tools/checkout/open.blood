@@ -199,7 +199,9 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool) -> Opened need
         ours.git(["checkout-index", "-a", "-q"])?
         for path in items(ours.git(["ls-files", "-z"])?) {
             if is_secret(path) {
-                let _ = try std.sys.Fs.remove(std.path.join(record.path, path))
+                try { std.sys.Fs.remove(std.path.join(record.path, path))? } catch {
+                    std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { why: "cannot keep $path out of the checkout: ${kind.message()}" } },
+                }
                 left.push(path.clone())
             } else { files += 1 }
         }
