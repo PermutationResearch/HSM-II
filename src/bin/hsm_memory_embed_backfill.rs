@@ -6,12 +6,15 @@
 //! the write path uses, embeds through the configured backend
 //! (`HSM_EMBED_BACKEND`, default ollama, model `HSM_EMBED_MODEL`), and stores
 //! the vector. Read-then-update only; never touches admission, quarantine or
-//! lineage.
+//! lineage. Dream routing snapshots are skipped: they are task counters written
+//! into memory before 2026-09-23, and a vector would only make them compete
+//! with real entries in search.
 //!
 //!   cargo run --bin hsm_memory_embed_backfill -- --dry-run
 //!   cargo run --bin hsm_memory_embed_backfill -- --company <uuid> --limit 5000
 //!
-//! Connection: HSM_COMPANY_OS_DATABASE_URL, else DATABASE_URL.
+//! Connection: HSM_COMPANY_OS_DATABASE_URL, else DATABASE_URL. The login must be
+//! allowed to take the `hsm_company_runtime` role.
 
 use anyhow::Context as _;
 use hyper_stigmergy::company_os::company_memory_hybrid::{
@@ -40,6 +43,16 @@ struct Pending {
 }
 
 const BODY_FALLBACK_CHARS: usize = 2000;
+
+/// Dream routing snapshots, which never get a vector.
+const IS_SNAPSHOT: &str = "(source = 'dream_engine' AND title LIKE 'Dream routing snapshot%')";
+
+/// Entries whose vector is absent, or that search would reject as stale.
+/// `$2` is the current embedding space.
+const NEEDS_VECTOR: &str = "(embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $2
+    OR embedding_surface IS DISTINCT FROM 'l0_l1'
+    OR embedding_source_digest IS DISTINCT FROM
+       company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1))";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -79,6 +92,16 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("set HSM_COMPANY_OS_DATABASE_URL or DATABASE_URL"))?;
     let pool = PgPoolOptions::new()
         .max_connections(4)
+        // The login role is NOINHERIT: it holds no privileges until it takes
+        // the runtime role.
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect(&url)
         .await?;
 
@@ -90,35 +113,29 @@ async fn main() -> anyhow::Result<()> {
     // Selecting from the base table would count expired rows as "missing",
     // send their text to the embedding backend, then silently no-op the
     // UPDATE and still count them as `done`.
-    let (total, missing): (i64, i64) = sqlx::query_as(
-        r#"SELECT count(*)::bigint, count(*) FILTER (
-             WHERE embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $2
-                OR embedding_surface IS DISTINCT FROM 'l0_l1'
-                OR embedding_source_digest IS DISTINCT FROM
-                   company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1)
-           )::bigint
+    let (total, snapshots, missing): (i64, i64, i64) = sqlx::query_as(&format!(
+        r#"SELECT count(*)::bigint,
+                  count(*) FILTER (WHERE {IS_SNAPSHOT})::bigint,
+                  count(*) FILTER (WHERE {NEEDS_VECTOR} AND NOT {IS_SNAPSHOT})::bigint
            FROM company_memory_entries
-           WHERE ($1::uuid IS NULL OR company_id = $1)"#,
-    )
+           WHERE ($1::uuid IS NULL OR company_id = $1)"#
+    ))
     .bind(company)
     .bind(current_embedding_space())
     .fetch_one(&pool)
     .await?;
     println!(
-        "entries={total} missing_embedding={missing} space={} dry_run={dry_run}",
+        "entries={total} skipped_snapshots={snapshots} missing_embedding={missing} space={} dry_run={dry_run}",
         current_embedding_space()
     );
     if dry_run {
-        let sample: Vec<Pending> = sqlx::query_as(
+        let sample: Vec<Pending> = sqlx::query_as(&format!(
             r#"SELECT id, company_id, title, body, summary_l0, summary_l1
                FROM company_memory_entries
-               WHERE (embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $2
-                  OR embedding_surface IS DISTINCT FROM 'l0_l1'
-                  OR embedding_source_digest IS DISTINCT FROM
-                     company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1))
+               WHERE {NEEDS_VECTOR} AND NOT {IS_SNAPSHOT}
                  AND ($1::uuid IS NULL OR company_id = $1)
-               ORDER BY created_at DESC LIMIT 3"#,
-        )
+               ORDER BY created_at DESC LIMIT 3"#
+        ))
         .bind(company)
         .bind(current_embedding_space())
         .fetch_all(&pool)
@@ -141,21 +158,18 @@ async fn main() -> anyhow::Result<()> {
     let mut skipped_empty: i64 = 0;
     let mut last_id: Option<Uuid> = None;
     loop {
-        let page: Vec<Pending> = sqlx::query_as(
+        let page: Vec<Pending> = sqlx::query_as(&format!(
             r#"SELECT id, company_id, title, body, summary_l0, summary_l1
                FROM company_memory_entries
-               WHERE (embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $4
-                  OR embedding_surface IS DISTINCT FROM 'l0_l1'
-                  OR embedding_source_digest IS DISTINCT FROM
-                     company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1))
+               WHERE {NEEDS_VECTOR} AND NOT {IS_SNAPSHOT}
                  AND ($1::uuid IS NULL OR company_id = $1)
-                 AND ($2::uuid IS NULL OR id > $2)
-               ORDER BY id ASC LIMIT $3"#,
-        )
+                 AND ($3::uuid IS NULL OR id > $3)
+               ORDER BY id ASC LIMIT $4"#
+        ))
         .bind(company)
+        .bind(current_embedding_space())
         .bind(last_id)
         .bind(batch)
-        .bind(current_embedding_space())
         .fetch_all(&pool)
         .await?;
         if page.is_empty() {
