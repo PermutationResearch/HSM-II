@@ -14,11 +14,11 @@ python3 bench/skills/verify/cases.py grade held answers.json
 
 ## Results, 2026-12-23, Claude Haiku, two runs per arm on the held cases
 
-| Arm | Right verdicts | Right check chosen | Tokens per run |
-| --- | --- | --- | --- |
-| No skill | 6/6, 6/6 | 7/8, 5/8 | 103k, 108k |
-| Previous skill (7,704 bytes) | 6/6, 6/6 | 7/8, 7/8 | 106k, 102k |
-| Shorter skill (2,924 bytes) | 6/6, 6/6 | 8/8, 8/8 | 103k, 105k |
+| Arm                          | Right verdicts | Right check chosen | Tokens per run |
+| ---------------------------- | -------------- | ------------------ | -------------- |
+| No skill                     | 6/6, 6/6       | 7/8, 5/8           | 103k, 108k     |
+| Previous skill (7,704 bytes) | 6/6, 6/6       | 7/8, 7/8           | 106k, 102k     |
+| Shorter skill (2,924 bytes)  | 6/6, 6/6       | 8/8, 8/8           | 103k, 105k     |
 
 Four more no-skill runs on the tune cases were also 6/6.
 

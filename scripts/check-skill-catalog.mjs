@@ -3,16 +3,16 @@
 // behavior can silently select one. Run with no arguments to audit the repository
 // roots in the same precedence order used by scripts/company-os-up.sh.
 
-import { createHash } from 'node:crypto';
-import { readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
-import { basename, relative, resolve, sep } from 'node:path';
-import process from 'node:process';
+import { createHash } from "node:crypto";
+import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { basename, relative, resolve, sep } from "node:path";
+import process from "node:process";
 
-const REPO_ROOT = resolve(import.meta.dirname, '..');
-export const DEFAULT_ROOTS = ['skills', '.agents/skills', '.claude/skills'];
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+export const DEFAULT_ROOTS = ["skills", ".agents/skills", ".claude/skills"];
 
 function normalizedPath(path) {
-  return path.split(sep).join('/');
+  return path.split(sep).join("/");
 }
 
 async function collectSkillFiles(root) {
@@ -26,7 +26,7 @@ async function collectSkillFiles(root) {
     try {
       resolvedDirectory = await realpath(directory);
     } catch (error) {
-      if (error.code === 'ENOENT') continue;
+      if (error.code === "ENOENT") continue;
       throw error;
     }
     if (visitedDirectories.has(resolvedDirectory)) continue;
@@ -35,7 +35,7 @@ async function collectSkillFiles(root) {
     try {
       entries = await readdir(directory, { withFileTypes: true });
     } catch (error) {
-      if (error.code === 'ENOENT') continue;
+      if (error.code === "ENOENT") continue;
       throw error;
     }
     for (const entry of entries) {
@@ -45,13 +45,13 @@ async function collectSkillFiles(root) {
         try {
           info = await stat(path);
         } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
+          if (error.code !== "ENOENT") throw error;
           brokenLinks.push(path);
           continue;
         }
       }
       if (info.isDirectory()) pending.push(path);
-      else if (info.isFile() && entry.name === 'SKILL.md') files.push(path);
+      else if (info.isFile() && entry.name === "SKILL.md") files.push(path);
     }
   }
   return { files: files.sort(), brokenLinks: brokenLinks.sort() };
@@ -61,10 +61,10 @@ async function collectSkillFiles(root) {
 // link to one that is not installed is expected. Any other broken link is an error.
 async function lockedSkillNames(repoRoot) {
   try {
-    const lock = JSON.parse(await readFile(resolve(repoRoot, 'skills-lock.json'), 'utf8'));
+    const lock = JSON.parse(await readFile(resolve(repoRoot, "skills-lock.json"), "utf8"));
     return new Set(Object.keys(lock.skills ?? {}));
   } catch (error) {
-    if (error.code === 'ENOENT') return new Set();
+    if (error.code === "ENOENT") return new Set();
     throw error;
   }
 }
@@ -73,11 +73,11 @@ function declaredName(markdown) {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
   if (!frontmatter) return null;
   const field = /^name:\s*(.*?)\s*$/m.exec(frontmatter[1]);
-  return field?.[1].replace(/^['"]|['"]$/g, '').trim() || null;
+  return field?.[1].replace(/^['"]|['"]$/g, "").trim() || null;
 }
 
 function digest(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function divergentGroups(entries, key) {
@@ -103,7 +103,10 @@ export async function auditSkillCatalog(rootArguments = DEFAULT_ROOTS, repoRoot 
   for (const root of roots) {
     const found = await collectSkillFiles(root);
     for (const link of found.brokenLinks) {
-      const record = { path: normalizedPath(relative(repoRoot, link)), target: await readlink(link) };
+      const record = {
+        path: normalizedPath(relative(repoRoot, link)),
+        target: await readlink(link),
+      };
       (locked.has(basename(link)) ? notInstalled : brokenLinks).push(record);
     }
     for (const file of found.files) {
@@ -111,8 +114,8 @@ export async function auditSkillCatalog(rootArguments = DEFAULT_ROOTS, repoRoot 
       entries.push({
         root: normalizedPath(relative(repoRoot, root)),
         path: normalizedPath(relative(repoRoot, file)),
-        slug: normalizedPath(relative(root, resolve(file, '..'))),
-        name: declaredName(bytes.toString('utf8')),
+        slug: normalizedPath(relative(root, resolve(file, ".."))),
+        name: declaredName(bytes.toString("utf8")),
         sha256: digest(bytes),
       });
     }
@@ -131,12 +134,12 @@ export async function auditSkillCatalog(rootArguments = DEFAULT_ROOTS, repoRoot 
 function parseArguments(argv) {
   const roots = [];
   for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] === '--root') {
+    if (argv[index] === "--root") {
       const root = argv[index + 1];
-      if (!root) throw new Error('--root requires a path');
+      if (!root) throw new Error("--root requires a path");
       roots.push(root);
       index += 1;
-    } else if (argv[index] === '--help' || argv[index] === '-h') {
+    } else if (argv[index] === "--help" || argv[index] === "-h") {
       return { help: true, roots: [] };
     } else {
       throw new Error(`unknown argument: ${argv[index]}`);
@@ -148,31 +151,37 @@ function parseArguments(argv) {
 function formatConflict(kind, conflict) {
   const paths = [conflict.canonical, ...conflict.shadows]
     .map((entry) => `${entry.path} (${entry.sha256.slice(0, 12)})`)
-    .join(', ');
+    .join(", ");
   return `${kind} ${conflict.identity}: canonical ${conflict.canonical.path}; divergent copies: ${paths}`;
 }
 
 async function main() {
   const { help, roots } = parseArguments(process.argv.slice(2));
   if (help) {
-    console.log('usage: node scripts/check-skill-catalog.mjs [--root <skill-root>]...');
+    console.log("usage: node scripts/check-skill-catalog.mjs [--root <skill-root>]...");
     return;
   }
   const report = await auditSkillCatalog(roots);
   const conflicts = [
     ...report.broken_links.map((link) => `broken link ${link.path} -> ${link.target}`),
-    ...report.duplicate_runtime_slugs.map((conflict) => formatConflict('duplicate runtime slug', conflict)),
-    ...report.duplicate_declared_names.map((conflict) => formatConflict('duplicate declared name', conflict)),
+    ...report.duplicate_runtime_slugs.map((conflict) =>
+      formatConflict("duplicate runtime slug", conflict),
+    ),
+    ...report.duplicate_declared_names.map((conflict) =>
+      formatConflict("duplicate declared name", conflict),
+    ),
   ];
-  console.log(JSON.stringify({
-    roots: report.roots,
-    discovered: report.discovered,
-    unique_runtime_slugs: report.unique_runtime_slugs,
-    not_installed: report.not_installed.length,
-    broken_links: report.broken_links.length,
-    divergent_duplicate_runtime_slugs: report.duplicate_runtime_slugs.length,
-    divergent_duplicate_declared_names: report.duplicate_declared_names.length,
-  }));
+  console.log(
+    JSON.stringify({
+      roots: report.roots,
+      discovered: report.discovered,
+      unique_runtime_slugs: report.unique_runtime_slugs,
+      not_installed: report.not_installed.length,
+      broken_links: report.broken_links.length,
+      divergent_duplicate_runtime_slugs: report.duplicate_runtime_slugs.length,
+      divergent_duplicate_declared_names: report.duplicate_declared_names.length,
+    }),
+  );
   if (conflicts.length > 0) {
     for (const conflict of conflicts) console.error(`skill catalog conflict: ${conflict}`);
     process.exitCode = 1;

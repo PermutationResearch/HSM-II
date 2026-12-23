@@ -29,12 +29,12 @@ An operating protocol, not a tool: shape the idea, survey prior work, fix a writ
 
 Point the researcher (and the agent) at these **canonical** locations:
 
-| Topic | Where |
-|--------|--------|
-| Eval vs meta-harness vs outer loop | `docs/EVAL_AND_META_HARNESS.md` |
-| Agent OS milestone smoke | `docs/agent-os-program/OPERATING_SUMMARY.md`, `bash scripts/agent-os-milestone1-smoke.sh` |
-| Execution discipline / todos | `tasks/todo.md`, `AGENTS.md` |
-| Company OS intelligence vs ledger | `docs/company-os/world-model-and-intelligence.md` |
+| Topic                              | Where                                                                                     |
+| ---------------------------------- | ----------------------------------------------------------------------------------------- |
+| Eval vs meta-harness vs outer loop | `docs/EVAL_AND_META_HARNESS.md`                                                           |
+| Agent OS milestone smoke           | `docs/agent-os-program/OPERATING_SUMMARY.md`, `bash scripts/agent-os-milestone1-smoke.sh` |
+| Execution discipline / todos       | `tasks/todo.md`, `AGENTS.md`                                                              |
+| Company OS intelligence vs ledger  | `docs/company-os/world-model-and-intelligence.md`                                         |
 
 Treat promoted harness JSON (**`best_config.json`**, `config/hsm_harness.default.json`) as **eval-side artifacts** unless the user has explicitly wired them into a live runtime—see the eval doc’s “promoted config vs production runtime” section.
 
@@ -105,7 +105,7 @@ Say what each change moved (learning rate, eval frequency, threshold, seed handl
 Use this loop when one artifact can be edited and scored automatically.
 
 1. **Look for evidence first.** Read real use and earlier trials in `claudedocs/`. A past win that was never applied is the cheapest gain.
-2. **Write the grader before the first edit.** Fix the cases, the expected answers and the budget. Split cases into *tune* and *held*; never read held results until the end.
+2. **Write the grader before the first edit.** Fix the cases, the expected answers and the budget. Split cases into _tune_ and _held_; never read held results until the end.
 3. **Measure three arms:** nothing, a one-sentence control, and the current version. If "nothing" already scores full marks, the cases are too easy or the artifact adds no accuracy: make them harder, or optimize its cost instead.
 4. **Check that every run received its version.** A missing file silently turns an arm into the baseline.
 5. **Change one thing per round.** Take it from a failed run, not from taste. Keep it only for a strict gain on the tune cases, or for equal results at a lower cost. Log discarded rounds too.
