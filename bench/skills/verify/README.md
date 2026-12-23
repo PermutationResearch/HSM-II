@@ -29,8 +29,10 @@ Four more no-skill runs on the tune cases were also 6/6.
   skill had no command for it and the shorter one does, and both the question
   and the new row were written by the same author. It shows the row is read, not a
   general gain.
-- The shorter text saves about 1,200 tokens each time it loads. Past sessions
-  loaded it 80 times, but the saving is lost in the noise of a whole run.
+- The shorter text has 446 words against 823, or 4,384 bytes against 7,704 as
+  committed. The 2,924 bytes above were measured before the formatter padded the
+  table. That is roughly 600 tokens less per load (estimated at four characters
+  per token, without padding), which is lost in the noise of a whole run.
 - Two runs per arm cannot separate close results. Harder cases are needed
   before claiming any gain in accuracy.
 - The first two "previous skill" runs on the tune cases never received the file.
