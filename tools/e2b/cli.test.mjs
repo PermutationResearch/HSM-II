@@ -196,6 +196,14 @@ test("files come back for each job, and a missing one fails", async (t) => {
   l.clean();
 });
 
+test("a failed command keeps its exit code when its file is missing too", async (t) => {
+  const l = await lab(t, { start: ({ res }) => res.end(ended(9)) });
+  const r = await l.run("run", "--get", "/none=gone", "--", "x");
+  assert.equal(r.status, 9);
+  assert.match(r.err, /cannot copy \/none back/);
+  l.clean();
+});
+
 test("jobs are told apart, and one failure fails them all", async (t) => {
   const l = await lab(t, { start: ({ res, envs }) => { res.write(said("stdout", `a${envs.JOB_INDEX}`)); res.write(said("stdout", `${envs.X}\n`)); res.end(ended(envs.JOB_INDEX === "1" ? 9 : 0)); } });
   const r = await l.run("run", "--jobs", "2", "--env", "X=1=\"2\"\n", "--", "x");

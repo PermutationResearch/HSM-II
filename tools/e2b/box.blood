@@ -147,12 +147,13 @@ pub fn Api.run(a: Api, j: Job) -> u8 needs { std.sys.Host } fails { Failed, std.
     verdict(results)
 }
 
-/// One job's exit code is ours. Of several, 1 says that some failed.
+/// One job's exit code is ours. Of several, 1 says that some failed. A command
+/// that failed often leaves no file to copy: its own code says more than 125.
 pub fn verdict(results: Vec<Result>) -> u8 {
     let code: i64 = 0
     for r in results {
         let .Some(exit) = r.exit else { return 125 }
-        if !r.trouble.is_empty() { return 125 }
+        if exit == 0 && !r.trouble.is_empty() { return 125 }
         if exit != 0 { code = if results.len() == 1 && exit > 0 && exit < 256 { exit } else { 1 } }
     }
     code.to_u8()
