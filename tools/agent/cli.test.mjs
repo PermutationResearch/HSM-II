@@ -261,6 +261,34 @@ test("another engine can take over a run", async (t) => {
   assert.match(on.asked[0].body.messages[1].content, /Change the greeting/, "the new model is told the whole task");
 });
 
+test("omp gets our tools alone, and goes on with its session", (t) => {
+  const l = lab(t);
+  const omp = join(l.root, "omp");
+  const seen = join(l.root, "seen");
+  // Does nothing in its first round; the second time it edits through the tools it was given.
+  writeFileSync(omp, `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(seen)}, JSON.stringify(args) + "\\n");
+const { command, args: words } = JSON.parse(readFileSync(".omp/mcp.json", "utf8")).mcpServers.agent;
+if (args.includes("--continue")) {
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "write", arguments: { path: "greet.txt", content: "goodbye\\n" } } };
+  spawnSync(command, words, { input: JSON.stringify(call) + "\\n" });
+}
+const said = (errorMessage) => console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done." }], usage: { cost: { total: 0.01 } }, errorMessage } }));
+said("busy");
+said();
+`, { mode: 0o755 });
+  const r = spawnSync(BIN, ["run", "--engine", "omp", "--model", "some/model", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, OMP_BIN: omp }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /-hello\n\+goodbye/);
+  assert.match(r.stderr, /cost: +\$0\.040/);
+  const [first, second] = readFileSync(seen, "utf8").trim().split("\n").map((x) => JSON.parse(x));
+  assert.ok(first.includes("--tools=") && first.includes("--only-mcp") && first.includes("--no-extensions"), "no tools of its own");
+  assert.ok(!first.includes("--continue") && second.includes("--continue"));
+});
+
 test("Tern is told how a run goes, and nothing else is", (t) => {
   const l = lab(t);
   const claude = join(l.root, "claude");
