@@ -20,6 +20,11 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   terminal.
 - The look: panes are rounded with space around them, the one with the keyboard
   has a blue edge, and tabs are as wide as their names.
+- A tab shows how its programs are doing, when they say so in the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+  (OSC 7501), as omp and `code-agent` do: blue works, amber needs you, green is
+  done, red stopped. Out of sight, the last three also come as a Mac
+  notification. The reader is `status.blood`.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
 - The panel reads Company OS every five minutes only while its window has the
@@ -28,8 +33,7 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 ## What Tern has and this does not
 
 Programs end with the window; there is no background service that keeps them.
-Tabs do not show what an agent is doing or that it waits for you. There are no
-browser, file or git panes, no side tabs, and no phone access.
+There are no browser, file or git panes, no side tabs, and no phone access.
 
 ## Changing it
 

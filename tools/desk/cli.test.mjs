@@ -248,3 +248,10 @@ test("a search leaves its answer, or why there is none, for the window", (t) => 
   );
   assert.equal(find("broken").section.trouble, "code-index: no such index");
 });
+
+test("a chat works in this checkout, new or gone on with", (t) => {
+  const rows = site(t).board().section("Agent", "Chat").rows.map((r) => r.open.words ?? r.open.Run?.words ?? r.open);
+  assert.equal(rows.length, 2);
+  for (const r of rows) assert.match(JSON.stringify(r), /"chat","[^"]+","--engine","claude"/);
+  assert.match(JSON.stringify(rows[1]), /"--resume","last"/);
+});
