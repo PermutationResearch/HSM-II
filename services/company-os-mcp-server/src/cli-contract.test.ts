@@ -317,6 +317,28 @@ test("today shows a repeated failure once, so it does not hide the others", () =
   ]);
 });
 
+test("today --limit sets how many failures are shown", async () => {
+  const { client } = host({
+    "/api/company/companies/company-1/workflow-approvals": { approvals: [] },
+    "/api/company/companies/company-1/agent-runs": { runs: Array.from({ length: 9 }, (_, index) => ({ id: `run-${index}`, summary: `Reason ${index}` })) },
+    "/api/company/companies/company-1/tasks": { tasks: [] },
+  });
+  const shown = async (...flags: string[]) => JSON.parse((await run(["today", ...flags], { client })).out).needs.length;
+  assert.deepEqual([await shown(), await shown("--limit", "2"), await shown("--limit", "50")], [5, 2, 9]);
+});
+
+test("receipt list --limit keeps the newest and says how many it left out", async () => {
+  const reply = { schema: "s", receipts: [{ id: "c" }, { id: "b" }, { id: "a" }] };
+  const { client } = host({ "/api/company/companies/company-1/receipts": reply });
+  const read = async (...flags: string[]) => {
+    const parsed = JSON.parse((await run(["receipt", "list", "--json", ...flags], { client })).out);
+    return parsed.payload ?? parsed;
+  };
+  assert.deepEqual(await read(), reply);
+  assert.deepEqual(await read("--limit", "3"), reply);
+  assert.deepEqual(await read("--limit", "1"), { schema: "s", receipts: [{ id: "c" }], omitted: 2 });
+});
+
 test("today reads far enough back to see past a repeated failure", async () => {
   const { client, requests } = host({
     "/api/company/companies/company-1/workflow-approvals": { approvals: [] },

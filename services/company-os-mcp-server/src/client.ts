@@ -1381,11 +1381,15 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
-    company_os_list_receipts: (params: WithCompany) => {
+    company_os_list_receipts: async (params: WithCompany & { limit?: number }) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/receipts`, {
+      const reply = await client.get(`/api/company/companies/${encode(companyId)}/receipts`, {
         principalCompanyId: companyId,
       });
+      // The host always sends its newest few hundred, which is far too much for an agent to read.
+      const receipts = (reply as { receipts?: unknown } | null)?.receipts;
+      if (params.limit === undefined || !Array.isArray(receipts) || receipts.length <= params.limit) return reply;
+      return { ...(reply as object), receipts: receipts.slice(0, params.limit), omitted: receipts.length - params.limit };
     },
 
     company_os_show_receipt: (params: WithCompany & { receipt_id: string }) => {

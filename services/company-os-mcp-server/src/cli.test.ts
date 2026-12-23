@@ -569,6 +569,7 @@ test("CLI parser exposes authoritative approvals and receipt evidence commands",
   assert.deepEqual(parseCliArgs(["receipt", "list"]), {
     kind: "receipt_list",
     companyId: undefined,
+    limit: undefined,
   });
   assert.deepEqual(parseCliArgs(["receipt", "show", "terminal:receipt-1"]), {
     kind: "receipt_show",

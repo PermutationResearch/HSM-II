@@ -111,16 +111,17 @@ export async function runCliDoctor(
         utility: "doctor",
         limit: command.limit,
       });
-      const payload = objectValue(server);
-      const serverChecks = Array.isArray(payload?.checks) ? payload.checks : [];
-      const failing = serverChecks.filter((check) => objectValue(check)?.ok !== true).length;
+      // Operator utilities answer in an envelope: the checks are in its payload.
+      const payload = objectValue(objectValue(server)?.payload);
+      const serverChecks = Array.isArray(payload?.checks) ? payload.checks.map(objectValue) : [];
+      const failing = serverChecks.filter((check) => check?.ok !== true);
       if (serverChecks.length === 0) {
         checks.push({ id: "authoritative_doctor", ok: false, reason: "authoritative doctor returned no checks" });
-      } else if (failing > 0) {
+      } else if (failing.length > 0) {
         checks.push({
           id: "authoritative_doctor",
           ok: false,
-          reason: `${failing} authoritative check(s) failing; see the server payload`,
+          reason: `${failing.length} authoritative check(s) failing: ${failing.map((check) => `${String(check?.id)}: ${String(check?.reason)}`).join("; ")}`,
         });
       } else {
         checks.push({

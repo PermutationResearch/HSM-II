@@ -247,6 +247,7 @@ export async function executeCli(
       await gatherToday(tools, command.companyId, command.limit ?? 5),
       Math.floor(Date.now() / 1000),
       command.companyId ?? resolvedClient.defaultCompanyId,
+      command.limit,
     );
     return report;
   }
@@ -461,7 +462,7 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
         confirm: command.confirm,
       });
     case "receipt_list":
-      return tools.company_os_list_receipts({ company_id: command.companyId });
+      return tools.company_os_list_receipts({ company_id: command.companyId, limit: command.limit });
     case "receipt_show":
       return tools.company_os_show_receipt({
         company_id: command.companyId,

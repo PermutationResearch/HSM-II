@@ -17,7 +17,6 @@ export type TodayInput = {
   runningRuns: Array<Record<string, unknown>>;
 };
 
-const FAILURES_SHOWN = 5;
 /** Enough runs to see past one failure that repeats. */
 const FAILURES_READ = 200;
 
@@ -41,7 +40,7 @@ const text = (value: unknown) => (typeof value === "string" && value.trim() ? va
  * product decision: decide approvals, then look at failures, then pick up
  * tasks waiting on an admin. Each row carries the one command that acts on it.
  */
-export function buildToday(input: TodayInput, now: number, companyId?: string): TodayReport {
+export function buildToday(input: TodayInput, now: number, companyId?: string, limit = 5): TodayReport {
   const needs: TodayRow[] = [];
   const at = (value: unknown) => {
     const seconds = epoch(value);
@@ -68,7 +67,7 @@ export function buildToday(input: TodayInput, now: number, companyId?: string): 
     const reason = text(run.summary) ?? "Agent run failed, no reason recorded";
     failures.set(reason, [...(failures.get(reason) ?? []), run]);
   }
-  for (const [reason, runs] of [...failures].slice(0, FAILURES_SHOWN)) {
+  for (const [reason, runs] of [...failures].slice(0, limit)) {
     const id = String(runs[0].id ?? runs[0].run_id ?? "");
     needs.push({
       rank: 2,

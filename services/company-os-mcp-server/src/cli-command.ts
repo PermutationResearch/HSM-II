@@ -187,7 +187,7 @@ export type CompanyOsCliCommand =
       dryRun?: true;
     }
   | { kind: "approval_show"; companyId?: string; approvalId: string }
-  | { kind: "receipt_list"; companyId?: string }
+  | { kind: "receipt_list"; companyId?: string; limit?: number }
   | { kind: "receipt_show"; companyId?: string; receiptId: string }
   | { kind: "receipt_verify"; companyId?: string; receiptId: string }
   | { kind: "verify_task"; companyId?: string; taskId: string }

@@ -47,13 +47,19 @@ function checkById(report: { checks: Array<{ id: string; ok: boolean; reason: st
   return check;
 }
 
+/** The reply of `src/company_os/operator_utilities.rs`. */
+const envelope = (checks: Array<{ id: string; ok: boolean; reason: string }>) => ({
+  schema: "hsm.company_os.operator_utility.v1",
+  utility: "doctor",
+  read_only: true,
+  payload: { checks, contract: { fail_closed: true, mutations: false } },
+});
+
 test("doctor composes client preflight with the authoritative server checks", async () => {
-  const serverDoctor = {
-    checks: [
+  const serverDoctor = envelope([
       { id: "worker_binding_admission", ok: true, reason: "all active worker runs have an authority snapshot" },
       { id: "execution_receipt_columns", ok: true, reason: "all immutable receipt columns are present" },
-    ],
-  };
+  ]);
   const { fetchImpl, requests } = routedFetch({
     "/api/company/health": { status: "ok" },
     "/api/company/companies/company-1/operator/doctor": serverDoctor,
@@ -118,7 +124,7 @@ test("doctor reports every broken layer instead of dying on the first error", as
 test("doctor surfaces a missing active company selection as remediation, not an error", async () => {
   const { fetchImpl } = routedFetch({
     "/api/company/health": { status: "ok" },
-    "/api/company/companies/company-1/operator/doctor": { checks: [{ id: "x", ok: true, reason: "fine" }] },
+    "/api/company/companies/company-1/operator/doctor": envelope([{ id: "x", ok: true, reason: "fine" }]),
   });
   const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
   const report = await runCliDoctor(
@@ -137,12 +143,10 @@ test("doctor surfaces a missing active company selection as remediation, not an 
 });
 
 test("doctor fails when the authoritative server checks fail and passes the payload through verbatim", async () => {
-  const serverDoctor = {
-    checks: [
+  const serverDoctor = envelope([
       { id: "worker_binding_admission", ok: false, reason: "active unattended run lacks immutable host authority" },
       { id: "execution_receipt_columns", ok: true, reason: "all immutable receipt columns are present" },
-    ],
-  };
+  ]);
   const { fetchImpl } = routedFetch({
     "/api/company/health": { status: "ok" },
     "/api/company/companies/company-1/operator/doctor": serverDoctor,
@@ -160,14 +164,14 @@ test("doctor fails when the authoritative server checks fail and passes the payl
   assert.equal(report.ok, false);
   const authoritative = checkById(report, "authoritative_doctor");
   assert.equal(authoritative.ok, false);
-  assert.match(authoritative.reason, /1 authoritative check/);
+  assert.match(authoritative.reason, /1 authoritative check.*worker_binding_admission: active unattended run lacks/);
   assert.deepEqual(report.server, serverDoctor);
 });
 
 test("doctor accepts auth-file credentials when the keychain has no session", async () => {
   const { fetchImpl } = routedFetch({
     "/api/company/health": { status: "ok" },
-    "/api/company/companies/company-1/operator/doctor": { checks: [{ id: "x", ok: true, reason: "fine" }] },
+    "/api/company/companies/company-1/operator/doctor": envelope([{ id: "x", ok: true, reason: "fine" }]),
   });
   const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
   const report = await runCliDoctor(
@@ -188,7 +192,7 @@ test("doctor accepts auth-file credentials when the keychain has no session", as
 test("doctor honors an explicit --company-id for the authoritative checks", async () => {
   const { fetchImpl, requests } = routedFetch({
     "/api/company/health": { status: "ok" },
-    "/api/company/companies/company-2/operator/doctor": { checks: [{ id: "x", ok: true, reason: "fine" }] },
+    "/api/company/companies/company-2/operator/doctor": envelope([{ id: "x", ok: true, reason: "fine" }]),
   });
   const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
   const report = await runCliDoctor(
