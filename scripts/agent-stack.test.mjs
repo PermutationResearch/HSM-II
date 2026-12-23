@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,8 +21,12 @@ function run(t, loop, check) {
   const source = join(home, 'source');
   execFileSync('git', ['init', '-q', source]);
   writeFileSync(join(source, 'greet.txt'), 'hello\n');
+  // Input that stays open, as when another program starts the script.
+  execFileSync('mkfifo', [join(home, 'input')]);
+  const input = openSync(join(home, 'input'), 'r+');
   const result = spawnSync('bash', [script, '--dir', source, '--check', check, 'Change the greeting'], {
     encoding: 'utf8',
+    stdio: [input, 'pipe', 'pipe'],
     timeout: 60_000,
     env: {
       ...process.env,
@@ -31,6 +35,7 @@ function run(t, loop, check) {
       CODE_INDEX_DB: join(home, 'index.sqlite'),
     },
   });
+  closeSync(input);
   const name = /ovnfs rm (\S+)/.exec(result.stderr)?.[1];
   t.after(() => {
     if (name) spawnSync('ovnfs', ['rm', name]);
@@ -45,6 +50,11 @@ test('a passing run prints the diff and leaves the source alone', { skip }, (t) 
   assert.match(result.stdout, /-hello\n\+goodbye/);
   assert.match(result.stderr, /apply: +ovnfs apply agent-/);
   assert.equal(result.greeting, 'hello\n');
+});
+
+test('an agent that reads its input is not left waiting for it', { skip }, (t) => {
+  const result = run(t, 'cat; echo goodbye > greet.txt; :', 'grep -q goodbye greet.txt');
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('a failed check fails the run and keeps the checkout', { skip }, (t) => {

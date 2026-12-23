@@ -44,6 +44,8 @@ done
 [ $# -eq 1 ] && [ -n "$1" ] || die 'give the task as one argument (see --help)'
 [ -n "$check" ] || die '--check is required: say how to tell that the task is done'
 task=$1
+# The agent reads an open pipe to its end before it starts, which can be never.
+exec </dev/null
 dir=$(cd "$dir" && pwd -P)
 index=${CODE_INDEX_BIN:-code-index}
 for tool in ovnfs node sandbox-exec "$index"; do
