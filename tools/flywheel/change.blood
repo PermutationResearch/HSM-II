@@ -48,7 +48,7 @@ pub fn moment(text: str) -> str needs { std.sys.Clock } fails { Refused } {
     if exact is .Ok(t) { return whole_second(stamp(t)) }
     let day = std.time.parse_date(text) ?? fail bad
     let utc = std.time.Timestamp { ns: (std.time.days_from_civil(day) * 24 + 9) * 3_600_000_000_000 }
-    let here = try { std.time.local(utc)? } catch { _ => std.time.utc(utc) }
+    let here = try { std.time.local(utc)? } catch { std.sys.IoError { .. } => std.time.utc(utc) }
     let ahead = (std.time.days_from_civil(here.date) - std.time.days_from_civil(day)) * 24 + here.time.hour.to_i64() - 9
     whole_second(stamp(std.time.Timestamp { ns: utc.ns - (ahead * 60 + here.time.minute.to_i64()) * 60_000_000_000 }))
 }

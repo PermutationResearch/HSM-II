@@ -174,11 +174,7 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
-  if (resume) {
-    const file = join(l.root, "state", resume, "run.json");
-    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), url }));
-  }
-  const child = spawn(BIN, resume ? ["resume", resume] : ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
+  const child = spawn(BIN, resume ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume] : ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
     env: { ...l.env, AGENT_API_KEY: "k-1" }, stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -248,6 +244,21 @@ test("a run that was cut off goes on where it stopped", async (t) => {
   const done = await play(t, l, [], undefined, cut.name);
   assert.equal(done.code, 0);
   assert.equal(done.asked.length, 0, "a check that passes by now costs nothing");
+});
+
+test("another engine can take over a run", async (t) => {
+  const l = lab(t);
+  const claude = join(l.root, "claude");
+  const reply = { is_error: true, subtype: "error", result: "usage limit reached", session_id: "s-1", total_cost_usd: 0.01 };
+  writeFileSync(claude, `#!/bin/sh\necho '${JSON.stringify(reply)}'\n`, { mode: 0o755 });
+  const cut = spawnSync(BIN, ["run", "--model", "haiku", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, CLAUDE_BIN: claude }, encoding: "utf8" });
+  assert.equal(cut.status, 1);
+  assert.match(cut.stderr, /agent stopped: usage limit reached/);
+  const name = /code-agent resume (\S+)/.exec(cut.stderr)[1];
+  const on = await play(t, l, [["write", { path: "greet.txt", content: "goodbye\n" }], "Done."], undefined, name);
+  assert.equal(on.code, 0, on.err);
+  assert.equal(on.asked[0].body.model, "m");
+  assert.match(on.asked[0].body.messages[1].content, /Change the greeting/, "the new model is told the whole task");
 });
 
 test("a run that gets nowhere stops, and fails", async (t) => {

@@ -24,7 +24,8 @@ extensions for this kind of work.
 5. Prints the diff and the commands to apply or discard it.
 
 A run that stopped early, say at a usage limit, goes on in the same checkout
-with `agent resume NAME`. `--engine` or `--model` goes on with another model.
+with `agent resume NAME`. `--engine`, `--model` and
+`--url` go on with another model, which is told the whole task.
 
 ## Which model
 

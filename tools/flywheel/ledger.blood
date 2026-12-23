@@ -196,7 +196,10 @@ priv fn may_pass(lock: str) -> bool needs { Disk } {
             at = parents.lookup(at) ?? break
         }
         false
-    } catch { _ => false }
+    } catch {
+        // If its owner cannot be made out, the lock is not ours to pass.
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } | std.Malformed { .. } | std.json.Bad { .. } | std.Overflow { .. } => false,
+    }
 }
 
 /// What new ids start with: `issue_prefix` in config.yaml, else what most ids start with.

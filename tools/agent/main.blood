@@ -36,6 +36,8 @@ priv enum Command {
         @cli.Command(help: "Go on with another engine: claude, codex or local")
         engine: str = "",
         model: str = "",
+        @cli.Command(help: "For local: where its server is, if not as before")
+        url: str = "",
     },
     /// Offer the tools, confined to a folder, over stdio (Model Context Protocol).
     Tools {
@@ -61,9 +63,9 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Fail
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
             run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), me: me.clone() })?
         },
-        .Resume { name, budget, minutes, engine, model } => {
+        .Resume { name, budget, minutes, engine, model, url } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
-            resume_job(name, other, model, Limits { budget, minutes }, me)?
+            resume_job(name, other, model, url, Limits { budget, minutes }, me)?
         },
         .Tools { root, scratch, log, network } => {
             let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone() }

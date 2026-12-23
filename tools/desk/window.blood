@@ -148,7 +148,7 @@ priv fn forms(s: State, ink: Ink, mut v: ui.View<Msg>) {
 pub fn when_read(b: Board) -> str needs { std.sys.Clock } {
     let t = try std.time.parse_rfc3339(b.read_at)
     let .Ok(at) = t else { return "" }
-    let here = try { std.time.local(at)? } catch { _ => std.time.utc(at) }
+    let here = try { std.time.local(at)? } catch { std.sys.IoError { .. } => std.time.utc(at) }
     let minute = here.time.minute.to_u64()
     "read at ${here.time.hour.to_u64()}:${if minute < 10 { "0" } else { "" }}$minute"
 }

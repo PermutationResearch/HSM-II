@@ -172,8 +172,8 @@ priv fn Repo.check_room(r: Repo, changes: Vec<Change>) needs { Disk } fails { Re
         if kind_of(std.path.join(r.tree, c.path)) is .Some(k) && k is .Dir { fail Refused { why: "${c.path} is a folder in ${r.tree}, and a file in the checkout", exit: 1 } }
         let above = std.path.parent(c.path) ?? ""
         while !above.is_empty() {
-            if kind_of(std.path.join(r.tree, above)) is .Some(k) && !(k is .Dir) && !leaving.contains(above) {
-                fail Refused { why: "$above is not a folder in ${r.tree}, and ${c.path} belongs inside it", exit: 1 }
+            if kind_of(std.path.join(r.tree, above)) is .Some(k) {
+                if !(k is .Dir) && !leaving.contains(above) { fail Refused { why: "$above is not a folder in ${r.tree}, and ${c.path} belongs inside it", exit: 1 } }
             }
             above = std.path.parent(above) ?? ""
         }

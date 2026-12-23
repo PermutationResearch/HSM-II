@@ -71,6 +71,12 @@ pub fn Tree.find(t: Tree, path: str) -> Option<u64> {
     (try t.files.view_of().binary_search_by { f => std.text.cmp(f.path, path) }).ok()
 }
 
+/// Whether a path means only itself when read as a pattern.
+priv fn is_plain(path: str) -> bool {
+    for c in path.chars() { if !(std.text.is_alphanumeric(c) || c == '/' || c == '-' || c == '_' || c == '.') { return false } }
+    true
+}
+
 /// Walks `root`, reusing hashes from `previous` for files whose stat is
 /// unchanged. Gitignore rules apply even outside a git repository. As in Git, a
 /// checkout inside this one is not part of it: it is often a copy of the same code.
@@ -86,6 +92,8 @@ pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.
         if nested is .Some(folder) && entry.rel.starts_with(folder) { continue }
         if entry.kind is .Dir && (std.sys.Fs.exists(std.path.join(root, "${entry.rel}/.git")) ?? false) {
             nested = .Some("${entry.rel}/")
+            // Also saves listing it, where its name can be said as a pattern.
+            if is_plain(entry.rel) { walker.opts.excludes.push(walk.Glob.parse("/${entry.rel}/*")) }
             continue
         }
         if !(entry.kind is .File) || entry.name == ".git" { continue }
