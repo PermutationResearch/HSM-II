@@ -58,6 +58,16 @@ test("secrets in the environment and in credential files are hidden", () => {
 });
 
 test("a host outside the list is refused by the sandbox proxy", () => {
-  const curl = ["curl", "-sS", "-m", "10", "-o", "/dev/null", "-w", "%{http_connect}", "https://example.com"];
+  const curl = [
+    "curl",
+    "-sS",
+    "-m",
+    "10",
+    "-o",
+    "/dev/null",
+    "-w",
+    "%{http_connect}",
+    "https://example.com",
+  ];
   assert.equal(run(curl).stdout, "403");
 });

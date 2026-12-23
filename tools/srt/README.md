@@ -13,12 +13,12 @@ bash scripts/srt-run.sh npm --prefix services/board-receipts ci
 
 If `srt` is missing, the command does not run.
 
-| | Inside the sandbox |
-| --- | --- |
-| Write | this checkout, the Cargo target folder, the Cargo and npm caches, `/tmp/claude` |
-| Read | everything except listed credential files and this checkout's `.env` |
-| Network | crates.io and the npm registry only |
-| Environment | variables named like a key, token, secret or password are removed |
+|             | Inside the sandbox                                                              |
+| ----------- | ------------------------------------------------------------------------------- |
+| Write       | this checkout, the Cargo target folder, the Cargo and npm caches, `/tmp/claude` |
+| Read        | everything except listed credential files and this checkout's `.env`            |
+| Network     | crates.io and the npm registry only                                             |
+| Environment | variables named like a key, token, secret or password are removed               |
 
 The policy is `scripts/srt-build-policy.mjs`. The options are in the header of
 `scripts/srt-run.sh`.
