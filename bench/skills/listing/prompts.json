@@ -1,0 +1,902 @@
+[
+  {
+    "id": "t001",
+    "split": "held",
+    "text": "convert this curl command to python requests",
+    "gold": []
+  },
+  {
+    "id": "t002",
+    "split": "tune",
+    "text": "y a-tu des nouvelles subventions ou des appels d'offres à Montréal pour nous cette semaine?",
+    "gold": ["company-funding-radar"]
+  },
+  {
+    "id": "t003",
+    "split": "held",
+    "text": "the modal is 95% there but something's off, icons sit a pixel low and paddings don't match",
+    "gold": ["polish"]
+  },
+  {
+    "id": "t004",
+    "split": "tune",
+    "text": "the promo page screams at you, neon on neon and huge bold everything. calm it down",
+    "gold": ["quieter"]
+  },
+  {
+    "id": "t005",
+    "split": "held",
+    "text": "agent.optimize() in ax: how do judgeOptions work",
+    "gold": ["ax-agent-optimize", "ax-llm", "ax-gepa"]
+  },
+  {
+    "id": "t006",
+    "split": "tune",
+    "text": "qu'est-ce qui est en retard ou à risque cette semaine côté paiements, assurances et documents à remettre?",
+    "gold": ["company-obligations-ledger"]
+  },
+  {
+    "id": "t007",
+    "split": "tune",
+    "text": "is there a difference between `animation-delay` and `transition-delay` in css? one line",
+    "gold": []
+  },
+  {
+    "id": "t008",
+    "split": "tune",
+    "text": "le serveur de dev roule sur quel port?",
+    "gold": []
+  },
+  {
+    "id": "t009",
+    "split": "held",
+    "text": "run this with --orchestrate --uc and remind me what those switches change",
+    "gold": ["superclaude-framework"]
+  },
+  {
+    "id": "t010",
+    "split": "tune",
+    "text": "give me a scored report of a11y, performance and theming problems on the checkout screens, ranked P0 to P3, don't fix yet",
+    "gold": ["audit"]
+  },
+  {
+    "id": "t011",
+    "split": "held",
+    "text": "BecomeLeader is too coarse, i want a crash to be possible halfway through it. break it in two and renumber the labels",
+    "gold": ["tlaplus-split-action"]
+  },
+  {
+    "id": "t012",
+    "split": "tune",
+    "text": "la boîte info@ partagée déborde, on est quatre dessus. regroupe les doublons en dossiers et dis qui prend quoi",
+    "gold": ["company-email-operations-manager", "company-mailops"]
+  },
+  {
+    "id": "t013",
+    "split": "tune",
+    "text": "with ax i just need one call that returns typed JSON and retries if the date isn't in the future",
+    "gold": ["ax-gen", "ax-llm"]
+  },
+  {
+    "id": "t014",
+    "split": "held",
+    "text": "what did i decide a while back about how to name agent roles? it was in one of our chats",
+    "gold": ["private-corpus-recall"]
+  },
+  {
+    "id": "t015",
+    "split": "tune",
+    "text": "give me the entire 600-line config file back with the change applied. last time you wrote \"rest unchanged\" and i can't use that",
+    "gold": ["full-output-enforcement"]
+  },
+  {
+    "id": "t016",
+    "split": "held",
+    "text": "in ax, how do i turn on extended thinking and prompt caching for the anthropic provider",
+    "gold": ["ax-ai", "ax-llm"]
+  },
+  {
+    "id": "t017",
+    "split": "held",
+    "text": "the projects list just says \"No data\" when you're new, make it help them create the first one",
+    "gold": ["onboard", "dev-tools:onboarding-ux", "clarify"]
+  },
+  {
+    "id": "t018",
+    "split": "held",
+    "text": "that 3d city view of our codebase is out of date since we split the gateway crate, refresh it",
+    "gold": ["architecture-map"]
+  },
+  {
+    "id": "t019",
+    "split": "held",
+    "text": "c'est quoi la différence entre `let` et `const`?",
+    "gold": []
+  },
+  {
+    "id": "t020",
+    "split": "tune",
+    "text": "users keep emailing because \"Error: invalid state 0x3\" means nothing to them. rewrite our error messages",
+    "gold": ["clarify"]
+  },
+  {
+    "id": "t021",
+    "split": "held",
+    "text": "est-ce qu'il y a des crédits d'impôt ou des prêts gouvernementaux que la compagnie pourrait aller chercher ces temps-ci?",
+    "gold": ["company-funding-radar"]
+  },
+  {
+    "id": "t022",
+    "split": "held",
+    "text": "roadmap.tldr has overlapping shapes everywhere, tidy the positions",
+    "gold": ["tldraw-offline"]
+  },
+  {
+    "id": "t023",
+    "split": "tune",
+    "text": "qu'est-ce que Julie Tremblay m'a envoyé au sujet du bail la semaine passée? résume le fil et rédige une réponse",
+    "gold": ["company-mailops"]
+  },
+  {
+    "id": "t024",
+    "split": "tune",
+    "text": "the landing page looks like every other template, way too safe. give it some guts",
+    "gold": ["bolder", "frontend-design"]
+  },
+  {
+    "id": "t025",
+    "split": "held",
+    "text": "my dashboard is 12 identical cards in a grid and your eye doesn't know where to go. rework the composition",
+    "gold": ["arrange", "distill"]
+  },
+  {
+    "id": "t026",
+    "split": "tune",
+    "text": "with the ax library, i want a parent agent that hands research off to two sub agents, each with its own tool namespace",
+    "gold": ["ax-agent", "ax-llm"]
+  },
+  {
+    "id": "t027",
+    "split": "tune",
+    "text": "je rencontre Mme Lavoie à 14h pour le triplex, fais-moi un topo sur elle et le dossier avant que j'arrive",
+    "gold": ["company-field-sales"]
+  },
+  {
+    "id": "t028",
+    "split": "tune",
+    "text": "the whole app is shades of grey, add some colour where it actually helps people read status",
+    "gold": ["colorize"]
+  },
+  {
+    "id": "t029",
+    "split": "tune",
+    "text": "i care about both accuracy and token cost for my ax prompt, want to see the trade-off front from automatic prompt evolution",
+    "gold": ["ax-gepa", "ax-llm"]
+  },
+  {
+    "id": "t030",
+    "split": "held",
+    "text": "what changed between v2.1 and v2.2 of this firmware .bin? the vendor won't say",
+    "gold": ["reverse-engineer-anything"]
+  },
+  {
+    "id": "t031",
+    "split": "held",
+    "text": "stop making me re-explain our audience and visual tone each session, record it once in the project config",
+    "gold": ["teach-impeccable"]
+  },
+  {
+    "id": "t032",
+    "split": "held",
+    "text": "c'est quoi la complexité de cette boucle imbriquée?",
+    "gold": []
+  },
+  {
+    "id": "t033",
+    "split": "tune",
+    "text": "i want callers to speak and get a spoken answer back, we're on the ax library with gemini live",
+    "gold": ["ax-audio", "ax-llm"]
+  },
+  {
+    "id": "t034",
+    "split": "tune",
+    "text": "i just patched the spend projection in hsm, check my diff actually works and tell me exactly what you ran",
+    "gold": ["verify", "run"]
+  },
+  {
+    "id": "t035",
+    "split": "held",
+    "text": "my agent built with ax should stop and ask the user when the order id is missing instead of guessing. how do i wire that",
+    "gold": ["ax-agent", "ax-llm"]
+  },
+  {
+    "id": "t036",
+    "split": "tune",
+    "text": "switch my ax setup from OpenAI to a local Ollama model, with embeddings too",
+    "gold": ["ax-ai", "ax-llm"]
+  },
+  {
+    "id": "t037",
+    "split": "held",
+    "text": "designing a SwiftUI banking app, suggest a visual style, palette and type pairing and apply them to the accounts screen",
+    "gold": ["ui-ux-pro-max", "frontend-design"]
+  },
+  {
+    "id": "t038",
+    "split": "held",
+    "text": "build the settings page with a warm black-and-white editorial feel, thin borders, flat bento boxes",
+    "gold": ["minimalist-ui", "frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t039",
+    "split": "held",
+    "text": "before i commit these staged changes, run whatever smoke tests are relevant to them",
+    "gold": ["verify", "sc:test"]
+  },
+  {
+    "id": "t040",
+    "split": "held",
+    "text": "what's wrong with s('question:string -> answer:string, score:int') in ax, it throws on the type",
+    "gold": ["ax-signature", "ax-llm"]
+  },
+  {
+    "id": "t041",
+    "split": "tune",
+    "text": "didn't we already try fixing this sqlite lock problem in an older codex session? dig up what happened",
+    "gold": ["private-corpus-recall"]
+  },
+  {
+    "id": "t042",
+    "split": "held",
+    "text": "first load of the console takes 9 seconds, the js bundle is 3MB, get it down",
+    "gold": ["optimize", "cloudflare:web-perf"]
+  },
+  {
+    "id": "t043",
+    "split": "held",
+    "text": "set up AxLearn in the mode that updates from new feedback",
+    "gold": ["ax-learn", "ax-llm"]
+  },
+  {
+    "id": "t044",
+    "split": "held",
+    "text": "make a tech startup site for my API monitoring product so people can sign up",
+    "gold": ["modern-saas-website", "frontend:landing-page", "frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t045",
+    "split": "held",
+    "text": "over six months the screens drifted from our tokens, realign the reports page with the standard",
+    "gold": ["normalize", "polish"]
+  },
+  {
+    "id": "t046",
+    "split": "held",
+    "text": "how far is the NVDA stock token trading from the real share price right now",
+    "gold": ["robinhood-agent-desk"]
+  },
+  {
+    "id": "t047",
+    "split": "held",
+    "text": "squash my last 3 commits into one",
+    "gold": []
+  },
+  {
+    "id": "t048",
+    "split": "tune",
+    "text": "Plomberie Gagnon dit par courriel que la facture 2291 est impayée, mais je pense qu'on l'a virée deux fois. démêle ça et prépare la réponse",
+    "gold": ["company-email-finance-controller", "company-mailops"]
+  },
+  {
+    "id": "t049",
+    "split": "held",
+    "text": "how much did that ax agent run cost in tokens? and can i reset the counter between requests",
+    "gold": ["ax-agent-observability", "ax-llm"]
+  },
+  {
+    "id": "t050",
+    "split": "held",
+    "text": "je viens de raccrocher avec un gars qui veut qu'on gère son 8-plex. note-le, est-ce que ça vaut la peine, et prévois une visite",
+    "gold": ["company-field-sales"]
+  },
+  {
+    "id": "t051",
+    "split": "tune",
+    "text": "why is `[] == false` true in javascript",
+    "gold": []
+  },
+  {
+    "id": "t052",
+    "split": "tune",
+    "text": "in ax, define inputs and outputs for invoice extraction: total as a number, currency limited to CAD or USD, items as a list",
+    "gold": ["ax-signature", "ax-llm", "ax-gen"]
+  },
+  {
+    "id": "t053",
+    "split": "held",
+    "text": "if we close every remaining child of hsm-th1, is the goal really met or are we drifting?",
+    "gold": ["flywheel-review"]
+  },
+  {
+    "id": "t054",
+    "split": "held",
+    "text": "who controls the LP and the treasury fees for this Pons launch on Robinhood Chain, token 0x91de…04aa",
+    "gold": ["evm-token-due-diligence"]
+  },
+  {
+    "id": "t055",
+    "split": "held",
+    "text": "morph this svg hamburger path into an X and then draw a circle around it, plain JS, no react, not gsap",
+    "gold": ["animejs"]
+  },
+  {
+    "id": "t056",
+    "split": "held",
+    "text": "regarde mon outlook et dis-moi à qui je dois répondre aujourd'hui",
+    "gold": ["company-mailops", "company-email-operations-manager"]
+  },
+  {
+    "id": "t057",
+    "split": "tune",
+    "text": "we ship friday. do a last pass on the signup screens for the little misalignments and inconsistencies",
+    "gold": ["polish"]
+  },
+  {
+    "id": "t058",
+    "split": "tune",
+    "text": "add a `--dry-run` flag to scripts/cleanup.sh",
+    "gold": []
+  },
+  {
+    "id": "t059",
+    "split": "held",
+    "text": "write out all 40 test cases, every single one in full, no \"...\" or \"and so on\"",
+    "gold": ["full-output-enforcement"]
+  },
+  {
+    "id": "t060",
+    "split": "tune",
+    "text": "in Raft.tla add a `lastHeartbeat` per server, just declare and init it, behaviour must stay identical",
+    "gold": ["tlaplus-add-variable"]
+  },
+  {
+    "id": "t061",
+    "split": "held",
+    "text": "client says the hero is bland and forgettable, crank up the impact without breaking usability",
+    "gold": ["bolder", "colorize", "overdrive", "frontend-design"]
+  },
+  {
+    "id": "t062",
+    "split": "tune",
+    "text": "people sign up, see a blank dashboard and never come back. design what they should see the first time",
+    "gold": ["onboard", "dev-tools:onboarding-ux"]
+  },
+  {
+    "id": "t063",
+    "split": "tune",
+    "text": "this filter panel has 19 controls and most people use 3. strip it down",
+    "gold": ["distill", "quieter", "arrange"]
+  },
+  {
+    "id": "t064",
+    "split": "tune",
+    "text": "in my spec the Send action does the write and the ack atomically, make it two steps with a new pc label",
+    "gold": ["tlaplus-split-action"]
+  },
+  {
+    "id": "t065",
+    "split": "tune",
+    "text": "the variable is called `audit_log_enabled` but it controls metrics, rename it to `metrics_enabled`",
+    "gold": []
+  },
+  {
+    "id": "t066",
+    "split": "tune",
+    "text": "scrolling the orders list stutters badly with 2000 rows",
+    "gold": ["optimize", "cloudflare:web-perf", "frontend:react-patterns"]
+  },
+  {
+    "id": "t067",
+    "split": "held",
+    "text": "before the client signs off, i want a technical health check of the UI: contrast, keyboard nav, responsive, anti-patterns, with severities",
+    "gold": ["audit"]
+  },
+  {
+    "id": "t068",
+    "split": "tune",
+    "text": "connect the boxes on my open canvas with arrows following the auth flow",
+    "gold": ["tldraw-offline"]
+  },
+  {
+    "id": "t069",
+    "split": "held",
+    "text": "how do i implement onSkillsSearch so my agent pulls in only the guides it needs",
+    "gold": ["ax-agent-memory-skills", "ax-llm"]
+  },
+  {
+    "id": "t070",
+    "split": "tune",
+    "text": "i've got a free hour, which bead can i pick up without stepping on another agent?",
+    "gold": ["br-coordinate"]
+  },
+  {
+    "id": "t071",
+    "split": "tune",
+    "text": "the admin table is unusable on my phone, rework it for small screens with buttons big enough to tap",
+    "gold": ["adapt", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t072",
+    "split": "tune",
+    "text": "restyle my notes app like a quiet magazine: off-white and charcoal, flat cards, soft pastel tags, zero gradients or big shadows",
+    "gold": ["minimalist-ui", "frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t073",
+    "split": "tune",
+    "text": "j'ai 110$ pour la semaine, qu'est-ce qu'on mange avec les spéciaux de Maxi et IGA?",
+    "gold": ["epicerie"]
+  },
+  {
+    "id": "t074",
+    "split": "tune",
+    "text": "model the locking in src/company_os/spend.rs formally so we can check two workers can't double charge",
+    "gold": ["tlaplus-from-source"]
+  },
+  {
+    "id": "t075",
+    "split": "tune",
+    "text": "what does \"borrowed value does not live long enough\" mean here",
+    "gold": []
+  },
+  {
+    "id": "t076",
+    "split": "held",
+    "text": "i mocked up two onboarding screens, tell me what's confusing about the hierarchy and flow and how a first-timer and a power user would react",
+    "gold": ["critique", "frontend:design-review", "dev-tools:ux-audit"]
+  },
+  {
+    "id": "t077",
+    "split": "tune",
+    "text": "in ax, run three summarizers at once on different chunks then one step that merges them",
+    "gold": ["ax-flow", "ax-llm"]
+  },
+  {
+    "id": "t078",
+    "split": "tune",
+    "text": "the same card with avatar and badge is copy-pasted in 6 files, turn it into one shared component",
+    "gold": ["extract", "frontend:react-patterns"]
+  },
+  {
+    "id": "t079",
+    "split": "held",
+    "text": "the docs page is a wall of 13px text with five different weights, make it readable",
+    "gold": ["typeset"]
+  },
+  {
+    "id": "t080",
+    "split": "tune",
+    "text": "can my ax agent get better on its own from past production traces plus the thumbs up/down users give",
+    "gold": ["ax-learn", "ax-llm"]
+  },
+  {
+    "id": "t081",
+    "split": "held",
+    "text": "on a besoin d'une courte pub verticale qui fait le tour de l'espace de travail et finit sur le logo",
+    "gold": ["remotion-company-ad"]
+  },
+  {
+    "id": "t082",
+    "split": "tune",
+    "text": "rename `fetchData` to `fetchOrders` in api.ts and its imports",
+    "gold": []
+  },
+  {
+    "id": "t083",
+    "split": "tune",
+    "text": "when you add something to the cart nothing visibly happens. some motion there so it feels acknowledged",
+    "gold": ["animate", "delight", "animejs"]
+  },
+  {
+    "id": "t084",
+    "split": "tune",
+    "text": "make a vertical 1080x1920 promo video of the console in Remotion, same beats as the last one",
+    "gold": ["remotion-company-ad"]
+  },
+  {
+    "id": "t085",
+    "split": "held",
+    "text": "comment je vois sur quelle branche est un commit?",
+    "gold": []
+  },
+  {
+    "id": "t086",
+    "split": "tune",
+    "text": "go all out on the intro: a WebGL shader background and scroll-driven reveals that make investors say wow",
+    "gold": ["overdrive"]
+  },
+  {
+    "id": "t087",
+    "split": "tune",
+    "text": "i need a homepage for our new B2B scheduling software, hero, pricing tiers, the usual startup look",
+    "gold": ["modern-saas-website", "frontend:landing-page", "frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t088",
+    "split": "held",
+    "text": "way too much junk on the home screen, badges, banners, duplicate buttons. cut what isn't needed",
+    "gold": ["distill", "quieter"]
+  },
+  {
+    "id": "t089",
+    "split": "tune",
+    "text": "everything on the profile page is the same 16px apart so nothing reads as grouped, fix the spacing and hierarchy",
+    "gold": ["arrange", "polish"]
+  },
+  {
+    "id": "t090",
+    "split": "held",
+    "text": "here's a C ring buffer used by two threads. turn it into a TLA+ spec with the invariants you think should hold",
+    "gold": ["tlaplus-from-source"]
+  },
+  {
+    "id": "t091",
+    "split": "tune",
+    "text": "never used the ax typescript library. what are the main building blocks and which one do i want for a simple support bot",
+    "gold": ["ax-llm"]
+  },
+  {
+    "id": "t092",
+    "split": "tune",
+    "text": "un locataire du 4520 écrit que l'eau coule du plafond. qui on envoie, et comment il entre? prépare les messages",
+    "gold": ["company-email-maintenance-dispatcher", "company-mailops"]
+  },
+  {
+    "id": "t093",
+    "split": "held",
+    "text": "does `verify=False` in requests.get skip the certificate check?",
+    "gold": []
+  },
+  {
+    "id": "t094",
+    "split": "tune",
+    "text": "git says detached HEAD, did i lose something?",
+    "gold": []
+  },
+  {
+    "id": "t095",
+    "split": "held",
+    "text": "how do i optimize... no wait, just tell me what `cargo build --release` changes vs debug",
+    "gold": []
+  },
+  {
+    "id": "t096",
+    "split": "held",
+    "text": "what do contextPolicy and maxRuntimeChars actually control in ax",
+    "gold": ["ax-agent-rlm", "ax-llm"]
+  },
+  {
+    "id": "t097",
+    "split": "held",
+    "text": "build a react component for a recipe card that doesn't look like default tailwind, be creative",
+    "gold": ["frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t098",
+    "split": "tune",
+    "text": "i have 30 example tickets with expected outcomes, tune my ax agent against them and save the result so prod loads it",
+    "gold": ["ax-agent-optimize", "ax-llm", "ax-gepa"]
+  },
+  {
+    "id": "t099",
+    "split": "held",
+    "text": "our kiosk UI needs to work on a 10 inch tablet in both orientations too, right now it assumes a desktop",
+    "gold": ["adapt", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t100",
+    "split": "tune",
+    "text": "headings and body text look almost the same size and the font is hard to read, sort out the type",
+    "gold": ["typeset"]
+  },
+  {
+    "id": "t101",
+    "split": "tune",
+    "text": "be honest, what do you think of this pricing page from a user's point of view? score it",
+    "gold": ["critique", "frontend:design-review"]
+  },
+  {
+    "id": "t102",
+    "split": "tune",
+    "text": "using ax, the agent forgets the user's preferences between runs. i want it to look them up from my db when relevant and keep them for the next call",
+    "gold": ["ax-agent-memory-skills", "ax-llm"]
+  },
+  {
+    "id": "t103",
+    "split": "tune",
+    "text": "our todo app works fine but feels lifeless. a little celebration when you clear the list, a playful touch here and there",
+    "gold": ["delight", "animate"]
+  },
+  {
+    "id": "t104",
+    "split": "held",
+    "text": "passe les courriels des fournisseurs : quelles factures sont en double, lesquelles ont une preuve de paiement, lesquelles sont en retard?",
+    "gold": ["company-email-finance-controller", "company-mailops"]
+  },
+  {
+    "id": "t105",
+    "split": "held",
+    "text": "my test named test_polish_notation fails with an off by one, look at the loop",
+    "gold": []
+  },
+  {
+    "id": "t106",
+    "split": "held",
+    "text": "ax .chat(): send a wav in, get audio plus a transcript out. what's the shape",
+    "gold": ["ax-audio", "ax-llm"]
+  },
+  {
+    "id": "t107",
+    "split": "tune",
+    "text": "stagger 50 SVG dots in a ripple with Anime.js, chained on one timeline",
+    "gold": ["animejs"]
+  },
+  {
+    "id": "t108",
+    "split": "tune",
+    "text": "what's the difference between git rebase and merge again",
+    "gold": []
+  },
+  {
+    "id": "t109",
+    "split": "held",
+    "text": "les couleurs du tableau de bord sont agressives, ça fatigue les yeux. rends ça plus sobre",
+    "gold": ["quieter", "colorize"]
+  },
+  {
+    "id": "t110",
+    "split": "tune",
+    "text": "why is HOOD dumping today, and does it touch anything i'm holding?",
+    "gold": ["robinhood-agent-desk"]
+  },
+  {
+    "id": "t111",
+    "split": "tune",
+    "text": "first time doing UI work in this repo. ask me about our users and brand and save it so you remember the design direction every time",
+    "gold": ["teach-impeccable"]
+  },
+  {
+    "id": "t112",
+    "split": "held",
+    "text": "is anyone already holding hsm-th1.4? and what's stuck waiting on it",
+    "gold": ["br-coordinate"]
+  },
+  {
+    "id": "t113",
+    "split": "held",
+    "text": "renomme le champ `color` en `theme_color` dans la struct Settings",
+    "gold": []
+  },
+  {
+    "id": "t114",
+    "split": "held",
+    "text": "redo the dashboard header in the Nothing style",
+    "gold": ["nothing-design"]
+  },
+  {
+    "id": "t115",
+    "split": "tune",
+    "text": "i want this timer widget to look like Nothing phone's UI, dot matrix and all",
+    "gold": ["nothing-design"]
+  },
+  {
+    "id": "t116",
+    "split": "held",
+    "text": "what should maxMetricCalls be when running AxGEPA on a two-node flow",
+    "gold": ["ax-gepa", "ax-llm"]
+  },
+  {
+    "id": "t117",
+    "split": "held",
+    "text": "the accordion and modals just snap open, give them smooth transitions",
+    "gold": ["animate", "delight"]
+  },
+  {
+    "id": "t118",
+    "split": "held",
+    "text": "which file defines the `TokenCounter` trait?",
+    "gold": []
+  },
+  {
+    "id": "t119",
+    "split": "tune",
+    "text": "regex to match a canadian postal code",
+    "gold": []
+  },
+  {
+    "id": "t120",
+    "split": "held",
+    "text": "TypeError: Cannot read properties of undefined (reading 'map'), line 42 of List.tsx, why",
+    "gold": []
+  },
+  {
+    "id": "t121",
+    "split": "tune",
+    "text": "my ax agent chokes on a 2MB log pasted as input. keep it in the JS runtime so the model explores it with code instead of reading it all",
+    "gold": ["ax-agent-rlm", "ax-llm", "ax-agent"]
+  },
+  {
+    "id": "t122",
+    "split": "held",
+    "text": "3 courriels sur la porte de garage brisée rue Masson. qui demande quoi, quand l'entrepreneur peut avoir accès, et quelles photos il manque?",
+    "gold": ["company-email-maintenance-dispatcher", "company-mailops"]
+  },
+  {
+    "id": "t123",
+    "split": "tune",
+    "text": "pre-commit says \"files were modified by this hook\" but three other sessions are editing this checkout. how do i get my commit in safely",
+    "gold": ["commit-checks"]
+  },
+  {
+    "id": "t124",
+    "split": "tune",
+    "text": "i only have the .app of this competitor's electron tool, no source. figure out how its offline sync works",
+    "gold": ["reverse-engineer-anything"]
+  },
+  {
+    "id": "t125",
+    "split": "held",
+    "text": "j'ai promis la résolution signée au notaire pour le 8 janvier, note-le pour pas que ça passe entre les craques",
+    "gold": ["company-obligations-ledger"]
+  },
+  {
+    "id": "t126",
+    "split": "tune",
+    "text": "comment on fait pour trier une liste de dictionnaires par date en python?",
+    "gold": []
+  },
+  {
+    "id": "t127",
+    "split": "held",
+    "text": "we have hex codes and radius values hardcoded all over, pull them into reusable design tokens",
+    "gold": ["extract"]
+  },
+  {
+    "id": "t128",
+    "split": "tune",
+    "text": "is 0x7a3f…c19b on base a rug? i want to know if the owner can mint or block selling",
+    "gold": ["evm-token-due-diligence"]
+  },
+  {
+    "id": "t129",
+    "split": "held",
+    "text": "i need a pipeline with the ax library: classify the email first, then branch to a different model step depending on the category",
+    "gold": ["ax-flow", "ax-llm"]
+  },
+  {
+    "id": "t130",
+    "split": "tune",
+    "text": "make me a concert poster as a web page for a jazz night, something with real character, not the generic AI look",
+    "gold": ["frontend-design", "ui-ux-pro-max"]
+  },
+  {
+    "id": "t131",
+    "split": "tune",
+    "text": "been off for two weeks, catch me up on what the beads work actually delivered and where it's headed",
+    "gold": ["flywheel-review", "br-coordinate"]
+  },
+  {
+    "id": "t132",
+    "split": "tune",
+    "text": "which chart types, color palette and font pairing would suit a fitness tracking app in Flutter? then build the home screen",
+    "gold": ["ui-ux-pro-max", "frontend-design", "dataviz"]
+  },
+  {
+    "id": "t133",
+    "split": "tune",
+    "text": "i have no idea what my ax agent is doing for 40 seconds. i want to log every turn and tool call as it happens",
+    "gold": ["ax-agent-observability", "ax-llm"]
+  },
+  {
+    "id": "t134",
+    "split": "held",
+    "text": "make the 404 and success screens something people smile at",
+    "gold": ["delight", "bolder", "animate"]
+  },
+  {
+    "id": "t135",
+    "split": "held",
+    "text": "how do i use streamingForward() to show fields as they arrive",
+    "gold": ["ax-gen", "ax-llm"]
+  },
+  {
+    "id": "t136",
+    "split": "tune",
+    "text": "--brainstorm a way to handle offline mode",
+    "gold": ["superclaude-framework", "sc:brainstorm"]
+  },
+  {
+    "id": "t137",
+    "split": "held",
+    "text": "TLC complains my new msgCount isn't specified in half the actions. put it in the spec properly with UNCHANGED everywhere it's needed",
+    "gold": ["tlaplus-add-variable"]
+  },
+  {
+    "id": "t138",
+    "split": "held",
+    "text": "this file imports from the ax library and i can't tell what f(), s() and agent() each are, walk me through",
+    "gold": ["ax-llm"]
+  },
+  {
+    "id": "t139",
+    "split": "held",
+    "text": "fais le tour de la boîte d'équipe comme un superviseur : fusionne les fils sur le même problème, assigne un responsable, sors ce qui attend une réponse depuis trop longtemps",
+    "gold": ["company-email-operations-manager", "company-mailops"]
+  },
+  {
+    "id": "t140",
+    "split": "tune",
+    "text": "how do i undo my last commit but keep the changes",
+    "gold": []
+  },
+  {
+    "id": "t141",
+    "split": "held",
+    "text": "nobody gets what the toggle labelled \"Sync scope override\" does, better wording for it and the helper text",
+    "gold": ["clarify"]
+  },
+  {
+    "id": "t142",
+    "split": "held",
+    "text": "set up hooks on this new repo so bad formatting gets caught before it's committed or pushed",
+    "gold": ["commit-checks"]
+  },
+  {
+    "id": "t143",
+    "split": "held",
+    "text": "i want the card dragging to use real spring physics at 60fps, something people have never seen in a b2b app",
+    "gold": ["overdrive", "animate"]
+  },
+  {
+    "id": "t144",
+    "split": "held",
+    "text": "l'interface est toute beige et terne, mets-y un peu de couleur sans que ça devienne criard",
+    "gold": ["colorize", "design-assets:color-palette"]
+  },
+  {
+    "id": "t145",
+    "split": "held",
+    "text": "on est végé maintenant pis on magasine juste chez Metro, change ça et refais les soupers de la semaine",
+    "gold": ["epicerie"]
+  },
+  {
+    "id": "t146",
+    "split": "tune",
+    "text": "the billing tab was built by a contractor and uses its own buttons and margins, bring it in line with the rest of our design system",
+    "gold": ["normalize", "polish"]
+  },
+  {
+    "id": "t147",
+    "split": "tune",
+    "text": "new dev starts monday. can you give them a clickable picture of the whole repo, bigger blocks for the bigger modules, showing how a request travels through",
+    "gold": ["architecture-map"]
+  },
+  {
+    "id": "t148",
+    "split": "held",
+    "text": "what happens in this form if the api times out or returns an empty list? nothing good. add the missing states",
+    "gold": ["harden"]
+  },
+  {
+    "id": "t149",
+    "split": "held",
+    "text": "bump the version in Cargo.toml to 0.4.2",
+    "gold": []
+  },
+  {
+    "id": "t150",
+    "split": "tune",
+    "text": "German translations blow out the nav and a 90-character username breaks the header. make the UI survive that",
+    "gold": ["harden"]
+  }
+]

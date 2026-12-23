@@ -54,6 +54,10 @@ Follow the autoresearch section of `skills/research-experiment-loop/SKILL.md`.
 `bench/skills/verify/` grades what a skill changes in the result, and
 `scripts/skill_routing_eval/` whether the right skill loads.
 
+Claude Code cuts descriptions when the whole list is too long, least-used skills
+first. Check with `python3 bench/skills/listing/listing.py audit` before rewording
+a description that nobody sees; `bench/skills/listing/README.md` has the results.
+
 ## Seeds In This Repo
 
 See `templates/hsmii/skills/` for a compliant example where the `name` front
