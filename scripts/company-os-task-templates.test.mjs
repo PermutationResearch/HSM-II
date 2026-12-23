@@ -241,11 +241,21 @@ test("generated marketing pages are current and carry every template", () => {
   }
 });
 
-test("both marketing entry pages link to templates, pricing, and download", () => {
-  for (const page of ["web_interface/index.html", "web_interface/website-ii.html"]) {
-    const html = read(page);
-    for (const target of ["templates.html", "pricing.html", "download.html"]) {
-      assert.ok(html.includes(`href="${target}"`), `${page} links to ${target}`);
-    }
+test("every marketing entry page leads to templates, pricing, and download", () => {
+  const home = read("web_interface/index.html");
+  for (const target of ["templates.html", "download.html", "#pricing"]) {
+    assert.ok(home.includes(`href="${target}"`), `the homepage links to ${target}`);
   }
+  assert.ok(home.includes('id="pricing"'), "the homepage carries its own pricing section");
+  for (const page of ["templates.html", "download.html"]) {
+    assert.ok(
+      read(`web_interface/${page}`).includes('href="pricing.html"'),
+      `${page} links to pricing.html`,
+    );
+  }
+  assert.match(
+    read("web_interface/website-ii.html"),
+    /http-equiv="refresh" content="0; url=\.\/"/,
+    "the old entry page redirects to the homepage",
+  );
 });

@@ -17,6 +17,7 @@ const fixture = mkdtempSync(join(tmpdir(), "company-os-installer-test-"));
 try {
   const apps = join(fixture, "Applications");
   const runtime = join(fixture, "runtime-target");
+  const rollbacks = join(fixture, "rollbacks");
   const app = join(apps, "Company OS.app");
   const rtkBinary = join(fixture, "rtk");
   const rtkLicense = join(fixture, "RTK-LICENSE");
@@ -29,6 +30,8 @@ try {
   const env = {
     ...process.env,
     COMPANY_OS_USER_APPLICATIONS: apps,
+    // Without this the installer files the fixture app among the real rollbacks in $HOME.
+    COMPANY_OS_ROLLBACK_DIRECTORY: rollbacks,
     COMPANY_OS_RUNTIME_TARGET_DIR: runtime,
     COMPANY_OS_DESKTOP_BINARY: "/usr/bin/true",
     COMPANY_OS_CONSOLE_BINARY: "/usr/bin/true",
@@ -62,12 +65,12 @@ try {
 
   const result = run(["--update"]);
   assert.equal(result.status, 0, result.stderr + result.stdout);
-  const appBackup = readdirSync(apps).find((name) => name.startsWith("Company OS.rollback-"));
+  const appBackup = readdirSync(rollbacks).find((name) => name.startsWith("Company OS.rollback-"));
   const runtimeBackup = readdirSync(join(runtime, "debug")).find((name) =>
     name.startsWith("hsm_console.rollback-"),
   );
   assert.ok(appBackup && runtimeBackup, "update must preserve both rollback components");
-  assert.equal(readFileSync(join(apps, appBackup, "previous-app"), "utf8"), "original app");
+  assert.equal(readFileSync(join(rollbacks, appBackup, "previous-app"), "utf8"), "original app");
   assert.equal(readFileSync(join(runtime, "debug", runtimeBackup), "utf8"), "original runtime");
   const plistResult = spawnSync(
     "plutil",
