@@ -142,6 +142,21 @@ test "hybrid combines both signals and names them" {
     }
 }
 
+test "a copy is shown once, in its shortest place" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let root = checkout(dir, "one", [("backup/2026/a.rs", HELLO), ("src/a.rs", HELLO), ("b.rs", INVOICE)])?
+        let db = open_store(dir.join("index.sqlite")?)?
+        defer db.close()
+        embed_all(mut db, root)?
+        for mode in [Mode.Keyword, Mode.Hybrid] {
+            let hello = [h.path.clone() for h in find(mut db, root, "hello", mode)?.hits if h.text.contains("say_hello")]
+            assert std.text.join(hello, " ") == "src/a.rs"
+        }
+    }
+}
+
 test "a folder scope applies to both signals" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Fake } {
         let dir = std.test.TempDir.with_prefix("ci")?

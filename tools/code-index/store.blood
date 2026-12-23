@@ -26,6 +26,7 @@ pub struct Location {
 pub struct Status {
     pub root: str
     pub root_hash: str
+    /// When a sync last found something new.
     pub synced_at_unix: Option<i64>
     pub files: i64
     pub chunks: i64
@@ -101,7 +102,7 @@ pub fn ensure_checkout(mut db: Db, root: str) -> i64 needs { Sqlite } fails { Fa
 }
 
 pub fn read_status(mut db: Db, checkout: i64, model: str) -> Status needs { Sqlite } fails { Failed } {
-    let q = db.prepare("SELECT n.root, n.root_hash, n.synced_at, (SELECT count(*) FROM files WHERE namespace = n.id), (SELECT count(*) FROM chunks c JOIN files f ON f.id = c.file WHERE f.namespace = n.id), (SELECT count(*) FROM chunks c JOIN files f ON f.id = c.file JOIN vectors v ON v.model = ?2 AND v.hash = c.hash WHERE f.namespace = n.id) FROM namespaces n WHERE n.id = ?1")?
+    let q = db.prepare("SELECT n.root, n.root_hash, n.synced_at, (SELECT count(*) FROM files WHERE namespace = n.id), count(c.id), coalesce(sum(c.hash IN (SELECT hash FROM vectors WHERE model = ?2)), 0) FROM namespaces n LEFT JOIN files f ON f.namespace = n.id LEFT JOIN chunks c ON c.file = f.id WHERE n.id = ?1 GROUP BY n.id")?
     q.bind_int(1, checkout)
     q.bind_text(2, model)
     if !db.next(q)? { fail Failed { why: "the checkout is no longer indexed" } }

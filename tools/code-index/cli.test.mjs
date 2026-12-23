@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
 const bin = process.env.CODE_INDEX_BIN ?? join(import.meta.dirname, "code-index");
@@ -61,6 +62,20 @@ test("an agent can search and grep over MCP", (t) => {
   assert.equal(text(7), `long.txt:1: ${"é".repeat(400)}\n`, "long lines are cut");
   assert.equal(replies[9].error.code, -32601);
   assert.equal(replies[10].error.code, -32700);
+});
+
+test("searching does not wait for a writer when nothing changed", (t) => {
+  const f = fixture(t, { "a.rs": "fn say_hello() {}\n" });
+  assert.equal(f.run("sync").status, 0);
+  const writer = new DatabaseSync(join(f.dir, "state", "index.sqlite"));
+  t.after(() => writer.close());
+  writer.exec("BEGIN IMMEDIATE");
+  const options = { encoding: "utf8", timeout: 10_000 };
+  for (const words of [["grep", "say_"], ["search", "--mode", "keyword", "hello"]]) {
+    const out = spawnSync(bin, [...f.args, ...words], options);
+    assert.equal(out.status, 0, `${words[0]}: ${out.stderr || "timed out"}`);
+    assert.match(out.stdout, /a\.rs/);
+  }
 });
 
 test("the index is private and holds no source line", (t) => {

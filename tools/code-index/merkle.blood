@@ -72,7 +72,8 @@ pub fn Tree.find(t: Tree, path: str) -> Option<u64> {
 }
 
 /// Walks `root`, reusing hashes from `previous` for files whose stat is
-/// unchanged. Gitignore rules apply even outside a git repository.
+/// unchanged. Gitignore rules apply even outside a git repository. As in Git, a
+/// checkout inside this one is not part of it: it is often a copy of the same code.
 pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let options = walk.Options.new([root.clone()])
     options.hidden = true
@@ -80,7 +81,13 @@ pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.
     options.global_ignore = walk.resolve_global_ignore_env()
     let walker = walk.Walk.new(options)
     let files: Vec<File> = []
+    let nested: Option<str> = .None
     while walker.next() is .Some(entry) {
+        if nested is .Some(folder) && entry.rel.starts_with(folder) { continue }
+        if entry.kind is .Dir && (std.sys.Fs.exists(std.path.join(root, "${entry.rel}/.git")) ?? false) {
+            nested = .Some("${entry.rel}/")
+            continue
+        }
         if !(entry.kind is .File) || entry.name == ".git" { continue }
         let full = std.path.join(root, entry.rel)
         // Stat before reading: an edit during the read then looks changed on
@@ -99,6 +106,15 @@ pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.
     if walker.all_errors().len() > 0 { fail Failed { why: "cannot read ${walker.all_errors()[0]}" } }
     files.sort_by { a, b => std.text.cmp(a.path, b.path) }
     Tree { files }
+}
+
+/// Whether both hold the same files, down to their times.
+pub fn Tree.same(a: Tree, b: Tree) -> bool {
+    if a.files.len() != b.files.len() { return false }
+    for i in 0..a.files.len() {
+        if a.files[i].stat != b.files[i].stat || a.files[i].path != b.files[i].path || a.files[i].hash != b.files[i].hash { return false }
+    }
+    true
 }
 
 /// What must be re-indexed to go from `old` to `new`.

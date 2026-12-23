@@ -11,13 +11,21 @@ pub struct Synced {
 }
 
 /// Re-indexes what changed since the last sync. `root` must have no links in it.
+/// The write lock is taken only when something did, so searches that find
+/// nothing new never wait for each other.
 pub fn sync(mut db: Db, root: str) -> Synced
     needs { Sqlite, TreeSitter, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
+    let known = find_checkout(mut db, root)?
+    let before = if known is .Some(id) { load_tree(mut db, id)? } else { Tree { files: [] } }
+    let after = Tree.scan(root, before)?
+    if known is .Some(checkout) && before.same(after) {
+        return Synced { checkout, files: after.files.len(), updated: 0, removed: 0 }
+    }
     begin(mut db)?
     errdefer rollback(mut db)
     let checkout = ensure_checkout(mut db, root)?
-    let before = load_tree(mut db, checkout)?
-    let after = Tree.scan(root, before)?
+    // Another process may have synced since.
+    before = load_tree(mut db, checkout)?
     let changes = before.changes(after)
     for path in changes.removed { remove_file(mut db, checkout, path)? }
     let updated: u64 = 0

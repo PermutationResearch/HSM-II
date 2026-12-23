@@ -1,6 +1,10 @@
 namespace codeindex
 
-priv const RRF_K: u64 = 60
+/// Chosen with `bench/code-index/history.mjs`: a small constant lets a first
+/// place count, and exact words are a little more reliable than meaning.
+priv const RRF_K: u64 = 10
+priv const KEYWORD_WEIGHT: f64 = 1.0
+priv const VECTOR_WEIGHT: f64 = 0.7
 /// How deep each signal is read before fusion.
 priv const DEPTH: u64 = 100
 
@@ -97,68 +101,87 @@ priv fn match_any(query: str) -> Option<str> {
 /// SQL that keeps files at or under parameter `?3`, or all when it is null.
 priv const WITHIN: str = "(?3 IS NULL OR f.path = ?3 OR substr(f.path, 1, length(?3) + 1) = ?3 || '/')"
 
-/// A chunk that one signal found.
-priv struct Ranked { priv id: i64, priv at: Location }
+/// The place to show for a piece of code, among all that hold it: the shortest
+/// path, so an original comes before its copies.
+priv fn first_place(mut db: Db, checkout: i64, hash: str, within: Option<str>) -> Option<Location> needs { Sqlite } fails { Failed } {
+    let q = db.prepare("SELECT f.path, c.start_line, c.end_line, c.hash FROM chunks c JOIN files f ON f.id = c.file WHERE c.hash = ?1 AND f.namespace = ?2 AND $WITHIN ORDER BY length(f.path), f.path, c.start_line LIMIT 1")?
+    q.bind_text(1, hash)
+    q.bind_int(2, checkout)
+    q.bind_option(3, within)
+    if db.next(q)? { .Some(read_location(q)) } else { .None }
+}
 
-priv fn by_keyword(mut db: Db, checkout: i64, query: Query) -> Vec<Ranked> needs { Sqlite } fails { Failed } {
+/// The hashes of the best chunks, best first. Copies count once.
+priv fn by_keyword(mut db: Db, checkout: i64, query: Query) -> Vec<str> needs { Sqlite } fails { Failed } {
     let .Some(terms) = match_any(query.text) else { return [] }
-    let q = db.prepare("SELECT f.path, c.start_line, c.end_line, c.hash, c.id FROM words w JOIN chunks c ON c.id = w.rowid JOIN files f ON f.id = c.file WHERE words MATCH ?1 AND f.namespace = ?2 AND $WITHIN ORDER BY bm25(words, 1.0, 2.0), f.path, c.start_line LIMIT $DEPTH")?
+    let q = db.prepare("SELECT c.hash FROM words w JOIN chunks c ON c.id = w.rowid JOIN files f ON f.id = c.file WHERE words MATCH ?1 AND f.namespace = ?2 AND $WITHIN ORDER BY bm25(words, 1.0, 2.0), f.path, c.start_line")?
     q.bind_text(1, terms)
     q.bind_int(2, checkout)
     q.bind_option(3, query.within)
-    let out: Vec<Ranked> = []
-    while db.next(q)? { out.push(Ranked { id: q.int(4), at: read_location(q) }) }
+    let out: Vec<str> = []
+    while out.len() < DEPTH && db.next(q)? {
+        let hash = q.text(0)
+        if out.find_index({ known => known == hash }) is .None { out.push(move hash) }
+    }
     out
 }
 
-@derive(Copy)
-priv struct Scored { priv score: f32, priv id: i64 }
+priv struct Scored { priv score: f32, priv hash: str }
 
-/// Compares the query with every vector. There is no approximate index.
-priv fn by_vector(mut db: Db, checkout: i64, query: Query) -> Vec<Ranked> needs { Sqlite, Embedder } fails { Failed } {
+/// Up to this many files, their own vectors are fetched one by one. Beyond it,
+/// reading all vectors in the order they are stored is faster.
+priv const FEW_FILES: i64 = 1000
+
+/// Compares the query with every vector in reach. There is no approximate index.
+priv fn by_vector(mut db: Db, checkout: i64, query: Query) -> Vec<str> needs { Sqlite, Embedder } fails { Failed } {
     let model = Embedder.space()
     let any = db.prepare("SELECT 1 FROM vectors WHERE model = ?1 LIMIT 1")?
     any.bind_text(1, model)
     if db.one(any)? is .None { return [] }
     let target = pack(Embedder.embed([Embedder.query_text(query.text)])?[0])?
-    let q = db.prepare("SELECT c.id, v.vector FROM files f JOIN chunks c ON c.file = f.id JOIN vectors v ON v.model = ?1 AND v.hash = c.hash WHERE f.namespace = ?2 AND $WITHIN")?
+    let count = db.prepare("SELECT count(*) FROM files f WHERE ?1 IS NULL AND f.namespace = ?2 AND $WITHIN")?
+    count.bind_int(2, checkout)
+    count.bind_option(3, query.within)
+    let q = if (db.one(count)? ?? 0) <= FEW_FILES {
+        let q = db.prepare("SELECT c.hash, v.vector FROM files f JOIN chunks c ON c.file = f.id JOIN vectors v ON v.model = ?1 AND v.hash = c.hash WHERE f.namespace = ?2 AND $WITHIN")?
+        q.bind_int(2, checkout)
+        q.bind_option(3, query.within)
+        q
+    } else {
+        db.prepare("SELECT hash, vector FROM vectors WHERE model = ?1")?
+    }
     q.bind_text(1, model)
-    q.bind_int(2, checkout)
-    q.bind_option(3, query.within)
     let vector = std.bytes.Bytes.zeroed(target.len())
     let scored: Vec<Scored> = []
     while db.next(q)? {
         // A vector of another width cannot be compared.
         if q.bytes(1, mut vector.slice_mut(0, target.len())) != target.len() { continue }
-        scored.push(Scored { score: cosine(target, vector), id: q.int(0) })
+        scored.push(Scored { score: cosine(target, vector), hash: q.text(0) })
     }
-    scored.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.id.cmp(b.id) } }
-    scored.truncate(DEPTH)
-    let out: Vec<Ranked> = []
+    scored.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.hash, b.hash) } }
+    let out: Vec<str> = []
+    // The index is shared, so a vector may belong to another checkout only.
     for best in scored {
-        let find = db.prepare("SELECT f.path, c.start_line, c.end_line, c.hash FROM chunks c JOIN files f ON f.id = c.file WHERE c.id = ?1")?
-        find.bind_int(1, best.id)
-        if db.next(find)? { out.push(Ranked { id: best.id, at: read_location(find) }) }
-        let _ = db.next(find)?
+        if out.len() == DEPTH { break }
+        // Copies have the same score, so they are neighbours.
+        if out.len() > 0 && out[out.len() - 1] == best.hash { continue }
+        if first_place(mut db, checkout, best.hash, query.within)? is .Some(_) { out.push(best.hash.clone()) }
     }
     out
 }
 
-priv struct Fused { priv id: i64, priv score: f64, priv signals: Vec<str>, priv at: Location }
+priv struct Fused { priv hash: str, priv score: f64, priv signals: Vec<str> }
 
-/// Adds one signal's ranking to the total. A chunk scores 1/(60 + rank) in each
-/// list it appears in.
-priv fn fuse(mut all: Vec<Fused>, signal: str, move ranked: Vec<Ranked>) {
-    let rank: u64 = 0
-    for item in move ranked {
-        rank += 1
-        let score = 1.0 / (RRF_K + rank).to_f64()
-        let Ranked { id, at } = move item
-        if all.find_index({ x => x.id == id }) is .Some(i) {
-            all[i].score += score
-            all[i].signals.push(signal.clone())
+/// Adds one signal's ranking to the total. A chunk scores weight/(RRF_K + rank)
+/// in each list it appears in.
+priv fn fuse(mut all: Vec<Fused>, signal: str, weight: f64, ranked: [str]) {
+    for i in 0..ranked.len() {
+        let score = weight / (RRF_K + i + 1).to_f64()
+        if all.find_index({ x => x.hash == ranked[i] }) is .Some(at) {
+            all[at].score += score
+            all[at].signals.push(signal.clone())
         } else {
-            all.push(Fused { id, score, signals: [signal.clone()], at })
+            all.push(Fused { hash: ranked[i].clone(), score, signals: [signal.clone()] })
         }
     }
 }
@@ -170,13 +193,13 @@ pub fn search(mut db: Db, checkout: i64, root: str, move query: Query) -> Result
     query.within = clean_folder(query.within)
     let all: Vec<Fused> = []
     let note: Option<str> = .None
-    if query.mode != .Vector { fuse(mut all, "keyword", by_keyword(mut db, checkout, query)?) }
+    if query.mode != .Vector { fuse(mut all, "keyword", KEYWORD_WEIGHT, by_keyword(mut db, checkout, query)?) }
     if query.mode != .Keyword {
         let ranked = try by_vector(mut db, checkout, query)
         match move ranked {
             .Ok(ranked) => {
                 if ranked.is_empty() { note = .Some("no vectors yet; run `code-index sync --embed`") }
-                fuse(mut all, "vector", ranked)
+                fuse(mut all, "vector", VECTOR_WEIGHT, ranked)
             },
             .Err(e) => {
                 if query.mode == .Vector { fail e }
@@ -184,19 +207,15 @@ pub fn search(mut db: Db, checkout: i64, root: str, move query: Query) -> Result
             },
         }
     }
-    all.sort_by { a, b =>
-        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else {
-            let by_path = std.text.cmp(a.at.path, b.at.path)
-            if by_path is .Equal { a.at.first.cmp(b.at.first) } else { by_path }
-        }
-    }
+    all.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.hash, b.hash) } }
     let hits: Vec<Hit> = []
     for found in move all {
         if hits.len() == query.limit { break }
-        let .Some(whole) = read_text(std.path.join(root, found.at.path))? else { continue }
-        let .Some(text) = slice(whole, Lines.of(whole), found.at) else { continue }
+        let .Some(at) = first_place(mut db, checkout, found.hash, query.within)? else { continue }
+        let .Some(whole) = read_text(std.path.join(root, at.path))? else { continue }
+        let .Some(text) = slice(whole, Lines.of(whole), at) else { continue }
         hits.push(Hit {
-            path: found.at.path.clone(), start_line: found.at.first, end_line: found.at.last,
+            path: at.path.clone(), start_line: at.first, end_line: at.last,
             score: found.score, signals: found.signals.clone(), text,
         })
     }

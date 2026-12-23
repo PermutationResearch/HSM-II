@@ -38,7 +38,7 @@ test "same content gives the same root hash anywhere" {
     }
 }
 
-test "a scan never reads ignored, secret, binary or linked files" {
+test "a scan never reads ignored, secret, binary, linked or nested-checkout files" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
@@ -52,12 +52,15 @@ test "a scan never reads ignored, secret, binary or linked files" {
             ("certs/server.key", "private"),
             ("image.dat", "a\0b"),
             (".git/config", "[core]"),
+            ("copies/old/.git/config", "[core]"),
+            ("copies/old/keep.rs", "k"),
+            ("copies/older.rs", "k"),
         ])?
         put(dir.path(), "outside.rs", "outside")?
         std.sys.Fs.symlink(dir.join("outside.rs")?, std.path.join(root, "link.rs"))?
         assert read_text(std.path.join(root, "link.rs"))? is .None
         let found: Vec<str> = []
         for file in scan(root)?.files { found.push(file.path.clone()) }
-        assert std.text.join(found, " ") == ".env.example .gitignore keep.rs"
+        assert std.text.join(found, " ") == ".env.example .gitignore copies/older.rs keep.rs"
     }
 }
