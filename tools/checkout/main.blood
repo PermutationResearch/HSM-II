@@ -141,7 +141,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
                 if left > 0 { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
             }
             // The record goes last, so that a stopped removal can be repeated.
-            std.sys.Fs.remove_tree(r.path)?
+            discard(p.work, r.path)?
             std.sys.Fs.remove_tree(std.path.join(p.state, name))?
         },
     }
@@ -149,7 +149,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Mac } { try { run(cli.parse<Cli>(std.os.args())?)? } catch {
+    provide { Mac, std.tasks.Tasks = std.tasks.PoolTasks } { try { run(cli.parse<Cli>(std.os.args())?)? } catch {
         Refused { why, exit } => { std.sys.Stdio.eprintln("checkout: $why"); exit },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("checkout: ${kind.message()}"); 1 },

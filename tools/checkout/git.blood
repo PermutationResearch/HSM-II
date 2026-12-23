@@ -6,9 +6,9 @@ pub struct Refused {
     pub exit: u8 = 2
 }
 
-pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Mac }
+pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Mac }
 
-pub extern service Mac {
+pub shareable extern service Mac {
     priv fn clonefile(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "clonefile"
 }
 
@@ -135,10 +135,24 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { Disk } {
 
 /// Copies a file, link or whole folder without copying its data. The two
 /// share storage until one of them is written.
-pub fn clone(from: str, to: str) needs { Disk } fails { Refused } {
+pub fn clone(from: str, to: str) needs { Mac } fails { Refused } {
     // 1: copy a link itself, not what it points to.
     try { provide { std.mem.Arena } { let _ = Mac.clonefile(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, 1)? } } catch {
         std.Malformed { .. } => fail Refused { why: "$from is not a usable name" },
         std.os.Errno { code } => fail Refused { why: "cannot clone $from: ${std.os.Errno { code }.message()} (the folder and the checkouts must be on the same APFS disk)" },
     }
 }
+
+/// Moves the checkout at `path` out of sight and leaves deleting it, which
+/// takes seconds, to a process that outlives us. That one also takes what an
+/// earlier one did not finish.
+pub fn discard(work: str, path: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if kind_of(path) is .None { return }
+    std.sys.Fs.rename(path, std.path.join(work, "$REMOVED${std.sys.Clock.wall().ns}"))?
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "nohup /bin/rm -rf -- \"$$0/$REMOVED\"* </dev/null >/dev/null 2>&1 &", work.clone()] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+/// No checkout can have such a name.
+priv const REMOVED: str = ".removed-"

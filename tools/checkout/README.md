@@ -40,9 +40,13 @@ checkout.
 
 ## Speed
 
-On this repository (13,014 files and 14 package folders), one run each: `new`
-8.1 s, `diff` 0.2 s, `apply --dry-run` 0.4 s, `rm` 11 s. `ovnfs new` took 1.7 s,
-since it copies nothing until a file is read.
+On this repository (13,156 files and 13 package folders holding some 100,000
+more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s. Files are cloned
+several at once. Most of the rest of `new` is macOS cloning the package folders.
+`rm` moves the checkout aside and a process of its own deletes it, 13 to 18 s
+here; the next `rm` finishes one that was cut off. One earlier run each: `diff`
+0.2 s, `apply --dry-run` 0.4 s. `ovnfs new` took 1.7 s, since it copies nothing
+until a file is read.
 
 ## Tests
 

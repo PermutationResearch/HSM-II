@@ -237,3 +237,13 @@ test("deleting unapplied work must be said out loud", (t) => {
   assert.ok(!existsSync(l.work));
   assert.equal(l.ok("ls"), "");
 });
+
+test("a deleted checkout leaves the disk, and so does one whose deletion was cut off", async (t) => {
+  const l = lab(t, { a: "a\n", "d/b": "b\n" });
+  l.ok("new", ".", "--name", "c");
+  mkdirSync(join(l.root, "work", ".removed-1", "d"), { recursive: true });
+  l.ok("rm", "c");
+  for (let i = 0; i < 100 && readdirSync(join(l.root, "work")).length > 0; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(readdirSync(join(l.root, "work")), []);
+  l.ok("new", ".", "--name", "c");
+});
