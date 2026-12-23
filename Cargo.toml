@@ -18,6 +18,7 @@ members = [
     "crates/company-os-provider-evidence-cli",
     "crates/company-os-pack-cli",
     "crates/company-os-run-capability",
+    "crates/company-os-run-diagnostics",
     "crates/company-os-remote-exec",
     "crates/company-os-decision-engine",
     "crates/company-os-governed-compiler",
@@ -78,6 +79,7 @@ company-os-core = { path = "crates/company-os-core" }
 # registry operations through this runner and the core-owned command ledger.
 company-os-command-runner = { path = "crates/company-os-command-runner" }
 company-os-run-capability = { path = "crates/company-os-run-capability" }
+company-os-run-diagnostics = { path = "crates/company-os-run-diagnostics" }
 company-os-decision-engine = { path = "crates/company-os-decision-engine" }
 company-os-governed-compiler = { path = "crates/company-os-governed-compiler" }
 company-os-world = { path = "crates/company-os-world" }
