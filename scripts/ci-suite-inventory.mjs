@@ -194,12 +194,14 @@ function inventory(root) {
 
   // Keep infrastructure-specific fixtures in the full matrix without
   // requiring every ordinary script shard to start pgvector or build Rust.
+  // The srt suite starts a real sandbox, which these runners do not install.
   const nativeScripts = new Map([
     ["scripts/handbook-approval-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
     ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-local-auth.test.mjs", "scripts:desktop-binding"],
+    ["scripts/srt-run.test.mjs", "scripts:srt"],
   ]);
   const nodeGroups = new Map();
   for (const path of canonical.filter(
@@ -217,9 +219,12 @@ function inventory(root) {
       cwd: ".",
       args: ["--test", ...files],
       inputs: files,
+      ...(directory === "scripts:srt" && { profile: "scenario" }),
       requirements: {
         notes: [
-          "Node 24; individual tests may require installed product dependencies and local toolchains",
+          directory === "scripts:srt"
+            ? "Run on macOS after: npm ci --ignore-scripts --prefix tools/srt"
+            : "Node 24; individual tests may require installed product dependencies and local toolchains",
         ],
       },
     });
@@ -365,6 +370,24 @@ function inventory(root) {
       inputs: [researchLiveSeries],
       requirements: {
         notes: ["Run with RESEARCH_LIVE_SERIES=1 and network access to the market data providers"],
+      },
+    });
+  }
+
+  // Like node:scripts:srt, this starts a real sandbox.
+  const ompSandbox = "tools/omp-extensions/tests/sandbox-real.test.ts";
+  if (canonical.includes(ompSandbox)) {
+    suites.push({
+      id: "bun:tools/omp-extensions/tests/sandbox-real",
+      kind: "bun",
+      runner: "bun",
+      cwd: "tools/omp-extensions",
+      profile: "scenario",
+      args: ["test", "./tests/sandbox-real.test.ts"],
+      inputs: [ompSandbox],
+      requirements: {
+        manifest: "tools/omp-extensions/package.json",
+        notes: ["Run on macOS after: bun install --frozen-lockfile in tools/omp-extensions"],
       },
     });
   }

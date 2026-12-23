@@ -326,16 +326,16 @@ test("all six setup/running budgets count complete elapsed time with strict boun
   chmodSync(date, 0o755);
   for (const id of bounded) {
     const job = jobs[id];
-    assert.equal(job["timeout-minutes"], 3, id);
+    assert.equal(job["timeout-minutes"], 4, id);
     const setup = stepNamed(job, "Enforce complete setup budget").run;
     const running = stepNamed(job, "Enforce total running budget").run;
-    for (const elapsed of [29, 30, 31]) {
+    for (const elapsed of [59, 60, 61]) {
       const result = shell(setup, {
         PATH: `${root}:${process.env.PATH}`,
         CI_SETUP_STARTED: String(1000 - elapsed),
         GITHUB_ENV: join(root, "env"),
       });
-      assert.equal(result.status === 0, elapsed < 30, `${id} setup ${elapsed}`);
+      assert.equal(result.status === 0, elapsed < 60, `${id} setup ${elapsed}`);
     }
     for (const elapsed of [149, 150, 151]) {
       const result = shell(running, {
