@@ -53,11 +53,29 @@ its weak spots on Haiku.
 python3 bench/agent-loops/run.py --out DIR --agents code-agent,claude --model haiku
 ```
 
+### Ten tasks, and two changes that did not help
+
+Four tasks were added later on 2026-12-23 (`retry-call`, `route-match`, `stock-ledger`, `text-wrap`),
+written before any agent ran on them. `tools/agent` with Haiku:
+
+| Variant | New tasks | All ten | Median cost | Records |
+| --- | --- | --- | --- | --- |
+| as it is | 18/24 | 48/60 | $0.0052 | `results-ten-tasks` |
+| told to test each promise in the documentation | 22/24 | 50/60 | $0.0063 | `results-ten-tasks-promise-rule` |
+| sent back once to review its work | 11/12 | not run | $0.0148 | `results-new-tasks-review-round` |
+
+Neither was kept. 50 against 48 is chance, and `invoice-split` fell from 5/6 to 1/6 with the new rule.
+After 12 runs each the rule led 12 to 10, so do not judge a rule on fewer than about 60 runs. The review
+round nearly tripled the cost for no visible gain.
+
+Sonnet passed the new tasks 12/12 at $0.0441 (`results-new-tasks-sonnet`). The model matters more than
+the wording of the rules.
+
 ## What is compared
 
-Six small bug reports, each with a repository, the tests its author would have, hidden tests and a
-known fix. Four are Python and two are JavaScript.
-They were written before either agent saw them. `run.py --verify` proves that every hidden test
+Ten small bug reports (the first tables use six of them), each with a repository, the tests its author would have, hidden tests and a
+known fix. Six are Python and four are JavaScript.
+They were written before the agents saw them. `run.py --verify` proves that every hidden test
 suite fails before the known fix and passes after it.
 
 Both agents get the same omp, model (`openai-codex/gpt-6-luna`), thinking level (`high`), report,

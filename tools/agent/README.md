@@ -44,9 +44,12 @@ With Haiku on 2026-12-23, on six bug reports scored by tests no agent sees
 29 against 25 is within chance; 29 against 17 is not. On Haiku it says "done"
 when it is wrong about one time in five, so review the diff.
 
-With Sonnet, two runs of each report: both passed 12/12, this agent in 18 s
-for $0.0466, Claude Code alone in 19 s for $0.0965. Use Sonnet (`--model
-sonnet`) when the check does not show the problem.
+On ten reports, four of them new, Haiku passed 48/60.
+
+With Sonnet, two runs of each of the six reports: both passed 12/12, this agent in 18 s
+for $0.0466, Claude Code alone in 19 s for $0.0965. It also passed the four
+new ones, 12/12. Use Sonnet (`--model sonnet`) when the check does not show the
+problem.
 
 On three simple tasks with a check that shows the problem
 (`bench/agent/compare.py`) both pass every time. This agent takes 16 s and

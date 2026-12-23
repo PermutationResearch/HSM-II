@@ -76,6 +76,8 @@ On a checkout of 11,229 files (three old copies of it, 27,190 files, were indexe
 
 `bench/code-index/history.mjs` asks 240 times for a file that a past commit changed, from the commit's subject (`history-2026-12-23.json`). The default search puts one first 146 times, and 200 times in the first five; before the ranking was tuned on half of these questions it was 135 and 189.
 
+Two ranking ideas were replayed on 452 such questions on 2026-12-23 and not kept. Matching word endings ("retries" finds "retry") helped keyword search a little (+0.020 mean reciprocal rank, 95% interval -0.001 to +0.041) but added nothing to the default search, and made the 24 plain questions below worse. Letting a file's other hits count for 20% gave the default search +0.008 (0.000 to +0.015), and +0.003 (-0.028 to +0.033) on 48 fresh questions about `crates/`.
+
 Accuracy on 24 questions with known answers over the 5,489 chunks of `crates/` (`bench/code-index/result-2026-12-23.json`). The Rust version scored the same; since then the default search went to 11, 16, 19 and 0.538:
 
 | Mode | Right file first | In the top 5 | In the top 10 | Mean reciprocal rank | Median time |
