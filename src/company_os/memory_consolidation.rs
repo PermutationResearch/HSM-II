@@ -490,6 +490,7 @@ mod tests {
                 },
                 is_latest: None,
                 ingest: None,
+                supersession: None,
             },
             parent_memory_ids: vec![m1, m2],
             method: "agent-draft-reviewed-v1".into(),

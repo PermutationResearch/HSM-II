@@ -2,7 +2,7 @@
 // Reuse before refetch (brief §14): Polymarket's market metadata (Gamma) for two minutes and its hourly price history for
 // five; books and everything else for 15 s. A reused answer keeps the observed_at of the read that fetched it.
 const MAX_BYTES=2_000_000, TTL=15_000, ttlFor=key=>key.startsWith('https://gamma-api.polymarket.com/')?120_000:key.startsWith('https://clob.polymarket.com/prices-history')?300_000:TTL;
-export function createMarketData({fetchImpl=fetch,now=()=>Date.now()}={}) {
+export function createMarketData({fetchImpl=fetch,now=()=>Date.now(),optimizedFallback=true}={}) {
   const cache=new Map(),inflight=new Map();
   async function get(url,{fresh=false}={}) {
     const key=String(url),old=cache.get(key);if(!fresh&&old&&now()-old.at<ttlFor(key))return old.value;
@@ -24,8 +24,24 @@ export function createMarketData({fetchImpl=fetch,now=()=>Date.now()}={}) {
     if(!Number.isInteger(limit)||limit<1||limit>10)throw new Error('Limit must be 1–10');
     if(!['active','all'].includes(status))throw new Error('Status must be active or all');
     const url=new URL('https://gamma-api.polymarket.com/public-search');url.searchParams.set('q',query.trim());url.searchParams.set('limit_per_type',String(limit));if(status==='active')url.searchParams.set('events_status','active');
-    const {data,observed_at}=await get(url);const events=(Array.isArray(data.events)?data.events:[]).slice(0,limit).map(event=>({title:String(event.title||'Untitled').slice(0,250),slug:typeof event.slug==='string'?event.slug:null,markets:(Array.isArray(event.markets)?event.markets:[]).filter(m=>status==='all'||m.closed===false).slice(0,8).map(m=>{const labels=parseList(m.outcomes),prices=parseList(m.outcomePrices),tokens=parseList(m.clobTokenIds);return {question:String(m.question||'Market').slice(0,300),closed:Boolean(m.closed),end_date:typeof m.endDate==='string'?m.endDate:null,liquidity:numeric(m.liquidityNum??m.liquidity),best_bid:numeric(m.bestBid),best_ask:numeric(m.bestAsk),spread:(numeric(m.bestBid)!==null&&numeric(m.bestAsk)!==null&&numeric(m.bestAsk)>=numeric(m.bestBid))?numeric(m.bestAsk)-numeric(m.bestBid):null,resolution_rules:typeof m.description==='string'?m.description.slice(0,3000):null,resolution_source:typeof m.resolutionSource==='string'?m.resolutionSource.slice(0,500):null,outcomes:labels.slice(0,10).map((label,i)=>{const price=numeric(prices[i]);return {label:String(label).slice(0,100),price:price!==null&&price>=0&&price<=1?price:null,token_id:tokens.length===labels.length&&typeof tokens[i]==='string'&&/^[0-9]{1,78}$/.test(tokens[i])?tokens[i]:null};})};})}));
-    return {kind:'polymarket',source:'Polymarket Gamma',query:query.trim(),observed_at,status,events,note:'Indicative market prices, not guaranteed executable quotes or calibrated probabilities.'};
+    let result,optimized=false,reduced=false,missing=0;
+    try{result=await get(url);}catch(error){
+      if(!optimizedFallback||error.message!=='Provider response exceeded the size limit')throw error;
+      optimized=true;url.searchParams.set('optimized','true');
+      try{result=await get(url);}catch(retry){if(retry.message!=='Provider response exceeded the size limit'||limit===1)throw retry;url.searchParams.set('limit_per_type','1');reduced=true;result=await get(url);}
+    }
+    const {data,observed_at}=result;
+    const selected=(Array.isArray(data.events)?data.events:[]).filter(event=>!optimized||status==='all'||event.closed===false).slice(0,limit).map(event=>({...event,markets:(Array.isArray(event.markets)?event.markets:[]).filter(m=>status==='all'||m.closed===false).slice(0,8)}));
+    if(optimized){
+      const all=selected.flatMap(event=>event.markets.map((market,index)=>({event,market,index}))),tasks=all.slice(0,16);missing+=all.length-tasks.length;let next=0;
+      await Promise.all(Array.from({length:Math.min(4,tasks.length)},async()=>{while(next<tasks.length){const {event,market,index}=tasks[next++];let detail=null;
+        if(typeof market.slug==='string'&&market.slug){try{const u=new URL('https://gamma-api.polymarket.com/markets');u.searchParams.set('slug',market.slug);u.searchParams.set('limit','1');const response=await get(u);const match=Array.isArray(response.data)?response.data.find(m=>m.slug===market.slug):null;if(match)detail={...match,_detail_observed_at:response.observed_at};}catch{/* Optimized facts remain available with missing details disclosed. */}}
+        if(detail)event.markets[index]=detail;else missing++;
+      }}));
+    }
+    const events=selected.map(event=>({title:String(event.title||'Untitled').slice(0,250),slug:typeof event.slug==='string'?event.slug:null,markets:event.markets.map(m=>{const labels=parseList(m.outcomes),prices=parseList(m.outcomePrices),tokens=parseList(m.clobTokenIds);return {question:String(m.question||'Market').slice(0,300),closed:Boolean(m.closed),...(optimized?{observed_at:m._detail_observed_at??observed_at}:{}),end_date:typeof m.endDate==='string'?m.endDate:null,liquidity:numeric(m.liquidityNum??m.liquidity),best_bid:numeric(m.bestBid),best_ask:numeric(m.bestAsk),spread:(numeric(m.bestBid)!==null&&numeric(m.bestAsk)!==null&&numeric(m.bestAsk)>=numeric(m.bestBid))?numeric(m.bestAsk)-numeric(m.bestBid):null,resolution_rules:typeof m.description==='string'?m.description.slice(0,3000):null,resolution_source:typeof m.resolutionSource==='string'?m.resolutionSource.slice(0,500):null,outcomes:labels.slice(0,10).map((label,i)=>{const price=numeric(prices[i]);return {label:String(label).slice(0,100),price:price!==null&&price>=0&&price<=1?price:null,token_id:tokens.length===labels.length&&typeof tokens[i]==='string'&&/^[0-9]{1,78}$/.test(tokens[i])?tokens[i]:null};})};})}));
+    const note=['Indicative market prices, not guaranteed executable quotes or calibrated probabilities.',optimized?'Oversized search used optimized results and up to 16 separate bounded market-detail reads; market timestamps show each read.':null,reduced?'Search was reduced to one provider result because the optimized response was oversized.':null,missing?`${missing} market${missing===1?'':'s'} had details unavailable; token IDs and rules may be missing.`:null].filter(Boolean).join(' ');
+    return {kind:'polymarket',source:'Polymarket Gamma',query:query.trim(),observed_at,status,events,note};
   }
   async function polymarketHistory({token_id,interval='1w'}) {
     if(typeof token_id!=='string'||!/^[0-9]{1,78}$/.test(token_id))throw new Error('Use a numeric Polymarket outcome token ID');
@@ -79,7 +95,7 @@ export function createMarketData({fetchImpl=fetch,now=()=>Date.now()}={}) {
     if(!Number.isInteger(limit)||limit<1||limit>5000)throw new Error('Limit must be 1–5000');
     if(start_time!==undefined&&(typeof start_time!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(start_time)))throw new Error('Use a YYYY-MM-DD start date');
     const url=new URL('https://community-api.coinmetrics.io/v4/timeseries/asset-metrics');url.searchParams.set('assets',asset);url.searchParams.set('metrics',metrics.join(','));url.searchParams.set('frequency','1d');url.searchParams.set('page_size',String(limit));if(start_time)url.searchParams.set('start_time',start_time);
-    const {data,observed_at}=await get(url);if(!Array.isArray(data?.data))throw new Error('Provider returned an invalid metric history');if(data.data.some(row=>!row||row.asset!==asset))throw new Error('Provider metric history does not match the requested asset');return {kind:'coinmetrics',source:'Coin Metrics Community API',asset,observed_at,metrics,row_count:Math.min(data.data.length,limit),rows:data.data.slice(0,limit).map(row=>({time:row.time,values:Object.fromEntries(metrics.map(id=>{return [id,numeric(row[id])];}))})),has_more:Boolean(data.next_page_token),note:'Community data has non-commercial licensing restrictions; source timestamps are not historical publication timestamps. Coverage varies by asset and metric.'};
+    const {data,observed_at}=await get(url);if(!Array.isArray(data?.data))throw new Error('Provider returned an invalid metric history');if(data.data.some(row=>!row||row.asset!==asset))throw new Error('Provider metric history does not match the requested asset');return {kind:'coinmetrics',source:'Coin Metrics Community API',asset,observed_at,metrics,presentation_hints:{already_displayed:'one chart per metric (up to three)',note:'The charts are on screen; cite rows instead of drawing them again.'},row_count:Math.min(data.data.length,limit),rows:data.data.slice(0,limit).map(row=>({time:row.time,values:Object.fromEntries(metrics.map(id=>{return [id,numeric(row[id])];}))})),has_more:Boolean(data.next_page_token),note:'Community data has non-commercial licensing restrictions; source timestamps are not historical publication timestamps. Coverage varies by asset and metric.'};
   }
   async function chainTvl({chain,limit=30}) {
     if(typeof chain!=='string'||!['Solana','Ethereum','BSC','Robinhood'].includes(chain))throw new Error('Use a supported chain');

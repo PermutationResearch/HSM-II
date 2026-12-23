@@ -1,10 +1,10 @@
 use chrono::{TimeZone, Utc};
 use company_os_core::decision_episode::{
-    DecisionAlternative, DecisionCommand, DecisionEpisode, DecisionEpisodeDocumentV1, DecisionMode,
-    DecisionResolution, ExpectedOutcome, HumanIntervention, InterventionKind,
-    InterventionReasonCode, LearningActivationStatus, LearningProposal, MissingContext,
-    OpenDecision, OutcomeComparison, OutcomeDirection, OutcomeMeasure, OutcomeObservation,
-    OutcomeStatus, OutcomeValue, ProvenanceClass, Recommendation,
+    DecisionAlternative, DecisionCommand, DecisionEpisode, DecisionEpisodeDocumentV1,
+    DecisionEvent, DecisionMode, DecisionResolution, ExpectedOutcome, HumanIntervention,
+    InterventionKind, InterventionReasonCode, LearningActivationStatus, LearningProposal,
+    MissingContext, OpenDecision, OutcomeComparison, OutcomeDirection, OutcomeMeasure,
+    OutcomeObservation, OutcomeStatus, OutcomeValue, ProvenanceClass, Recommendation,
 };
 use uuid::Uuid;
 
@@ -86,6 +86,7 @@ fn recommendation_is_advice_not_resolution_or_authority() {
             confidence: 0.78,
             evidence_refs: vec!["contract:customer-a:v4".into()],
             recommended_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+            model_provenance: None,
         }))
         .expect("recommendation should be recordable");
 
@@ -113,6 +114,7 @@ fn recommendation_must_select_a_declared_alternative() {
             confidence: 0.51,
             evidence_refs: vec!["note:unverified".into()],
             recommended_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+            model_provenance: None,
         }))
         .expect_err("recommendations cannot expand the sealed choice set");
 
@@ -128,6 +130,7 @@ fn automated_resolution_cannot_silently_depart_from_the_recommendation() {
             confidence: 0.78,
             evidence_refs: vec!["contract:customer-a:v4".into()],
             recommended_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+            model_provenance: None,
         }))
         .unwrap();
 
@@ -153,6 +156,7 @@ fn persisted_events_replay_to_the_same_decision_state() {
         confidence: 0.78,
         evidence_refs: vec!["contract:customer-a:v4".into()],
         recommended_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+        model_provenance: None,
     };
     let resolution = DecisionResolution {
         option_key: "customer-a".into(),
@@ -177,6 +181,17 @@ fn persisted_events_replay_to_the_same_decision_state() {
 }
 
 #[test]
+fn legacy_recommendation_event_preserves_its_hash_input_bytes() {
+    let legacy = concat!(
+        r#"{"kind":"recommendation_recorded","body":{"option_key":"customer-a","#,
+        r#""rationale":"Higher contractual service priority.","confidence":0.78,"#,
+        r#""evidence_refs":["contract:customer-a:v4"],"recommended_at":"2026-09-13T12:01:00Z"}}"#,
+    );
+    let event: DecisionEvent = serde_json::from_str(legacy).unwrap();
+    assert_eq!(serde_json::to_string(&event).unwrap(), legacy);
+}
+
+#[test]
 fn versioned_document_is_the_replayable_adapter_contract() {
     let input = open_decision_input();
     let (_, event) = DecisionEpisode::open(input.clone())
@@ -187,6 +202,7 @@ fn versioned_document_is_the_replayable_adapter_contract() {
             confidence: 0.78,
             evidence_refs: vec!["contract:customer-a:v4".into()],
             recommended_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+            model_provenance: None,
         }))
         .unwrap();
 
@@ -216,6 +232,7 @@ fn human_override_records_the_judgment_before_resolution() {
             confidence: 0.78,
             evidence_refs: vec!["contract:customer-a:v4".into()],
             recommended_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+            model_provenance: None,
         }))
         .unwrap();
 

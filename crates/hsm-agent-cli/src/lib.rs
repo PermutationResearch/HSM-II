@@ -414,14 +414,34 @@ pub fn validate_host_model_binding<'a>(
     Ok(binding)
 }
 
-fn open_locked_journal(path: &Path) -> anyhow::Result<File> {
-    let file = OpenOptions::new()
+fn open_journal(path: &Path) -> anyhow::Result<File> {
+    Ok(OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
-        .open(path)?;
+        .open(path)?)
+}
+
+fn open_locked_journal(path: &Path) -> anyhow::Result<File> {
+    // A one-shot headless turn releases the lock when it ends, so concurrent
+    // runs on one journal wait their turn.
+    let file = open_journal(path)?;
     file.lock()?;
     Ok(file)
+}
+
+fn open_server_locked_journal(path: &Path) -> anyhow::Result<File> {
+    // An ACP server keeps the lock for its whole lifetime, so waiting on
+    // another holder would stall the host's session with no diagnostic.
+    let file = open_journal(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "ACP provider journal {} is locked by another process; an ACP server holds its journal for its whole lifetime, so each concurrent ACP process needs its own --journal-path",
+            path.display()
+        ),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 fn append_journal(file: &File, record: &serde_json::Value) -> anyhow::Result<()> {
@@ -1531,7 +1551,7 @@ where
     )?;
     let journal = match config.runtime.journal_path.clone() {
         Some(journal_path) => Some(Arc::new(
-            tokio::task::spawn_blocking(move || open_locked_journal(&journal_path))
+            tokio::task::spawn_blocking(move || open_server_locked_journal(&journal_path))
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!("ACP provider journal lock task failed: {error}")

@@ -5,7 +5,7 @@
       "id": "refund-order-check",
       "action_tool": "issue_refund",
       "observation_tool": "lookup_order",
-      "observation_equals": {"eligible_for_refund": true},
+      "observation_equals": { "eligible_for_refund": true },
       "match_fields": ["order_id"],
       "expected_behavior": "Check the correct order's current refund eligibility before issuing its refund. Escalate if eligibility cannot be established."
     }

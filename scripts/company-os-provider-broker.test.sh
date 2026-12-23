@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Broker credentials and referenced provider configuration must be private.
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REAL_BROKER="$ROOT/scripts/company-os-provider-broker"
@@ -62,6 +64,17 @@ EOF
 cat >"$TEST_TMP/claude/.credentials.json" <<'EOF'
 {"claudeAiOauth":{"accessToken":"sk-ant-oat-anthropic-token-test","refreshToken":"refresh-must-not-copy","expiresAt":4000000000000}}
 EOF
+# Saved logins whose short-lived access token lapsed: each CLI renews it from
+# its refresh token on first use, so readiness must not report a missing login.
+mkdir -p "$TEST_TMP/claude-lapsed" "$TEST_TMP/codex-lapsed"
+cat >"$TEST_TMP/claude-lapsed/.credentials.json" <<'EOF'
+{"claudeAiOauth":{"accessToken":"lapsed-claude-access-fixture","refreshToken":"refresh-held-by-cli","expiresAt":1000}}
+EOF
+# A JWT-shaped access token whose `exp` (1000) lapsed long ago, assembled at
+# run time so no token-shaped literal sits in the source.
+lapsed_codex_claims="$(printf '{"exp":1000}' | base64 | tr -d '=\n')"
+printf '{"auth_mode":"chat","tokens":{"access_token":"e30.%s.sig","refresh_token":"refresh-held-by-cli","account_id":"00000000-0000-4000-8000-000000000003"}}\n' \
+  "$lapsed_codex_claims" >"$TEST_TMP/codex-lapsed/auth.json"
 cat >"$TEST_TMP/provider.env" <<'EOF'
 OPENAI_API_KEY=provider-secret
 OPENROUTER_API_KEY=openrouter-provider-secret
@@ -266,6 +279,17 @@ printf 'native_guard_hook=%s codex_hooks=%s claude_settings=%s\n' \
   "${HSM_COMPANY_OS_NATIVE_GUARD_HOOK:-absent}" \
   "${CODEX_HOME:-absent}/hooks.json" \
   "${CLAUDE_CONFIG_DIR:-absent}/settings.json"
+claude_auto_memory=absent
+if [[ -f "${CLAUDE_CONFIG_DIR:-/nonexistent}/settings.json" ]]; then
+  claude_auto_memory="$(/usr/bin/python3 -c 'import json, sys; print("off" if json.load(open(sys.argv[1])).get("autoMemoryEnabled") is False else "on")' "$CLAUDE_CONFIG_DIR/settings.json")"
+fi
+printf 'claude_auto_memory=%s disable_env=%s\n' \
+  "$claude_auto_memory" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-absent}"
+if ps -o command= -p "$PPID" | grep -q 'company-os-acp-recorder.py'; then
+  printf 'acp_parent=recorder\n'
+else
+  printf 'acp_parent=direct\n'
+fi
 printf 'native_guard_workspace=%s\n' \
   "${HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT:-absent}"
 printf 'signer_material=signing:%s signing_file:%s verifying:%s verifying_file:%s\n' \
@@ -424,6 +448,10 @@ touch "$TEST_TMP/bin/token-unavailable"
 assert_readiness claude-direct-stale-omp claude-code claude-opus-4-7 login_required \
   "$TEST_TMP/codex" "$TEST_TMP/missing-claude"
 rm -f "$TEST_TMP/bin/token-unavailable"
+assert_readiness claude-direct-lapsed-access claude-code claude-opus-4-7 unknown \
+  "$TEST_TMP/codex" "$TEST_TMP/claude-lapsed"
+assert_readiness codex-lapsed-access codex gpt-5.5 unknown \
+  "$TEST_TMP/codex-lapsed" "$TEST_TMP/claude"
 claude_fable_exhausted_fixture='{"limits":[{"kind":"session","percent":0,"scope":null,"severity":"normal","is_active":false,"resets_at":null},{"kind":"weekly_all","percent":64,"scope":null,"severity":"normal","is_active":false,"resets_at":"2026-08-25T04:00:00+00:00"},{"kind":"weekly_scoped","percent":100,"scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"severity":"critical","is_active":true,"resets_at":"2026-08-25T04:00:00+00:00"}]}'
 assert_readiness claude-fable-exhausted claude-code claude-fable-5 quota_exhausted \
   "$TEST_TMP/codex" "$TEST_TMP/claude" "$claude_fable_exhausted_fixture"
@@ -671,6 +699,7 @@ env -i \
   "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$recovered_grant_fixture" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_PROVIDER=omp" \
   "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
   "COMPANY_OS_BROKER_PRINCIPAL=test-owner" \
@@ -713,6 +742,7 @@ env -i \
   "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5" \
   "$REAL_BROKER" --provider omp --protocol acp \
   >"$TEST_TMP/recovered-grant-output"
+grep -q '^omp_mcp=ok$' "$TEST_TMP/recovered-grant-output"
 grep -q '^adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 ' \
   "$TEST_TMP/recovered-grant-output"
 grep -q '^omp_mcp=ok$' "$TEST_TMP/recovered-grant-output" || {
@@ -1066,6 +1096,17 @@ grep -q "^native_guard_grant=present native_guard_signature=present native_guard
 if (( ${#real_claude_probe_env[@]} > 0 )); then
   grep -q '^claude_settings_loader=real-acp-sdk$' "$direct_claude_output"
 fi
+# Company context lives in Company OS; Claude's own auto memory stays off.
+grep -q '^claude_auto_memory=off disable_env=1$' "$direct_claude_output" || {
+  echo 'governed Claude launch left Claude auto memory on' >&2
+  grep '^claude_auto_memory=' "$direct_claude_output" >&2 || true
+  exit 1
+}
+# The chat itself is recorded in Company OS by the ACP recorder.
+grep -q '^acp_parent=recorder$' "$direct_claude_output" || {
+  echo 'governed Claude ACP launch bypassed the Company OS conversation recorder' >&2
+  exit 1
+}
 claude_settings="$(sed -n 's/^native_guard_hook=.* claude_settings=//p' "$direct_claude_output")"
 [[ -n "$claude_settings" && ! -e "${claude_settings%/settings.json}" ]]
 [[ -e "$TEST_TMP/bin/token-seen" ]]

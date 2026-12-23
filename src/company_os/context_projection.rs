@@ -341,8 +341,7 @@ impl ContextProjectionSnapshot {
 
 fn inline_text(value: &str) -> String {
     redact_secret_text(value)
-        .replace('\n', " ")
-        .replace('\r', " ")
+        .replace(['\n', '\r'], " ")
         .replace('`', "'")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

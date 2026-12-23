@@ -17,13 +17,13 @@ Paperclip's external adapter, but it is **Company OS-native first** and makes
 
 Capability declaration:
 
-| Capability | Value |
-| --- | --- |
-| `supportsInstructionsBundle` | true |
-| `supportsLocalAgentJwt` | true |
-| `supportsSkills` | true |
+| Capability                          | Value |
+| ----------------------------------- | ----- |
+| `supportsInstructionsBundle`        | true  |
+| `supportsLocalAgentJwt`             | true  |
+| `supportsSkills`                    | true  |
 | `requiresMaterializedRuntimeSkills` | false |
-| `supportsModelProfiles` | false |
+| `supportsModelProfiles`             | false |
 
 The runner, not Company OS, materializes desired skills. This keeps compute and
 runtime-specific files outside the server while preserving a durable desired
@@ -271,9 +271,12 @@ Every Company OS agent searches through one gateway
 - tool: `company_web_search`, an HTTP client of
   `POST /api/company/companies/:company_id/web-search`; there is no local
   fallback (`web_search` runs the same providers without cache or evidence)
-- providers, tried in order until one returns a hit: SearXNG (`SEARXNG_URL`),
-  Brave (`BRAVE_API_KEY`), Serper (`SERPER_API_KEY`), DuckDuckGo (no key).
-  `HSM_WEB_SEARCH_PROVIDERS=brave,duckduckgo` sets another order; a provider
+- a SearXNG service in `SEARXNG_URL` is exclusive: every query goes to it and
+  to no other provider, even when it fails. `HSM_COMPANY_OS_OFFLINE=1` refuses
+  to search without one
+- otherwise providers are tried in order until one returns a hit: Brave
+  (`BRAVE_API_KEY`), Serper (`SERPER_API_KEY`), DuckDuckGo (no key).
+  `HSM_WEB_SEARCH_PROVIDERS=duckduckgo,brave` sets another order; a provider
   without its configuration is skipped
 - one result shape for every provider: `{title, url, content}`, 6 results by
   default, 10 at most

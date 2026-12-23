@@ -32,34 +32,34 @@ Every message is one JSON envelope (`schema: hsm.telemetry.v1`) posted to
 $HSM_TELEMETRY_KEY` — a shared key that only keeps drive-by noise out of the
 collector.
 
-| Field | Content |
-| --- | --- |
-| `schema` | `hsm.telemetry.v1` |
-| `category` | `technical_usage` for everything below |
-| `event_type` | `hsm.session.start`, `hsm.dau.ping`, `hsm.heartbeat`, `llm.request` |
-| `timestamp_rfc3339` | when the event was created |
-| `session_id` | random UUID per process start |
-| `install_id` | random UUID minted by `install.sh`, never derived from hardware, account, or network |
-| `app_version` | Company OS crate version |
-| `os`, `arch` | e.g. `linux`, `aarch64` (the container's, not the host's) |
-| `binary` | `hsm_console` |
-| `consent` | the three booleans the client was configured with; conversation and account are always `false` on installs |
-| `payload` | per event, below |
+| Field               | Content                                                                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `schema`            | `hsm.telemetry.v1`                                                                                         |
+| `category`          | `technical_usage` for everything below                                                                     |
+| `event_type`        | `hsm.session.start`, `hsm.dau.ping`, `hsm.heartbeat`, `llm.request`                                        |
+| `timestamp_rfc3339` | when the event was created                                                                                 |
+| `session_id`        | random UUID per process start                                                                              |
+| `install_id`        | random UUID minted by `install.sh`, never derived from hardware, account, or network                       |
+| `app_version`       | Company OS crate version                                                                                   |
+| `os`, `arch`        | e.g. `linux`, `aarch64` (the container's, not the host's)                                                  |
+| `binary`            | `hsm_console`                                                                                              |
+| `consent`           | the three booleans the client was configured with; conversation and account are always `false` on installs |
+| `payload`           | per event, below                                                                                           |
 
 `hsm.heartbeat` (every `HSM_TELEMETRY_HEARTBEAT_SECS`, default 900 s, minimum 60 s):
 
-| Payload field | Content |
-| --- | --- |
-| `uptime_seconds` | seconds since the API process started |
-| `interval_seconds` | the configured heartbeat interval |
-| `postgres_ok` | whether `SELECT 1` succeeded |
-| `workers.status` | the supervision verdict (`healthy`, `degraded`, …) |
-| `workers.registered` | number of registered workers |
-| `workers.failing` | number of failing workers |
-| `runs_by_status` | counts of `agent_runs` started in the last interval, keyed by status (`success`, `error`, `cancelled`, `running`) |
-| `companion` | the `HSM_COMPANY_OS_COMPANION` setting |
-| `profile` | `companion`, `full`, or `dev` |
-| `image_digest` | the first 16 hex characters of the running image digest |
+| Payload field        | Content                                                                                                                                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uptime_seconds`     | seconds since the API process started                                                                                                                                                                                 |
+| `interval_seconds`   | the configured heartbeat interval                                                                                                                                                                                     |
+| `postgres_ok`        | whether `SELECT 1` succeeded                                                                                                                                                                                          |
+| `workers.status`     | the supervision verdict (`healthy`, `degraded`, …)                                                                                                                                                                    |
+| `workers.registered` | number of registered workers                                                                                                                                                                                          |
+| `workers.failing`    | number of failing workers                                                                                                                                                                                             |
+| `runs_by_status`     | Counts of `agent_runs` started in the last interval, keyed by status (`success`, `error`, `cancelled`, `running`). An empty object means zero runs. A null value means PostgreSQL or the count query was unavailable. |
+| `companion`          | the `HSM_COMPANY_OS_COMPANION` setting                                                                                                                                                                                |
+| `profile`            | `companion`, `full`, or `dev`                                                                                                                                                                                         |
+| `image_digest`       | the first 16 hex characters of the running image digest                                                                                                                                                               |
 
 `llm.request` (one per model call, from the LLM client): provider name, model
 name, HTTP outcome, latency and token counts. Never the prompt or the

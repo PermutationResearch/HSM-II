@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const catalog = JSON.parse(readFileSync(resolve(root, "config/dsh-company-os-adaptations.v1.json"), "utf8"));
+const catalog = JSON.parse(
+  readFileSync(resolve(root, "config/dsh-company-os-adaptations.v1.json"), "utf8"),
+);
 
 test("DSH adaptation catalog is exhaustive, unique, pinned, and activation-safe", () => {
   assert.equal(catalog.schema, "hsm.company_os.dsh_adaptation_catalog.v1");
@@ -50,7 +52,10 @@ test("all twenty former candidates resolve through a checked-in native port cont
   for (const port of ports.ports) {
     const entry = catalog.entries.find((candidate) => candidate.id === port.adaptation_id);
     assert.ok(entry, port.adaptation_id);
-    assert.ok(["native_equivalent", "partial_equivalent"].includes(entry.status), port.adaptation_id);
+    assert.ok(
+      ["native_equivalent", "partial_equivalent"].includes(entry.status),
+      port.adaptation_id,
+    );
     assert.ok(entry.native_refs.includes(port.target_ref), port.adaptation_id);
     assert.equal(port.validation.contract_test, true, port.adaptation_id);
     assert.ok(port.implementation.length > 0, port.adaptation_id);
@@ -62,7 +67,10 @@ test("Marketplace renders the canonical adaptation API with honest status langua
     resolve(root, "web/company-console/app/components/workspace/DshAdaptationCatalog.tsx"),
     "utf8",
   );
-  const page = readFileSync(resolve(root, "web/company-console/app/workspace/marketplace/page.tsx"), "utf8");
+  const page = readFileSync(
+    resolve(root, "web/company-console/app/workspace/marketplace/page.tsx"),
+    "utf8",
+  );
   assert.match(component, /\/api\/company\/dsh-adaptations/);
   assert.match(component, /\/api\/company\/dsh-native-ports/);
   assert.match(component, /DshNativePortSurface/);
@@ -76,12 +84,21 @@ test("Marketplace renders the canonical adaptation API with honest status langua
 test("live Company OS route owns the same checked-in contract", () => {
   const module = readFileSync(resolve(root, "src/company_os/dsh_adaptation_catalog.rs"), "utf8");
   const router = readFileSync(resolve(root, "src/company_os/http_api.rs"), "utf8");
-  assert.match(module, /include_str!\("\.\.\/\.\.\/config\/dsh-company-os-adaptations\.v1\.json"\)/);
+  assert.match(
+    module,
+    /include_str!\("\.\.\/\.\.\/config\/dsh-company-os-adaptations\.v1\.json"\)/,
+  );
   assert.match(module, /catalog_import_is_not_activation/);
   assert.match(module, /source_reuse_requires_license_clearance/);
   assert.match(module, /\/api\/company\/dsh-adaptations/);
   assert.match(module, /\/api\/company\/dsh-native-ports/);
-  assert.match(router, /merge\(dsh_adaptation_catalog::router\(\)\)/);
+  assert.match(router, /\.merge\(families::self_improvement_routes\(\)\)/);
+  const families = readFileSync(resolve(root, "src/company_os/http_api/families.rs"), "utf8");
+  const enabled = families.match(
+    /#\[cfg\(feature = "self-improvement"\)\]\s+pub\(super\) fn self_improvement_routes\(\)[^{]*\{[^}]*\}/,
+  );
+  assert.ok(enabled, "missing feature-enabled self-improvement router");
+  assert.match(enabled[0], /\.merge\(os::dsh_adaptation_catalog::router\(\)\)/);
 });
 
 test("company adoption stays unavailable until governed validation and promotion", () => {

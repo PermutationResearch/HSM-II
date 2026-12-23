@@ -350,7 +350,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "auth.status",
     path: ["auth", "status"],
-    aliases: [["status"]],
+    aliases: [["status"], ["whoami"]],
     summary: "Show whether this CLI is signed in, as whom, and to which company.",
     description: "From a source checkout, `company-os status` is the launcher's workspace check (see `stack status`); use `auth status` for sign-in state.",
     effect: "read",

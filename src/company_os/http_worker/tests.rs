@@ -4990,6 +4990,83 @@ async fn native_preflight_refusal_creates_no_run_and_is_ledgered(pool: PgPool) {
     assert_eq!(receipts[0].0["http_status"], 424);
 }
 
+/// A directive that passes the spawn boundary's brief check, so tests reach
+/// the refusal they are about.
+const STRUCTURED_SPAWN_DIRECTIVE: &str = "Probe the refusal ledger for this parent run.\n\
+     Scope: governance_events for the parent run only.\n\
+     Done when: you report whether a refusal receipt exists.\n\
+     Do not: write anything.";
+
+/// An unstructured directive is refused at the spawn boundary before any
+/// ledger work, and the refusal is receipted like every other spawn 4xx.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn unstructured_subagent_directive_is_refused_and_receipted(pool: PgPool) {
+    let (company_id, task_id) = seed_native_receipt_task(&pool, "subagent-directive-refusal").await;
+    let parent_run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs(company_id,task_id,status,meta,external_system)
+           VALUES($1,$2,'running','{"task_lifecycle_authority":"none"}'::jsonb,'spawn-refusal-test')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed running parent run");
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "spawn-refusal-requester".to_string(),
+        platform_authority: false,
+    };
+
+    let (status, body) = post_spawn_subagent(
+        State(state),
+        Path((company_id, parent_run_id)),
+        HeaderMap::new(),
+        Extension(admission),
+        Json(SpawnSubagentBody {
+            role: "scout".to_string(),
+            directive: "Look through the refusal ledger for this parent run and tell me \
+                        anything that seems off about it."
+                .to_string(),
+            spawn_key: None,
+            approval_event_id: None,
+            confirm: false,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body.0["error"], "subagent_directive_unstructured");
+    assert!(
+        body.0["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Done when")),
+        "the refusal names what is missing: {}",
+        body.0
+    );
+
+    let payload: SqlxJson<Value> = sqlx::query_scalar(
+        "SELECT payload FROM governance_events \
+          WHERE company_id=$1 AND action='subagent_spawn_refused' \
+            AND subject_type='agent_run' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(parent_run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("refusal must be ledgered, not just returned to the caller");
+    assert_eq!(payload.0["reason"], "subagent_directive_unstructured");
+    assert_eq!(payload.0["http_status"], 400);
+    let spawns: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM company_os_subagent_spawns WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count spawns");
+    assert_eq!(spawns, 0, "a refused directive leaves no ledger row");
+}
+
 /// hsm-refusal-receipts-g3ki: a 4xx from the subagent spawn surface must land
 /// a `subagent_spawn_refused` governance event anchored on the parent run.
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
@@ -5019,7 +5096,7 @@ async fn ungranted_subagent_spawn_is_refused_and_receipted(pool: PgPool) {
         Extension(admission),
         Json(SpawnSubagentBody {
             role: "scout".to_string(),
-            directive: "probe the refusal ledger".to_string(),
+            directive: STRUCTURED_SPAWN_DIRECTIVE.to_string(),
             spawn_key: None,
             approval_event_id: None,
             confirm: false,

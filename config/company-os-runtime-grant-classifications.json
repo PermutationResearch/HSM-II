@@ -6,23 +6,65 @@
   "legacy_grant_baseline": {
     "cutoff_migration": "20260728010000",
     "snapshot_through_migration": "20260819010000",
-    "reviewed_at": "2026-08-20",
-    "table_count": 329,
-    "sha256": "b19050b50f9234a47c776ef73a5b5906be85744cb26e47563ff34eb3a4440248",
+    "reviewed_at": "2026-12-12",
+    "table_count": 318,
+    "sha256": "404747422f0a3e65e8a6cd650e4ca55fcbf5e699bb49f6d6fd534327552aecaa",
     "external_legacy_tables": [
       "_sqlx_migrations",
       "agent_channel_messages_stored",
       "agent_runs_stored",
-      "chunk_adjacency",
-      "chunk_relationships",
-      "company_artifact_manifests",
       "company_memory_entries_stored",
-      "company_native_sidecar_records",
-      "governance_events_stored",
-      "knowledge_source_chunks",
-      "reembedding_queue"
+      "governance_events_stored"
     ],
-    "policy": "Exact table and column privilege rows for the reviewed snapshot through migration 20260819010000, plus explicitly enumerated legacy/renamed tables. Later tables require explicit classifications; baseline changes require deliberate review."
+    "policy": "Exact table and column privilege rows for the reviewed snapshot through migration 20260819010000, plus explicitly enumerated legacy/renamed tables. Later tables require explicit classifications; baseline changes require deliberate review.",
+    "review": {
+      "source": "SQLx at e52e4a8db produced 323 unclassified granted tables. Six external tables in the original 329 were absent. They now require explicit classification if installed.",
+      "excluded_external_tables": [
+        "chunk_adjacency",
+        "chunk_relationships",
+        "company_artifact_manifests",
+        "company_native_sidecar_records",
+        "knowledge_source_chunks",
+        "reembedding_queue"
+      ],
+      "conversions": {
+        "company_projection_repair_receipts": "20261006040000:331",
+        "company_review_delivery_receipts": "20261004040000:140",
+        "company_review_delivery_sync_events": "20261006041000:237",
+        "company_run_fork_projection_repair_receipts": "20261006040000:333",
+        "company_workflow_frame_projection_repair_receipts": "20261006040000:332"
+      },
+      "conversion_scope": "Five legacy tables became views. The separately classified company_tool_cycle_journal_head_repair_receipts also became a view in 20261006040000:334,405.",
+      "privilege_changes": {
+        "agent_channel_messages_stored": ["20260915070000:15"],
+        "agent_channels": ["20261003210000:19"],
+        "agent_run_traces": ["20260921030000:5"],
+        "agent_runs_stored": ["20260901020000:26"],
+        "chat_thread_messages": ["20261004010000:19"],
+        "chat_threads": ["20261004010000:5"],
+        "companies": ["20260823030000:8", "20260904080000:21", "20261010010000:7"],
+        "company_agents": ["20261006120000:23"],
+        "company_approval_requests": ["20260827160000:14"],
+        "company_autonomy_policies": ["20261014120000:6"],
+        "company_data_sync_runs": ["20260918010000:59"],
+        "company_eval_runs": ["20260827010000:16"],
+        "company_llm_gateway_policy": ["20261001030500:26"],
+        "company_memory_admission_receipts": ["20260901060000:9"],
+        "company_memory_entries_stored": ["20260927010000:3"],
+        "company_passport_sessions": ["20260823010000:6", "20260902030000:5"],
+        "governance_events_stored": ["20260901050000:16", "20261004030000:13", "20261004040000:5"],
+        "llm_gateway_events": ["20260924010000:3", "20260929010000:4"],
+        "memory_chunks": ["20260927010000:7"],
+        "model_parity_verdicts": ["20261212010000:3"],
+        "model_pricing": ["20260929010000:18"],
+        "run_execution_events": ["20260821010000:4"],
+        "self_improvement_skills": ["20261001140000:6"],
+        "tasks": ["20261001010000:21"],
+        "trace_router_decisions": ["20260831020000:21"],
+        "trace_skill_promotions": ["20261010030000:2"]
+      },
+      "verified": "Fresh and upgraded PostgreSQL 16 schemas agree. The cutoff remains 20260819010000. Effective privileges changed with column additions and the UPDATE revocation on trace_router_decisions (20260831020000:21)."
+    }
   },
   "tables": {
     "company_connector_session_events": {
@@ -35,37 +77,25 @@
     },
     "company_extension_effect_policy_challenges": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/webauthn_api.rs reads the challenge identity from runtime_pool before starting the executor-side WebAuthn approval flow. Challenge mutation remains with the separately granted executor lane.",
       "granted_by": "20260820030000"
     },
     "company_gateway_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/gateway.rs reads idempotency and delivery history and appends inbound, queued, delivered, and failed events. The ledger is append-only; no UPDATE or DELETE path exists.",
       "granted_by": "20260820030000"
     },
     "company_gateway_outbox": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/gateway.rs queues outbound work, lists/claims it, and settles delivery or retry state. No production DELETE path exists.",
       "granted_by": "20260820030000"
     },
     "company_gateway_threads": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/gateway.rs resolves existing platform threads and inserts the immutable task binding on first inbound message. No production UPDATE or DELETE path exists.",
       "granted_by": "20260820030000"
     },
@@ -75,25 +105,38 @@
     },
     "company_os_run_fork_workspace_promotions": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/run_fork.rs reads and prepares immutable promotion intent, then performs the trigger-constrained prepared-to-applied UPDATE. No production DELETE path exists.",
       "granted_by": "20260820030000"
     },
     "company_principal_tokens": {
-      "consumer": "none",
-      "must_never_grant": true,
-      "reason": "SECURITY CRITICAL. Contains bearer token hashes and the raw authority projection. Migration 20260810178000 explicitly revokes runtime SELECT and exposes only constrained SECURITY DEFINER functions such as company_authenticate_principal_token(), company_find_active_principal_token(), and the issue/rotate/revoke surfaces. Direct runtime table grants would disclose credential material or bypass lifecycle guards."
+      "consumer": "hsm_company_runtime",
+      "requires": [],
+      "requires_columns": {
+        "SELECT": [
+          "authorization_version",
+          "company_id",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "id",
+          "last_used_at",
+          "principal",
+          "principal_id",
+          "principal_kind",
+          "revocation_reason",
+          "revoked_at",
+          "revoked_by",
+          "rotated_from",
+          "status"
+        ]
+      },
+      "evidence": "20260810178000:442–451 revokes table reads and restricts discovery to metadata. 20261206010000:3 adds authorization_version. src/company_os/governed_effect.rs:182 reads principal_id. Bearer hashes and table-wide access stay forbidden.",
+      "granted_by": "20261206010000"
     },
     "company_reputation_outbox": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "UPDATE"],
       "evidence": "src/company_os/reputation_outbox.rs reads ready deliveries and records success receipts or retry state. INSERT is performed only by SECURITY DEFINER terminal-receipt/feedback triggers; no runtime DELETE path exists.",
       "granted_by": "20260820030000"
     },
@@ -109,45 +152,27 @@
       "consumer": "none",
       "reason": "Immutable tool-catalog event ledger. Projection mutations use SECURITY DEFINER company_tool_catalog_append_baseline()/company_tool_catalog_append_transition() and repair uses company_rebuild_tool_catalog_projection() (migration 20260810500000); no non-test Rust SQL names the table directly."
     },
-    "company_tool_cycle_journal_head_repair_receipts": {
-      "consumer": "none",
-      "reason": "Admin-only append-only repair receipts written inside SECURITY DEFINER company_rebuild_tool_cycle_journal_head() in migration 20260809177000. hsm_admin holds SELECT for audit; no production runtime call site names the table."
-    },
     "company_signing_keys": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/event_signatures.rs registers, revokes, and verifies keys. The revocation-only trigger constrains UPDATE; DELETE is deliberately withheld.",
       "granted_by": "20260805130000"
     },
     "company_webauthn_credentials": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/webauthn_api.rs enrolls and reads public passkey state, then advances only counter and backup projections under the credential guard. DELETE is deliberately withheld; revocation uses company_signing_keys.",
       "granted_by": "20260811000000"
     },
     "company_webauthn_ceremonies": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/webauthn_api.rs appends expiring server-owned ceremony state and performs the single permitted UPDATE from unconsumed to consumed. DELETE is deliberately withheld.",
       "granted_by": "20260811000000"
     },
     "company_pilot_manual_baselines": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "requires_columns": {
         "INSERT": [
           "id",
@@ -159,18 +184,14 @@
           "occurred_at",
           "superseded_at"
         ],
-        "UPDATE": [
-          "superseded_at"
-        ]
+        "UPDATE": ["superseded_at"]
       },
       "evidence": "src/company_os/workflow_economics/pilot_metrics.rs reads operator-supplied baselines. The migration grants column-restricted INSERT and UPDATE(superseded_at) for their lifecycle.",
       "granted_by": "20260805140000"
     },
     "company_pilot_metric_snapshots": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "requires_columns": {
         "INSERT": [
           "id",
@@ -192,89 +213,61 @@
     },
     "company_ledger_checkpoints": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/ledger_checkpoints.rs reads and appends signed checkpoints. Database triggers refuse UPDATE and DELETE.",
       "granted_by": "20260806120000"
     },
     "company_quality_ratchet": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/quality_ratchet.rs reads standing bounds and appends establish, raise, and release evidence. Database triggers refuse UPDATE and DELETE.",
       "granted_by": "20260806150000"
     },
     "company_eval_instrument_log": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/quality_ratchet.rs reads instrument-change history; the migration's trigger appends change evidence and explicitly grants the runtime read/append access.",
       "granted_by": "20260806150000"
     },
     "company_control_action_offers": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/control_plane.rs, control_plane/offers.rs, control_plane/settlement_offers.rs write; control_plane/command_storage.rs reads.",
       "granted_by": "20260731190000"
     },
     "company_control_commands": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/control_plane/command_storage.rs writes; control_plane.rs and control_plane/status.rs read.",
       "granted_by": "20260731190000"
     },
     "company_os_region_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/region_runtime.rs appends and replays. No production UPDATE or DELETE path.",
       "granted_by": "20260731190000"
     },
     "runtime_daemon_credentials": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/daemon_auth.rs authenticate_daemon reads, mint_daemon_credential inserts, revoke_daemon_credential updates. Revocation is an UPDATE, so DELETE is withheld.",
       "granted_by": "20260731190000"
     },
     "company_vcs_rewind_points": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays with hsm_vcs_ledger_owner via SECURITY DEFINER functions. Follows the 20260730140000 precedent.",
       "granted_by": "20260731190000"
     },
     "company_vcs_workspace_capabilities": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays broker/ledger-owner only.",
       "granted_by": "20260731190000"
     },
     "company_vcs_workspace_intents": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/vcs_rewind.rs reads on the runtime pool. Mutation stays broker/ledger-owner only.",
       "granted_by": "20260731190000"
     },
@@ -286,30 +279,22 @@
     "company_agent_run_lifecycle_classification_receipts": {
       "consumer": "none",
       "reason": "Append-only receipt table. Written by the company_agent_run_lifecycle_receipts_append_only() trigger and the SECURITY DEFINER reconciler company_reconcile_worker_dispatch_lifecycle_authority(), whose EXECUTE is granted to hsm_admin only (20260729235940). hsm_company_readonly holds SELECT for observation. No production Rust path touches it.",
-      "observers": [
-        "hsm_company_readonly"
-      ]
+      "observers": ["hsm_company_readonly"]
     },
     "company_agent_run_terminal_reconciliation_receipts": {
       "consumer": "none",
       "reason": "Append-only receipt table. Written by company_agent_run_terminal_reconciliation_append_only() and the SECURITY DEFINER company_reconcile_stale_canonical_running_agent_runs(), EXECUTE granted to hsm_admin only (20260729235950). No production Rust path touches it.",
-      "observers": [
-        "hsm_company_readonly"
-      ]
+      "observers": ["hsm_company_readonly"]
     },
     "company_flywheel_exploration_kill_receipts": {
       "consumer": "none",
       "reason": "Written only from inside SECURITY DEFINER functions in 20260729230000, which run as the function owner and need no caller table privilege. hsm_admin holds SELECT for audit. No production Rust path touches it.",
-      "observers": [
-        "hsm_admin"
-      ]
+      "observers": ["hsm_admin"]
     },
     "company_flywheel_global_exploration_kills": {
       "consumer": "none",
       "reason": "Written only from inside SECURITY DEFINER functions in 20260729230000. hsm_admin holds SELECT for audit. No production Rust path touches it.",
-      "observers": [
-        "hsm_admin"
-      ]
+      "observers": ["hsm_admin"]
     },
     "company_flywheel_canary_admin_authorities": {
       "consumer": "none",
@@ -341,275 +326,181 @@
     },
     "company_resilience_episodes": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/company_resilience/durable.rs and detector.rs read the tenant-scoped current projection directly. All INSERT/UPDATE lifecycle mutation is confined to tenant-checking SECURITY DEFINER company_record_resilience_episode_transition(); raw runtime DML is deliberately withheld.",
       "granted_by": "20260823030000"
     },
     "company_resilience_episode_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/company_resilience/durable.rs reads the immutable transition stream directly. Appends occur only inside tenant-checking SECURITY DEFINER company_record_resilience_episode_transition(); UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823030000"
     },
     "company_provider_observation_snapshots": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs, producers.rs, thresholds.rs, and records.rs read and append provider snapshot evidence. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_provider_observations": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs, producers.rs, thresholds.rs, records.rs, and producers/output_lineage.rs read and append provider observations. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_threshold_crossing_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs, thresholds.rs, producers.rs, and records.rs read and append threshold-crossing evidence. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_resilience_response_proposals": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/company_resilience/commands.rs proposes, reads, locks, and transitions responses; records.rs reads the projection. UPDATE is constrained by the response-transition guard and DELETE is deliberately withheld.",
       "granted_by": "20260823031000"
     },
     "company_resilience_response_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs reads idempotency state and appends response-transition events; records.rs reads the immutable event stream. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_resilience_control_measurements": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs appends control measurements during governed response transitions; records.rs reads them. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_output_attributions": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs and producers/output_lineage.rs read and append output-attribution evidence; records.rs reads it. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_output_resource_attributions": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs and producers/output_lineage.rs append output-resource evidence; records.rs and the lineage reconciler read it. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_output_value_attributions": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs and producers/output_lineage.rs append output-value links; records.rs and the lineage reconciler read them. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823031000"
     },
     "company_resilience_response_policies": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs reads idempotency/version/active-policy state and inserts independently approved response-policy versions; records.rs reads the policy projection. The migration's append-only guard rejects UPDATE and DELETE.",
       "granted_by": "20260823033000"
     },
     "company_resilience_response_action_receipts": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs appends a receipt for each activated bounded response action; records.rs reads the receipt history. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823033000"
     },
     "company_resilience_operator_alerts": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs appends operator alerts for approved bounded actions; company_resilience/records.rs and workspace_catalog.rs read the operator inbox. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260823033000"
     },
     "company_attractor_measurements": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/attractor.rs reads measurement history and appends supervised attractor measurements during reconciliation. UPDATE and DELETE are trigger-forbidden.",
       "granted_by": "20260824010000"
     },
     "company_overshoot_detector_policies": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/company_resilience/commands.rs reads and inserts independently approved detector-policy versions; detector.rs and records.rs read active policies. The migration's append-only guard rejects UPDATE and DELETE.",
       "granted_by": "20260824020000"
     },
     "company_overshoot_detector_state": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/company_resilience/detector.rs locks and reads sampled detector state, then INSERT ... ON CONFLICT DO UPDATE persists persistence/cooldown projections; records.rs reads the projection. No production DELETE path exists.",
       "granted_by": "20260824020000"
     },
     "agent_run_guardrail_contracts": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "crates/company-os-core/src/guardrail_contract.rs seals and reads each run's immutable effective guardrail contract; production callers include effective_guardrails.rs, agent_runs.rs, model_gateway.rs, subagent_delegation.rs, and http_worker/subagent_admission.rs. UPDATE and DELETE are trigger-forbidden and explicitly revoked.",
       "granted_by": "20260825010000"
     },
     "agent_run_budget_usage": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "crates/company-os-core/src/guardrail_contract.rs initializes the per-run usage projection, locks and reads all dimensions, and updates the charged dimension; model_gateway.rs and subagent_delegation.rs call this production charging path. No production DELETE path exists.",
       "granted_by": "20260825010000"
     },
     "agent_run_budget_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "crates/company-os-core/src/guardrail_contract.rs reads prior idempotency receipts and appends one immutable event per accepted budget charge. UPDATE and DELETE are trigger-forbidden and explicitly revoked.",
       "granted_by": "20260825010000"
     },
     "agent_provider_capacity_fences": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "crates/company-os-core/src/guardrail_contract.rs atomically INSERTs or UPDATEs the tenant/provider/model fence and reads the current token in the conflict update before RETURNING the incremented token; model_gateway.rs invokes this lease-acquisition path. No production DELETE path exists.",
       "granted_by": "20260825010000"
     },
     "agent_provider_capacity_leases": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "crates/company-os-core/src/guardrail_contract.rs reads idempotent and active leases, inserts newly fenced leases, locks them for release, and updates released_at; model_gateway.rs invokes acquire/release. No production DELETE path exists.",
       "granted_by": "20260825010000"
     },
     "company_papercuts": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/papercuts.rs reads the company-scoped inbox projection directly. Capture, resolve, and task-promotion binding are confined to tenant-checking SECURITY DEFINER functions; raw aggregate DML is deliberately withheld.",
       "granted_by": "20260825020000"
     },
     "company_papercut_occurrences": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/papercuts.rs exposes authenticated occurrence evidence through the company-scoped projection. Appends occur only inside company_record_papercut and UPDATE/DELETE are blocked by an append-only trigger.",
       "granted_by": "20260825020000"
     },
     "company_ttsr_sessions": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/ttsr_runtime/http.rs admits and reads company-scoped sessions directly. Lifecycle mutation is confined to tenant- and claim-token-checking SECURITY DEFINER functions; raw runtime UPDATE and DELETE are deliberately withheld.",
       "granted_by": "20260825040000"
     },
     "company_ttsr_session_events": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT"
-      ],
+      "requires": ["SELECT", "INSERT"],
       "evidence": "src/company_os/ttsr_runtime/http.rs and worker.rs append immutable company-scoped admission and execution evidence and read the session timeline. An append-only trigger rejects UPDATE and DELETE.",
       "granted_by": "20260825040000"
     },
     "run_wait_conditions": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE",
-        "DELETE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
       "evidence": "src/company_os/wait_poller.rs owns the park record's whole lifecycle: INSERT on park (park_run_tx), SELECT on each poller tick (due_conditions_tx), UPDATE on reschedule (apply_verdict_tx), DELETE on resume, deadline expiry and abandonment (delete_condition_tx). All four are in non-test code.",
       "granted_by": "20260731180000"
     },
     "company_os_subagent_spawns": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/subagent_delegation.rs prepares, claims, binds, fails, and settles subagent spawns; rows are append-only history, so DELETE is deliberately withheld.",
       "granted_by": "20260819010000"
     },
     "company_agent_malfunction_flags": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/agent_oversight.rs reads open flags on every suspension check (suspension_tx), inserts a flag (flag_malfunction_tx), and lifts it once (lift_malfunction_tx); a BEFORE UPDATE trigger refuses any other rewrite, and DELETE is withheld because flags leave only with their agent (FK cascade).",
       "granted_by": "20261001020000"
     },
     "company_worker_environment_leases": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT"
-      ],
+      "requires": ["SELECT"],
       "evidence": "src/company_os/worker_environment_lease.rs reads the exact owner-bound lease for cleanup and status; all writes run through the tenant- and owner-checking SECURITY DEFINER transition function. Raw runtime INSERT, UPDATE, and DELETE are withheld.",
       "granted_by": "20261002020000"
     },
@@ -619,13 +510,1056 @@
     },
     "company_erasure_outbox": {
       "consumer": "hsm_company_runtime",
-      "requires": [
-        "SELECT",
-        "INSERT",
-        "UPDATE"
-      ],
+      "requires": ["SELECT", "INSERT", "UPDATE"],
       "evidence": "src/company_os/company_erasure.rs inserts one row per indexed object and managed directory inside the company-deletion transaction (enqueue_company_erasure_tx, called from http_companies::delete_company before the cascade), reads pending rows and marks each attempt or erasure with UPDATE (drain_erasure_outbox, called after the deletion commits and from retention_collector_tick). DELETE is deliberately withheld: an erased row is the evidence that erasure happened.",
       "granted_by": "20261013010000"
+    },
+    "agent_channel_summary_nodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/agent_channel.rs:1608, INSERT src/company_os/agent_channel.rs:1667. Runtime ACL 20261004020000:122.",
+      "granted_by": "20261004020000"
+    },
+    "agent_chat_inputs": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/agent_chat_completion.rs:123, INSERT src/company_os/agent_chat_queue.rs:143. Runtime ACL 20260901010000:56.",
+      "granted_by": "20260901010000"
+    },
+    "agent_chat_turn_claims": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "DELETE"],
+      "evidence": "SELECT src/company_os/agent_chat_queue.rs:257, DELETE src/company_os/agent_chat_queue.rs:359. Runtime ACL 20260901010000:57.",
+      "granted_by": "20260901010000"
+    },
+    "agent_context_continuity": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/operating_rules.rs:142, SELECT crates/company-os-core/src/operating_rules.rs:183. Runtime ACL 20261014120100:36.",
+      "granted_by": "20261014120100"
+    },
+    "chat_thread_summary_nodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/chat_history.rs:833, INSERT src/company_os/chat_history.rs:1233. Runtime ACL 20261004010000:185.",
+      "granted_by": "20261004010000"
+    },
+    "company_access_requests": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/human_access/mod.rs:531, INSERT src/company_os/human_access/mod.rs:1539. Runtime ACL 20260831030000:337, 20261003020000:467.",
+      "granted_by": "20261003020000"
+    },
+    "company_agent_schedule_rules": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/agent_instance/wakes.rs:131, UPDATE src/company_os/agent_instance/wakes.rs:211. Runtime ACL 20261016160000:112.",
+      "granted_by": "20261016160000"
+    },
+    "company_agent_substrate_environments": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["last_operation_id", "reconciliation_required", "remote_status", "updated_at"]
+      },
+      "evidence": "INSERT src/company_os/agent_substrate_state.rs:72, SELECT src/company_os/agent_substrate_state.rs:86. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "company_agent_substrate_operation_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/agent_substrate_state.rs:103, INSERT src/company_os/agent_substrate_state.rs:148. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "company_agent_substrate_operations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/agent_substrate_state.rs:101, INSERT src/company_os/agent_substrate_state.rs:126. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "company_agent_substrate_processes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["exit_code", "observed_at", "remote_status"]
+      },
+      "evidence": "INSERT src/company_os/agent_substrate_state.rs:279, UPDATE src/company_os/agent_substrate_state.rs:307. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "company_agent_wakes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/agent_instance/views.rs:55, INSERT src/company_os/agent_instance/wakes.rs:92. Runtime ACL 20261016160000:112.",
+      "granted_by": "20261016160000"
+    },
+    "company_approval_request_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20261001050000:415. Runtime ACL 20261001050000:2998.",
+      "granted_by": "20261001050000"
+    },
+    "company_autonomy_policy_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20261001050000:1220. Runtime ACL 20261001050000:2998.",
+      "granted_by": "20261001050000"
+    },
+    "company_business_data_policy_heads": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/enterprise_context.rs:229, INSERT src/company_os/enterprise_context.rs:588. Runtime ACL 20260918010000:327.",
+      "granted_by": "20260918010000"
+    },
+    "company_business_data_policy_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/enterprise_context.rs:230, INSERT src/company_os/enterprise_context.rs:578. Runtime ACL 20260918010000:319.",
+      "granted_by": "20260918010000"
+    },
+    "company_business_entity_mappings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/enterprise_context.rs:416, SELECT src/company_os/enterprise_context.rs:728. Runtime ACL 20260918010000:319.",
+      "granted_by": "20260918010000"
+    },
+    "company_business_lineage_records": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/enterprise_context.rs:356. Runtime ACL 20260918010000:319.",
+      "granted_by": "20260918010000"
+    },
+    "company_business_reconciliation_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/enterprise_context.rs:218, INSERT src/company_os/enterprise_context.rs:530. Runtime ACL 20260918010000:319.",
+      "granted_by": "20260918010000"
+    },
+    "company_business_source_snapshots": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/business_data.rs:359, INSERT src/company_os/enterprise_context.rs:285. Runtime ACL 20260918010000:319.",
+      "granted_by": "20260918010000"
+    },
+    "company_catalog_access_policy_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "20261205010000:13–19 defines tenant-scoped policy history with read and append access. No direct production query was found.",
+      "granted_by": "20261205010000"
+    },
+    "company_ccir_conditions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["action", "armed", "min_streak", "reason", "source", "updated_at"]
+      },
+      "evidence": "SELECT src/company_os/ccir_registry.rs:142, INSERT src/company_os/ccir_registry.rs:316. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "company_cli_refresh_credentials": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "Refresh credential markers are private to the authentication functions. 20261002010000:26 explicitly revokes runtime access; the function at line 67 runs as its owner."
+    },
+    "company_command_execution_claims": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/command_ledger.rs:146, SELECT crates/company-os-core/src/command_ledger.rs:165. Runtime ACL 20260904010000:128.",
+      "granted_by": "20260904010000"
+    },
+    "company_command_execution_receipts": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT crates/company-os-core/src/command_ledger.rs:315, INSERT crates/company-os-core/src/command_ledger.rs:345. Runtime ACL 20260904010000:129.",
+      "granted_by": "20260904010000"
+    },
+    "company_connector_account_agent_grants": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/connectors.rs:488, INSERT src/company_os/connectors.rs:1154. Runtime ACL 20260930040000:82.",
+      "granted_by": "20260930040000"
+    },
+    "company_connector_account_owners": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/connectors.rs:478, INSERT src/company_os/connectors.rs:1675. Runtime ACL 20260930040000:81.",
+      "granted_by": "20260930040000"
+    },
+    "company_context_manifests": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/context_manifest_ledger.rs:44, SELECT src/company_os/context_projection.rs:149. Runtime ACL 20260901030000:68.",
+      "granted_by": "20260901030000"
+    },
+    "company_customer_agent_clients": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/customer_agent_access.rs:360, INSERT src/company_os/customer_agent_access.rs:447. Runtime ACL 20261007200000:136.",
+      "granted_by": "20261007200000"
+    },
+    "company_customer_agent_codes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/customer_agent_access.rs:955, SELECT src/company_os/customer_agent_access.rs:1109. Runtime ACL 20261007200000:136.",
+      "granted_by": "20261007200000"
+    },
+    "company_customer_agent_consents": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "UPDATE src/company_os/customer_agent_access.rs:313, SELECT src/company_os/customer_agent_access.rs:551. Runtime ACL 20261007200000:136.",
+      "granted_by": "20261007200000"
+    },
+    "company_customer_agent_invites": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/customer_agent_access.rs:616, SELECT src/company_os/customer_agent_access.rs:845. Runtime ACL 20261007200000:136.",
+      "granted_by": "20261007200000"
+    },
+    "company_customer_agent_tokens": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "UPDATE src/company_os/customer_agent_access.rs:333, INSERT src/company_os/customer_agent_access.rs:1045. Runtime ACL 20261007200000:136.",
+      "granted_by": "20261007200000"
+    },
+    "company_customer_source_records": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": [
+          "customer_id",
+          "email",
+          "last_seen_at",
+          "lifetime_value",
+          "name",
+          "raw",
+          "segment",
+          "status",
+          "updated_at"
+        ]
+      },
+      "evidence": "SELECT src/company_os/business_data.rs:1484, INSERT src/company_os/business_data.rs:1580. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "company_decision_curation_promotions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/decision_curation/handlers.rs:342, SELECT src/company_os/decision_curation/store.rs:148. Runtime ACL 20261129050000:143, 20261129050000:145.",
+      "granted_by": "20261129050000"
+    },
+    "company_decision_curation_reviews": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/decision_curation/handlers.rs:206, SELECT src/company_os/decision_curation/store.rs:144. Runtime ACL 20261129050000:143, 20261129050000:145.",
+      "granted_by": "20261129050000"
+    },
+    "company_decision_curations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/decision_curation.rs:112, INSERT src/company_os/decision_curation/handlers.rs:106. Runtime ACL 20261129050000:143, 20261129050000:145.",
+      "granted_by": "20261129050000"
+    },
+    "company_decision_episode_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/decision_episode_store.rs:439, SELECT crates/company-os-core/src/decision_episode_store.rs:535. Runtime ACL 20260912010000:213.",
+      "granted_by": "20260912010000"
+    },
+    "company_decision_episodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/decision_episode_store.rs:359, SELECT crates/company-os-core/src/decision_episode_store.rs:380. Runtime ACL 20260912010000:213.",
+      "granted_by": "20260912010000"
+    },
+    "company_decision_execution_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/decision_episode_store/action_bindings.rs:48, SELECT crates/company-os-core/src/decision_episode_store/action_bindings.rs:77. Runtime ACL 20260914010000:239.",
+      "granted_by": "20260914010000"
+    },
+    "company_decision_learning_influences": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/decision_learning_consumer.rs:129, SELECT crates/company-os-core/src/decision_learning_consumer.rs:172. Runtime ACL 20260914030000:190.",
+      "granted_by": "20260914030000"
+    },
+    "company_decision_outcome_requests": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/decision_episode_store.rs:552, SELECT crates/company-os-core/src/decision_episode_store.rs:587. Runtime ACL 20260912010000:213.",
+      "granted_by": "20260912010000"
+    },
+    "company_decision_settlement_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/decision_episode_store/action_bindings.rs:128, SELECT crates/company-os-core/src/decision_episode_store/action_bindings.rs:156. Runtime ACL 20260914010000:239.",
+      "granted_by": "20260914010000"
+    },
+    "company_desktop_actions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/desktop_control.rs:1026, INSERT src/company_os/desktop_control.rs:1193. Runtime ACL 20260826020000:248.",
+      "granted_by": "20260826020000"
+    },
+    "company_desktop_adapters": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "UPDATE src/company_os/desktop_control.rs:602, INSERT src/company_os/desktop_control.rs:611. Runtime ACL 20260826020000:243.",
+      "granted_by": "20260826020000"
+    },
+    "company_desktop_frames": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["is_current"]
+      },
+      "evidence": "UPDATE src/company_os/desktop_control.rs:632, SELECT src/company_os/desktop_control.rs:650. Runtime ACL 20260826020000:244, 20260826020000:245.",
+      "granted_by": "20260826020000"
+    },
+    "company_desktop_ui_snapshots": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["is_current"]
+      },
+      "evidence": "UPDATE src/company_os/desktop_control.rs:641, INSERT src/company_os/desktop_control.rs:688. Runtime ACL 20260826020000:246, 20260826020000:247.",
+      "granted_by": "20260826020000"
+    },
+    "company_device_authorizations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/human_access/agent_app_grant.rs:193. Runtime ACL 20260831030000:337, 20261003020000:464.",
+      "granted_by": "20261003020000"
+    },
+    "company_diagnostic_annotations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/diagnostics_store.rs:735, SELECT src/company_os/diagnostics_store.rs:855. Runtime ACL 20260910010000:207.",
+      "granted_by": "20260910010000"
+    },
+    "company_diagnostic_findings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/diagnostics_store.rs:450, SELECT src/company_os/diagnostics_store.rs:718. Runtime ACL 20260910010000:207.",
+      "granted_by": "20260910010000"
+    },
+    "company_diagnostic_issues": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "UPDATE src/company_os/diagnostics_store.rs:479, INSERT src/company_os/diagnostics_store.rs:497. Runtime ACL 20260910010000:208.",
+      "granted_by": "20260910010000"
+    },
+    "company_diagnostic_runs": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/diagnostics_store.rs:540, INSERT src/company_os/diagnostics_store.rs:585. Runtime ACL 20260910010000:207.",
+      "granted_by": "20260910010000"
+    },
+    "company_dialogue_continuations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/dialogue_continuation.rs:311, INSERT src/company_os/dialogue_continuation.rs:507. Runtime ACL 20260826030000:187.",
+      "granted_by": "20260826030000"
+    },
+    "company_executable_plans": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/executable_plan_store.rs:106, SELECT src/company_os/executable_plan_store.rs:152. Runtime ACL 20260921010000:76.",
+      "granted_by": "20260921010000"
+    },
+    "company_execution_state_heads": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/state_first_runtime/mod.rs:142, SELECT src/company_os/state_first_runtime/mod.rs:156. Runtime ACL 20260830010000:215.",
+      "granted_by": "20260830010000"
+    },
+    "company_execution_state_schemas": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/state_first_runtime/mod.rs:130. Runtime ACL 20260830010000:214.",
+      "granted_by": "20260830010000"
+    },
+    "company_execution_state_settlements": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/state_first_runtime/mod.rs:374, INSERT src/company_os/state_first_runtime/mod.rs:507. Runtime ACL 20260830010000:216.",
+      "granted_by": "20260830010000"
+    },
+    "company_execution_state_transitions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/state_first_runtime/mod.rs:551, INSERT src/company_os/state_first_runtime/mod.rs:651. Runtime ACL 20260830010000:216.",
+      "granted_by": "20260830010000"
+    },
+    "company_execution_state_turns": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/state_first_runtime/mod.rs:175, SELECT src/company_os/state_first_runtime/mod.rs:205. Runtime ACL 20260830010000:216.",
+      "granted_by": "20260830010000"
+    },
+    "company_external_record_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20261001080000:489. Runtime ACL 20261001080000:1343.",
+      "granted_by": "20261001080000"
+    },
+    "company_external_records": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/external_records.rs:449, INSERT src/company_os/external_records.rs:465. Runtime ACL 20261001080000:1335.",
+      "granted_by": "20261001080000"
+    },
+    "company_gateway_policy_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20261001050000:2017. Runtime ACL 20261001050000:2998.",
+      "granted_by": "20261001050000"
+    },
+    "company_governed_execution_admissions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/governed_execution_admission.rs:240, SELECT src/company_os/run_story.rs:515. Runtime ACL 20260920010000:85.",
+      "granted_by": "20260920010000"
+    },
+    "company_handbook_decisions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20260909010000:283. Runtime ACL 20260909010000:316, 20260909010000:317.",
+      "granted_by": "20260909010000"
+    },
+    "company_handbook_embeddings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20260909020000:355. Runtime ACL 20260909020000:387, 20260909020000:389.",
+      "granted_by": "20260909020000"
+    },
+    "company_handbook_proposals": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/review_calibration_store.rs:681. Runtime ACL 20260909010000:199, 20260909010000:200.",
+      "granted_by": "20260909010000"
+    },
+    "company_handbook_revision_revocations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20260909020000:190. Runtime ACL 20260909020000:387, 20260909020000:389.",
+      "granted_by": "20260909020000"
+    },
+    "company_handbook_revisions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/review_calibration_store.rs:828. Runtime ACL 20260909020000:387, 20260909020000:389.",
+      "granted_by": "20260909020000"
+    },
+    "company_human_memberships": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/company_navigator/lifecycle.rs:1496. Runtime ACL 20260831030000:337, 20261003020000:464.",
+      "granted_by": "20261003020000"
+    },
+    "company_human_preference_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/human_preferences.rs:152, INSERT src/company_os/human_preferences.rs:286. Runtime ACL 20260924020000:92.",
+      "granted_by": "20260924020000"
+    },
+    "company_improvement_episodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/improvement_episode_store.rs:119, SELECT crates/company-os-core/src/improvement_episode_store.rs:245. Runtime ACL 20260914020000:458.",
+      "granted_by": "20260914020000"
+    },
+    "company_improvement_evaluation_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/improvement_episode_store.rs:169, SELECT crates/company-os-core/src/improvement_episode_store.rs:360. Runtime ACL 20260914020000:458.",
+      "granted_by": "20260914020000"
+    },
+    "company_improvement_promotion_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/improvement_episode_store.rs:191, SELECT crates/company-os-core/src/improvement_episode_store.rs:381. Runtime ACL 20260914020000:458.",
+      "granted_by": "20260914020000"
+    },
+    "company_improvement_successor_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT crates/company-os-core/src/improvement_episode_store.rs:214, SELECT crates/company-os-core/src/improvement_episode_store.rs:415. Runtime ACL 20260914020000:458.",
+      "granted_by": "20260914020000"
+    },
+    "company_journal_entries": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/company_journal.rs:320. Runtime ACL 20261001060000:476.",
+      "granted_by": "20261001060000"
+    },
+    "company_journal_pending": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/company_journal.rs:225. Runtime ACL 20261001060000:478.",
+      "granted_by": "20261001060000"
+    },
+    "company_journal_tables": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "Database ledger access in 20261001060000:296. Runtime ACL 20261001060000:476.",
+      "granted_by": "20261001060000"
+    },
+    "company_mcp_connector_tools": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/mcp_registry.rs:1129, INSERT src/company_os/mcp_registry.rs:2143. Runtime ACL 20260904020000:178.",
+      "granted_by": "20260904020000"
+    },
+    "company_mcp_connectors": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/mcp_registry.rs:205, UPDATE src/company_os/mcp_registry.rs:778. Runtime ACL 20260904020000:177.",
+      "granted_by": "20260904020000"
+    },
+    "company_membership_invitations": {
+      "consumer": "hsm_company_runtime",
+      "requires": [],
+      "requires_columns": {
+        "SELECT": [
+          "accepted_at",
+          "accepted_by_human_identity_id",
+          "accepted_device_id",
+          "company_id",
+          "created_at",
+          "created_by_principal_id",
+          "created_by_principal_kind",
+          "expires_at",
+          "id",
+          "proposed_role",
+          "status",
+          "target_human_identity_id",
+          "target_normalized_email"
+        ]
+      },
+      "evidence": "20261003020000:475–480 limits reads to invitation metadata. The invitation mutation at line 203 runs inside the authority function.",
+      "granted_by": "20261003020000"
+    },
+    "company_memory_consolidation_candidates": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/memory_consolidation.rs:259, UPDATE src/company_os/memory_consolidation.rs:313. Runtime ACL 20261001102000:71.",
+      "granted_by": "20261001102000"
+    },
+    "company_memory_consolidation_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "UPDATE src/company_os/memory_consolidation.rs:123, INSERT src/company_os/memory_consolidation.rs:150. Runtime ACL 20261001102000:72.",
+      "granted_by": "20261001102000"
+    },
+    "company_memory_quarantine": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/memory_arbitrator.rs:738, INSERT src/company_os/memory_arbitrator.rs:1695. Runtime ACL 20260828070000:159.",
+      "granted_by": "20260828070000"
+    },
+    "company_memory_source_watches": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/memory_source_watch.rs:135, INSERT src/company_os/memory_source_watch.rs:223. Runtime ACL 20260930030000:47.",
+      "granted_by": "20260930030000"
+    },
+    "company_metric_definition_heads": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/enterprise_context.rs:205, INSERT src/company_os/enterprise_context.rs:475. Runtime ACL 20260918010000:327.",
+      "granted_by": "20260918010000"
+    },
+    "company_metric_definition_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/enterprise_context.rs:206, INSERT src/company_os/enterprise_context.rs:466. Runtime ACL 20260918010000:319.",
+      "granted_by": "20260918010000"
+    },
+    "company_model_release_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/model_releases.rs:324, SELECT src/company_os/model_releases/store.rs:75. Runtime ACL 20261210050000:71, 20261210050000:73.",
+      "granted_by": "20261210050000"
+    },
+    "company_model_releases": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/model_releases.rs:141, SELECT src/company_os/model_releases.rs:157. Runtime ACL 20261210050000:71, 20261210050000:73.",
+      "granted_by": "20261210050000"
+    },
+    "company_model_training_dataset_reviews": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/training_datasets.rs:342, SELECT src/company_os/training_datasets/store.rs:213. Runtime ACL 20261210040000:73, 20261210040000:75.",
+      "granted_by": "20261210040000"
+    },
+    "company_model_training_datasets": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/training_datasets.rs:225, SELECT src/company_os/training_datasets.rs:250. Runtime ACL 20261210040000:73, 20261210040000:75.",
+      "granted_by": "20261210040000"
+    },
+    "company_news_digests": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/news_digest.rs:76, SELECT src/company_os/news_digest.rs:110. Runtime ACL 20260828040000:14.",
+      "granted_by": "20260828040000"
+    },
+    "company_news_feed_policy": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/news_feed.rs:57, INSERT src/company_os/news_feed.rs:114. Runtime ACL 20260828040000:8.",
+      "granted_by": "20260828040000"
+    },
+    "company_operational_refresh_attempts": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "DELETE"],
+      "evidence": "INSERT src/company_os/cli_auth.rs:777, SELECT src/company_os/cli_auth.rs:781. Runtime ACL 20261011010000:31.",
+      "granted_by": "20261011010000"
+    },
+    "company_operator_notice_targets": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/operator_notice.rs:110, INSERT src/company_os/operator_notice.rs:200. Runtime ACL 20261001101000:44.",
+      "granted_by": "20261001101000"
+    },
+    "company_os_background_jobs": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/background_jobs.rs:187, INSERT src/company_os/background_jobs.rs:238. Runtime ACL 20260915020000:43.",
+      "granted_by": "20260915020000"
+    },
+    "company_os_demo_events": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "Demo actions append events through company_os_demo_record_action. 20260903020000:503–508 grants runtime execution of the scoped functions only."
+    },
+    "company_os_demo_sessions": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "Redemption and projection use company_os_demo_redeem and company_os_demo_session_projection (20260903020000:504–505)."
+    },
+    "company_os_demo_trials": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "Trial issuance and revocation use company_os_demo_issue_trial and company_os_demo_revoke_trial (20260903020000:503,507)."
+    },
+    "company_os_model_escalations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/model_escalation.rs:212, INSERT src/company_os/model_escalation.rs:274. Runtime ACL 20260915050000:40.",
+      "granted_by": "20260915050000"
+    },
+    "company_os_pack_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/investor_demo.rs:469, SELECT src/company_os/pack_registry.rs:323. Runtime ACL 20260903010000:126.",
+      "granted_by": "20260903010000"
+    },
+    "company_os_pack_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/investor_demo.rs:454, SELECT src/company_os/pack_registry.rs:322. Runtime ACL 20260903010000:125.",
+      "granted_by": "20260903010000"
+    },
+    "company_os_run_tree_budgets": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT crates/company-os-core/src/guardrail_contract.rs:1210, INSERT crates/company-os-core/src/guardrail_contract.rs:1234. Runtime ACL 20260915040000:30.",
+      "granted_by": "20260915040000"
+    },
+    "company_outbound_email": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/agent_instance/outbox.rs:49, UPDATE src/company_os/agent_instance/outbox.rs:70. Runtime ACL 20261016160000:112.",
+      "granted_by": "20261016160000"
+    },
+    "company_outbox_worker_enrollments": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/human_access/outbox_worker.rs:115. Runtime ACL 20261007140000:435.",
+      "granted_by": "20261007140000"
+    },
+    "company_outside_agent_actions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["outcome", "settled_at"]
+      },
+      "evidence": "UPDATE src/company_os/outside_agents/credentials.rs:156, INSERT src/company_os/outside_agents/credentials.rs:160. Runtime ACL 20261013020000:186, 20261013020000:193.",
+      "granted_by": "20261013020000"
+    },
+    "company_outside_agent_clients": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/outside_agents/clients.rs:24, INSERT src/company_os/outside_agents/clients.rs:26. Runtime ACL 20261013020000:186.",
+      "granted_by": "20261013020000"
+    },
+    "company_outside_agent_credentials": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["consumed_at"]
+      },
+      "evidence": "SELECT src/company_os/outside_agents/credentials.rs:64, UPDATE src/company_os/outside_agents/credentials.rs:68. Runtime ACL 20261013020000:186, 20261013020000:192.",
+      "granted_by": "20261013020000"
+    },
+    "company_outside_agent_grants": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["revoked_at"]
+      },
+      "evidence": "SELECT src/company_os/outside_agents.rs:266, INSERT src/company_os/outside_agents/consent.rs:123. Runtime ACL 20261013020000:186, 20261013020000:191.",
+      "granted_by": "20261013020000"
+    },
+    "company_outside_agent_requests": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["code_consumed_at", "code_hash", "grant_id", "status"]
+      },
+      "evidence": "SELECT src/company_os/outside_agents/consent.rs:54, INSERT src/company_os/outside_agents/consent.rs:81. Runtime ACL 20261013020000:186, 20261013020000:190.",
+      "granted_by": "20261013020000"
+    },
+    "company_outside_agent_root_epochs": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "Consent triggers maintain root epochs (20261013020000:22). Runtime checks use company_outside_agent_grant_is_live and company_outside_agent_human_authority (lines 194–195)."
+    },
+    "company_process_definitions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/process_instances.rs:295, INSERT src/company_os/process_instances.rs:391. Runtime ACL 20261001090000:1439.",
+      "granted_by": "20261001090000"
+    },
+    "company_process_instance_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/process_instances.rs:1295. Runtime ACL 20261001090000:1445.",
+      "granted_by": "20261001090000"
+    },
+    "company_process_instances": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/process_instances.rs:294, INSERT src/company_os/process_instances.rs:531. Runtime ACL 20261001090000:1440.",
+      "granted_by": "20261001090000"
+    },
+    "company_run_quality_verdicts": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/live_scoring.rs:187, INSERT src/company_os/live_scoring.rs:258. Runtime ACL 20260906010000:190.",
+      "granted_by": "20260906010000"
+    },
+    "company_run_untrusted_ingest": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/governed_effect.rs:218, INSERT src/company_os/run_untrusted_ingest.rs:232. Runtime ACL 20261001130000:77.",
+      "granted_by": "20261001130000"
+    },
+    "company_runtime_controls": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/capability_home.rs:115, INSERT src/company_os/capability_home.rs:332. Runtime ACL 20260826010000:42.",
+      "granted_by": "20260826010000"
+    },
+    "company_shared_package_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/shared_packages.rs:365, UPDATE src/company_os/shared_packages.rs:1084. Runtime ACL 20260902020000:118.",
+      "granted_by": "20260902020000"
+    },
+    "company_shared_package_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/shared_packages.rs:364, INSERT src/company_os/shared_packages.rs:995. Runtime ACL 20260902020000:117.",
+      "granted_by": "20260902020000"
+    },
+    "company_skill_bodies": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/company_skills.rs:1506. Runtime ACL 20260922030000:68.",
+      "granted_by": "20260922030000"
+    },
+    "company_skill_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/company_skills.rs:1505. Runtime ACL 20260901070000:183.",
+      "granted_by": "20260901070000"
+    },
+    "company_surface_compaction_guard": {
+      "consumer": "none",
+      "must_never_grant": true,
+      "reason": "Only company_surface_compact_events may install the transaction guard (20261005010000:114–120,195). Runtime writers must not mint their own compaction exemption."
+    },
+    "company_surface_documents": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/surfaces.rs:449, SELECT src/company_os/surfaces.rs:588. Runtime ACL 20261004050000:95.",
+      "granted_by": "20261004050000"
+    },
+    "company_surface_event_compaction_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/surfaces.rs:983. Runtime ACL 20261005010000:249.",
+      "granted_by": "20261005010000"
+    },
+    "company_surface_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/surfaces.rs:471, SELECT src/company_os/surfaces.rs:1001. Runtime ACL 20261004050000:96.",
+      "granted_by": "20261004050000"
+    },
+    "company_surface_idempotency": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/surfaces.rs:384, INSERT src/company_os/surfaces.rs:485. Runtime ACL 20261005010000:251.",
+      "granted_by": "20261005010000"
+    },
+    "company_surface_input_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/surfaces.rs:710, SELECT src/company_os/surfaces.rs:905. Runtime ACL 20261005020000:23.",
+      "granted_by": "20261005020000"
+    },
+    "company_surface_snapshots": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/surfaces.rs:1036. Runtime ACL 20261005010000:250.",
+      "granted_by": "20261005010000"
+    },
+    "company_task_human_subjects": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/human_preferences.rs:450, INSERT src/company_os/human_preferences/task_binding.rs:83. Runtime ACL 20260924020000:93.",
+      "granted_by": "20260924020000"
+    },
+    "company_trigger_delivery_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/trigger_check.rs:87, INSERT src/company_os/trigger_check.rs:277. Runtime ACL 20261006010000:50.",
+      "granted_by": "20261006010000"
+    },
+    "company_workbench_helper_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/workbench_store.rs:50, INSERT src/company_os/workbench_store.rs:114. Runtime ACL 20261004060000:62.",
+      "granted_by": "20261004060000"
+    },
+    "company_worker_environment_lease_tool_grants": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT"],
+      "evidence": "SELECT src/company_os/http_ops.rs:96. Runtime ACL 20261002040000:206.",
+      "granted_by": "20261002040000"
+    },
+    "company_workspace_schedule_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "INSERT src/company_os/agent_instance/wakes.rs:533, SELECT src/company_os/agent_instance/wakes.rs:568. Runtime ACL 20261016160000:112.",
+      "granted_by": "20261016160000"
+    },
+    "company_world_call_grants": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/world_http/grants.rs:80, INSERT src/company_os/world_http/grants.rs:131. Runtime ACL 20261008040000:36.",
+      "granted_by": "20261008040000"
+    },
+    "company_world_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/agent_runs/world_builder_capability.rs:20, INSERT src/company_os/training_datasets/brain_proof.rs:263. Runtime ACL 20261008010000:208.",
+      "granted_by": "20261008010000"
+    },
+    "company_world_failure_context": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/world_repairs/mod.rs:85, SELECT src/company_os/world_repairs/mod.rs:287. Runtime ACL 20261010011000:74.",
+      "granted_by": "20261010011000"
+    },
+    "company_world_heads": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/training_datasets/brain_proof.rs:274, UPDATE src/company_os/training_datasets/brain_proof.rs:375. Runtime ACL 20261008010000:206.",
+      "granted_by": "20261008010000"
+    },
+    "company_world_projection": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/world_repairs/projection.rs:18. Runtime ACL 20261010012000:22.",
+      "granted_by": "20261010012000"
+    },
+    "company_world_projection_counters": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "Database ledger access in 20261010013000:10. Runtime ACL 20261010012000:22.",
+      "granted_by": "20261010012000"
+    },
+    "company_world_repair_claim_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/world_repairs/claim.rs:123. Runtime ACL 20261010021000:33.",
+      "granted_by": "20261010021000"
+    },
+    "company_world_repair_close_bindings": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/bead_outbox.rs:382. Runtime ACL 20261010018000:8.",
+      "granted_by": "20261010018000"
+    },
+    "company_world_repair_dependencies": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "DELETE"],
+      "evidence": "DELETE src/company_os/world_repairs/mod.rs:655, SELECT src/company_os/world_repairs/mod.rs:663. Runtime ACL 20261010015000:14.",
+      "granted_by": "20261010015000"
+    },
+    "company_world_repair_enrollment": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/world_repairs/claim.rs:60, INSERT src/company_os/world_repairs/mod.rs:183. Runtime ACL 20261010011000:74.",
+      "granted_by": "20261010011000"
+    },
+    "company_world_repair_episodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/agent_runs/world_builder_capability.rs:21, UPDATE src/company_os/world_http.rs:1226. Runtime ACL 20261010011000:74.",
+      "granted_by": "20261010011000"
+    },
+    "company_world_repair_gate_publications": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/world_repairs/gates.rs:71, SELECT src/company_os/world_repairs/gates.rs:141. Runtime ACL 20261010014000:11.",
+      "granted_by": "20261010014000"
+    },
+    "company_world_repair_intake": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/world_repairs/mod.rs:252, UPDATE src/company_os/world_repairs/mod.rs:355. Runtime ACL 20261010011000:74.",
+      "granted_by": "20261010011000"
+    },
+    "company_world_repair_publications": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/agent_runs/world_builder_capability.rs:21, INSERT src/company_os/world_repairs/publication.rs:227. Runtime ACL 20261010011000:74.",
+      "granted_by": "20261010011000"
+    },
+    "company_world_repair_reconciliations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/world_repairs/reconciliation.rs:57, UPDATE src/company_os/world_repairs/reconciliation.rs:139. Runtime ACL 20261010016000:10.",
+      "granted_by": "20261010016000"
+    },
+    "company_world_repair_reproduction_reviews": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/world_repairs/verification.rs:406. Runtime ACL 20261010017000:10.",
+      "granted_by": "20261010017000"
+    },
+    "company_world_repair_verifications": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/bead_outbox.rs:382, INSERT src/company_os/world_repairs/verification.rs:490. Runtime ACL 20261010011000:74.",
+      "granted_by": "20261010011000"
+    },
+    "company_world_state": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/training_datasets/store.rs:131, INSERT src/company_os/world_http.rs:1565. Runtime ACL 20261008010000:207.",
+      "granted_by": "20261008010000"
+    },
+    "company_world_versions": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/training_datasets/brain_proof.rs:256, SELECT src/company_os/training_datasets/store.rs:149. Runtime ACL 20261008010000:205.",
+      "granted_by": "20261008010000"
+    },
+    "control_heartbeats": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/control_liveness.rs:79, SELECT src/company_os/control_liveness.rs:106. Runtime ACL 20260827210000:36.",
+      "granted_by": "20260827210000"
+    },
+    "conversation_memory_log": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/chat_memory_store.rs:64, INSERT src/company_os/chat_memory_store.rs:473. Runtime ACL 20261007210000:246.",
+      "granted_by": "20261007210000"
+    },
+    "conversation_memory_nodes": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/chat_memory_store.rs:177, INSERT src/company_os/chat_memory_store.rs:328. Runtime ACL 20261007210000:247.",
+      "granted_by": "20261007210000"
+    },
+    "fleet_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/fleet_telemetry.rs:143, INSERT src/company_os/fleet_telemetry.rs:186. Runtime ACL 20260917020000:43.",
+      "granted_by": "20260917020000"
+    },
+    "fleet_installs": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/fleet_telemetry.rs:159, SELECT src/company_os/fleet_telemetry.rs:283. Runtime ACL 20260917020000:42.",
+      "granted_by": "20260917020000"
+    },
+    "host_agent_app_auth_exchanges": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "SELECT src/company_os/agent_app_auth.rs:698, UPDATE src/company_os/agent_app_auth.rs:773. Runtime ACL 20261007150000:981.",
+      "granted_by": "20261007150000"
+    },
+    "host_cli_auth_exchanges": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+      "evidence": "DELETE src/company_os/cli_auth.rs:199, SELECT src/company_os/cli_auth.rs:204. Runtime ACL 20261002030000:128.",
+      "granted_by": "20261002030000"
+    },
+    "human_access_events": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/human_access/mod.rs:472. Runtime ACL 20260831030000:337.",
+      "granted_by": "20260831030000"
+    },
+    "human_device_request_nonces": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "INSERT src/company_os/human_access/mod.rs:380. Runtime ACL 20260831030000:337.",
+      "granted_by": "20260831030000"
+    },
+    "human_devices": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["last_used_at"]
+      },
+      "evidence": "SELECT src/company_os/human_access/mod.rs:314, UPDATE src/company_os/human_access/mod.rs:398. Runtime ACL 20260831030000:337, 20261003020000:468, 20261003020000:472.",
+      "granted_by": "20261003020000"
+    },
+    "human_identities": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/connectors.rs:493, INSERT src/company_os/human_access/mod.rs:457. Runtime ACL 20260831030000:337, 20261003020000:468.",
+      "granted_by": "20261003020000"
+    },
+    "memory_revs": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "SELECT src/company_os/memory_arbitrator.rs:1460, INSERT src/company_os/memory_review.rs:456. Runtime ACL 20260922020000:67.",
+      "granted_by": "20260922020000"
+    },
+    "run_nudges": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "requires_columns": {
+        "UPDATE": ["delivered_at", "delivered_run_id"]
+      },
+      "evidence": "SELECT src/company_os/run_steer.rs:908, INSERT src/company_os/run_steer.rs:918. Runtime ACL 20261212060000.",
+      "granted_by": "20261212060000"
+    },
+    "runtime_policy_rollout_observations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/runtime_policy_activation/monitor.rs:296. Runtime ACL 20261010040000:25, 20261010040000:27.",
+      "granted_by": "20261010040000"
     }
   }
 }

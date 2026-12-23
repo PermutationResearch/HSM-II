@@ -1,0 +1,12 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 19917eacc..5c07a49f4 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -53,7 +53,6 @@ SENSITIVE_KEYS = {
+ # ending is not here: primary_key, sort_key and cache_key are ordinary settings.
+ CREDENTIAL_NAME = (
+     r"(?:api[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|private[_-]?key"
+-    r"|(?:encryption|signing|master|session)[_-]?key|password[_-]?(?:hash|digest)"
+     r"|token|secret|password|passwd)"
+ )
+ CREDENTIAL_KEY_NAME = re.compile(r"(?i)" + CREDENTIAL_NAME + r"$")

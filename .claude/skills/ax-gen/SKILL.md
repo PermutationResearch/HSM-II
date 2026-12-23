@@ -21,29 +21,29 @@ Use this skill to generate `AxGen` code. Prefer short, modern, copyable patterns
 ## Canonical Pattern
 
 ```typescript
-import { ai, ax, s } from '@ax-llm/ax';
+import { ai, ax, s } from "@ax-llm/ax";
 
 const llm = ai({
-  name: 'openai',
+  name: "openai",
   apiKey: process.env.OPENAI_APIKEY!,
 });
 
 // Inline signature
-const gen = ax('input:string -> output:string, reasoning:string');
+const gen = ax("input:string -> output:string, reasoning:string");
 
 // Reusable signature
-const sig = s('question:string, context:string[] -> answer:string');
+const sig = s("question:string, context:string[] -> answer:string");
 const gen2 = ax(sig);
 
 // With options
-const gen3 = ax('input -> output', {
-  description: 'A helpful assistant',
+const gen3 = ax("input -> output", {
+  description: "A helpful assistant",
   maxRetries: 3,
   maxSteps: 10,
   temperature: 0.7,
 });
 
-const result = await gen.forward(llm, { input: 'Hello world' });
+const result = await gen.forward(llm, { input: "Hello world" });
 console.log(result.output);
 ```
 
@@ -52,20 +52,24 @@ console.log(result.output);
 `ax()` accepts any signature built with `f()`, and `f().input()` / `.output()` accept [Standard Schema v1](https://standardschema.dev) validators directly — per-field or a whole `z.object({...})`:
 
 ```typescript
-import { z } from 'zod';
-import { ax, f } from '@ax-llm/ax';
+import { z } from "zod";
+import { ax, f } from "@ax-llm/ax";
 
 const gen = ax(
   f()
-    .input(z.object({
-      productName: z.string(),
-      buyerProfile: z.string(),
-    }))
-    .output(z.object({
-      headline: z.string(),
-      recommendation: z.enum(['buy', 'wait', 'skip']),
-    }))
-    .build()
+    .input(
+      z.object({
+        productName: z.string(),
+        buyerProfile: z.string(),
+      }),
+    )
+    .output(
+      z.object({
+        headline: z.string(),
+        recommendation: z.enum(["buy", "wait", "skip"]),
+      }),
+    )
+    .build(),
 );
 ```
 
@@ -103,15 +107,19 @@ const result = await gen.forward(llm, { ... }, { functions: [lookupProduct] });
 ### `forward()`
 
 ```typescript
-const result = await gen.forward(llm, { input: '...' });
+const result = await gen.forward(llm, { input: "..." });
 
 // With options
-const result = await gen.forward(llm, { input: '...' }, {
-  maxRetries: 5,
-  model: 'gpt-4.1',
-  modelConfig: { temperature: 0.9, maxTokens: 1000 },
-  debug: true,
-});
+const result = await gen.forward(
+  llm,
+  { input: "..." },
+  {
+    maxRetries: 5,
+    model: "gpt-4.1",
+    modelConfig: { temperature: 0.9, maxTokens: 1000 },
+    debug: true,
+  },
+);
 ```
 
 ### `streamingForward()`
@@ -126,16 +134,20 @@ for await (const chunk of stream) {
 ## Stopping And Cancellation
 
 ```typescript
-import { AxAIServiceAbortedError } from '@ax-llm/ax';
+import { AxAIServiceAbortedError } from "@ax-llm/ax";
 
 const timer = setTimeout(() => gen.stop(), 3_000);
 
 try {
-  const result = await gen.forward(llm, { topic: 'Long document' }, {
-    abortSignal: AbortSignal.timeout(10_000),
-  });
+  const result = await gen.forward(
+    llm,
+    { topic: "Long document" },
+    {
+      abortSignal: AbortSignal.timeout(10_000),
+    },
+  );
 } catch (err) {
-  if (err instanceof AxAIServiceAbortedError) console.log('Aborted');
+  if (err instanceof AxAIServiceAbortedError) console.log("Aborted");
 }
 ```
 
@@ -149,16 +161,13 @@ Rules:
 
 ```typescript
 // Standard assertion (checked after forward completes)
-gen.addAssert(
-  (args) => args.output.length > 50,
-  'Output must be at least 50 characters'
-);
+gen.addAssert((args) => args.output.length > 50, "Output must be at least 50 characters");
 
 // Streaming assertion (checked during streaming)
 gen.addStreamingAssert(
-  'output',
-  (text) => !text.includes('forbidden'),
-  'Output contains forbidden text'
+  "output",
+  (text) => !text.includes("forbidden"),
+  "Output contains forbidden text",
 );
 ```
 
@@ -172,10 +181,10 @@ Rules:
 
 ```typescript
 // Post-processing after generation
-gen.addFieldProcessor('summary', (value, context) => value.toUpperCase());
+gen.addFieldProcessor("summary", (value, context) => value.toUpperCase());
 
 // Streaming field processor (called on each chunk)
-gen.addStreamingFieldProcessor('content', (partialValue, context) => {
+gen.addStreamingFieldProcessor("content", (partialValue, context) => {
   console.log(`Received ${partialValue.length} chars`);
   return partialValue;
 });
@@ -190,11 +199,15 @@ Rules:
 ## Function Calling
 
 ```typescript
-const result = await gen.forward(llm, { question: '...' }, {
-  functions: tools,
-  functionCallMode: 'auto',
-  stopFunction: 'finalAnswer',
-});
+const result = await gen.forward(
+  llm,
+  { question: "..." },
+  {
+    functions: tools,
+    functionCallMode: "auto",
+    stopFunction: "finalAnswer",
+  },
+);
 ```
 
 Rules:
@@ -208,7 +221,7 @@ Rules:
 ### Response Caching
 
 ```typescript
-const gen = ax('question:string -> answer:string', {
+const gen = ax("question:string -> answer:string", {
   cachingFunction: async (key, value?) => {
     if (value !== undefined) {
       await cache.set(key, value);
@@ -222,9 +235,13 @@ const gen = ax('question:string -> answer:string', {
 ### Context Caching
 
 ```typescript
-const result = await gen.forward(llm, { question: '...' }, {
-  contextCache: { cacheBreakpoint: 'after-examples' },
-});
+const result = await gen.forward(
+  llm,
+  { question: "..." },
+  {
+    contextCache: { cacheBreakpoint: "after-examples" },
+  },
+);
 ```
 
 Rules:
@@ -235,13 +252,17 @@ Rules:
 ## Sampling And Result Picker
 
 ```typescript
-const result = await gen.forward(llm, { question: '...' }, {
-  sampleCount: 3,
-  resultPicker: async (samples) => {
-    // Evaluate each sample and return the index of the best one
-    return bestIndex;
+const result = await gen.forward(
+  llm,
+  { question: "..." },
+  {
+    sampleCount: 3,
+    resultPicker: async (samples) => {
+      // Evaluate each sample and return the index of the best one
+      return bestIndex;
+    },
   },
-});
+);
 ```
 
 Rules:
@@ -252,10 +273,14 @@ Rules:
 ## Extended Thinking
 
 ```typescript
-const result = await gen.forward(llm, { question: '...' }, {
-  thinkingTokenBudget: 'medium',
-  showThoughts: true,
-});
+const result = await gen.forward(
+  llm,
+  { question: "..." },
+  {
+    thinkingTokenBudget: "medium",
+    showThoughts: true,
+  },
+);
 console.log(result.thought);
 ```
 
@@ -268,9 +293,9 @@ Rules:
 
 ```typescript
 const sig = f()
-  .input('text', f.string())
-  .output('summary', f.string())
-  .output('metadata', f.json().optional())
+  .input("text", f.string())
+  .output("summary", f.string())
+  .output("metadata", f.json().optional())
   .useStructured()
   .build();
 ```
@@ -287,9 +312,9 @@ Rules:
 const result = await gen.forward(llm, values, {
   stepHooks: {
     beforeStep: (ctx) => {
-      if (ctx.functionsExecuted.has('complexanalysis')) {
-        ctx.setModel('smart');
-        ctx.setThinkingBudget('high');
+      if (ctx.functionsExecuted.has("complexanalysis")) {
+        ctx.setModel("smart");
+        ctx.setThinkingBudget("high");
       }
     },
     afterStep: (ctx) => {
@@ -351,10 +376,10 @@ Rules:
 ## Error Handling
 
 ```typescript
-import { AxGenerateError } from '@ax-llm/ax';
+import { AxGenerateError } from "@ax-llm/ax";
 
 try {
-  const result = await gen.forward(llm, { input: '...' });
+  const result = await gen.forward(llm, { input: "..." });
 } catch (error) {
   if (error instanceof AxGenerateError) {
     console.log(error.details.model, error.details.signature);
@@ -374,18 +399,19 @@ Rules:
 After any `.forward()` or `streamingForward()` call, `gen.getChatLog()` returns the full normalized chat history — every `ai.chat()` round-trip, including the system prompt, all messages, and the model response. The log is reset at the start of each `.forward()` call. Multi-step generators (with function calls) produce one entry per step.
 
 ```typescript
-await gen.forward(llm, { question: 'What is 2+2?' });
+await gen.forward(llm, { question: "What is 2+2?" });
 
 for (const entry of gen.getChatLog()) {
-  console.log('model:', entry.model);
+  console.log("model:", entry.model);
   for (const msg of entry.messages) {
     console.log(`[${msg.role}]`, msg.content);
   }
-  console.log('tokens:', entry.modelUsage?.tokens);
+  console.log("tokens:", entry.modelUsage?.tokens);
 }
 ```
 
 Message roles: `system`, `user`, `assistant`, `tool`. Assistant content uses inline XML:
+
 - `<think>...</think>` — reasoning/thinking tokens
 - `<tool_call>\n{...}\n</tool_call>` — tool invocations
 

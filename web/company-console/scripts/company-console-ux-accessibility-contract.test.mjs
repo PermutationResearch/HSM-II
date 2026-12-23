@@ -42,7 +42,7 @@ test("minimal workspace CSS includes focus and reduced-motion support for calm u
   assert.match(css, /prefers-reduced-motion: reduce/);
 });
 
-test("workspace shell follows the Cloudflare OS neutral control-plane visual contract", () => {
+test("workspace shell follows the Marina-led control-plane visual contract", () => {
   const shell = read("app/components/console/ConsoleAppShell.tsx");
   const css = read("app/globals.css");
 
@@ -52,8 +52,15 @@ test("workspace shell follows the Cloudflare OS neutral control-plane visual con
   assert.match(shell, /data-cf-os-canvas/);
   assert.match(shell, /data-cf-os-right-rail/);
   assert.match(shell, /HSM Company OS/);
-  assert.match(css, /--primary:\s*#ff4801/);
-  assert.match(css, /--apple-sidebar:\s*#f8f8f7/);
+  // Two-accent system: mint is the primary/interaction color, amber is money/rank.
+  assert.match(css, /--primary:\s*var\(--accent-mint\)/);
+  assert.match(css, /--accent-amber:/);
+  assert.match(css, /--rank-top:\s*var\(--accent-amber\)/);
+  // The shell follows the OS dark preference instead of forcing a light palette,
+  // and the retired Cloudflare brand orange stays out of the token set.
+  assert.match(css, /@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{\s*color-scheme: dark;/);
+  assert.doesNotMatch(css, /#ff4801/i);
+  assert.match(css, /--apple-sidebar:\s*var\(--surface\)/);
   assert.match(css, /\.cf-os-shell \.nd-ws-nav-link--active \.nd-ws-nav-icon/);
   assert.match(css, /Legacy dark cockpit compatibility/);
   assert.match(css, /bg-\[#0d1117\]/);

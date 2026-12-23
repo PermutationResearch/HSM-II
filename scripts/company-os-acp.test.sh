@@ -35,7 +35,8 @@ env -i \
   'HSM_ACP_VERIFIED_HOST_MODEL_BINDING={"schema":"hsm.company_os.host_model_binding.v1","provider":"openrouter","model":"openrouter/free","source":"company_adopted_fallback","attestation":{"authority":"company_os","reference":"company_active_model:openrouter/free"},"fallback_policy":"company_adopted","fallback_reason":"explicit test fallback","requested_model":null,"effective_model":"openrouter/free"}' \
   HSM_ACP_VALIDATE_ONLY=1 \
   "$LAUNCHER"
-test -d "$default_state/hsm-ii/company-os-desktop"
+test -d "$default_state/hsm-ii/company-os-desktop/provider-evidence"
+test ! -e "$default_state/hsm-ii/company-os-desktop/provider-evidence.jsonl"
 test ! -e "$ROOT/.hsm/company-os-desktop/provider-evidence.jsonl"
 
 partial_output="$TEST_TMP/partial.out"

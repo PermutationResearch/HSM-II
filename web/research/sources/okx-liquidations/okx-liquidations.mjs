@@ -1,6 +1,6 @@
 // OKX liquidations (2026-11-08): filled liquidation orders on OKX perpetual swaps, from its public REST API, no key.
-// Hyperliquid and Backpack publish no liquidation feed, so this is the liquidation flow the desk can see; it is one
-// venue's flow, not the market's. Sizes come in contracts and are converted with OKX's own contract value.
+// It is one venue's single orders, not the market's; other venues' liquidations per bar, and their history, come from
+// sources/coinalyze (2026-11-21), which has none for Hyperliquid. Sizes come in contracts and are converted with OKX's own contract value.
 const BASE = 'https://www.okx.com/api/v5/public';
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };
 

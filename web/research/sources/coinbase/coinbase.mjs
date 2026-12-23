@@ -20,10 +20,11 @@ export function createCoinbase({ fetchImpl = fetch, now = () => Date.now() } = {
     return response.json();
   }
   /** Up to 2000 candles of one product, oldest first. */
-  async function candles({ product = 'BTC-USD', interval = '1d', days = 90 } = {}) {
+  async function candles({ product = 'BTC-USD', interval = '1d', days = 90, maxBars = 2000 } = {}) {
     const p = coinbaseProduct(product), g = GRANULARITY[interval];
+    if (!Number.isInteger(maxBars) || maxBars < 1 || maxBars > 2200) throw new Error('maxBars must be an integer from 1 to 2200');
     if (!g) throw new Error(`interval must be one of ${Object.keys(GRANULARITY).join(', ')}`);
-    const end = Math.floor(now() / 1000), start = end - Math.min(Math.max(days, 1), 3650) * 86400, want = Math.min(Math.ceil((end - start) / g), 2000), rows = new Map();
+    const end = Math.floor(now() / 1000), start = end - Math.min(Math.max(days, 1), 3650) * 86400, want = Math.min(Math.ceil((end - start) / g), maxBars), rows = new Map();
     let to = end;
     while (rows.size < want && to > start) {
       const from = Math.max(start, to - 300 * g), batch = await get(`/products/${p}/candles?granularity=${g}&start=${new Date(from * 1000).toISOString()}&end=${new Date(to * 1000).toISOString()}`);

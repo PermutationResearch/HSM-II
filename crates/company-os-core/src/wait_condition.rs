@@ -423,6 +423,10 @@ pub struct WorkspaceArtifactArgs {
 pub struct HumanApprovalArgs {
     pub task_id: String,
     pub decision_kind: String,
+    /// The exact request this wait was parked on. When set, only that
+    /// request's approval releases the wait, so an earlier attempt's or run's
+    /// approval of the same kind on the same task cannot.
+    pub approval_request_id: Option<uuid::Uuid>,
 }
 
 /// Wait for the operator who placed a hold to release it.
@@ -592,9 +596,19 @@ impl PredicateArgs {
             WaitPredicateKind::HumanApproval => {
                 let task_id = required_str(args, "task_id")?.to_string();
                 let decision_kind = required_str(args, "decision_kind")?.to_string();
+                let approval_request_id = match args.get("approval_request_id") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .and_then(|value| uuid::Uuid::parse_str(value.trim()).ok())
+                            .ok_or_else(|| invalid("approval_request_id", "not a UUID string"))?,
+                    ),
+                };
                 Ok(PredicateArgs::HumanApproval(HumanApprovalArgs {
                     task_id,
                     decision_kind,
+                    approval_request_id,
                 }))
             }
             WaitPredicateKind::OperatorRelease => {
@@ -1293,6 +1307,23 @@ mod tests {
         )
         .is_ok());
         assert!(parse(WaitPredicateKind::HumanApproval, json!({"task_id": "t-1"})).is_err());
+        assert!(
+            parse(
+                WaitPredicateKind::HumanApproval,
+                json!({"task_id": "t-1", "decision_kind": "release", "approval_request_id": "nope"})
+            )
+            .is_err(),
+            "a pinned approval must name a real request id"
+        );
+        let request_id = "6f9b1e2c-1d1e-4b9a-9c8e-2f7a3d4b5c6d";
+        assert!(matches!(
+            parse(
+                WaitPredicateKind::HumanApproval,
+                json!({"task_id": "t-1", "decision_kind": "release", "approval_request_id": request_id})
+            ),
+            Ok(PredicateArgs::HumanApproval(HumanApprovalArgs { approval_request_id: Some(id), .. }))
+                if id.to_string() == request_id
+        ));
         assert!(parse(
             WaitPredicateKind::HumanApproval,
             json!({"decision_kind": "release"})

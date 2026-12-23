@@ -131,7 +131,8 @@ function rows(data: Field): LedgerRows {
 }
 
 export function paceOf(ageMinutes?: number, quietAfter?: number, stalledAfter?: number): Pace {
-  if (ageMinutes === undefined || quietAfter === undefined || stalledAfter === undefined) return "unknown";
+  if (ageMinutes === undefined || quietAfter === undefined || stalledAfter === undefined)
+    return "unknown";
   if (ageMinutes >= stalledAfter) return "stalled";
   if (ageMinutes >= quietAfter) return "quiet";
   return "moving";
@@ -184,7 +185,10 @@ export function parseAgentWork(payload: JsonValue): AgentWorkSnapshot {
       return undefined;
     }
     if (command.ok !== true) {
-      problems.push({ source, message: str(command.error) ?? str(command.stderr) ?? "The ledger command failed." });
+      problems.push({
+        source,
+        message: str(command.error) ?? str(command.stderr) ?? "The ledger command failed.",
+      });
       return undefined;
     }
     return command.data;
@@ -297,7 +301,9 @@ export function filterHeld(held: HeldTask[], query: string, pace: PaceFilter): H
     .filter((word) => word.length > 0);
   return held.filter((task) => {
     if (pace !== "all" && task.pace !== pace) return false;
-    const haystack = [task.id, task.title, task.holder ?? "unassigned", ...task.labels].join(" ").toLowerCase();
+    const haystack = [task.id, task.title, task.holder ?? "unassigned", ...task.labels]
+      .join(" ")
+      .toLowerCase();
     return words.every((word) => haystack.includes(word));
   });
 }

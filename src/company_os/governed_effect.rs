@@ -285,28 +285,53 @@ async fn admit_external_effect_tx(
         super::tool_call_approvals::ToolCallApproval::Allowed {
             approval_request_id,
             decided_by,
-        } => ExternalEffectApproval::Granted(json!({
-            "approval_request_id": approval_request_id,
-            "approval_key": approval_key,
-            "decided_by": decided_by,
-        })),
+        } => {
+            let consumed: Uuid = sqlx::query_scalar(
+                "SELECT consumed_receipt_id FROM company_approval_requests
+                 WHERE company_id=$1 AND id=$2 AND subject_id=$3 AND status='consumed'
+                 AND COALESCE(request_payload#>>'{proposal,input_digest}', $4)=$4",
+            )
+            .bind(company_id)
+            .bind(approval_request_id)
+            .bind(&approval_key)
+            .bind(input_digest)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| super::db_err("bind consumed approval", e))?;
+            ExternalEffectApproval::Granted(json!({
+                "approval_request_id": approval_request_id,
+                "consumed_receipt_id": consumed,
+                "approval_key": approval_key,
+                "decided_by": decided_by,
+            }))
+        }
         super::tool_call_approvals::ToolCallApproval::Pending {
             approval_request_id,
-        } => ExternalEffectApproval::Refused((
-            StatusCode::PRECONDITION_REQUIRED,
-            Json(json!({
-                "error": "this tool changes something outside the company and needs a human approval; nothing was run",
-                "code": "external_effect_approval_required",
-                "status": "approval_required",
-                "approval_request_id": approval_request_id,
-                "approval_key": approval_key,
-                "tool_key": tool_key,
-                "decision_route": format!(
-                    "/api/company/companies/{company_id}/tool-call-approvals/decision"
-                ),
-                "executed": false,
-            })),
-        )),
+        } => {
+            let proposal = json!({"tool_key":tool_key,"input_digest":input_digest,
+                "args":super::work_package_governance::redact_value(args)});
+            sqlx::query_scalar::<_,Uuid>(
+                "UPDATE company_approval_requests SET request_payload=jsonb_set(request_payload,'{proposal}',$4)
+                 WHERE company_id=$1 AND id=$2 AND subject_id=$3 AND status='pending' RETURNING id")
+                .bind(company_id).bind(approval_request_id).bind(&approval_key).bind(SqlxJson(proposal))
+                .fetch_one(&mut **tx).await
+                .map_err(|e| super::db_err("bind pending proposal",e))?;
+            ExternalEffectApproval::Refused((
+                StatusCode::PRECONDITION_REQUIRED,
+                Json(json!({
+                    "error": "this tool changes something outside the company and needs a human approval; nothing was run",
+                    "code": "external_effect_approval_required",
+                    "status": "approval_required",
+                    "approval_request_id": approval_request_id,
+                    "approval_key": approval_key,
+                    "tool_key": tool_key,
+                    "decision_route": format!(
+                        "/api/company/companies/{company_id}/tool-call-approvals/decision"
+                    ),
+                    "executed": false,
+                })),
+            ))
+        }
         super::tool_call_approvals::ToolCallApproval::Rejected {
             approval_request_id,
             decided_by,
@@ -371,6 +396,19 @@ pub(crate) fn settlement_state(effect_class: &str, succeeded: bool) -> &'static 
     } else {
         "reconcile_required"
     }
+}
+
+pub(crate) fn receipt_lineage(execution_id: Uuid, flow: &Value, evidence_digest: &str) -> Value {
+    let prepared = &flow["governed_effect"];
+    json!({
+        "execution_id":execution_id,
+        "run_id":prepared["run_id"],
+        "input_digest":prepared["input_digest"],
+        "catalog_digest":prepared["catalog_digest"],
+        "descriptor_digest":prepared["descriptor_digest"],
+        "approval":prepared["human_approval"],
+        "evidence_digest":evidence_digest,
+    })
 }
 
 fn effect_binding(
@@ -667,6 +705,8 @@ pub(crate) async fn prepare_catalog_effect(
             "input_digest":input_digest.clone(),
             "catalog_digest":catalog_digest.clone(),
             "descriptor_digest":descriptor_digest.clone(),
+            "approval":human_approval,
+            "run_id":run_binding.run_id,
             "execution_authority_created":true,
         }),
         &governance,

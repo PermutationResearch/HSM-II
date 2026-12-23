@@ -648,7 +648,7 @@ impl TeamMember {
             .activation_keywords()
             .iter()
             .filter(|kw| {
-                if !contains_word_boundary(&lower, **kw) {
+                if !contains_word_boundary(&lower, kw) {
                     return false;
                 }
                 // Check if any exclusion rule cancels this keyword
@@ -656,7 +656,7 @@ impl TeamMember {
                     if *excl_kw == **kw
                         && anti_ctx
                             .iter()
-                            .any(|ctx| contains_word_boundary(&lower, *ctx))
+                            .any(|ctx| contains_word_boundary(&lower, ctx))
                     {
                         return false; // Keyword suppressed by context
                     }
@@ -1268,9 +1268,10 @@ impl BrandContext {
                     );
                 }
             }
-            let mut fallback = Self::default();
-            fallback.load_degraded = true;
-            return fallback;
+            return Self {
+                load_degraded: true,
+                ..Self::default()
+            };
         }
         Self::default()
     }

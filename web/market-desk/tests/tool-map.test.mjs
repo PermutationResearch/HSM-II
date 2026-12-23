@@ -7,12 +7,12 @@ import { researchTools } from '../research-mcp.mjs';
 import { runAgentTurn } from '../../research/core/local-research-agent.mjs';
 
 // Tools the workspace server and the agent add beside researchTools().
-const SERVER_TOOLS = ['dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'draft_scenario', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',
+const SERVER_TOOLS = ['desk_capabilities', 'get_fundamentals', 'factor_breakdown', 'get_volatility', 'dream_now', 'dream_log', 'policy_report', 'run_policy_report', 'asset_memory', 'policy_versions', 'improve_policy', 'policy_review', 'rollback_policy', 'judge_decisions', 'flow_state', 'flow_screen', 'flow_watch', 'trigger_reputation', 'research_tool_latency', 'html_render', 'visualize_data', 'create_pdf_report', 'compare_funding', 'compare_venue_prices', 'create_card', 'update_card', 'list_cards',
   'research_memory_zoom', 'research_memory_recover', 'research_memory_read_message', 'research_memory_threads', 'research_context_files', 'present_evidence_visual', 'inspect_turn_evidence',
   'get_series', 'backfill_series', 'series_status', 'quality_check', 'export_data', 'job_status', 'cancel_job',
   'series_label_stats', 'series_score_rule', 'series_rule_search', 'series_backtest', 'series_regimes', 'correlation_study', 'freeze_hypothesis', 'grade_hypothesis', 'list_hypotheses',
   'create_watch', 'list_watches', 'watch_status', 'alert_history', 'stop_watch', 'schedule_run', 'stop_schedule', 'propose_ideas', 'idea_card', 'track_idea', 'decay_check', 'list_ideas', 'close_idea', 'market_pulse',
-  'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'zoom_evidence', 'handoff_packet', 'packet_job'];
+  'recall_runs', 'pin_evidence', 'list_pins', 'read_pin', 'unpin', 'desk_state', 'launcher_search', 'load_playbook', 'source_health', 'run_code', 'remove_card', 'move_card', 'list_dashboards', 'publish_dashboard', 'zoom_evidence', 'handoff_packet', 'packet_job', 'present_watch'];
 
 test('every tool sits in exactly one group (or the core), the registry names no missing tool, and the map stays small', () => {
   const names = [...researchTools({}, {}).map(t => t.name), ...SERVER_TOOLS];
@@ -27,6 +27,26 @@ test('every tool sits in exactly one group (or the core), the registry names no 
   assert.ok(text.length <= budget, `the map is ${text.length} characters; keep it under ${budget}`);
   for (const line of text.split('\n').slice(1)) assert.ok(line.length <= 500, `one group line is ${line.length} characters: ${line.slice(0, 40)}`);
   for (const g of GROUPS) assert.match(text, new RegExp(`^${g.id} \\(\\d+\\) — `, 'm'));
+});
+
+test('visual catalog loads on demand and dispatches a single renderer lookup', async () => {
+  const catalog=researchTools({}, {}).find(t=>t.name==='ui_catalog');
+  assert.ok(catalog,'the workspace provides the actual renderer catalog');
+  assert.equal(groupOf(catalog.name),'present');
+  let step=0,ran=false;
+  const original=catalog.handler;catalog.handler=args=>{ran=true;return original(args)};
+  const events=[];
+  await runAgentTurn({question:'Which renderer draws a time series?',tools:[catalog],repair:false,emit:e=>events.push(e),modelCall:async({messages,tools})=>{
+    const names=tools.map(t=>t.function.name);
+    assert.ok(!messages.filter(m=>m.role==='system').some(m=>m.content.includes('"example_from"')),'renderer entries stay out of the system prompt');
+    if(step++===0){assert.ok(!names.includes('ui_catalog'),'catalog schema is absent before the group loads');return {tool_calls:[{function:{name:'load_tools',arguments:{groups:['present'],why:'look up a visual format'}}}]};}
+    if(!ran){assert.ok(names.includes('ui_catalog'));return {tool_calls:[{function:{name:'ui_catalog',arguments:{kind:'time_series'}}}]};}
+    return {content:'The time series renderer draws this.'};
+  }});
+  assert.equal(ran,true);
+  const lookup=events.find(e=>e.type==='evidence'&&e.name==='ui_catalog');
+  assert.equal(lookup?.data?.entry?.kind,'time_series');
+  assert.match(lookup.data.example_notice,/not market evidence/);
 });
 
 const ran = [];

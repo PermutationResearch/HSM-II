@@ -30,8 +30,19 @@ async fn run_git(
     args: Vec<String>,
     working_dir: Option<&str>,
 ) -> anyhow::Result<(String, String, i32)> {
+    run_git_with_env(args, working_dir, &[]).await
+}
+
+async fn run_git_with_env(
+    args: Vec<String>,
+    working_dir: Option<&str>,
+    extra_env: &[(String, String)],
+) -> anyhow::Result<(String, String, i32)> {
     let mut cmd = tokio::process::Command::new("git");
     crate::tools::subprocess_env::apply_minimal_env_tokio(&mut cmd);
+    for (name, value) in extra_env {
+        cmd.env(name, value);
+    }
     cmd.kill_on_drop(true);
     cmd.args(&args);
 
@@ -492,20 +503,107 @@ impl Tool for GitPushTool {
             args.push(branch.to_string());
         }
 
-        match run_git(args, working_dir).await {
+        let credential =
+            match push_credential(remote, working_dir, |name| std::env::var(name).ok()).await {
+                Ok(credential) => credential,
+                Err(error) => return ToolOutput::error(format!("Git push refused: {error}")),
+            };
+        let result = run_git_with_env(args, working_dir, &credential.env).await;
+        let revocation = credential.revoke().await;
+        let note = credential.note;
+        match result {
             Ok((stdout, _, 0)) => {
-                if stdout.is_empty() {
-                    ToolOutput::success("Push successful".to_string())
+                let summary = if stdout.is_empty() {
+                    "Push successful".to_string()
                 } else {
-                    ToolOutput::success(stdout)
-                }
+                    stdout
+                };
+                ToolOutput::success(format!("{summary}\n[{note}{revocation}]"))
             }
-            Ok((_, stderr, code)) => {
-                ToolOutput::error(format!("Git push failed (exit {}): {}", code, stderr))
-            }
+            Ok((_, stderr, code)) => ToolOutput::error(format!(
+                "Git push failed (exit {}): {}\n[{note}{revocation}]",
+                code, stderr
+            )),
             Err(e) => ToolOutput::error(format!("Failed to run git: {}", e)),
         }
     }
+}
+
+/// The credential one `git push` runs with, and how to retire it.
+struct PushCredential {
+    env: Vec<(String, String)>,
+    note: String,
+    minted: Option<(
+        super::github_app::GithubAppConfig,
+        super::github_app::RepoToken,
+    )>,
+}
+
+impl PushCredential {
+    async fn revoke(&self) -> String {
+        let Some((config, token)) = &self.minted else {
+            return String::new();
+        };
+        let client = reqwest::Client::new();
+        match super::github_app::revoke(&client, config, token).await {
+            Ok(()) => "; token revoked".into(),
+            Err(error) => format!(
+                "; token not revoked ({error}); it expires {}",
+                token.expires_at
+            ),
+        }
+    }
+}
+
+/// Mint a one-repo GitHub App token for this push when an App is configured;
+/// otherwise use the host's Git identity unless the operator requires the App.
+async fn push_credential(
+    remote: &str,
+    working_dir: Option<&str>,
+    get: impl Fn(&str) -> Option<String> + Copy,
+) -> Result<PushCredential, String> {
+    let required = super::github_app::app_required(get);
+    let host_identity = |reason: &str| -> Result<PushCredential, String> {
+        if required {
+            return Err(format!("{reason}, and HSM_GITHUB_PUSH_REQUIRE_APP is set"));
+        }
+        Ok(PushCredential {
+            env: Vec::new(),
+            note: format!("pushed with the host Git identity: {reason}"),
+            minted: None,
+        })
+    };
+    let Some(config) = super::github_app::GithubAppConfig::from_lookup(get)? else {
+        return host_identity("no GitHub App is configured");
+    };
+    let url = match run_git(
+        vec![
+            "remote".into(),
+            "get-url".into(),
+            "--push".into(),
+            remote.into(),
+        ],
+        working_dir,
+    )
+    .await
+    {
+        Ok((stdout, _, 0)) => stdout.trim().to_owned(),
+        _ => remote.to_owned(),
+    };
+    let Some((owner, repo)) = super::github_app::parse_https_remote(&url, config.host()) else {
+        return host_identity("the push URL is not an HTTPS URL on the GitHub App's host");
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "GitHub client could not be built".to_string())?;
+    let token = super::github_app::mint_repo_token(&client, &config, &owner, &repo).await?;
+    Ok(PushCredential {
+        env: super::github_app::git_auth_env(config.host(), &token),
+        note: format!("pushed with a GitHub App token limited to {owner}/{repo}"),
+        minted: Some((config, token)),
+    })
 }
 
 impl Default for GitPushTool {
@@ -831,6 +929,28 @@ impl Default for GitCloneTool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn push_without_an_app_is_refused_only_when_the_app_is_required() {
+        let required =
+            |name: &str| (name == "HSM_GITHUB_PUSH_REQUIRE_APP").then(|| "1".to_string());
+        let error = match push_credential("origin", None, required).await {
+            Err(error) => error,
+            Ok(_) => panic!("a required App must not fall back to the host identity"),
+        };
+        assert!(error.contains("HSM_GITHUB_PUSH_REQUIRE_APP"), "{error}");
+
+        let credential = push_credential("origin", None, |_| None)
+            .await
+            .expect("host identity fallback");
+        assert!(credential.env.is_empty());
+        assert!(credential.minted.is_none());
+        assert!(
+            credential.note.contains("host Git identity"),
+            "the fallback is stated, not silent: {}",
+            credential.note
+        );
+    }
 
     fn init_test_repository(path: &std::path::Path) {
         let output = std::process::Command::new("git")

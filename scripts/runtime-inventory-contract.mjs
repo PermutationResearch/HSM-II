@@ -4,7 +4,13 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { countLegacyPersonalAgentEdges } from "./lib/legacy-personal-agent-edges.mjs";
-import { binaryCatalogFailures, cargoBinaryTargets, companyDomainDependencyFailures, findSourceCoupling, hasCompanyHttpClient } from "./lib/runtime-inventory-checks.mjs";
+import {
+  binaryCatalogFailures,
+  cargoBinaryTargets,
+  companyDomainDependencyFailures,
+  findSourceCoupling,
+  hasCompanyHttpClient,
+} from "./lib/runtime-inventory-checks.mjs";
 
 const root = process.cwd();
 const inventoryPath = "docs/company-os/RUNTIME_INVENTORY.json";
@@ -13,13 +19,7 @@ const inventory = JSON.parse(readFileSync(inventoryPath, "utf8"));
 const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
 const failures = [];
 
-const allowedDecisions = new Set([
-  "canonical",
-  "adapter",
-  "migration-only",
-  "research",
-  "retire",
-]);
+const allowedDecisions = new Set(["canonical", "adapter", "migration-only", "research", "retire"]);
 
 // ── Retirement deadlines ────────────────────────────────────────────────────
 //
@@ -41,11 +41,8 @@ const allowedDecisions = new Set([
 // TIME IS AN INPUT, NOT AN AMBIENT FACT. `HSM_RUNTIME_INVENTORY_TODAY` overrides
 // "now" so the contract's own tests can pin a date instead of drifting into
 // failure the day a fixture deadline passes.
-const {
-  RETIREMENT_OBLIGED,
-  checkRetirementClock,
-  resolveToday,
-} = await import("./lib/retirement-clock.mjs");
+const { RETIREMENT_OBLIGED, checkRetirementClock, resolveToday } =
+  await import("./lib/retirement-clock.mjs");
 const warnings = [];
 const { today, raw: todayRaw } = resolveToday();
 if (!today) {
@@ -187,7 +184,8 @@ if (metadataResult.status === 0) {
   companyApiPackage = metadata.packages.find((entry) => entry.name === "company-os-api");
   apiContractPackage = metadata.packages.find((entry) => entry.name === "hsm-api-contract");
   rustBins = cargoBinaryTargets(metadata.packages, root)
-    .map((target) => `${target.package}::${target.cargo_target}`).sort();
+    .map((target) => `${target.package}::${target.cargo_target}`)
+    .sort();
 }
 
 failures.push(...binaryCatalogFailures(metadataPackages, catalog, root));
@@ -246,7 +244,9 @@ const forbiddenCoreDependencies = coreDependencies.filter(
   (dependency) => !allowedCoreDependencies.has(dependency),
 );
 if (forbiddenCoreDependencies.length) {
-  failures.push(`hsm-agent-core has forbidden direct dependencies: ${forbiddenCoreDependencies.join(", ")}`);
+  failures.push(
+    `hsm-agent-core has forbidden direct dependencies: ${forbiddenCoreDependencies.join(", ")}`,
+  );
 }
 
 function rustFiles(directory) {
@@ -261,7 +261,9 @@ function sourceFiles(directory, extensions) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return sourceFiles(path, extensions);
-    return entry.isFile() && extensions.some((extension) => entry.name.endsWith(extension)) ? [path] : [];
+    return entry.isFile() && extensions.some((extension) => entry.name.endsWith(extension))
+      ? [path]
+      : [];
   });
 }
 
@@ -394,7 +396,10 @@ const runtimeWorkspaceDependencies = (runtimePackage?.dependencies ?? [])
   .filter((dependency) => dependency.kind === null && dependency.path)
   .map((dependency) => dependency.name)
   .sort();
-if (JSON.stringify(runtimeWorkspaceDependencies) !== JSON.stringify(expectedRuntimeWorkspaceDependencies)) {
+if (
+  JSON.stringify(runtimeWorkspaceDependencies) !==
+  JSON.stringify(expectedRuntimeWorkspaceDependencies)
+) {
   failures.push(
     `hsm-agent-runtime workspace dependencies changed: expected ${expectedRuntimeWorkspaceDependencies.join(", ")}; got ${runtimeWorkspaceDependencies.join(", ")}`,
   );
@@ -489,7 +494,9 @@ if (JSON.stringify(apiContractDependencies) !== JSON.stringify(expectedApiContra
 }
 
 const apiContractSourceRoot = join(root, "crates/hsm-api-contract/src");
-const apiContractSourceFiles = existsSync(apiContractSourceRoot) ? rustFiles(apiContractSourceRoot) : [];
+const apiContractSourceFiles = existsSync(apiContractSourceRoot)
+  ? rustFiles(apiContractSourceRoot)
+  : [];
 const forbiddenApiContractSource = [
   /\bsqlx::/,
   /\baxum::/,
@@ -504,7 +511,9 @@ for (const file of apiContractSourceFiles) {
 }
 
 const companyCoreSourceRoot = join(root, "crates/company-os-core/src");
-const companyCoreSourceFiles = existsSync(companyCoreSourceRoot) ? rustFiles(companyCoreSourceRoot) : [];
+const companyCoreSourceFiles = existsSync(companyCoreSourceRoot)
+  ? rustFiles(companyCoreSourceRoot)
+  : [];
 const forbiddenCompanyCoreSource = [
   /\baxum::/,
   /\bcompany_os_api::/,
@@ -520,7 +529,9 @@ for (const file of companyCoreSourceFiles) {
 }
 
 const companyApiSourceRoot = join(root, "crates/company-os-api/src");
-const companyApiSourceFiles = existsSync(companyApiSourceRoot) ? rustFiles(companyApiSourceRoot) : [];
+const companyApiSourceFiles = existsSync(companyApiSourceRoot)
+  ? rustFiles(companyApiSourceRoot)
+  : [];
 const forbiddenCompanyApiSource = [
   /\bhyper_stigmergy::/,
   /\bConsoleState\b/,
@@ -551,10 +562,14 @@ const forbiddenAdmissionAuthoritySource = [
   /\bcrate::(?:cass|personal|skill)\b/,
 ];
 if (!forbiddenAdmissionAuthoritySource[0].test("FROM company_flywheel_selection_decisions")) {
-  failures.push("canonical admission Flywheel-table guard does not match real advisory table names");
+  failures.push(
+    "canonical admission Flywheel-table guard does not match real advisory table names",
+  );
 }
 if (forbiddenAdmissionAuthoritySource[0].test("FROM company_flywheel_admission_overrides")) {
-  failures.push("canonical admission Flywheel-table guard rejects the authoritative operator-hold ledger");
+  failures.push(
+    "canonical admission Flywheel-table guard rejects the authoritative operator-hold ledger",
+  );
 }
 for (const pattern of forbiddenAdmissionAuthoritySource) {
   if (pattern.test(canonicalAdmissionProduction)) {
@@ -565,7 +580,10 @@ for (const pattern of forbiddenAdmissionAuthoritySource) {
 // The selector may compare task-declared skill refs with active-agent declared
 // capabilities. It may not silently close the loop by reading promoted skills,
 // calibration outcomes, or legacy CASS credit inside ranking.
-const flywheelSelectorSource = readFileSync(join(root, "src/company_os/flywheel_selector.rs"), "utf8");
+const flywheelSelectorSource = readFileSync(
+  join(root, "src/company_os/flywheel_selector.rs"),
+  "utf8",
+);
 const selectorScoreStart = flywheelSelectorSource.indexOf("fn required_skills");
 const selectorScoreEnd = flywheelSelectorSource.indexOf("async fn recommendations");
 if (selectorScoreStart < 0 || selectorScoreEnd <= selectorScoreStart) {
@@ -589,7 +607,10 @@ if (selectorScoreStart < 0 || selectorScoreEnd <= selectorScoreStart) {
 
 // Calibration remains a read-only shadow observer. Test fixtures legitimately
 // insert outcomes, so exclude the test module from this mutation guard.
-const flywheelCalibrationSource = readFileSync(join(root, "src/company_os/flywheel_calibration.rs"), "utf8");
+const flywheelCalibrationSource = readFileSync(
+  join(root, "src/company_os/flywheel_calibration.rs"),
+  "utf8",
+);
 const flywheelCalibrationProduction = flywheelCalibrationSource.split("#[cfg(test)]", 1)[0];
 if (/\b(?:INSERT\s+INTO|UPDATE\s+[A-Za-z_]|DELETE\s+FROM)\b/i.test(flywheelCalibrationProduction)) {
   failures.push("flywheel calibration production path mutates runtime state");
@@ -699,15 +720,24 @@ const ownershipFacades = [
   ["src/company_os/tenant.rs", /^\s*pub use company_os_core::tenant::\*;\s*$/m],
   ["src/company_os/worker_lane.rs", /^\s*pub use company_os_api::worker_lane::\*;\s*$/m],
   ["crates/company-os-api/src/tasks.rs", /^\s*pub use hsm_api_contract::tasks::\*;\s*$/m],
-  ["crates/company-os-api/src/worker_events.rs", /^\s*pub use hsm_api_contract::worker_events::\*;\s*$/m],
+  [
+    "crates/company-os-api/src/worker_events.rs",
+    /^\s*pub use hsm_api_contract::worker_events::\*;\s*$/m,
+  ],
 ];
 for (const [path, delegation] of ownershipFacades) {
   const source = existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : "";
   if (!delegation.test(source)) failures.push(`${path} is not an executable ownership re-export`);
 }
 
-const codingWorkerAdapter = readFileSync(join(root, "src/company_os/coding_worker_adapter.rs"), "utf8");
-const codingWorkerRuntime = readFileSync(join(root, "src/company_os/coding_worker_runtime.rs"), "utf8");
+const codingWorkerAdapter = readFileSync(
+  join(root, "src/company_os/coding_worker_adapter.rs"),
+  "utf8",
+);
+const codingWorkerRuntime = readFileSync(
+  join(root, "src/company_os/coding_worker_runtime.rs"),
+  "utf8",
+);
 const httpWorker = readFileSync(join(root, "src/company_os/http_worker.rs"), "utf8");
 const httpApi = readFileSync(join(root, "src/company_os/http_api.rs"), "utf8");
 const httpCompanies = readFileSync(join(root, "src/company_os/http_companies.rs"), "utf8");
@@ -715,17 +745,24 @@ if (!/orchestrator:\s*WorkerRunOrchestrator/.test(codingWorkerAdapter)) {
   failures.push("production coding-worker adapter does not own an API WorkerRunOrchestrator");
 }
 if (!/AdapterSession::new_with_lane/.test(codingWorkerRuntime)) {
-  failures.push("production coding-worker runtime does not bind lane policy through company-os-api");
+  failures.push(
+    "production coding-worker runtime does not bind lane policy through company-os-api",
+  );
 }
 if (!/ExecuteTaskWorkerRequest as ExecuteTaskWorkerBody/.test(httpWorker)) {
   failures.push("live execute-worker HTTP body is not owned by company-os-api");
 }
-if (!/company_os_api::http::EXECUTE_WORKER_PATH/.test(httpWorker)
-    || !/company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/.test(`${httpApi}\n${httpCompanies}`)) {
+if (
+  !/company_os_api::http::EXECUTE_WORKER_PATH/.test(httpWorker) ||
+  !/company_os_api::http::COMPANY_RUNTIME_CHAT_PATH/.test(`${httpApi}\n${httpCompanies}`)
+) {
   failures.push("live Company OS routers do not consume API-owned route contracts");
 }
 
-const consoleCompanyProxyPath = join(root, "web/company-console/app/api/company/[[...path]]/route.ts");
+const consoleCompanyProxyPath = join(
+  root,
+  "web/company-console/app/api/company/[[...path]]/route.ts",
+);
 const consoleCompanyProxy = existsSync(consoleCompanyProxyPath)
   ? readFileSync(consoleCompanyProxyPath, "utf8")
   : "";
@@ -733,16 +770,46 @@ if (!hasCompanyHttpClient(consoleCompanyProxy)) {
   failures.push("Company Console company route is not an HTTP API client");
 }
 
-const consoleReplyRoute = readFileSync(join(root, "web/company-console/app/api/agent-chat-reply/route.ts"), "utf8");
-const consoleStreamRoute = readFileSync(join(root, "web/company-console/app/api/agent-chat-reply/stream/route.ts"), "utf8");
-const consoleStreamServer = readFileSync(join(root, "web/company-console/app/lib/agent-chat-stream-server.ts"), "utf8");
-const consoleChatServer = readFileSync(join(root, "web/company-console/app/lib/agent-chat-server.ts"), "utf8");
-const consoleChatIntegrations = readFileSync(join(root, "web/company-console/app/lib/agent-chat-integrations.ts"), "utf8");
-const consoleChatRuntime = readFileSync(join(root, "web/company-console/app/lib/agent-chat-runtime.ts"), "utf8");
-const consoleCanonicalWorker = readFileSync(join(root, "web/company-console/app/lib/canonical-worker-dispatch.ts"), "utf8");
-const consoleSkillRoute = readFileSync(join(root, "web/company-console/app/api/skill-run/route.ts"), "utf8");
-const consoleCouncilRoute = readFileSync(join(root, "web/company-console/app/api/council/deliberate/route.ts"), "utf8");
-const consoleInteractionRoute = readFileSync(join(root, "web/company-console/app/api/agent-runs/interaction/route.ts"), "utf8");
+const consoleReplyRoute = readFileSync(
+  join(root, "web/company-console/app/api/agent-chat-reply/route.ts"),
+  "utf8",
+);
+const consoleStreamRoute = readFileSync(
+  join(root, "web/company-console/app/api/agent-chat-reply/stream/route.ts"),
+  "utf8",
+);
+const consoleStreamServer = readFileSync(
+  join(root, "web/company-console/app/lib/agent-chat-stream-server.ts"),
+  "utf8",
+);
+const consoleChatServer = readFileSync(
+  join(root, "web/company-console/app/lib/agent-chat-server.ts"),
+  "utf8",
+);
+const consoleChatIntegrations = readFileSync(
+  join(root, "web/company-console/app/lib/agent-chat-integrations.ts"),
+  "utf8",
+);
+const consoleChatRuntime = readFileSync(
+  join(root, "web/company-console/app/lib/agent-chat-runtime.ts"),
+  "utf8",
+);
+const consoleCanonicalWorker = readFileSync(
+  join(root, "web/company-console/app/lib/canonical-worker-dispatch.ts"),
+  "utf8",
+);
+const consoleSkillRoute = readFileSync(
+  join(root, "web/company-console/app/api/skill-run/route.ts"),
+  "utf8",
+);
+const consoleCouncilRoute = readFileSync(
+  join(root, "web/company-console/app/api/council/deliberate/route.ts"),
+  "utf8",
+);
+const consoleInteractionRoute = readFileSync(
+  join(root, "web/company-console/app/api/agent-runs/interaction/route.ts"),
+  "utf8",
+);
 const consoleAppRoot = join(root, "web/company-console/app");
 const legacyContinualModule = join(consoleAppRoot, "lib/agent-chat-continual-stack.ts");
 const consoleContinualImporters = sourceFiles(consoleAppRoot, [".ts", ".tsx", ".mjs"])
@@ -765,32 +832,59 @@ for (const [path, source] of [
     failures.push(`${path} retains a direct provider fallback`);
   }
 }
-if (/readAgentChatBackend\s*\(/.test(consoleStreamServer) || /process\.cwd\s*\(/.test(consoleStreamServer)) {
+if (
+  /readAgentChatBackend\s*\(/.test(consoleStreamServer) ||
+  /process\.cwd\s*\(/.test(consoleStreamServer)
+) {
   failures.push("Company Console stream server retains a provider or local-tool runtime bypass");
 }
-if ([consoleReplyRoute, consoleStreamRoute, consoleStreamServer, consoleChatServer, consoleChatIntegrations]
-    .some((source) => /finalizeAgentChatContinualStack|agent-chat-continual-stack/.test(source))) {
+if (
+  [
+    consoleReplyRoute,
+    consoleStreamRoute,
+    consoleStreamServer,
+    consoleChatServer,
+    consoleChatIntegrations,
+  ].some((source) => /finalizeAgentChatContinualStack|agent-chat-continual-stack/.test(source))
+) {
   failures.push("Company Console AgentChat retains a live edge to the legacy Ax/continual runtime");
 }
-if (/executeSkillLlmFlow|tryOpenCodeEscalation|openCodeEscalationEnabled|runOperatorAxGateTurn|operatorChatAxGateEnabled/.test(consoleChatServer)
-    || /\$\{OR_BASE\}\/chat\/completions/.test(consoleChatServer)
-    || /node:child_process|execFile\s*\(|buildIntelContextPrefix|collectPersonaSidecarRunEvidence/.test(consoleChatServer)) {
+if (
+  /executeSkillLlmFlow|tryOpenCodeEscalation|openCodeEscalationEnabled|runOperatorAxGateTurn|operatorChatAxGateEnabled/.test(
+    consoleChatServer,
+  ) ||
+  /\$\{OR_BASE\}\/chat\/completions/.test(consoleChatServer) ||
+  /node:child_process|execFile\s*\(|buildIntelContextPrefix|collectPersonaSidecarRunEvidence/.test(
+    consoleChatServer,
+  )
+) {
   failures.push("Company Console agent-chat server retains a direct model/agent execution loop");
 }
-if (/node:child_process|spawnSync\s*\(|company-os-persona-sidecar-dependencies/.test(consoleChatRuntime)) {
+if (
+  /node:child_process|spawnSync\s*\(|company-os-persona-sidecar-dependencies/.test(
+    consoleChatRuntime,
+  )
+) {
   failures.push("Company Console runtime snapshot retains a local process probe");
 }
-if (/readOpenRouterApiKey|OPENROUTER|OR_BASE|\/chat\/completions/.test(consoleCouncilRoute)
-    && !/readCompanyRuntimeChatBackend/.test(consoleCouncilRoute)) {
+if (
+  /readOpenRouterApiKey|OPENROUTER|OR_BASE|\/chat\/completions/.test(consoleCouncilRoute) &&
+  !/readCompanyRuntimeChatBackend/.test(consoleCouncilRoute)
+) {
   failures.push("Company Console council route retains direct provider execution");
 }
-if (/HSM_EXECUTOR_URL|HSM_EXECUTOR_CONTROL_TOKEN|\/elicit\/respond\//.test(consoleInteractionRoute)) {
+if (
+  /HSM_EXECUTOR_URL|HSM_EXECUTOR_CONTROL_TOKEN|\/elicit\/respond\//.test(consoleInteractionRoute)
+) {
   failures.push("Company Console interaction route calls the executor directly");
 }
 if (/HSM_EXECUTOR_URL/.test(consoleCanonicalWorker)) {
   failures.push("Company Console probes the executor directly instead of Company OS");
 }
-if (!/dispatchSkillToWorker/.test(consoleSkillRoute) || /OPENROUTER|OLLAMA_URL|HSM_EXECUTOR_URL/.test(consoleSkillRoute)) {
+if (
+  !/dispatchSkillToWorker/.test(consoleSkillRoute) ||
+  /OPENROUTER|OLLAMA_URL|HSM_EXECUTOR_URL/.test(consoleSkillRoute)
+) {
   failures.push("Company Console skill route is not isolated to the Company OS worker API client");
 }
 

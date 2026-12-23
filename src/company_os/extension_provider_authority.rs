@@ -408,7 +408,7 @@ pub async fn record_provider_authority(
     company_id: Uuid,
     extension_row_id: Uuid,
     capability: &str,
-    authority: ExtensionProviderAuthorityInput,
+    mut authority: ExtensionProviderAuthorityInput,
     expected_state_version: Option<i64>,
     actor: &str,
     reason: &str,
@@ -487,6 +487,10 @@ pub async fn record_provider_authority(
             ));
         }
     };
+    // The JSON event is parsed by PostgreSQL (rounding), while SQLx binds
+    // a binary timestamp (truncating). Use one value for both and the receipt.
+    authority.health_observed_at =
+        chrono::SubsecRound::trunc_subsecs(authority.health_observed_at, 6);
     let subject_id = format!("{extension_row_id}:{capability}");
     let receipt_id = insert_receipt(
         &mut tx, company_id, actor, "extension_provider_authority_recorded",

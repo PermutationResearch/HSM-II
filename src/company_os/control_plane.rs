@@ -657,7 +657,7 @@ async fn post_command(
     })?;
     if !matches!(
         &envelope.command,
-        ControlCommand::ClaimWork
+        ControlCommand::ClaimWork { .. }
             | ControlCommand::RecoverOrReconcile { .. }
             | ControlCommand::SettleWork {
                 requested: SettlementRequest::Complete,
@@ -695,15 +695,18 @@ async fn post_command(
     }
 
     let offer = load_offer_tx(&mut tx, &envelope).await?;
-    let (expected_operation, expected_operation_id) = match &envelope.command {
-        ControlCommand::ClaimWork => ("claim_work", None),
+    let (expected_operation, expected_operation_id, selection_decision_id) = match &envelope.command
+    {
+        ControlCommand::ClaimWork {
+            selection_decision_id,
+        } => ("claim_work", None, *selection_decision_id),
         ControlCommand::RecoverOrReconcile { operation_id } => {
-            ("recover_or_reconcile", Some(*operation_id))
+            ("recover_or_reconcile", Some(*operation_id), None)
         }
         ControlCommand::SettleWork {
             requested: SettlementRequest::Complete,
             ..
-        } => ("settle_work", None),
+        } => ("settle_work", None, None),
         _ => unreachable!("unsupported commands returned above"),
     };
     if offer.company_id != envelope.company_id
@@ -752,7 +755,7 @@ async fn post_command(
         .bead_id
         .as_deref()
         .ok_or_else(|| internal("control offer is missing its sealed Bead"))?;
-    if matches!(&envelope.command, ControlCommand::ClaimWork) {
+    if matches!(&envelope.command, ControlCommand::ClaimWork { .. }) {
         let result = evaluate_claim_eligibility_tx(
             &mut tx,
             ClaimEligibilityRequest {
@@ -762,7 +765,7 @@ async fn post_command(
                 actor: &principal.actor,
                 principal_token_id: principal.principal_token_id,
                 principal_id: principal.principal_id,
-                selection_decision_id: None,
+                selection_decision_id,
             },
         )
         .await;
@@ -843,7 +846,7 @@ async fn post_command(
             principal_token_id: principal.principal_token_id,
             principal_id: principal.principal_id,
             principal_token: Some(&principal.principal_token),
-            selection_decision_id: None,
+            selection_decision_id,
             not_after: Some(offer.expires_at),
         },
     )

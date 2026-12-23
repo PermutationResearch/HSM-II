@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 const VCS_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const VCS_COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
+#[cfg(target_os = "macos")]
 const VCS_SHADOW_MAX_ENTRIES: usize = 100_000;
+#[cfg(target_os = "macos")]
 const VCS_SHADOW_MAX_COPY_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -2441,6 +2443,24 @@ where
     .await
 }
 
+#[cfg(not(target_os = "macos"))]
+async fn run_isolated_git_command_with_policy<'a, I>(
+    _: I,
+    _: &Path,
+    _: &[&Path],
+    _: bool,
+    _: Option<(&Path, &Path)>,
+) -> Result<String, String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    Err(
+        "race-safe Git execution requires a configured native VCS sandbox on this platform"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "macos")]
 async fn run_isolated_git_command_with_policy<'a, I>(
     args: I,
     root: &Path,
@@ -2452,7 +2472,6 @@ where
     I: IntoIterator<Item = &'a str>,
 {
     let args = args.into_iter().collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
     let (mut command, command_temp) = {
         let root = root
             .canonicalize()
@@ -2529,17 +2548,7 @@ where
         command.arg("-p").arg(profile).arg(git_binary);
         (command, command_temp)
     };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        return Err(
-            "race-safe Git execution requires a configured native VCS sandbox on this platform"
-                .to_string(),
-        );
-        #[allow(unreachable_code)]
-        tokio::process::Command::new("git")
-    };
     crate::tools::subprocess_env::apply_sealed_env_tokio(&mut command);
-    #[cfg(target_os = "macos")]
     command
         .env("HOME", command_temp.path())
         .env("TMPDIR", command_temp.path())
@@ -3518,7 +3527,7 @@ where
 /// directory so config lookups resolve to nothing (review finding F1, jj
 /// half). If a future jj release grows a new lookup root, add it here — the
 /// invariant test names the known set.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 const JJ_PINNED_CONFIG_ENV: [&str; 8] = [
     "HOME",
     "XDG_CONFIG_HOME",
@@ -3530,6 +3539,28 @@ const JJ_PINNED_CONFIG_ENV: [&str; 8] = [
     "TEMP",
 ];
 
+#[cfg(not(target_os = "macos"))]
+async fn run_isolated_jj_command_with_workspace_paths<'a, I>(
+    _: I,
+    _: &Path,
+    repo_store: &Path,
+    _: Option<&Path>,
+    _: &JjAuthorityIdentity,
+    _: bool,
+    _: bool,
+    _: &[&Path],
+) -> Result<String, String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    audit_jj_repo_config_file(&repo_store.join("config.toml"))?;
+    Err(
+        "race-safe Jujutsu execution requires a configured native VCS sandbox on this platform"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "macos")]
 async fn run_isolated_jj_command_with_workspace_paths<'a, I>(
     args: I,
     root: &Path,
@@ -3548,7 +3579,6 @@ where
     // /dev/null` is additive and cannot isolate it.
     audit_jj_repo_config_file(&repo_store.join("config.toml"))?;
     let mut args = args.into_iter().map(str::to_string).collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
     let (
         mut command,
         command_temp,
@@ -3687,17 +3717,7 @@ where
             sparse_set,
         )
     };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        return Err(
-            "race-safe Jujutsu execution requires a configured native VCS sandbox on this platform"
-                .to_string(),
-        );
-        #[allow(unreachable_code)]
-        tokio::process::Command::new("jj")
-    };
     crate::tools::subprocess_env::apply_sealed_env_tokio(&mut command);
-    #[cfg(target_os = "macos")]
     for key in JJ_PINNED_CONFIG_ENV {
         command.env(key, command_temp.path());
     }
@@ -3736,7 +3756,6 @@ where
     // on the Git path is NOT applied here because it perturbs jj's colocated
     // interop.
     command.env_remove("JJ_CONFIG");
-    #[cfg(target_os = "macos")]
     command.current_dir(&shadow_root);
     let (stdout, stderr, code) =
         crate::harness::run_owned_command(command, VCS_COMMAND_TIMEOUT, VCS_COMMAND_OUTPUT_LIMIT)
@@ -3745,7 +3764,6 @@ where
     if code != 0 {
         return Err(format!("jj inspection failed with exit {code}: {stderr}"));
     }
-    #[cfg(target_os = "macos")]
     {
         verify_pinned_command_directory(
             &canonical_store,
@@ -4060,129 +4078,11 @@ mod tests {
         assert!(workspace.provision_under(&real_root).is_err());
     }
 
-    fn run_fixture_command(root: &Path, program: &str, args: &[&str]) {
-        // Pin every lookup root at the fixture's own tree. Inheriting the
-        // ambient environment pointed `jj` and `git` at the developer's real
-        // `$HOME` -- so the suite both read and wrote the machine's actual jj
-        // configuration, and concurrent fixtures serialised on jj's shared
-        // state instead of on their own temporary repositories. That surfaced
-        // as `EAGAIN` on the repository-store lease under `--test-threads=4`
-        // while the very same tests passed one at a time.
-        let home = root.join(".hsm-fixture-home");
-        std::fs::create_dir_all(&home).expect("fixture home");
-        let output = std::process::Command::new(program)
-            .args(args)
-            .current_dir(root)
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join("config"))
-            .env("XDG_DATA_HOME", home.join("data"))
-            .env("XDG_CACHE_HOME", home.join("cache"))
-            .env("XDG_STATE_HOME", home.join("state"))
-            .env("JJ_CONFIG", home.join("jj-config.toml"))
-            .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", home.join("gitconfig-system"))
-            .env("JJ_USER", "VCS Test")
-            .env("JJ_EMAIL", "vcs-test@example.invalid")
-            .output()
-            .unwrap_or_else(|error| panic!("{program} failed to start: {error}"));
-        assert!(
-            output.status.success(),
-            "{program} {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    fn test_mutation_capability(
-    ) -> crate::company_os::vcs_workspace_ledger::VcsWorkspaceMutationCapability {
-        crate::company_os::vcs_workspace_ledger::VcsWorkspaceMutationCapability::from_bearer_hash(
-            &"b".repeat(64),
-        )
-        .unwrap()
-    }
-
-    async fn register_test_jj_repository(
-        pool: &sqlx::PgPool,
-        repository: &RepositoryIdentity,
-        workspace: &WorkspaceIdentity,
-        source: &Path,
-    ) {
-        use std::os::unix::fs::MetadataExt;
-
-        let canonical_root = source.canonicalize().unwrap();
-        let metadata = std::fs::symlink_metadata(&canonical_root).unwrap();
-        let mut transaction = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL ROLE hsm_admin")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'jujutsu',$4,$5,1)")
-            .bind(repository.company_id)
-            .bind(repository.repository_id)
-            .bind(canonical_root.to_string_lossy().into_owned())
-            .bind(i64::try_from(metadata.dev()).unwrap())
-            .bind(i64::try_from(metadata.ino()).unwrap())
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::query(
-            r#"SELECT company_vcs_workspace_admin_issue_capability(
-               $1,$2,$3,1,$4,$5,$6,$7,'jujutsu',$8,now() + interval '1 hour')"#,
-        )
-        .bind(test_mutation_capability().as_str())
-        .bind(repository.company_id)
-        .bind(repository.repository_id)
-        .bind(workspace.task_id)
-        .bind(workspace.run_id)
-        .bind(&workspace.agent_id)
-        .bind(i64::try_from(workspace.generation).unwrap())
-        .bind(workspace.slug())
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-    }
-
-    async fn register_test_git_repository(
-        pool: &sqlx::PgPool,
-        repository: &RepositoryIdentity,
-        workspace: &WorkspaceIdentity,
-        source: &Path,
-    ) {
-        use std::os::unix::fs::MetadataExt;
-
-        let canonical_root = source.canonicalize().unwrap();
-        let metadata = std::fs::symlink_metadata(&canonical_root).unwrap();
-        let mut transaction = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL ROLE hsm_admin")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'git',$4,$5,1)")
-            .bind(repository.company_id)
-            .bind(repository.repository_id)
-            .bind(canonical_root.to_string_lossy().into_owned())
-            .bind(i64::try_from(metadata.dev()).unwrap())
-            .bind(i64::try_from(metadata.ino()).unwrap())
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::query(
-            r#"SELECT company_vcs_workspace_admin_issue_capability(
-               $1,$2,$3,1,$4,$5,$6,$7,'git',$8,now() + interval '1 hour')"#,
-        )
-        .bind(test_mutation_capability().as_str())
-        .bind(repository.company_id)
-        .bind(repository.repository_id)
-        .bind(workspace.task_id)
-        .bind(workspace.run_id)
-        .bind(&workspace.agent_id)
-        .bind(i64::try_from(workspace.generation).unwrap())
-        .bind(workspace.slug())
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-    }
+    mod fixtures;
+    use fixtures::{
+        register_test_git_repository, register_test_jj_repository, run_fixture_command,
+        test_mutation_capability,
+    };
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_rejects_unregistered_repository_before_mutation(pool: sqlx::PgPool) {
@@ -4231,6 +4131,7 @@ mod tests {
         assert!(!parent.path().join(workspace.slug()).exists());
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_creation_completes_exact_company_os_intent(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -4416,6 +4317,7 @@ mod tests {
         assert_eq!(state.1.as_deref(), Some(error_class));
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_post_mutation_inspection_failure_commits_reconciliation(
         pool: sqlx::PgPool,
@@ -4430,6 +4332,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_registry_write_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4442,6 +4345,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_completion_write_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4454,6 +4358,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_failed_commit_result_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4466,6 +4371,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_verification_begin_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4478,6 +4384,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_verification_read_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_git_reconciliation(
@@ -4490,6 +4397,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_git_lost_successful_commit_result_verifies_completion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -4694,6 +4602,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn git_and_jj_backends_inspect_real_colocated_repository() {
         let (repository, workspace) = fixture_identity();
@@ -4756,6 +4665,7 @@ mod tests {
     /// Review finding C1: an agent-authored `.gitignore` used to suppress a
     /// written subtree from the changed set — and suppress itself — so a dirty
     /// workspace produced a proof byte-identical to the clean one.
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn ignored_subtree_cannot_forge_the_clean_workspace_proof() {
         let (repository, workspace) = fixture_identity();
@@ -4833,6 +4743,7 @@ mod tests {
     /// `[template-aliases]` could forge the very fields inspection consumes.
     /// The audit must refuse it before any jj command runs; benign user
     /// identity config must still pass.
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn jj_repo_config_forgery_is_refused_and_benign_config_admitted() {
         let (repository, workspace) = fixture_identity();
@@ -5169,6 +5080,7 @@ mod tests {
 
     /// Review finding C2: `git update-index --skip-worktree` masked a modified
     /// tracked file from `git diff`, forging a clean proof with one command.
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn skip_worktree_index_mask_is_rejected_rather_than_reported_clean() {
         let (repository, workspace) = fixture_identity();
@@ -5198,6 +5110,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn git_linked_workspace_is_bound_to_authorized_common_directory() {
         let (repository, workspace) = fixture_identity();
@@ -5277,6 +5190,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn git_linked_workspace_never_executes_checkout_hooks() {
         use std::os::unix::fs::PermissionsExt;
@@ -5359,6 +5273,7 @@ mod tests {
         assert!(!workspace.path_under(parent.path()).exists());
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn git_linked_workspace_sparse_checkout_is_scoped_and_injection_safe() {
         let (repository, workspace) = fixture_identity();
@@ -5447,6 +5362,7 @@ mod tests {
             .expect("safe sparse config should allow a successor workspace");
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[tokio::test]
     async fn jj_linked_workspace_is_bound_to_authorized_repo_store() {
         let (repository, workspace) = fixture_identity();
@@ -5629,6 +5545,7 @@ mod tests {
         assert!(JujutsuBackend.inspect_linked(&linked).await.is_err());
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_workspace_creation_completes_exact_company_os_intent(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(
@@ -5895,6 +5812,7 @@ mod tests {
         assert_eq!(events, 1);
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_registry_inspection_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5907,6 +5825,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_missing_created_registry_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5919,6 +5838,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_aborted_registry_write_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5931,6 +5851,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_aborted_completion_write_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5943,6 +5864,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_internal_post_child_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5955,6 +5877,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_failed_commit_result_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5967,6 +5890,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_verification_begin_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5979,6 +5903,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_verification_read_failure_commits_reconciliation(pool: sqlx::PgPool) {
         assert_governed_jj_post_mutation_reconciliation(
@@ -5991,6 +5916,7 @@ mod tests {
         .await;
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "requires macOS sandbox-exec")]
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn governed_jj_lost_successful_commit_result_verifies_completion(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(

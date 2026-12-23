@@ -43,15 +43,17 @@ pub fn extract_pdf_text_detailed(bytes: &[u8]) -> Result<PdfExtractResult, Strin
                 page_count: None,
             });
         }
-    }
-
-    let fallback = extract_pdf_streams_fallback(bytes);
-    if fallback.chars().count() >= min_native {
-        return Ok(PdfExtractResult {
-            text: fallback,
-            method: PdfExtractMethod::StreamFallback,
-            page_count: None,
-        });
+    } else {
+        // If Poppler successfully read a page but found too little text, try
+        // OCR. Compressed images can contain incidental BT/ET byte sequences.
+        let fallback = extract_pdf_streams_fallback(bytes);
+        if fallback.chars().count() >= min_native {
+            return Ok(PdfExtractResult {
+                text: fallback,
+                method: PdfExtractMethod::StreamFallback,
+                page_count: None,
+            });
+        }
     }
 
     if !ocr_enabled() {
@@ -311,13 +313,20 @@ fn wait_with_timeout_named(
 fn extract_pdf_streams_fallback(bytes: &[u8]) -> String {
     let lossy = String::from_utf8_lossy(bytes);
     let mut out = Vec::new();
-    let Ok(re) = regex::Regex::new(r"\((?:\\.|[^\\)]){4,800}\)") else {
-        return normalize_pdf_text("");
+    // Parenthesized bytes also occur in image streams and metadata. Only
+    // scan inside PDF text objects so those bytes cannot preempt OCR.
+    let Ok(objects) = regex::Regex::new(r"(?s)\bBT\b(.*?)\bET\b") else {
+        return String::new();
     };
-    for cap in re.captures_iter(&lossy) {
-        if let Some(m) = cap.get(0) {
-            let inner = m.as_str().trim_start_matches('(').trim_end_matches(')');
-            let decoded = decode_pdf_paren_string(inner);
+    let Ok(literals) = regex::Regex::new(r"\(((?:\\.|[^\\)]){4,800})\)") else {
+        return String::new();
+    };
+    for object in objects.captures_iter(&lossy) {
+        if object[1].contains('\0') {
+            continue;
+        }
+        for literal in literals.captures_iter(&object[1]) {
+            let decoded = decode_pdf_paren_string(&literal[1]);
             if decoded.chars().filter(|c| c.is_alphanumeric()).count() >= 8 {
                 out.push(decoded);
             }
@@ -382,12 +391,34 @@ mod tests {
     }
 
     #[test]
+    fn stream_fallback_extracts_body_text_without_document_metadata() {
+        let body = "This uncompressed text object contains enough readable characters to stand on its own without OCR.";
+        let input = format!(
+            "%PDF-1.4\n/Title (Internal metadata only)\nstream\nBT ({body}) Tj ET\nendstream"
+        );
+        let result = extract_pdf_text_detailed(input.as_bytes()).expect("literal text fallback");
+        assert_eq!(result.method, PdfExtractMethod::StreamFallback);
+        assert_eq!(result.text, body);
+    }
+
+    #[test]
     fn ocr_disabled_by_env() {
-        std::env::set_var("HSM_PDF_OCR", "0");
-        // tiny non-pdf bytes — native fails, OCR skipped
+        // Never change the process environment underneath the parallel scanned-page test.
+        if std::env::var("HSM_PDF_OCR").as_deref() != Ok("0") {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .env("HSM_PDF_OCR", "0")
+                .arg("::ocr_disabled_by_env")
+                .output()
+                .expect("run OCR-disabled test in isolation");
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && report.contains("1 passed"),
+                "{report}"
+            );
+            return;
+        }
         let err = extract_pdf_text(b"%PDF-1.4\n").unwrap_err();
-        assert!(err.contains("HSM_PDF_OCR=0") || err.contains("too little"));
-        std::env::remove_var("HSM_PDF_OCR");
+        assert!(err.contains("HSM_PDF_OCR=0"));
     }
 
     /// Integration: real ICML template PDF in the repo (text-native, not scanned).
@@ -419,51 +450,51 @@ mod tests {
         );
     }
 
-    /// OCR path: rasterize page 1 to PNG-only PDF via external tools (skipped if `convert` missing).
+    /// Rasterize a real page and wrap its pixels in a PDF with no text layer.
     #[test]
     fn extract_scanned_page_via_ocr() {
-        if !ocr_enabled() {
-            eprintln!("skip extract_scanned_page_via_ocr: HSM_PDF_OCR=0");
-            return;
-        }
         let icml = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/.claude/skills/hermes-main/research/research-paper-writing/templates/icml2026/example_paper.pdf"
         );
-        let scratch = std::env::temp_dir().join(format!(
-            "hsm-pdf-ocr-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = std::fs::create_dir_all(&scratch);
-        let prefix = scratch.join("pg");
-        let png = format!("{}-1.png", prefix.to_string_lossy());
-        let scan_pdf = scratch.join("scan.pdf");
-        let status = std::process::Command::new("pdftoppm")
-            .args(["-png", "-r", "150", "-f", "1", "-l", "1", icml])
+        let scratch = tempfile::tempdir().expect("create OCR fixture directory");
+        let prefix = scratch.path().join("page");
+        let png = prefix.with_extension("png");
+        let scan_pdf = scratch.path().join("scan.pdf");
+        let status = Command::new("pdftoppm")
+            .args([
+                "-png",
+                "-singlefile",
+                "-r",
+                "150",
+                "-f",
+                "1",
+                "-l",
+                "1",
+                icml,
+            ])
             .arg(&prefix)
             .status()
-            .expect("pdftoppm");
-        if !status.success() || !std::path::Path::new(&png).exists() {
-            eprintln!("skip extract_scanned_page_via_ocr: pdftoppm failed");
-            let _ = std::fs::remove_dir_all(&scratch);
-            return;
-        }
-        let convert_ok = std::process::Command::new("convert")
-            .args([&png, scan_pdf.to_str().unwrap()])
+            .expect("render ICML fixture with Poppler");
+        assert!(status.success() && png.is_file(), "render failed: {status}");
+        let status = Command::new("img2pdf")
+            .arg(&png)
+            .arg("--output")
+            .arg(&scan_pdf)
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !convert_ok {
-            eprintln!("skip extract_scanned_page_via_ocr: ImageMagick convert not installed");
-            let _ = std::fs::remove_dir_all(&scratch);
-            return;
-        }
+            .or_else(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => {
+                    Command::new("convert").arg(&png).arg(&scan_pdf).status()
+                }
+                _ => Err(err),
+            })
+            .expect("create image-only fixture with img2pdf or ImageMagick");
+        assert!(
+            status.success(),
+            "image-only PDF conversion failed: {status}"
+        );
         let bytes = std::fs::read(&scan_pdf).expect("scan.pdf");
         let detail = extract_pdf_text_detailed(&bytes).expect("ocr extract");
-        let _ = std::fs::remove_dir_all(&scratch);
         assert_eq!(detail.method, PdfExtractMethod::Ocr);
         assert!(
             detail.text.chars().count() >= 200,

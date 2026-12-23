@@ -524,13 +524,9 @@ const SEEDS: Seed[] = [
       'Code, the agent-chat harness — so each runs as a governed child session.',
     howItsBuilt:
       'Each shim adapts a vendor\'s native stream into the typed worker frame protocol, so a ' +
-      'third-party CLI runs as a governed child session rather than an unsupervised process. The ' +
-      'two harnesses deliberately share one layout — `POST /run`, session history, health — so ' +
-      'swapping the agent behind them does not reshape the callers.',
+      'third-party CLI runs as a governed child session rather than an unsupervised process.',
     files: [
       'services/vendor-cli-shim/README.md',
-      'services/claude-harness/README.md',
-      'services/agent-chat-harness/README.md',
     ],
     stack: ['NDJSON frames'],
   },

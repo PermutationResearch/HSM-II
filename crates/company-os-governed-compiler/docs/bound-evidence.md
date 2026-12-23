@@ -19,7 +19,9 @@ The JSON query adds mandatory `freshness` to the existing snapshot/building/ques
 
 ```graphql
 query Bound($input: BoundPropertyEvidenceInput!) {
-  boundPropertyEvidence(input: $input) { answer }
+  boundPropertyEvidence(input: $input) {
+    answer
+  }
 }
 ```
 

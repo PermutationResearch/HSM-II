@@ -11,7 +11,11 @@
 // The database URL comes from --database-url, then the environment
 // (HSM_COMPANY_OS_DATABASE_URL, DATABASE_URL), then the env files listed in
 // config/env-files.txt, the same contract the launcher and hsm_console read.
-import { databaseUrl as configuredDatabaseUrl, NO_DATABASE_URL, runPsqlReadOnly } from "./lib/company-os-db.mjs";
+import {
+  databaseUrl as configuredDatabaseUrl,
+  NO_DATABASE_URL,
+  runPsqlReadOnly,
+} from "./lib/company-os-db.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCHEMA = "hsm.company_os.run_dump.v1";

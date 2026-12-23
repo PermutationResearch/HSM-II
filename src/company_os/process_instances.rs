@@ -628,21 +628,18 @@ pub(crate) async fn cancel_instance_tx(
     .map_err(db_error("process_instance_cancel_failed"))?;
     let mut task_cancelled = false;
     if let Some(task_id) = current_task_id {
-        let cancelled: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE tasks
-                  SET state='cancelled', checked_out_by=NULL, checked_out_until=NULL,
-                      status_reason=$3, updated_at=now()
-                WHERE company_id=$1 AND id=$2
-                  AND state IN ('open','blocked','waiting_admin')
-                RETURNING id"#,
+        task_cancelled = super::task_state::apply_change_tx(
+            tx,
+            task_id,
+            company_id,
+            super::task_state::TaskChange::CancelUnclaimedStep(instance_id),
+            actor,
+            "process_instance_cancelled",
         )
-        .bind(company_id)
-        .bind(task_id)
-        .bind(format!("process_instance_cancelled:{instance_id}"))
-        .fetch_optional(&mut **tx)
         .await
-        .map_err(db_error("process_step_task_cancel_failed"))?;
-        task_cancelled = cancelled.is_some();
+        .map_err(sqlx::Error::from)
+        .map_err(db_error("process_step_task_cancel_failed"))?
+        .is_some();
     }
     let receipt_id = super::tool_catalog::record_governed_receipt_returning_id_tx(
         tx,
@@ -1750,12 +1747,26 @@ mod tests {
         .expect("receipt count")
     }
 
-    async fn finish_task(pool: &PgPool, task_id: Uuid) {
-        sqlx::query("UPDATE tasks SET state='done' WHERE id=$1")
-            .bind(task_id)
-            .execute(pool)
+    async fn finish_task(pool: &PgPool, company_id: Uuid, task_id: Uuid) {
+        use super::super::task_state::{transition_tx, TaskState};
+        let mut tx = pool.begin().await.expect("begin step completion");
+        for (from, to) in [
+            (TaskState::Open, TaskState::InProgress),
+            (TaskState::InProgress, TaskState::Done),
+        ] {
+            transition_tx(
+                &mut tx,
+                task_id,
+                company_id,
+                Some(from),
+                to,
+                "step-worker",
+                "complete process step",
+            )
             .await
-            .expect("finish task");
+            .expect("advance step task");
+        }
+        tx.commit().await.expect("finish task");
     }
 
     async fn assert_no_drift(pool: &PgPool, company_id: Uuid, instance_id: Uuid) {
@@ -1967,13 +1978,13 @@ mod tests {
             .await
             .2
             .expect("step 1 task");
-        finish_task(&pool, first_task).await;
+        finish_task(&pool, company_id, first_task).await;
         advance_due_instances(&pool).await.expect("tick 2");
         let (state, step_number, second_task, _) = instance_row(&pool, instance_id).await;
         assert_eq!((state.as_str(), step_number), ("running", 2));
         let second_task = second_task.expect("step 2 task created on the same tick");
         assert_ne!(second_task, first_task);
-        finish_task(&pool, second_task).await;
+        finish_task(&pool, company_id, second_task).await;
         advance_due_instances(&pool).await.expect("tick 3");
         let (state, step_number, _, has_due) = instance_row(&pool, instance_id).await;
         assert_eq!(
@@ -2197,7 +2208,7 @@ mod tests {
         advance_due_instances(&pool).await.expect("tick");
         let (state, _, task_id, _) = instance_row(&pool, instance_id).await;
         assert_eq!(state, "waiting");
-        finish_task(&pool, task_id.expect("approval task")).await;
+        finish_task(&pool, company_id, task_id.expect("approval task")).await;
         advance_due_instances(&pool).await.expect("tick 2");
         let (state, step_number, offer_task, _) = instance_row(&pool, instance_id).await;
         assert_eq!((state.as_str(), step_number), ("waiting", 2));

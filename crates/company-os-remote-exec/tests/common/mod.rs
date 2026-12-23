@@ -46,16 +46,8 @@ impl Run {
         }
     }
 
-    pub fn provision(&self) -> Box<dyn Sandbox> {
-        let provider = LocalProcessProvider::new(
-            env!("CARGO_BIN_EXE_company-os-remote-execd"),
-            RateCard::E2B_2026_09,
-        );
-        provider
-            .provision(&self.spec())
-            .expect("local sandbox should boot")
-    }
-
+    /// What the host asks a provider for: this run's memory and the host
+    /// verifying key, no egress.
     pub fn spec(&self) -> SandboxSpec {
         SandboxSpec {
             company_id: self.company_id,
@@ -65,7 +57,18 @@ impl Run {
             verifying_key: verifying_key_from_signing_key(&HOST_SIGNING_KEY)
                 .expect("verifying key"),
             max_lifetime: Duration::from_secs(300),
+            egress_allow: Vec::new(),
         }
+    }
+
+    pub fn provision(&self) -> Box<dyn Sandbox> {
+        let provider = LocalProcessProvider::new(
+            env!("CARGO_BIN_EXE_company-os-remote-execd"),
+            RateCard::E2B_2026_09,
+        );
+        provider
+            .provision(&self.spec())
+            .expect("local sandbox should boot")
     }
 
     /// A grant for this run, signed by `key`, covering `workspace`.

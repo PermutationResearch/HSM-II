@@ -15,7 +15,7 @@ import {
 } from "@/app/lib/company-runtime-client";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { getAgentChatReplyStreamUrl } from "@/app/lib/console-api-base";
-import { companyAdoptedFallback } from "@/app/lib/host-model-binding";
+import { adoptedModelBinding, type HostModelBinding } from "@/app/lib/host-model-binding";
 import { detectAgentInviteSignal } from "@/app/lib/agent-chat-detectors";
 import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
@@ -120,16 +120,19 @@ export const AGENT_CHAT_TURN_STOPPED_MESSAGE = "Stopped before the reply finishe
 
 function isLikelyCompanionNarration(text: string): boolean {
   const normalized = text.trim().toLowerCase();
-  return normalized.includes("i’ll begin by inspecting the repository layout")
-    || normalized.includes("i'll begin by inspecting the repository layout")
-    || normalized.includes("let me kick things off with a quick ls")
-    || normalized.includes("i’ll stream the tool events")
-    || normalized.includes("i'll stream the tool events");
+  return (
+    normalized.includes("i’ll begin by inspecting the repository layout") ||
+    normalized.includes("i'll begin by inspecting the repository layout") ||
+    normalized.includes("let me kick things off with a quick ls") ||
+    normalized.includes("i’ll stream the tool events") ||
+    normalized.includes("i'll stream the tool events")
+  );
 }
 
 function networkAwareError(message: string): string {
   const normalized = message.toLowerCase();
-  if (!normalized.includes("failed to fetch") && !normalized.includes("load failed")) return message;
+  if (!normalized.includes("failed to fetch") && !normalized.includes("load failed"))
+    return message;
   return `${message} — Network/CORS/offline: task APIs use NEXT_PUBLIC_API_BASE (Rust) when set; the chat stream is Next-only at /api/agent-chat-reply/stream on this page’s origin. Run the company-console app (e.g. next dev or the desktop UI port), or set NEXT_PUBLIC_AGENT_CHAT_STREAM_URL to the full stream URL if the UI is opened from elsewhere.`;
 }
 
@@ -139,12 +142,13 @@ async function adoptedHostModelBinding(apiBase: string, companyId: string, signa
     { cache: "no-store", credentials: "include", signal },
   );
   const body: JsonValue = await response.json().catch(() => ({}));
-  const record = isRecordValue(body) ? body : null;
-  const activeModel = isStringValue(record?.active_model) ? record.active_model.trim() : "";
-  if (!response.ok || !activeModel) {
-    throw new Error("No Company-adopted model is available; console work is fail-closed");
+  const binding = adoptedModelBinding(body);
+  if (!response.ok || !binding) {
+    throw new Error(
+      "No verified Company model binding is available. Check the adopted model and provider.",
+    );
   }
-  return companyAdoptedFallback(activeModel);
+  return binding;
 }
 
 async function persistOperatorTurn(
@@ -187,7 +191,7 @@ async function openTurnStream(
   selection: AgentChatSessionSelection & { companyId: string },
   taskId: string,
   notes: StigNote[],
-  hostModelBinding: ReturnType<typeof companyAdoptedFallback>,
+  hostModelBinding: HostModelBinding,
   signal: AbortSignal,
 ): Promise<Response> {
   return fetch(getAgentChatReplyStreamUrl(), {
@@ -221,7 +225,11 @@ export async function fetchCompanionTranscriptNotes(
   const raw: JsonValue = await response.json().catch(() => ({}));
   const root = isRecordValue(raw) ? raw : null;
   if (!response.ok || !root) {
-    throw new Error(isStringValue(root?.error) ? root.error : `Companion history load failed (${response.status})`);
+    throw new Error(
+      isStringValue(root?.error)
+        ? root.error
+        : `Companion history load failed (${response.status})`,
+    );
   }
   const context = isRecordValue(root.context) ? root.context : null;
   const messages = Array.isArray(context?.display_messages) ? context.display_messages : [];
@@ -229,11 +237,17 @@ export async function fetchCompanionTranscriptNotes(
     if (!isRecordValue(item) || (item.role !== "user" && item.role !== "assistant")) return [];
     const text = isStringValue(item.text) ? item.text : "";
     if (!text) return [];
-    return [{
-      at: isStringValue(item.at) ? item.at : "",
-      actor: isStringValue(item.actor) ? item.actor : item.role === "user" ? "operator" : "companion",
-      text,
-    }];
+    return [
+      {
+        at: isStringValue(item.at) ? item.at : "",
+        actor: isStringValue(item.actor)
+          ? item.actor
+          : item.role === "user"
+            ? "operator"
+            : "companion",
+        text,
+      },
+    ];
   });
 }
 
@@ -258,13 +272,13 @@ async function persistCompanionStream(params: {
   }
   const mayPersist = reply.worker_evidence === true || reply.execution_verified === true;
   if (
-    !streamedText
-    || !reply.run_id
-    || reply.reply
-    || reply.ok !== true
-    || reply.error
-    || !mayPersist
-    || suppressNarration
+    !streamedText ||
+    !reply.run_id ||
+    reply.reply ||
+    reply.ok !== true ||
+    reply.error ||
+    !mayPersist ||
+    suppressNarration
   ) {
     return { baselineNotes: notes, merged: false, fingerprint: null, suppressNarration };
   }
@@ -274,7 +288,9 @@ async function persistCompanionStream(params: {
     text: streamedText,
   };
   const baselineNotes = [...notes, agentNote];
-  const tools = ports.getLiveToolEvents().filter((event) => !shouldSuppressAgentChatToolEvent(event));
+  const tools = ports
+    .getLiveToolEvents()
+    .filter((event) => !shouldSuppressAgentChatToolEvent(event));
   ports.persistNotes(selection.persona, taskId, baselineNotes, tools.length > 0 ? tools : null);
   void postTaskStigmergicNote(selection.apiBase, taskId, {
     text: streamedText,
@@ -300,9 +316,10 @@ async function projectRun(params: {
     return;
   }
   const runId = reply.run_id;
-  const streamStatus = isStringValue(reply.status) && reply.status
-    ? parseRunStatus(reply.status)
-    : parseRunStatus("running");
+  const streamStatus =
+    isStringValue(reply.status) && reply.status
+      ? parseRunStatus(reply.status)
+      : parseRunStatus("running");
   ports.setRun({
     runId,
     skill: reply.skill ?? "worker-dispatch",
@@ -336,9 +353,8 @@ async function settleReply(params: {
   hadStreamedText: boolean;
 }): Promise<void> {
   const { selection, ports, taskId, notes, reply, hadStreamedText } = params;
-  const effectiveReply = isStringValue(reply.reply) && isWorkerDispatchRoutingStubText(reply.reply)
-    ? ""
-    : reply.reply;
+  const effectiveReply =
+    isStringValue(reply.reply) && isWorkerDispatchRoutingStubText(reply.reply) ? "" : reply.reply;
   if (!reply.ok || reply.error) {
     ports.setThinking(false);
     ports.setError(reply.error ?? "Agent did not reply");
@@ -355,9 +371,10 @@ async function settleReply(params: {
   };
   const notesToPersist = [...notes, agentNote];
   const rawTools = ports.getLiveToolEvents();
-  const tools = rawTools.length > 0
-    ? rawTools.filter((event) => !shouldSuppressAgentChatToolEvent(event))
-    : undefined;
+  const tools =
+    rawTools.length > 0
+      ? rawTools.filter((event) => !shouldSuppressAgentChatToolEvent(event))
+      : undefined;
   ports.persistNotes(selection.persona, taskId, notesToPersist, tools);
   ports.setTypeoutNote(hadStreamedText ? null : agentNote);
   ports.setThinking(false);
@@ -386,8 +403,15 @@ function settleStoppedTurn(params: {
         actor: selection.persona,
         text: streamedText,
       };
-      const tools = ports.getLiveToolEvents().filter((event) => !shouldSuppressAgentChatToolEvent(event));
-      ports.persistNotes(selection.persona, taskId, [...notes, agentNote], tools.length > 0 ? tools : null);
+      const tools = ports
+        .getLiveToolEvents()
+        .filter((event) => !shouldSuppressAgentChatToolEvent(event));
+      ports.persistNotes(
+        selection.persona,
+        taskId,
+        [...notes, agentNote],
+        tools.length > 0 ? tools : null,
+      );
     }
     ports.setTypeoutNote(null);
     ports.resetStreamText();
@@ -428,7 +452,11 @@ async function executeHandoff(
   let streamOpened = false;
   try {
     const selected = { ...selection, companyId, draft: text };
-    const hostModelBinding = await adoptedHostModelBinding(selection.apiBase, companyId, turn.signal);
+    const hostModelBinding = await adoptedHostModelBinding(
+      selection.apiBase,
+      companyId,
+      turn.signal,
+    );
     turn.signal.throwIfAborted();
     const persisted = await persistOperatorTurn(selected, ports, turn.signal);
     taskId = persisted.taskId;
@@ -452,9 +480,13 @@ async function executeHandoff(
       await ports.refreshWorkspace();
       return "completed";
     }
-    const stream = await readStream(response.body, (effect) => {
-      if (lifecycle.acceptsStreamEffect()) ports.consumeStreamEffect(effect);
-    }, turn.signal);
+    const stream = await readStream(
+      response.body,
+      (effect) => {
+        if (lifecycle.acceptsStreamEffect()) ports.consumeStreamEffect(effect);
+      },
+      turn.signal,
+    );
     if (turn.signal.aborted) {
       settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
       return "stopped";
@@ -479,11 +511,12 @@ async function executeHandoff(
       companionFingerprint: companion.fingerprint,
       reply: stream.reply,
     });
-    const keepStreamBubble = stream.hadStreamedText
-      && streamedText.length > 0
-      && Boolean(stream.reply.run_id)
-      && !companion.merged
-      && !companion.suppressNarration;
+    const keepStreamBubble =
+      stream.hadStreamedText &&
+      streamedText.length > 0 &&
+      Boolean(stream.reply.run_id) &&
+      !companion.merged &&
+      !companion.suppressNarration;
     if (!keepStreamBubble) ports.resetStreamText();
     await settleReply({
       selection: selected,

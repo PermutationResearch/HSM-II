@@ -19,7 +19,11 @@ test("canonical Rust client exposes vLLM as an OpenAI-compatible provider", () =
 test("one-command startup selects vLLM without falling through to OpenRouter", () => {
   const source = read("scripts/company-os-up.sh");
   assert.match(source, /HSM_AGENT_CHAT_PROVIDER\}" == "vllm"/);
-  assert.match(source, /HSM_LLM_PROVIDER_ORDER="\$\{HSM_LLM_PROVIDER_ORDER:-vllm\}"/);
+  const branch = source
+    .split('elif [[ "${HSM_AGENT_CHAT_PROVIDER}" == "vllm" ]]; then')[1]
+    ?.split("unset _vllm_model")[0];
+  assert.match(branch, /^\s*export HSM_LLM_PROVIDER_ORDER=vllm$/m);
+  assert.doesNotMatch(branch, /HSM_LLM_PROVIDER_ORDER=.*(?:openrouter|\$)/);
   assert.match(source, /HSM_AGENT_CHAT_PROVIDER=vllm but no endpoint answered/);
   assert.match(source, /a vLLM prefill-only worker is not a Company OS generation endpoint/);
 });

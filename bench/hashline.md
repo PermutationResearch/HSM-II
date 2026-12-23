@@ -100,22 +100,22 @@ of the 20 sweep times, in ms². The first exploratory run using the default
 local build setup was 2,192 ms. All comparisons below use the same external
 build configuration.
 
-| Version | Median ms | Variance ms² | Change in ms | Decision |
-| --- | ---: | ---: | ---: | --- |
-| Original | 2,135.709 | 58,941.758 | | Baseline |
-| Adjacent sorted prefixes | 1,328.690 | 1,427.962 | −807.019 | Keep |
-| Direct lowercase hex digits | 440.045 | 14.324 | −888.645 | Keep |
-| Binary digests, encode selected prefix only | 389.944 | 7.622 | −50.101 | Keep |
-| Move line contents into snapshots | 358.720 | 13.917 | −31.224 | Keep |
-| Reuse original line count in proof | 336.786 | 1.969 | −21.934 | Keep |
-| One digest per distinct line per snapshot | 302.156 | 7.606 | −34.630 | Keep |
-| Try split_inclusive | 305.026 | 4.459 | +2.870 | Revert, no gain |
-| Software SHA repeat (final.csv) | 297.091 | 19.171 | −5.065 | Run variation |
-| Original binary repeated | 2,101.740 | 1,017.468 | | Stability check |
-| sha2 0.11 with ARM SHA | 146.246 | 0.251 | −150.845 | Keep |
-| Try hashing all lines without the map | 150.647 | 1.544 | +4.401 | Revert |
-| Hardware repeat (accelerated.csv) | 143.615 | 2.541 | −2.631 | Run variation |
-| Paired original binary (paired.csv) | 2,118.368 | 3,049.585 | | Stability check |
+| Version                                     | Median ms | Variance ms² | Change in ms | Decision        |
+| ------------------------------------------- | --------: | -----------: | -----------: | --------------- |
+| Original                                    | 2,135.709 |   58,941.758 |              | Baseline        |
+| Adjacent sorted prefixes                    | 1,328.690 |    1,427.962 |     −807.019 | Keep            |
+| Direct lowercase hex digits                 |   440.045 |       14.324 |     −888.645 | Keep            |
+| Binary digests, encode selected prefix only |   389.944 |        7.622 |      −50.101 | Keep            |
+| Move line contents into snapshots           |   358.720 |       13.917 |      −31.224 | Keep            |
+| Reuse original line count in proof          |   336.786 |        1.969 |      −21.934 | Keep            |
+| One digest per distinct line per snapshot   |   302.156 |        7.606 |      −34.630 | Keep            |
+| Try split_inclusive                         |   305.026 |        4.459 |       +2.870 | Revert, no gain |
+| Software SHA repeat (final.csv)             |   297.091 |       19.171 |       −5.065 | Run variation   |
+| Original binary repeated                    | 2,101.740 |    1,017.468 |              | Stability check |
+| sha2 0.11 with ARM SHA                      |   146.246 |        0.251 |     −150.845 | Keep            |
+| Try hashing all lines without the map       |   150.647 |        1.544 |       +4.401 | Revert          |
+| Hardware repeat (accelerated.csv)           |   143.615 |        2.541 |       −2.631 | Run variation   |
+| Paired original binary (paired.csv)         | 2,118.368 |    3,049.585 |              | Stability check |
 
 Sorting already groups equal prefixes. After deduplication, the largest common
 prefix of any distinct pair occurs between neighbors. The minimum length can
@@ -137,13 +137,13 @@ lockfile resolution. The root depends unconditionally on hashline, so both
 packages declare Rust 1.85, required by sha2 0.11.0. Measurements used 1.99.0.
 The speedup on a CPU without hardware SHA remains unmeasured.
 
-| Measurement | Original ms | Paired original ms | Accelerated ms |
-| --- | ---: | ---: | ---: |
-| Per edit p50 | 2.703 | 2.574 | 0.237 |
-| Per edit p99 | 51.053 | 49.888 | 2.423 |
-| Sweep under 1,000 lines (251 files) | 435.473 | 430.935 | 41.020 |
-| Sweep 1,000–2,999 lines (100 files) | 726.437 | 719.949 | 54.766 |
-| Sweep 3,000+ lines (30 files) | 974.764 | 964.605 | 48.186 |
+| Measurement                         | Original ms | Paired original ms | Accelerated ms |
+| ----------------------------------- | ----------: | -----------------: | -------------: |
+| Per edit p50                        |       2.703 |              2.574 |          0.237 |
+| Per edit p99                        |      51.053 |             49.888 |          2.423 |
+| Sweep under 1,000 lines (251 files) |     435.473 |            430.935 |         41.020 |
+| Sweep 1,000–2,999 lines (100 files) |     726.437 |            719.949 |         54.766 |
+| Sweep 3,000+ lines (30 files)       |     974.764 |            964.605 |         48.186 |
 
 Percentiles pool 7,620 edit timings per run. Group medians need not sum to
 the median of the whole sweep. As a post-hoc size check, the 12 files with
@@ -162,13 +162,13 @@ Separately, run `/usr/bin/time -l "$p/$name" 3 < "$p/paths" > /dev/null` on
 the stripped binary. Those counters include startup, file reads, CSV output
 and four sweeps including warmup.
 
-| Process counter | Original | Optimized software SHA | Accelerated |
-| --- | ---: | ---: | ---: |
-| Wall / user / system seconds | 8.58 / 8.48 / 0.06 | 1.20 / 1.18 / 0.01 | 0.61 / 0.59 / 0.01 |
-| Cycles | 33,791,319,144 | 4,849,483,997 | 2,430,219,672 |
-| Instructions | 172,219,822,842 | 20,950,113,420 | 9,078,492,897 |
-| Instructions per cycle | 5.10 | 4.32 | 3.74 |
-| Peak resident bytes | 29,917,184 | 27,852,800 | 28,262,400 |
+| Process counter              |           Original | Optimized software SHA |        Accelerated |
+| ---------------------------- | -----------------: | ---------------------: | -----------------: |
+| Wall / user / system seconds | 8.58 / 8.48 / 0.06 |     1.20 / 1.18 / 0.01 | 0.61 / 0.59 / 0.01 |
+| Cycles                       |     33,791,319,144 |          4,849,483,997 |      2,430,219,672 |
+| Instructions                 |    172,219,822,842 |         20,950,113,420 |      9,078,492,897 |
+| Instructions per cycle       |               5.10 |                   4.32 |               3.74 |
+| Peak resident bytes          |         29,917,184 |             27,852,800 |         28,262,400 |
 
 The instruction count fell by 95%, explaining the speedup despite lower IPC.
 The original, optimized software and accelerated profiles contained 3,084,
@@ -204,18 +204,18 @@ The [memchr documentation](https://docs.rs/memchr/latest/memchr/#why-use-this-cr
 distinguishes short-search latency from throughput. I tested the standard
 library's delimiter iterator on the actual files and added no search dependency.
 
-| Experiment | Sweep median ms | Variance ms² | Allocation calls | Reallocations | Requested MB |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Previous hardware build, fresh run | 148.021 | 2.441 | 2,162,686 | 14,913 | 381.825 |
-| Borrow text and replacement slices | 139.681 | 381.145 | 1,739,828 | 14,913 | 335.830 |
-| Same build repeated after noisy run | 139.078 | 4.108 | 1,739,828 | 14,913 | 335.830 |
-| Reuse edited lines in the output snapshot | 130.023 | 0.347 | 1,739,447 | 11,922 | 305.871 |
-| Size the output buffer exactly | 129.909 | 1.175 | 1,739,447 | 11,541 | 273.010 |
-| Try split_inclusive on borrowed lines, reverted | 132.800 | 1.398 | 1,739,447 | 11,541 | 273.010 |
-| Reserve one digest slot per input line | 129.378 | 2.884 | 1,739,447 | 5,978 | 252.429 |
-| Try counting newlines before splitting, reverted | 133.047 | 152.009 | 1,739,447 | 381 | 234.975 |
-| Final build (slices.csv) | 133.707 | 9.828 | 1,739,447 | 5,978 | 252.429 |
-| Previous hardware binary paired (previous.csv) | 147.940 | 9.881 | 2,162,686 | 14,913 | 381.825 |
+| Experiment                                       | Sweep median ms | Variance ms² | Allocation calls | Reallocations | Requested MB |
+| ------------------------------------------------ | --------------: | -----------: | ---------------: | ------------: | -----------: |
+| Previous hardware build, fresh run               |         148.021 |        2.441 |        2,162,686 |        14,913 |      381.825 |
+| Borrow text and replacement slices               |         139.681 |      381.145 |        1,739,828 |        14,913 |      335.830 |
+| Same build repeated after noisy run              |         139.078 |        4.108 |        1,739,828 |        14,913 |      335.830 |
+| Reuse edited lines in the output snapshot        |         130.023 |        0.347 |        1,739,447 |        11,922 |      305.871 |
+| Size the output buffer exactly                   |         129.909 |        1.175 |        1,739,447 |        11,541 |      273.010 |
+| Try split_inclusive on borrowed lines, reverted  |         132.800 |        1.398 |        1,739,447 |        11,541 |      273.010 |
+| Reserve one digest slot per input line           |         129.378 |        2.884 |        1,739,447 |         5,978 |      252.429 |
+| Try counting newlines before splitting, reverted |         133.047 |      152.009 |        1,739,447 |           381 |      234.975 |
+| Final build (slices.csv)                         |         133.707 |        9.828 |        1,739,447 |         5,978 |      252.429 |
+| Previous hardware binary paired (previous.csv)   |         147.940 |        9.881 |        2,162,686 |        14,913 |      381.825 |
 
 The final and reserve binaries were identical. The paired comparison includes
 the observed variation. Median edit time went from 0.243 to 0.219 ms and p99
@@ -271,13 +271,13 @@ same validation and edit code, including the output byte and line limits.
 `apply_edit` still returns the complete snapshot. The publication guard,
 atomic file replacement and database receipt code are unchanged.
 
-| Run in order | Median ms | Variance ms² | Edit p50 ms | Edit p99 ms |
-| --- | ---: | ---: | ---: | ---: |
-| Previous full binary (before-publish) | 133.817 | 7.351 | 0.220 | 2.257 |
-| Publication (publication) | 87.032 | 0.533 | 0.141 | 1.464 |
-| Same binary, full (compat) | 133.207 | 0.587 | 0.219 | 2.253 |
-| Previous full binary (publishbase) | 134.838 | 1.638 | 0.221 | 2.280 |
-| Publication repeat (publication-repeat) | 91.134 | 20.119 | 0.150 | 1.532 |
+| Run in order                            | Median ms | Variance ms² | Edit p50 ms | Edit p99 ms |
+| --------------------------------------- | --------: | -----------: | ----------: | ----------: |
+| Previous full binary (before-publish)   |   133.817 |        7.351 |       0.220 |       2.257 |
+| Publication (publication)               |    87.032 |        0.533 |       0.141 |       1.464 |
+| Same binary, full (compat)              |   133.207 |        0.587 |       0.219 |       2.253 |
+| Previous full binary (publishbase)      |   134.838 |        1.638 |       0.221 |       2.280 |
+| Publication repeat (publication-repeat) |    91.134 |       20.119 |       0.150 |       1.532 |
 
 The same-binary difference is 46.175 ms. The noisier repeat saved 43.704 ms
 against the preceding full run. The small change between full builds falls
@@ -288,16 +288,16 @@ rejections including stale digests, generation and fence failures. An isolated
 build with the output line check removed accepted two lines under a one-line
 limit and failed the new regression test as expected.
 
-| Separate probes | Full | Publication |
-| --- | ---: | ---: |
-| Allocations per sweep | 1,739,447 | 872,200 |
-| Reallocations per sweep | 5,978 | 5,978 |
-| Bytes requested per sweep | 252,428,605 | 164,479,926 |
-| Peak resident bytes | 27,164,672 | 25,362,432 |
+| Separate probes              |               Full |        Publication |
+| ---------------------------- | -----------------: | -----------------: |
+| Allocations per sweep        |          1,739,447 |            872,200 |
+| Reallocations per sweep      |              5,978 |              5,978 |
+| Bytes requested per sweep    |        252,428,605 |        164,479,926 |
+| Peak resident bytes          |         27,164,672 |         25,362,432 |
 | Wall / user / system seconds | 0.55 / 0.53 / 0.01 | 0.36 / 0.35 / 0.01 |
-| Instructions | 7,686,309,914 | 4,697,826,879 |
-| Cycles | 2,170,156,085 | 1,439,767,249 |
-| Instructions per cycle | 3.54 | 3.26 |
+| Instructions                 |      7,686,309,914 |      4,697,826,879 |
+| Cycles                       |      2,170,156,085 |      1,439,767,249 |
+| Instructions per cycle       |               3.54 |               3.26 |
 
 Skipping the second anchor table eliminates its line hashing, sorting, string
 allocation and destruction. Allocations fell 49.9% and instructions 38.9%.
@@ -340,16 +340,16 @@ edit. It never serializes a version or clones a snapshot to inflate the baseline
 Each process discards one warmup and measures 12 sweeps. Percentiles below
 describe 4,572 **whole file histories** per run. Each sweep makes 4,572 edits.
 
-| Build or mode | Median ms | Variance ms² | History p50 ms | History p99 ms |
-| --- | ---: | ---: | ---: | ---: |
-| Owned before sharing (history-base) | 900.296 | 699.098 | 1.451 | 15.741 |
-| Shared text and digests (history-blocks) | 503.912 | 8.234 | 0.815 | 8.722 |
-| Owned control (history-owned) | 882.486 | 31.579 | 1.414 | 15.339 |
-| One pre-sized digest sort buffer (history-buffer) | 488.892 | 12.279 | 0.790 | 8.498 |
-| Reuse authenticated parsed lines (history-parsed) | 400.112 | 2.788 | 0.645 | 6.982 |
-| Coalesce small neighboring blocks (history-packed) | 406.497 | 8.494 | 0.652 | 7.101 |
-| Final binary, owned (history-owned-final) | 869.119 | 217.771 | 1.400 | 15.152 |
-| Final binary, shared repeat (history-repeat) | 396.295 | 1,289.416 | 0.659 | 6.929 |
+| Build or mode                                      | Median ms | Variance ms² | History p50 ms | History p99 ms |
+| -------------------------------------------------- | --------: | -----------: | -------------: | -------------: |
+| Owned before sharing (history-base)                |   900.296 |      699.098 |          1.451 |         15.741 |
+| Shared text and digests (history-blocks)           |   503.912 |        8.234 |          0.815 |          8.722 |
+| Owned control (history-owned)                      |   882.486 |       31.579 |          1.414 |         15.339 |
+| One pre-sized digest sort buffer (history-buffer)  |   488.892 |       12.279 |          0.790 |          8.498 |
+| Reuse authenticated parsed lines (history-parsed)  |   400.112 |        2.788 |          0.645 |          6.982 |
+| Coalesce small neighboring blocks (history-packed) |   406.497 |        8.494 |          0.652 |          7.101 |
+| Final binary, owned (history-owned-final)          |   869.119 |      217.771 |          1.400 |         15.152 |
+| Final binary, shared repeat (history-repeat)       |   396.295 |    1,289.416 |          0.659 |          6.929 |
 
 The two shared runs were **2.14–2.19×** faster than the final owned control.
 The repeat had 8.63% variation (CV). Both results are shown. The pre-change
@@ -357,13 +357,13 @@ baseline used the optimized, uncommitted full API from the publication phase
 on top of the SHA above. The final comparison uses a single binary for both
 modes. The history speedup does not multiply the earlier single-edit results.
 
-| Four-sweep process measurement | Final owned | Final shared |
-| --- | ---: | ---: |
-| Peak resident bytes | 46,743,552 | 27,033,600 |
-| Wall / user / system seconds | 3.48 / 3.46 / 0.01 | 1.64 / 1.61 / 0.02 |
-| Instructions | 51,019,413,696 | 16,380,726,614 |
-| Cycles | 13,919,221,285 | 6,474,119,071 |
-| Instructions per cycle | 3.67 | 2.53 |
+| Four-sweep process measurement |        Final owned |       Final shared |
+| ------------------------------ | -----------------: | -----------------: |
+| Peak resident bytes            |         46,743,552 |         27,033,600 |
+| Wall / user / system seconds   | 3.48 / 3.46 / 0.01 | 1.64 / 1.61 / 0.02 |
+| Instructions                   |     51,019,413,696 |     16,380,726,614 |
+| Cycles                         |     13,919,221,285 |      6,474,119,071 |
+| Instructions per cycle         |               3.67 |               2.53 |
 
 Instructions fell 67.9%. Exclusive allocator samples fell from 21.8% of
 3,382 baseline samples to 4.1% of 3,075 final samples. Line splitting fell

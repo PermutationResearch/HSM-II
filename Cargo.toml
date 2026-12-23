@@ -2,7 +2,7 @@
 name = "hyper-stigmergy"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.90"
 default-run = "hsm_console"
 
 [workspace]
@@ -11,6 +11,7 @@ members = [
     "crates/company-os-api",
     "crates/company-os-core",
     "crates/company-os-code-index",
+    "crates/company-os-postgres",
     "crates/company-os-command-runner",
     "crates/company-os-credentials",
     "crates/company-os-db-cli",
@@ -22,9 +23,9 @@ members = [
     "crates/company-os-decision-engine",
     "crates/company-os-governed-compiler",
     "crates/company-os-world",
+    "crates/company-os-vcs-merge",
     "crates/companyos-device",
     "crates/companyos-ida-broker",
-    "external_integrations/hermes/hermes-bridge",
     "crates/hsm-agent-adapters",
     "crates/hsm-agent-bindings",
     "crates/hsm-agent-cli",
@@ -40,9 +41,11 @@ members = [
     "crates/hsm-api-contract",
     "crates/hsm-core",
     "crates/hsm-hashline",
+    "crates/hsm-lsp-bridge",
     "crates/hsm-extension-sdk",
     "crates/hsm-extension-wasi-runtime",
     "crates/hsm-session-mux",
+    "crates/nkeys-compat",
     "native/company_os_native",
     "research/hsm-research",
 ]
@@ -64,6 +67,9 @@ undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 missing_safety_doc = "deny"
 
+[workspace.dependencies]
+sqlx = { package = "company-os-postgres", path = "crates/company-os-postgres" }
+
 [dependencies]
 # Company OS product layers sit above the reusable agent runtime. The root
 # crate remains the composition and compatibility surface during Gate 5.
@@ -76,8 +82,6 @@ company-os-run-capability = { path = "crates/company-os-run-capability" }
 company-os-decision-engine = { path = "crates/company-os-decision-engine" }
 company-os-governed-compiler = { path = "crates/company-os-governed-compiler" }
 company-os-world = { path = "crates/company-os-world" }
-# Hermes Bridge - real tool execution via Hermes Agent
-hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
 # of truth shared between handlers and all internal callers (hsm_daemon, etc.).
 hsm-api-contract = { path = "crates/hsm-api-contract" }
@@ -94,6 +98,9 @@ hsm-core = { path = "crates/hsm-core" }
 hsm-extension-sdk = { path = "crates/hsm-extension-sdk" }
 hsm-extension-wasi-runtime = { path = "crates/hsm-extension-wasi-runtime", optional = true }
 hsm-hashline = { path = "crates/hsm-hashline" }
+# Read-only LSP JSON-RPC client behind lsp_bridge_request (references,
+# definition, rename_preview).
+hsm-lsp-bridge = { path = "crates/hsm-lsp-bridge" }
 
 # Async Runtime
 tokio = { version = "1.36", features = ["full", "rt-multi-thread"] }
@@ -111,16 +118,8 @@ asupersync = { version = "0.3.9", default-features = false, optional = true }
 hsm-asupersync-runtime-adapter = { path = "crates/hsm-asupersync-runtime-adapter", optional = true }
 
 # Database & Persistence
-rusqlite = { version = "0.32", features = ["bundled", "serde_json"] }
-sqlx = { version = "0.8.6", features = [
-    "runtime-tokio-native-tls",
-    "postgres",
-    "migrate",
-    "uuid",
-    "chrono",
-    "json",
-    "bigdecimal",
-] }
+rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
+sqlx.workspace = true
 sqlparser = { version = "0.62.0", features = ["visitor"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -142,10 +141,10 @@ rand_distr = "0.4"
 
 # AI / Embeddings
 ollama-rs = { version = "0.2", features = ["stream"], optional = true }
-quick-xml = "0.38"
+quick-xml = "0.41"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 prost = { version = "0.13.5", optional = true }
-rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rustls-tls"], optional = true }
+rust-s3 = { version = "0.39.0", default-features = false, features = ["tokio-rustls-tls"], optional = true }
 tonic = { version = "0.12.3", features = ["tls"], optional = true }
 
 # Utilities
@@ -169,7 +168,7 @@ regex = "1"
 urlencoding = "2.1"
 which = "6"
 hostname = "0.4"
-wasmtime = { version = "41.0.3", default-features = false, features = ["cranelift", "runtime"], optional = true }
+wasmtime = { version = "48.0.9", default-features = false, features = ["cranelift", "runtime"], optional = true }
 
 # Federation HTTP server
 axum = { version = "0.7", features = ["ws", "multipart"] }
@@ -179,7 +178,7 @@ tokio-tungstenite = "0.23"
 url = "2"
 
 # Observability
-prometheus = "0.13"
+prometheus = "0.14"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Authentication
@@ -189,10 +188,10 @@ openssl = "0.10"
 webauthn-rs = { version = "=0.5.1", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 # Discord bot
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model"], optional = true }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "native_tls_backend", "model"], optional = true }
 
 # Telegram bot
-teloxide = { version = "0.13", features = ["macros"], optional = true }
+teloxide = { version = "0.17", features = ["macros"], optional = true }
 
 # Job scheduler (cron expressions)
 cron = "0.14"
@@ -202,7 +201,7 @@ walkdir = "2"
 glob = "0.3"
 num_cpus = "1.16"
 base64 = "0.21"
-ed25519-dalek = "2.2"
+ed25519-dalek = "3"
 aes-gcm = "0.10"
 mailparse = { version = "0.16", optional = true }
 imap = { version = "3.0.0-alpha.15", optional = true }
@@ -211,9 +210,9 @@ reedline = { version = "0.10", optional = true }
 
 # Directories
 dirs = "5"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 lbug = { version = "0.15.2", optional = true }
-pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
+pyo3 = { version = "0.29.0", features = ["auto-initialize"], optional = true }
 
 [features]
 # The canonical Company OS build is Postgres-only. Historical RooDB consumers
@@ -604,3 +603,7 @@ split-debuginfo = "packed"
 # constrained builders.
 [profile.test.package.hyper-stigmergy]
 debug = 0
+
+# Remove this bridge when asupersync accepts nkeys 0.6 or later.
+[patch.crates-io]
+nkeys = { path = "crates/nkeys-compat" }

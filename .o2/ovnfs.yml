@@ -1,0 +1,11 @@
+rules: |
+  # Rules for ovnfs agent checkouts of this repo (workflow: docs/OVNFS_AGENT_CHECKOUTS.md).
+  # Built-in rules already make existing ignored dirs (target/, node_modules) live
+  # `cache` paths and credential names readable-but-never-applied `local` paths.
+  # Credentials should not be readable in a checkout at all:
+  hidden  secret
+  hidden  secrets/
+  # The beads ledger is mutated only through br-governed in the real tree. `local` keeps
+  # it live for br reads and keeps git status clean (hidden tracked files show as
+  # deleted); br writes made inside a checkout stay there and are never applied.
+  local   /.beads

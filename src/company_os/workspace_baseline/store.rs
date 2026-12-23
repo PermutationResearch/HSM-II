@@ -169,6 +169,19 @@ pub(super) async fn admit(
             "call_id":scope.call_id,"request_id":request_id,"diagnostic_kind":KIND,"backend":BACKEND,
             "governance":envelope.governance,"runtime_artifact_sha256":runtime_artifact_sha256,"general_runtime_enabled":false}))
         .await.map_err(|e| db_err("receipt workspace baseline admission", e))?;
+    crate::company_os::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &envelope.actor,
+        "workspace_baseline_admitted",
+        "task",
+        &task_id.to_string(),
+        json!({"route":"workspace-baseline-selftest","run_id":scope.run_id,
+            "request_id":request_id,"backend":BACKEND,"diagnostic_kind":KIND,
+            "runtime_artifact_sha256":runtime_artifact_sha256}),
+        &envelope.governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|e| db_err("commit workspace baseline admission", e))?;

@@ -15,7 +15,7 @@ import { monitorPolymarketBooks } from './polymarket-forward-monitor.mjs';
 import { monitorPolymarketRules } from './polymarket-rule-monitor.mjs';
 import { monitorShadowRules } from './shadow-forward-monitor.mjs';
 import { readThelmaPipelineHealth } from './thelma-pipeline-health.mjs';
-import { MONITOR_LOG_MAX_BYTES, alertThelma, capLog, monitorLogPath } from './monitor-alerts.mjs';
+import { MONITOR_LOG_MAX_BYTES, alertThelma, capLog, capOpenLogs, monitorLogPath } from './monitor-alerts.mjs';
 
 export function runThelmaCollector(jobs,paths,now=Math.floor(Date.now()/1000),run=spawnSync) {
   if(!paths.thelma||!paths.thelmaPython||!paths.thelmaOutcomes)return {status:'not_configured'};
@@ -116,6 +116,7 @@ export async function runScheduledReview(jobs,paths,{now=Math.floor(Date.now()/1
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   // launchd appends this run's output to the log; keep it bounded (monitor-alerts.mjs).
   capLog(process.env.MONITOR_LOG_PATH || monitorLogPath(deskHome()), Number(process.env.MONITOR_LOG_MAX_BYTES) || MONITOR_LOG_MAX_BYTES);
+  capOpenLogs(deskHome(), Number(process.env.MONITOR_LOG_MAX_BYTES) || MONITOR_LOG_MAX_BYTES);
   const root=fileURLToPath(new URL('..',import.meta.url)), path=process.env.MARKET_DESK_RESEARCH_STORE || resolveStorePath({root});
   const paths={trenches:path,journal:process.env.MARKET_DESK_ARCHIVE_SOURCE || resolveStorePath({root}),pinechart:process.env.PINECHART_RESEARCH_STUDY,pineProject:process.env.PINECHART_RESEARCH_PROJECT,paperDir:process.env.PINECHART_PAPER_DIR,thelma:process.env.THELMA_RESEARCH_LEDGER,thelmaOutcomes:process.env.THELMA_RESEARCH_OUTCOMES || join(deskHome(),'thelma-outcomes.json'),thelmaPython:process.env.THELMA_RESEARCH_PYTHON || join(process.env.HOME,'alloiq-replica','.venv','bin','python3'),thelmaPipelineLogs:process.env.THELMA_PIPELINE_LOGS || join(process.env.HOME,'alloiq-replica','logs'),archive:process.env.MARKET_DESK_PIT_DB,home:deskHome()};
   const jobs=createResearchJobs({dbPath:join(deskHome(),'research.sqlite'),storePath:path});

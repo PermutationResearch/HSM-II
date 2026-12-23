@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index c23b5a8e8..fa749f220 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -459,7 +459,7 @@ def _await_attach(proc, vault_root, timeout):
+         if moment > deadline or (mounted_at is not None and moment - mounted_at > ATTACH_GRACE):
+             proc.kill()
+             proc.communicate()
+-            return (None if mounted_at is None else 0), "", "", mounted_at is not None
++            return None, "", "", False
+ 
+ 
+ def _run_attach(image, vault_root, hdiutil, timeout, passphrase_item, security, diskutil):

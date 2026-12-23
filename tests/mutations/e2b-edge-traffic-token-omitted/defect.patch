@@ -1,0 +1,16 @@
+diff --git a/crates/company-os-remote-exec/src/e2b.rs b/crates/company-os-remote-exec/src/e2b.rs
+index eca079bbf..573633ba5 100644
+--- a/crates/company-os-remote-exec/src/e2b.rs
++++ b/crates/company-os-remote-exec/src/e2b.rs
+@@ -676,10 +676,7 @@ impl Sandbox for E2bSandbox {
+     fn endpoint(&self) -> SandboxEndpoint {
+         SandboxEndpoint::Url {
+             base_url: self.execd_url.clone(),
+-            headers: vec![(
+-                TRAFFIC_TOKEN_HEADER.to_owned(),
+-                self.traffic_access_token.clone(),
+-            )],
++            headers: Vec::new(),
+             client: self.client.clone(),
+         }
+     }

@@ -526,8 +526,8 @@ pub use batch_runner::{BatchConfig, BatchRunner};
 
 pub use metrics_dks_ext::{DKSMetrics, TrustGraphMetrics};
 
-// Credential security stack: vault → broker → verifier
-pub mod credential_broker;
+// Credential storage and verification. These hold long-lived secrets; per-session
+// credentials must come from a session issuer, never from these modules.
 pub mod credential_vault;
 pub mod credential_verifier;
 pub mod creds;

@@ -149,6 +149,40 @@ class AutoProposeRecordsTheAttemptTests(unittest.TestCase):
             self.assertIsNone(entry.outcome, "nothing has measured it yet")
 
 
+    def test_the_llm_proposer_only_receives_memory_from_its_company(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            candidate = root / "candidate"
+            candidate.mkdir()
+            (candidate / "failure_taxonomy.json").write_text(
+                json.dumps({"dominant_failure": "TOOL_INACTION"}), encoding="utf-8"
+            )
+            memory = root / "memory.jsonl"
+            for company_id in ("c1", "c2", None):
+                record_attempt(
+                    memory, attempt_id=f"attempt-{company_id}", root_cause="TOOL_INACTION",
+                    change="Use a grounding tool", rationale=f"rationale from {company_id}",
+                    predicted_delta=None, provenance={"company_id": company_id, "model": "opus"},
+                )
+
+            with (
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "unused-test-key"}),
+                mock.patch("meta_harness.read_harness_excerpt", return_value=""),
+                mock.patch("proposer.propose_with_llm", return_value=None) as llm,
+            ):
+                asyncio.run(auto_propose_and_apply(
+                    candidate, root / "harness", memory_path=memory,
+                    provenance={"company_id": "c1", "model": "gemini"},
+                ))
+
+            llm.assert_awaited_once()
+            prompt_memory = llm.await_args.args[2]
+            self.assertIn("rationale from c1", prompt_memory)
+            self.assertIn("measured on another model: opus", prompt_memory)
+            self.assertNotIn("rationale from c2", prompt_memory)
+            self.assertNotIn("rationale from None", prompt_memory)
+
+
 class LoopRecordsEveryOutcomeTests(unittest.TestCase):
     """meta_harness.py's step between two evaluations."""
 

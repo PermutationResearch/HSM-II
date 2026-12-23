@@ -6,7 +6,7 @@
  *
  * Runtime telemetry is emitted strictly as `{ type: "runtime", payload }` NDJSON lines, where
  * `payload` matches **CompletionEvent** (see `src/runtime_control.rs` and
- * `services/claude-harness/src/types.ts` — same contract as the TypeScript Claude harness).
+ * the retired TypeScript Claude harness `types.ts`).
  * Only genuine model stream events are sent as Claude SDK-compatible `{ type: "stream_event", event }`.
  *
  * **Primary execution path** for “do work in the repo / company” turns: **`execute-worker`** on
@@ -77,7 +77,12 @@ import {
   workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
 import { resolveConsoleWorkerBackend } from "@/app/lib/agent-chat-integrations";
-import { bindingReceiptFields, validateHostModelBinding, type HostModelBinding } from "@/app/lib/host-model-binding";
+import {
+  adoptedModelBinding,
+  bindingReceiptFields,
+  validateHostModelBinding,
+  type HostModelBinding,
+} from "@/app/lib/host-model-binding";
 import { resolveProfileDispatchFromRequest } from "@/app/lib/execution-profiles-server";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { shouldPromoteChatToWorker } from "@/app/lib/chat-worker-promotion";
@@ -104,7 +109,10 @@ import {
   extractChatCompletionText,
   isOpenAiCompatibleBackend,
 } from "@/app/lib/agent-chat-provider.mjs";
-import { openRouterStreamDeltaToText, normalizeChatCompletionMessageContent } from "@/app/lib/llm-text-content";
+import {
+  openRouterStreamDeltaToText,
+  normalizeChatCompletionMessageContent,
+} from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
 import {
   isBooleanValue,
@@ -127,8 +135,13 @@ const MAX_PROVIDER_RETRY_WAIT_MS = 30_000;
 function providerRetryDelayMs(retryAfterHeader: string | null, attempt: number): number {
   const retryAfterSeconds = Number.parseInt(retryAfterHeader ?? "", 10);
   const requested =
-    Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : MIN_PROVIDER_RETRY_WAIT_MS;
-  return Math.min(Math.max(requested, MIN_PROVIDER_RETRY_WAIT_MS) * attempt, MAX_PROVIDER_RETRY_WAIT_MS * 2);
+    Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? retryAfterSeconds * 1000
+      : MIN_PROVIDER_RETRY_WAIT_MS;
+  return Math.min(
+    Math.max(requested, MIN_PROVIDER_RETRY_WAIT_MS) * attempt,
+    MAX_PROVIDER_RETRY_WAIT_MS * 2,
+  );
 }
 
 async function cancelResponseBody(response: Response): Promise<void> {
@@ -172,7 +185,11 @@ import {
   TEMPORAL_PASS2_SYSTEM_SUFFIX,
   verifyTemporalGrounding,
 } from "@/app/lib/agent-chat-temporal";
-import { evaluateChatSafety, safetyDecisionEvent, safetyReplyText } from "@/app/lib/chat-safety-policy";
+import {
+  evaluateChatSafety,
+  safetyDecisionEvent,
+  safetyReplyText,
+} from "@/app/lib/chat-safety-policy";
 import { safetyCompletionForBackend } from "@/app/lib/chat-safety-runtime";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { cacheLayoutEnabled, layoutTurnMessages } from "@/app/lib/agent-chat-prompt-layout.mjs";
@@ -249,13 +266,21 @@ function parseCompanionHistoryResponse(value: JsonValue | null): {
   const messages = Array.isArray(context.messages)
     ? context.messages.flatMap((raw): CompanionTranscriptMessage[] => {
         const message = asObject(raw);
-        if (!message || (message.role !== "user" && message.role !== "assistant") || !isStringValue(message.text)) {
+        if (
+          !message ||
+          (message.role !== "user" && message.role !== "assistant") ||
+          !isStringValue(message.text)
+        ) {
           return [];
         }
         return [
           {
             role: message.role,
-            actor: isStringValue(message.actor) ? message.actor : message.role === "user" ? "operator" : "companion",
+            actor: isStringValue(message.actor)
+              ? message.actor
+              : message.role === "user"
+                ? "operator"
+                : "companion",
             text: message.text,
             at: isStringValue(message.at) ? message.at : "",
           },
@@ -276,16 +301,21 @@ async function requestCompanionHistory(
   payload: JsonObject,
   signal?: AbortSignal,
 ): Promise<JsonObject> {
-  const response = await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/companion-history`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const response = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/companion-history`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
   const raw = await response.json().catch(() => ({}));
   const body = asObject(raw);
   if (!response.ok || !body) {
-    const detail = isStringValue(body?.error) ? body.error : `Company OS returned ${response.status}`;
+    const detail = isStringValue(body?.error)
+      ? body.error
+      : `Company OS returned ${response.status}`;
     throw new Error(`companion history unavailable: ${detail}`);
   }
   return body;
@@ -304,13 +334,18 @@ async function requestCompanionHistory(
 const COMPANION_HISTORY_BLOCK_BYTES = 6_000;
 const COMPACT_CONTEXT_BYTES = 12_000;
 
-function renderCompanionHistoryBlock(history: CompanionHistory, maxBytes = COMPANION_HISTORY_BLOCK_BYTES): string {
+function renderCompanionHistoryBlock(
+  history: CompanionHistory,
+  maxBytes = COMPANION_HISTORY_BLOCK_BYTES,
+): string {
   const preamble =
     "## Companion history\nUse this history for continuity and relevant preferences. It records past dialogue; the current request governs this turn.\n\n";
   const recentHeader = "### Recent verbatim messages\n";
   const recentBudget = Math.max(
     0,
-    Math.floor((maxBytes - transcriptByteLength(preamble) - transcriptByteLength(recentHeader)) * 0.6),
+    Math.floor(
+      (maxBytes - transcriptByteLength(preamble) - transcriptByteLength(recentHeader)) * 0.6,
+    ),
   );
   const recentLines: string[] = [];
   let recentChars = 0;
@@ -343,7 +378,11 @@ function renderCompanionHistoryBlock(history: CompanionHistory, maxBytes = COMPA
       4,
   );
   const summary = takeUtf8Suffix(history.summaryContext.trim(), summaryRoom);
-  return [preamble.trimEnd(), summary ? `${summaryHeader}${summary}` : "", recent ? `${recentHeader}${recent}` : ""]
+  return [
+    preamble.trimEnd(),
+    summary ? `${summaryHeader}${summary}` : "",
+    recent ? `${recentHeader}${recent}` : "",
+  ]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -365,7 +404,9 @@ function buildWorkerCompactContext(params: {
     ...params.extraSections.map((section) => ({ ...section, tier: 1 as const })),
   ].filter((section) => section.text.trim().length > 0);
   const text = takeUtf8Prefix(
-    [...inputs.map((section) => section.text), params.compact.compactText].filter(Boolean).join("\n\n---\n\n"),
+    [...inputs.map((section) => section.text), params.compact.compactText]
+      .filter(Boolean)
+      .join("\n\n---\n\n"),
     COMPACT_CONTEXT_BYTES,
   );
   const encoder = transcriptEncoder;
@@ -424,7 +465,8 @@ type CompanyEmailManagement = {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
-  const error = signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted");
+  const error =
+    signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted");
   error.name = "AbortError";
   throw error;
 }
@@ -440,13 +482,18 @@ function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<voi
     const onAbort = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"));
+      reject(
+        signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"),
+      );
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
-async function loadCompanyEmailManagement(companyId: string, signal?: AbortSignal): Promise<CompanyEmailManagement> {
+async function loadCompanyEmailManagement(
+  companyId: string,
+  signal?: AbortSignal,
+): Promise<CompanyEmailManagement> {
   try {
     const response = await fetch(
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/email/management`,
@@ -546,7 +593,9 @@ async function selectCompanySkillForTurn(params: {
         signal,
       },
     );
-    const recommendation = await readJsonCapped<JsonValue>(recommendationResponse).catch(() => null);
+    const recommendation = await readJsonCapped<JsonValue>(recommendationResponse).catch(
+      () => null,
+    );
     if (!recommendationResponse.ok || !isRecordValue(recommendation)) {
       logBestEffortFailure("Company Skill selection", `status ${recommendationResponse.status}`);
       return { mode, status: "selection_failed", abstained: true };
@@ -569,7 +618,10 @@ async function selectCompanySkillForTurn(params: {
       { cache: "no-store", signal },
     );
     const skillsPayload = await readJsonCapped<JsonValue>(skillsResponse).catch(() => null);
-    const rows = isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills) ? skillsPayload.skills : [];
+    const rows =
+      isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills)
+        ? skillsPayload.skills
+        : [];
     const loaded = rows.find((row) => {
       if (!isRecordValue(row)) return false;
       const metadata = isRecordValue(row.metadata) ? row.metadata : null;
@@ -585,7 +637,10 @@ async function selectCompanySkillForTurn(params: {
       );
     });
     if (!skillsResponse.ok || !isRecordValue(loaded) || !isStringValue(loaded.body)) {
-      logBestEffortFailure("Company Skill auto-load verification", `status ${skillsResponse.status}`);
+      logBestEffortFailure(
+        "Company Skill auto-load verification",
+        `status ${skillsResponse.status}`,
+      );
       return { mode, status: "selection_failed", abstained: true };
     }
     return {
@@ -679,13 +734,18 @@ export async function resolveAgentChatHostModelBinding(
     );
   }
   if (requested.source === "company_adopted_fallback") {
-    const active = await readActiveCompanyModel(companyId);
-    const activeModel = asObject(active)?.active_model;
-    if (!isStringValue(activeModel) || activeModel !== requested.effective_model) {
-      throw new Error(
-        "host_model_binding_contradiction: supplied Company-adopted fallback does not match the current adopted model",
-      );
+    const active = adoptedModelBinding(await readActiveCompanyModel(companyId));
+    if (
+      !active ||
+      active.model !== requested.model ||
+      active.effective_model !== requested.effective_model ||
+      active.provider !== requested.provider ||
+      active.attestation.reference !== requested.attestation.reference ||
+      requested.requested_model != null
+    ) {
+      throw new Error("host_model_binding_contradiction: the adopted model or transport changed");
     }
+    return active;
   }
   return requested;
 }
@@ -776,7 +836,8 @@ type OperationalTodoItem = {
 
 function isOperationalTodoStatus<T>(value: T): value is T & OperationalTodoItem["status"] {
   return (
-    isStringValue(value) && ["pending", "in_progress", "completed", "cancelled"].some((status) => status === value)
+    isStringValue(value) &&
+    ["pending", "in_progress", "completed", "cancelled"].some((status) => status === value)
   );
 }
 
@@ -807,12 +868,19 @@ type OperationalStateAccumulator = {
 };
 
 const OPERATOR_WORKER_TIMEOUT_MS =
-  Math.min(Math.max(Number.parseInt(process.env.HSM_OPERATOR_WORKER_TIMEOUT_SEC ?? "300", 10) || 300, 60), 3600) * 1000;
-const OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS = Math.min(OPERATOR_WORKER_TIMEOUT_MS + 60_000, 900_000);
+  Math.min(
+    Math.max(Number.parseInt(process.env.HSM_OPERATOR_WORKER_TIMEOUT_SEC ?? "300", 10) || 300, 60),
+    3600,
+  ) * 1000;
+const OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS = Math.min(
+  OPERATOR_WORKER_TIMEOUT_MS + 60_000,
+  900_000,
+);
 const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
   Math.max(
     Number.parseInt(
-      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS ??
+        String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
       10,
     ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
     300_000,
@@ -822,7 +890,8 @@ const OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS = Math.min(
 const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
   Math.max(
     Number.parseInt(
-      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ?? String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
+      process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS ??
+        String(OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS),
       10,
     ) || OPERATOR_CHAT_TELEMETRY_WAIT_DEFAULT_MS,
     5000,
@@ -830,7 +899,11 @@ const OPERATOR_CHAT_TELEMETRY_WAIT_EXEC_MS = Math.min(
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 const OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS = Math.min(
-  Math.max(Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS ?? "30000", 10) || 30000, 5000),
+  Math.max(
+    Number.parseInt(process.env.HSM_OPERATOR_CHAT_TELEMETRY_WAIT_ANALYSIS_MS ?? "30000", 10) ||
+      30000,
+    5000,
+  ),
   OPERATOR_CHAT_TELEMETRY_WAIT_MAX_MS,
 );
 // Build-heavy skills (cargo check, npm build) can take 2-3 min.
@@ -844,7 +917,10 @@ const BUILD_HEAVY_SKILLS = new Set([
 
 type AgentChatSlashCommand = { kind: "skill"; skillSlug: string } | { kind: "help" };
 
-function parseAgentChatSlashCommand(text: string, knownSlugs: string[]): AgentChatSlashCommand | null {
+function parseAgentChatSlashCommand(
+  text: string,
+  knownSlugs: string[],
+): AgentChatSlashCommand | null {
   const t = text.trim();
   if (!t.startsWith("/")) return null;
   const body = t.slice(1).trim();
@@ -885,11 +961,15 @@ function makeOperationalAccumulator(): OperationalStateAccumulator {
   };
 }
 
-function captureOperationalStateFromRuntime(payload: JsonObject, acc: OperationalStateAccumulator): void {
+function captureOperationalStateFromRuntime(
+  payload: JsonObject,
+  acc: OperationalStateAccumulator,
+): void {
   const eventType = isStringValue(payload.event_type) ? payload.event_type : "";
   const toolName = isStringValue(payload.tool_name) ? payload.tool_name : "";
   const now = new Date().toISOString();
-  const toolCompleted = eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_end";
+  const toolCompleted =
+    eventType === "tool_complete" || eventType === "tool_completion" || eventType === "tool_end";
   if (eventType === "tool_start" || toolCompleted || eventType === "tool_error") {
     acc.bridge_proxy.call_count += 1;
     acc.bridge_proxy.last_tool = toolName || acc.bridge_proxy.last_tool;
@@ -926,12 +1006,18 @@ function captureOperationalStateFromRuntime(payload: JsonObject, acc: Operationa
   }
   if (toolName === "CallMcpTool") {
     acc.bridge_proxy.mode = "proxy";
-    acc.bridge_proxy.last_mcp_server = isStringValue(input?.server) ? input.server : acc.bridge_proxy.last_mcp_server;
-    acc.bridge_proxy.last_mcp_tool = isStringValue(input?.toolName) ? input.toolName : acc.bridge_proxy.last_mcp_tool;
+    acc.bridge_proxy.last_mcp_server = isStringValue(input?.server)
+      ? input.server
+      : acc.bridge_proxy.last_mcp_server;
+    acc.bridge_proxy.last_mcp_tool = isStringValue(input?.toolName)
+      ? input.toolName
+      : acc.bridge_proxy.last_mcp_tool;
     acc.bridge_proxy.updated_at = now;
   }
   if (eventType === "tool_error") {
-    acc.bridge_proxy.last_error = isStringValue(payload.message) ? payload.message : acc.bridge_proxy.last_error;
+    acc.bridge_proxy.last_error = isStringValue(payload.message)
+      ? payload.message
+      : acc.bridge_proxy.last_error;
   }
 }
 
@@ -941,12 +1027,18 @@ function truncateSnapshot<T>(input: T): string | null {
   if (!isStringValue(input)) return null;
   const trimmed = input.trim();
   if (!trimmed) return null;
-  return trimmed.length > ARTIFACT_SNAPSHOT_MAX_CHARS ? `${trimmed.slice(0, ARTIFACT_SNAPSHOT_MAX_CHARS)}…` : trimmed;
+  return trimmed.length > ARTIFACT_SNAPSHOT_MAX_CHARS
+    ? `${trimmed.slice(0, ARTIFACT_SNAPSHOT_MAX_CHARS)}…`
+    : trimmed;
 }
 
 function extractPathFromInput(input: JsonObject | null): string | null {
   if (!input) return null;
-  const raw = isStringValue(input.path) ? input.path : isStringValue(input.file_path) ? input.file_path : "";
+  const raw = isStringValue(input.path)
+    ? input.path
+    : isStringValue(input.file_path)
+      ? input.file_path
+      : "";
   const p = raw.trim().replace(/^\.\/+/, "");
   return p.length > 0 ? p : null;
 }
@@ -979,8 +1071,10 @@ function captureRunArtifactFromRuntime(payload: JsonObject, bag: Map<string, Mut
   rec.updatedAt = now;
 
   if (toolName === "edit") {
-    rec.beforeSnapshot = truncateSnapshot(input?.oldText) ?? truncateSnapshot(input?.old_string) ?? rec.beforeSnapshot;
-    rec.afterSnapshot = truncateSnapshot(input?.newText) ?? truncateSnapshot(input?.new_string) ?? rec.afterSnapshot;
+    rec.beforeSnapshot =
+      truncateSnapshot(input?.oldText) ?? truncateSnapshot(input?.old_string) ?? rec.beforeSnapshot;
+    rec.afterSnapshot =
+      truncateSnapshot(input?.newText) ?? truncateSnapshot(input?.new_string) ?? rec.afterSnapshot;
   } else if (toolName === "write") {
     rec.afterSnapshot = truncateSnapshot(input?.content) ?? rec.afterSnapshot;
   } else if (toolName === "delete") {
@@ -1017,7 +1111,9 @@ async function patchRunArtifactsMeta(
 ): Promise<void> {
   if (!runId || !artifacts) return;
   try {
-    const runRes = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`);
+    const runRes = await fetch(
+      `${UPSTREAM}/api/company/companies/${companyId}/agent-runs/${runId}`,
+    );
     if (!runRes.ok) return;
     const runJson = asObject(await runRes.json().catch(() => ({})));
     const currentMeta = asObject(asObject(runJson?.run)?.meta) ?? {};
@@ -1035,11 +1131,16 @@ async function patchRunArtifactsMeta(
   }
 }
 
-const UUID_V4_OR_COMPAT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_V4_OR_COMPAT_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type AgentChatCoordinationResult = {
   sent: boolean;
-  reason?: "not_verified_terminal" | "unresolved_company_scope" | "channel_refused" | "message_refused";
+  reason?:
+    | "not_verified_terminal"
+    | "unresolved_company_scope"
+    | "channel_refused"
+    | "message_refused";
 };
 
 /**
@@ -1072,17 +1173,21 @@ export async function mirrorVerifiedAgentChatRunToCoordination(params: {
     return { sent: false, reason: "unresolved_company_scope" };
   }
   try {
-    const channelResponse = await fetch(`${UPSTREAM}/api/company/companies/${companyId}/agent-channels`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "named", name: "agent-chat" }),
-    });
+    const channelResponse = await fetch(
+      `${UPSTREAM}/api/company/companies/${companyId}/agent-channels`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "named", name: "agent-chat" }),
+      },
+    );
     if (!channelResponse.ok) return { sent: false, reason: "channel_refused" };
     const channelPayload = asObject(await channelResponse.json().catch(() => ({})));
     const channel = asObject(channelPayload?.channel);
     const channelIdValue = channel?.id;
     const channelId = isStringValue(channelIdValue) ? channelIdValue : null;
-    if (!channelId || !UUID_V4_OR_COMPAT_RE.test(channelId)) return { sent: false, reason: "channel_refused" };
+    if (!channelId || !UUID_V4_OR_COMPAT_RE.test(channelId))
+      return { sent: false, reason: "channel_refused" };
 
     const message = [
       `AgentChat worker handoff for ${skillSlug}.`,
@@ -1140,7 +1245,8 @@ function looksLikeModelCapabilityDenial(text: string): boolean {
     /\b(i am|i'm) not capable\b/.test(low) ||
     /\bcan'?t write\b.*\bcode\b/.test(low) ||
     /\bno programming\b/.test(low) ||
-    (/\b(language model|ai assistant|ai language model)\b/.test(low) && /\b(cannot|can't|unable|don'?t)\b/.test(low))
+    (/\b(language model|ai assistant|ai language model)\b/.test(low) &&
+      /\b(cannot|can't|unable|don'?t)\b/.test(low))
   );
 }
 
@@ -1457,9 +1563,13 @@ async function streamAgentChatFromResponse(
       // receipt field explicit and null rather than inferring a price locally.
       cost_usd: null,
     };
-    if (backend.hostModelBinding) Object.assign(usageEvent, bindingEventFields(backend.hostModelBinding));
+    if (backend.hostModelBinding)
+      Object.assign(usageEvent, bindingEventFields(backend.hostModelBinding));
     if (contextSections?.length) {
-      usageEvent.context_window_usage = buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null);
+      usageEvent.context_window_usage = buildContextWindowUsage(
+        contextSections,
+        usage?.prompt_tokens ?? null,
+      );
     }
     await write(usageEvent);
   }
@@ -1469,7 +1579,10 @@ async function streamAgentChatFromResponse(
   return full;
 }
 
-export function validateObservedHostModel(binding: HostModelBinding, observedModel: string | null): void {
+export function validateObservedHostModel(
+  binding: HostModelBinding,
+  observedModel: string | null,
+): void {
   if (!observedModel || observedModel.trim().length === 0) {
     throw new Error("host-bound provider did not report a model identity");
   }
@@ -1497,20 +1610,27 @@ async function streamBoundRuntimeCompletion(
   const payload = await readJsonCapped<JsonObject>(res).catch(() => null);
   if (!payload) throw new Error("Company Runtime returned an invalid completion payload");
   const binding = backend.hostModelBinding;
-  if (!binding) throw new Error("Company Runtime completion is missing its admitted host model binding");
+  if (!binding)
+    throw new Error("Company Runtime completion is missing its admitted host model binding");
   validateObservedHostModel(binding, isStringValue(payload.model) ? payload.model : null);
   const usageValue = isRecordValue(payload.usage) ? payload.usage : null;
   const usage: ChatUsage | null = usageValue
     ? {
         prompt_tokens: isNumberValue(usageValue.prompt_tokens) ? usageValue.prompt_tokens : 0,
-        completion_tokens: isNumberValue(usageValue.completion_tokens) ? usageValue.completion_tokens : 0,
+        completion_tokens: isNumberValue(usageValue.completion_tokens)
+          ? usageValue.completion_tokens
+          : 0,
         total_tokens: isNumberValue(usageValue.total_tokens) ? usageValue.total_tokens : 0,
       }
     : null;
   const text = extractChatCompletionText(payload);
   const hsm = asObject(payload._hsm);
   const hsmCost = hsm?.cost_usd;
-  const costUsd = isNumberValue(payload.cost_usd) ? payload.cost_usd : isNumberValue(hsmCost) ? hsmCost : null;
+  const costUsd = isNumberValue(payload.cost_usd)
+    ? payload.cost_usd
+    : isNumberValue(hsmCost)
+      ? hsmCost
+      : null;
   await write(wrapSdkStreamEvent(anthropicMessageStart(backend.model)));
   await write(wrapSdkStreamEvent(anthropicContentBlockStartText()));
   if (text) await write(wrapSdkStreamEvent(anthropicTextDelta(text)));
@@ -1526,7 +1646,10 @@ async function streamBoundRuntimeCompletion(
       cost_usd: costUsd,
     };
     if (contextSections?.length) {
-      usageEvent.context_window_usage = buildContextWindowUsage(contextSections, usage?.prompt_tokens ?? null);
+      usageEvent.context_window_usage = buildContextWindowUsage(
+        contextSections,
+        usage?.prompt_tokens ?? null,
+      );
     }
     await write(usageEvent);
   }
@@ -1547,7 +1670,8 @@ async function streamAgentChat(params: {
   onUsage?: (usage: ChatUsage) => void;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage, signal } = params;
+  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage, signal } =
+    params;
   throwIfAborted(signal);
   // The Rust Company Runtime can prove a bound model only on a complete
   // response. Use its non-streaming contract and synthesize the same NDJSON
@@ -1591,8 +1715,22 @@ async function streamAgentChat(params: {
         if (retryRes.ok && retryRes.body) {
           // Replace res reference — continue with retry response
           return boundCompanyRuntime
-            ? streamBoundRuntimeCompletion(retryRes, backend, write, contextSections, onUsage, signal)
-            : streamAgentChatFromResponse(retryRes, backend, write, contextSections, onUsage, signal);
+            ? streamBoundRuntimeCompletion(
+                retryRes,
+                backend,
+                write,
+                contextSections,
+                onUsage,
+                signal,
+              )
+            : streamAgentChatFromResponse(
+                retryRes,
+                backend,
+                write,
+                contextSections,
+                onUsage,
+                signal,
+              );
         }
         if (retryRes.status === 429) await cancelResponseBody(retryRes);
         if (retryRes.status !== 429) {
@@ -1600,7 +1738,9 @@ async function streamAgentChat(params: {
           throw new Error(`LLM ${retryRes.status}: ${errText}`);
         }
       }
-      throw new Error(`LLM 429: rate limited after ${maxRetries} retries (free-tier model: ${backend.model})`);
+      throw new Error(
+        `LLM 429: rate limited after ${maxRetries} retries (free-tier model: ${backend.model})`,
+      );
     }
     const errText = (await readTextCapped(res).catch(() => "")) || res.statusText;
     throw new Error(`LLM ${res.status}: ${errText}`);
@@ -1626,7 +1766,9 @@ function parseSemanticRouterJson(raw: string): SemanticTurnRoute | null {
     if (!parsed) return null;
     if (!isBooleanValue(parsed.actionable)) return null;
     const confidenceRaw = isNumberValue(parsed.confidence) ? parsed.confidence : 0.5;
-    const confidence = Number.isFinite(confidenceRaw) ? Math.max(0, Math.min(1, confidenceRaw)) : 0.5;
+    const confidence = Number.isFinite(confidenceRaw)
+      ? Math.max(0, Math.min(1, confidenceRaw))
+      : 0.5;
     const reason = isStringValue(parsed.reason) ? parsed.reason.trim() : "";
     return {
       actionable: parsed.actionable,
@@ -1813,7 +1955,11 @@ export async function executeAgentChatTurnImplementation(
       code: "host_model_authority_invalid",
       message,
       http_status:
-        error instanceof HostModelBindingUnverifiedError ? error.httpStatus : message.includes("required") ? 400 : 409,
+        error instanceof HostModelBindingUnverifiedError
+          ? error.httpStatus
+          : message.includes("required")
+            ? 400
+            : 409,
     });
     return;
   }
@@ -1902,7 +2048,8 @@ export async function executeAgentChatTurnImplementation(
     await write({
       type: "error",
       code: "companion_history_identity_unavailable",
-      message: "This companion is not available in the company roster, so its durable history cannot be opened.",
+      message:
+        "This companion is not available in the company roster, so its durable history cannot be opened.",
       http_status: 409,
     });
     return;
@@ -2013,7 +2160,10 @@ export async function executeAgentChatTurnImplementation(
       });
       return;
     }
-    lastOperatorText = [rawLastOperatorText, renderCompanyEmailWorkerPolicy(rawLastOperatorText, emailManagement)]
+    lastOperatorText = [
+      rawLastOperatorText,
+      renderCompanyEmailWorkerPolicy(rawLastOperatorText, emailManagement),
+    ]
       .filter(Boolean)
       .join("\n\n");
   }
@@ -2053,10 +2203,11 @@ export async function executeAgentChatTurnImplementation(
   try {
     throwIfAborted(signal);
     const { buildAgentChatRuntimeSnapshot } = await import("@/app/lib/agent-chat-runtime");
-    const upstream = (process.env.HSM_CONSOLE_URL ?? process.env.HSM_URL ?? "http://127.0.0.1:3847").replace(
-      /\/+$/,
-      "",
-    );
+    const upstream = (
+      process.env.HSM_CONSOLE_URL ??
+      process.env.HSM_URL ??
+      "http://127.0.0.1:3847"
+    ).replace(/\/+$/, "");
     const runtime = await buildAgentChatRuntimeSnapshot(upstream);
     await write({
       type: "runtime",
@@ -2092,7 +2243,9 @@ export async function executeAgentChatTurnImplementation(
     }
   }
 
-  const strictFlow = companyId ? await buildStrictToolFlowTrace(companyId, lastOperatorText, signal) : null;
+  const strictFlow = companyId
+    ? await buildStrictToolFlowTrace(companyId, lastOperatorText, signal)
+    : null;
   throwIfAborted(signal);
 
   return executeDetectedSkillTurn({
@@ -2160,22 +2313,18 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
     const companionOptOut = process.env.HSM_DISABLE_WORKER_COMPANION_STREAM === "1";
     const workerCompanionEnabled = process.env.HSM_WORKER_COMPANION_STREAM === "1";
     const companionBackend =
-      companionOptOut || !workerCompanionEnabled ? null : readCompanyRuntimeChatBackend(companyId, hostModelBinding);
+      companionOptOut || !workerCompanionEnabled
+        ? null
+        : readCompanyRuntimeChatBackend(companyId, hostModelBinding);
     await write({
       type: "phase",
       phase: "skill_dispatch_runtime",
       live_companion_stream: !!companionBackend,
     });
-    const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
-      write,
-      companyId,
-      lastOperatorText,
-    );
-    const { items: referenceAtlasItems, block: referenceAtlasContextBlock } = await emitReferenceAtlasContextForTurn(
-      write,
-      companyId,
-      lastOperatorText,
-    );
+    const { sources: notebookSources, block: notebookContextBlock } =
+      await emitNotebookContextForTurn(write, companyId, lastOperatorText);
+    const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
+      await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
     const ser = createSerializedNdjsonWriter(write);
     const runArtifacts = new Map<string, MutableRunArtifact>();
     const operationalState = makeOperationalAccumulator();
@@ -2233,10 +2382,17 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
           const companion = streamAgentChat({
             backend: companionBackend,
             messages: [
-              { role: "system", content: workerCompanionSystemPrompt(persona, "skill", detectedSkill) },
+              {
+                role: "system",
+                content: workerCompanionSystemPrompt(persona, "skill", detectedSkill),
+              },
               {
                 role: "user",
-                content: [notebookContextBlock, referenceAtlasContextBlock, lastOperatorText.slice(0, 8000)]
+                content: [
+                  notebookContextBlock,
+                  referenceAtlasContextBlock,
+                  lastOperatorText.slice(0, 8000),
+                ]
                   .filter(Boolean)
                   .join("\n\n---\n\n"),
               },
@@ -2292,10 +2448,13 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
       },
     });
     const finalizedSummary =
-      isStringValue(result.summary) && result.summary.trim().length > 0 ? result.summary.trim() : "";
+      isStringValue(result.summary) && result.summary.trim().length > 0
+        ? result.summary.trim()
+        : "";
     const skillReply =
       result.status === "waiting"
-        ? finalizedSummary || `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
+        ? finalizedSummary ||
+          `Worker runtime is waiting for operator input before continuing \`${detectedSkill}\`.`
         : result.finalized
           ? finalizedSummary || `Completed \`${detectedSkill}\` in worker agent runtime.`
           : `Dispatched \`${detectedSkill}\` to worker runtime. Waiting for completion evidence.`;
@@ -2307,7 +2466,8 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
     ) {
       await write({
         type: "error",
-        message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
+        message:
+          "Worker run finished without verified tool evidence; refusing optimistic completion.",
         run_id: result.runId,
         http_status: 409,
         execution_mode: result.executionMode,
@@ -2467,10 +2627,15 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
         tool_call_route: "workflow_economics_conversation",
         tool_parameters: isJsonValue(economicsPlan.parameters) ? economicsPlan.parameters : null,
         tool_evidence: economicsResult.ok,
-        execution_verified: economicsResult.ok && !economicsResult.needsInput && !economicsResult.confirmationRequired,
+        execution_verified:
+          economicsResult.ok &&
+          !economicsResult.needsInput &&
+          !economicsResult.confirmationRequired,
         requires_confirmation: economicsResult.confirmationRequired ?? false,
         missing_inputs: economicsResult.needsInput ?? false,
-        numeric_sources: isJsonValue(economicsResult.numericSources) ? economicsResult.numericSources : [],
+        numeric_sources: isJsonValue(economicsResult.numericSources)
+          ? economicsResult.numericSources
+          : [],
         scenario_id: economicsResult.scenarioId,
         scenario_run_id: economicsResult.runId,
         scenario_report_id: economicsResult.reportId,
@@ -2571,12 +2736,18 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
         budgetBytes: 5200,
       });
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
-      const optimizeRunId = await createAgentRun(companyId, agentRegistryId, taskId, "optimize_anything", {
-        externalSystem: "optimize-chat",
-        executionMode: "pending",
-        summary: `Optimize command: ${lastOperatorText.slice(0, 140)}`,
-        hostModelBinding,
-      });
+      const optimizeRunId = await createAgentRun(
+        companyId,
+        agentRegistryId,
+        taskId,
+        "optimize_anything",
+        {
+          externalSystem: "optimize-chat",
+          executionMode: "pending",
+          summary: `Optimize command: ${lastOperatorText.slice(0, 140)}`,
+          hostModelBinding,
+        },
+      );
       if (!optimizeRunId) {
         await write({ type: "error", message: "Failed to create optimize run", http_status: 502 });
         return;
@@ -2618,7 +2789,11 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
           `Optimize failed: ${optJson.error ?? optRes.statusText}`,
           "error",
         );
-        await write({ type: "error", message: optJson.error ?? "optimize failed", http_status: 502 });
+        await write({
+          type: "error",
+          message: optJson.error ?? "optimize failed",
+          http_status: 502,
+        });
         return;
       }
 
@@ -2744,7 +2919,8 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
     };
     const semanticRouterEnabled = process.env.HSM_OPERATOR_CHAT_SEMANTIC_ROUTER !== "0";
     const workerFirstMode =
-      process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" || process.env.HSM_OPERATOR_CLAUDE_CODE_MODE === "1";
+      process.env.HSM_OPERATOR_CHAT_WORKER_FIRST === "1" ||
+      process.env.HSM_OPERATOR_CLAUDE_CODE_MODE === "1";
     const semanticRoute =
       semanticRouterEnabled && workerFirstMode
         ? await classifySemanticTurnRoute({
@@ -2769,9 +2945,12 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
             //   • actionable=false → companion LLM answers from combined_system_addon context
             //       EXCEPT when hard heuristics have high confidence it's a file query
             //       (repo info / workspace pointer / quick-tool read-edit path).
-            routeWorker: semanticRoute.actionable ? true : hardFileActionableIntent && semanticRoute.confidence < 0.75,
+            routeWorker: semanticRoute.actionable
+              ? true
+              : hardFileActionableIntent && semanticRoute.confidence < 0.75,
             executionIntent:
-              semanticRoute.actionable || (hardFileActionableIntent && semanticRoute.confidence < 0.75)
+              semanticRoute.actionable ||
+              (hardFileActionableIntent && semanticRoute.confidence < 0.75)
                 ? true
                 : baseRoute.executionIntent,
             reason: semanticRoute.actionable
@@ -2781,7 +2960,13 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
                 : "semantic_conversational",
           }
         : baseRoute;
-    let { routeWorker, executionIntent, codingIntent, quickToolIntent, reason: workerRouteReason } = routeDecision;
+    let {
+      routeWorker,
+      executionIntent,
+      codingIntent,
+      quickToolIntent,
+      reason: workerRouteReason,
+    } = routeDecision;
     await write({
       type: "turn_plan",
       plan: turnPlan,
@@ -2803,9 +2988,12 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
       // Companion is opt-in; when enabled you can opt out of coding/execution narration with `...WITH_CODING=0`.
       const companionWithCoding = process.env.HSM_WORKER_COMPANION_WITH_CODING !== "0";
       const skillsCatalogQ = looksLikeSkillsOrCatalogQuestion(lastOperatorText);
-      const skipCompanionForCodingTurn = !companionWithCoding && (executionIntent || codingIntent) && !skillsCatalogQ;
+      const skipCompanionForCodingTurn =
+        !companionWithCoding && (executionIntent || codingIntent) && !skillsCatalogQ;
       const companionBackend =
-        companionOptOut || !workerCompanionEnabled || skipCompanionForCodingTurn ? null : chatBackend;
+        companionOptOut || !workerCompanionEnabled || skipCompanionForCodingTurn
+          ? null
+          : chatBackend;
       await write({
         type: "phase",
         phase: "operator_chat_worker",
@@ -2818,16 +3006,10 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
         companion_skipped_for_coding: skipCompanionForCodingTurn,
         route_reason: workerRouteReason,
       });
-      const { sources: notebookSources, block: notebookContextBlock } = await emitNotebookContextForTurn(
-        write,
-        companyId,
-        lastOperatorText,
-      );
-      const { items: referenceAtlasItems, block: referenceAtlasContextBlock } = await emitReferenceAtlasContextForTurn(
-        write,
-        companyId,
-        lastOperatorText,
-      );
+      const { sources: notebookSources, block: notebookContextBlock } =
+        await emitNotebookContextForTurn(write, companyId, lastOperatorText);
+      const { items: referenceAtlasItems, block: referenceAtlasContextBlock } =
+        await emitReferenceAtlasContextForTurn(write, companyId, lastOperatorText);
 
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
       const compact = await buildCompactedContextBundle({
@@ -2906,7 +3088,11 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
                 },
                 {
                   role: "user",
-                  content: [notebookContextBlock, referenceAtlasContextBlock, lastOperatorText.slice(0, 8000)]
+                  content: [
+                    notebookContextBlock,
+                    referenceAtlasContextBlock,
+                    lastOperatorText.slice(0, 8000),
+                  ]
                     .filter(Boolean)
                     .join("\n\n---\n\n"),
                 },
@@ -2966,7 +3152,10 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
         result,
         artifacts,
       });
-      const finalReply = repairOperatorMetaReply(lastOperatorText, executionReply ?? fallbackWorkerReply(result));
+      const finalReply = repairOperatorMetaReply(
+        lastOperatorText,
+        executionReply ?? fallbackWorkerReply(result),
+      );
       if (
         result.finalized &&
         result.status !== "waiting" &&
@@ -2975,7 +3164,8 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
       ) {
         await write({
           type: "error",
-          message: "Worker run finished without verified tool evidence; refusing optimistic completion.",
+          message:
+            "Worker run finished without verified tool evidence; refusing optimistic completion.",
           run_id: result.runId,
           http_status: 409,
           execution_mode: result.executionMode,
@@ -3053,7 +3243,11 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
 
   const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
 
-  await write({ type: "phase", phase: `${chatBackend.label}_llm`, chat_backend: chatBackend.label });
+  await write({
+    type: "phase",
+    phase: `${chatBackend.label}_llm`,
+    chat_backend: chatBackend.label,
+  });
   const thin = isThinHarnessModel(chatBackend.model);
   if (thin) {
     await write({ type: "phase", phase: "thin_harness", model: chatBackend.model });
@@ -3101,7 +3295,9 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       ),
     ),
   ]);
-  contextSections.push(...(promptAssembled ? promptSections : [contextSectionUsage("identity", "Identity", system)]));
+  contextSections.push(
+    ...(promptAssembled ? promptSections : [contextSectionUsage("identity", "Identity", system)]),
+  );
   let enrichedSystem = system;
   if (companyId) {
     const taskCtxData = await fetchJsonOrNull(
@@ -3109,7 +3305,9 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       "task llm-context fetch",
     );
     const taskContext = asObject(taskCtxData);
-    const addon = isStringValue(taskContext?.combined_system_addon) ? taskContext.combined_system_addon : "";
+    const addon = isStringValue(taskContext?.combined_system_addon)
+      ? taskContext.combined_system_addon
+      : "";
     // Thin mode: dramatically tighten enrichment caps so the model has headroom
     const addonCap = thin ? 600 : 2800;
     const compact = addon ? `## Task LLM Context (Compacted)\n${addon.slice(0, addonCap)}` : "";
@@ -3119,7 +3317,11 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       enrichedSystem = `${system}\n\n${compact}`;
     }
   }
-  const { block: notebookContextBlock } = await emitNotebookContextForTurn(write, companyId, lastOperatorText);
+  const { block: notebookContextBlock } = await emitNotebookContextForTurn(
+    write,
+    companyId,
+    lastOperatorText,
+  );
   const { block: referenceAtlasContextBlock } = await emitReferenceAtlasContextForTurn(
     write,
     companyId,
@@ -3160,7 +3362,10 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   }
   if (pureAnswerRequest) {
     const latestAnswerPrompt = normalizePureAnswerRequestPrompt(lastOperatorText);
-    messages = [...messages.slice(0, -1), { role: "user", content: latestAnswerPrompt || lastOperatorText }];
+    messages = [
+      ...messages.slice(0, -1),
+      { role: "user", content: latestAnswerPrompt || lastOperatorText },
+    ];
     const directAnswer =
       "## Direct Answer Request\nAnswer the latest operator request. Use earlier companion history when it supplies a relevant preference or resolves an explicit reference; do not resume unrelated tasks. Preserve requested formatting exactly, including bullet counts and short-answer constraints.";
     if (cacheLayout) {
@@ -3171,7 +3376,9 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   }
 
   if (enrichedSystem.length > system.length) {
-    contextSections.push(contextSectionUsage("bundle", "Context bundle", enrichedSystem.slice(system.length)));
+    contextSections.push(
+      contextSectionUsage("bundle", "Context bundle", enrichedSystem.slice(system.length)),
+    );
   }
   const turnContextText = turnContext.join("\n\n");
   if (turnContextText) {
@@ -3249,7 +3456,8 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
             return true;
           });
           if (!supported) {
-            reply = "The thread doesn’t contain enough clear, dated evidence to answer that confidently.";
+            reply =
+              "The thread doesn’t contain enough clear, dated evidence to answer that confidently.";
           }
         }
         temporalTwoPassUsed = true;
@@ -3328,7 +3536,9 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     // Meta-harness / evaluate_turn.py treat `finalized` as complete operator turn.
     // Conversational path previously omitted this flag → false finalize_rate despite a valid reply.
     finalized: true,
-    execution_mode: temporalTwoPassUsed ? "conversational_llm_temporal_two_pass" : "conversational_llm",
+    execution_mode: temporalTwoPassUsed
+      ? "conversational_llm_temporal_two_pass"
+      : "conversational_llm",
     temporal_two_pass: temporalTwoPassUsed,
     ...bindingEventFields(hostModelBinding),
     run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),

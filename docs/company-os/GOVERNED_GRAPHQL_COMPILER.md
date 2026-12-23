@@ -44,7 +44,9 @@ For recorded orders, use:
 
 ```graphql
 query Orders($input: RecordedOrdersInput!) {
-  recordedOrders(input: $input) { measurements }
+  recordedOrders(input: $input) {
+    measurements
+  }
 }
 ```
 

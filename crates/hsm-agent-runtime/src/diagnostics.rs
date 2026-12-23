@@ -269,12 +269,10 @@ fn workflow_subagent_lifecycle_pairing(events: &[AgentEvent]) -> InvariantEvalua
                     return InvariantEvaluation::Fail(format!("child {child_id:?} started twice"));
                 }
             }
-            "completed" | "failed" | "cancelled" => {
-                if children.remove(child_id).is_none() {
-                    return InvariantEvaluation::Fail(format!(
-                        "child {child_id:?} finished without start"
-                    ));
-                }
+            "completed" | "failed" | "cancelled" if children.remove(child_id).is_none() => {
+                return InvariantEvaluation::Fail(format!(
+                    "child {child_id:?} finished without start"
+                ));
             }
             _ => {}
         }

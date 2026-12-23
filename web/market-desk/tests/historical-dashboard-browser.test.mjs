@@ -36,7 +36,10 @@ try {
     return route.fulfill({ body: await readFile(new URL(path, root)), contentType: path.endsWith('.js') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html' });
   });
   await page.goto('http://history.test/', { waitUntil: 'networkidle' });
-  assert.match(await page.locator('#tape-body td').first().evaluate((node) => getComputedStyle(node).fontFamily), /Mono|monospace/i, 'Terminal table text must use a monospace face inside the Win98 frame');
+  // The tape re-renders on a timer, so a cell read through a locator can be replaced mid-read, and a removed element
+  // reports an empty font (seen 2026-11-18 in two of four full runs). Read it in one step from a cell still on the page.
+  const face = await page.waitForFunction(() => { const cell = document.querySelector('#tape-body td'); return (cell?.isConnected && getComputedStyle(cell).fontFamily) || null; }, null, { timeout: 8000 }).then(handle => handle.jsonValue());
+  assert.match(face, /Mono|monospace/i, 'Terminal table text must use a monospace face inside the Win98 frame');
   assert.match(await page.locator('#tape-filter').evaluate((node) => getComputedStyle(node).fontFamily), /Mono|monospace/i);
   assert.doesNotMatch(await page.locator('#tape-window .title-bar-text').evaluate((node) => getComputedStyle(node).fontFamily), /Mono|monospace/i, 'The exterior keeps its Windows typography');
   assert.equal(await page.locator('#live-activity').count(), 1, 'Live swaps need their own activity summary independent of confirmed wallet accounting');

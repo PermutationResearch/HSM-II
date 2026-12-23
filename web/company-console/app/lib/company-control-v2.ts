@@ -78,9 +78,11 @@ export async function queryOperatingContext(
     }),
   });
   const result = await controlJson<CompanyOperatingContext>(response, "Operating-context query");
-  if (result.company_id !== companyId
-      || result.result?.result_type !== "operating_context"
-      || result.result.data.work_id !== taskId) {
+  if (
+    result.company_id !== companyId ||
+    result.result?.result_type !== "operating_context" ||
+    result.result.data.work_id !== taskId
+  ) {
     throw new Error("Operating-context query returned a mismatched task binding");
   }
   return result;
@@ -92,10 +94,13 @@ export async function claimWork(
   taskId: string,
   idempotencyKey: string,
   offer: CompanyControlActionOffer,
+  selectionDecisionId?: string,
 ): Promise<CompanyControlCommandResult> {
-  if (offer.binding.company_id !== companyId
-      || offer.binding.work_id !== taskId
-      || offer.binding.operation !== "claim_work") {
+  if (
+    offer.binding.company_id !== companyId ||
+    offer.binding.work_id !== taskId ||
+    offer.binding.operation !== "claim_work"
+  ) {
     throw new Error("Claim offer does not match this Company OS task");
   }
   if (Date.parse(offer.expires_at) <= Date.now()) {
@@ -112,7 +117,7 @@ export async function claimWork(
       run_id: offer.binding.run_id,
       idempotency_key: idempotencyKey,
       offer_token: offer.offer_token,
-      command: { operation: "claim_work" },
+      command: { operation: "claim_work", selection_decision_id: selectionDecisionId },
     }),
   });
   const result = await controlJson<CompanyControlCommandResult>(response, "Claim command");

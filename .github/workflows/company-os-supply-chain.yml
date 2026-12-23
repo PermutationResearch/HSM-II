@@ -1,21 +1,19 @@
 name: Company OS supply chain
 
 on:
+  merge_group:
   push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - ".github/workflows/company-os-supply-chain.yml"
-      - "Cargo.lock"
-      - "web/company-console/package-lock.json"
-      - "config/company-os-vulnerability-exceptions.v1.json"
-      - "scripts/company-os-supply-chain-gate.mjs"
+    branches: [main, "feat/**", "chore/**"]
   pull_request:
     paths:
       - ".github/workflows/company-os-supply-chain.yml"
       - "Cargo.lock"
-      - "web/company-console/package-lock.json"
+      - ".bun-version"
+      - "web/company-console/bun.lock"
+      - "web/company-console/package.json"
       - "config/company-os-vulnerability-exceptions.v1.json"
       - "scripts/company-os-supply-chain-gate.mjs"
+      - "scripts/company-os-supply-chain-gate.test.mjs"
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -23,25 +21,48 @@ on:
 permissions:
   contents: read
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: company-os-supply-chain-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   vulnerability-admission:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-      - name: Audit the Rust lockfile
-        run: cargo audit --json > cargo-audit.json || true
-      - name: Audit Console production dependencies
-        run: npm --prefix web/company-console audit --omit=dev --json > npm-audit.json || true
-      - name: Admit only fixed or unexpired-excepted findings
-        run: node scripts/company-os-supply-chain-gate.mjs --cargo-audit cargo-audit.json --npm-audit npm-audit.json
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
       - name: Exception ledger and gate contract
         run: node --test scripts/company-os-supply-chain-gate.test.mjs
+      - name: Install cargo-audit
+        uses: ./.github/actions/cargo-tool
+        with:
+          crate: cargo-audit
+          version: "0.22.1"
+      - name: Audit the Rust lockfile
+        run: |
+          status=0
+          cargo audit --json > cargo-audit.json || status=$?
+          if (( status != 0 )); then
+            test "$status" = 1
+            node -e 'if (!(require("./cargo-audit.json").vulnerabilities.count > 0)) process.exit(1)'
+          fi
+      - name: Audit Console production dependencies
+        run: |
+          status=0
+          (cd web/company-console && bun audit --production --json) > bun-audit.json || status=$?
+          if (( status != 0 )); then
+            test "$status" = 1
+            node -e 'if (!Object.keys(require("./bun-audit.json")).length) process.exit(1)'
+          fi
+      - name: Admit only fixed or unexpired-excepted findings
+        run: node scripts/company-os-supply-chain-gate.mjs --cargo-audit cargo-audit.json --bun-audit bun-audit.json

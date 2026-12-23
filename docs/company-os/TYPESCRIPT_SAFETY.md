@@ -14,8 +14,6 @@ written reason. It also requires every scoped `tsconfig` to set `strict: true`.
 
 The workflow typechecks each service package with a lockfile-backed install:
 
-- `services/agent-chat-harness`
-- `services/claude-harness`
 - `services/company-os-attune`
 - `services/company-os-desktop-mcp-server`
 - `services/company-os-mcp-server`

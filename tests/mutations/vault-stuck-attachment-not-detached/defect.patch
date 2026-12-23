@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 75a591ca2..70daecb6d 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -440,7 +440,7 @@ def attach_image(image, vault_root, hdiutil="hdiutil", timeout=120):
+         raise VaultError(f"vault image {image} not found; is its drive connected?")
+     for _ in range(4):  # the same image can be left attached more than once
+         stuck = stuck_attachment(image, hdiutil)
+-        if not stuck:
++        if True:
+             break
+         ok, message = detach_image(stuck, hdiutil)
+         if not ok:

@@ -15,7 +15,7 @@ export function similarity(a, b) {
   return shared / (x.size + y.size - shared);
 }
 const sameNumbers = (a, b) => { const x = numbers(a), y = numbers(b); return !x.size || !y.size || [...x].some(n => y.has(n)); };
-const round = (v, d = 4) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+import { round } from './lifecycle.mjs';
 const levelsOf = list => (Array.isArray(list) ? list : []).map(l => Array.isArray(l) ? { price: Number(l[0]), size: Number(l[1]) } : { price: Number(l.price), size: Number(l.size) }).filter(l => Number.isFinite(l.price) && Number.isFinite(l.size) && l.size > 0);
 
 /** Walk one side of a book for `contracts`: filled amount, average and worst price, cost, and what the shown depth could not fill. */

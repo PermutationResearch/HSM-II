@@ -1,0 +1,73 @@
+name: Verified node_modules cache
+description: Restore exact package dependencies or install once, then seed main's cache
+inputs:
+  directory:
+    description: Repository-relative package directory
+    required: true
+outputs:
+  cache-hit:
+    description: Whether the exact dependency cache was restored and verified
+    value: ${{ steps.restore.outputs.cache-hit == 'true' }}
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        PACKAGE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        node <<'NODE'
+        const { readFileSync, appendFileSync } = require('node:fs');
+        const { execFileSync } = require('node:child_process');
+        const { posix } = require('node:path');
+        const directory = process.env.PACKAGE_DIRECTORY;
+        const tracked = new Set(execFileSync('git', ['ls-files', '-z', '--', directory], { encoding: 'utf8' }).split('\0'));
+        const has = (name) => tracked.has(posix.join(directory, name));
+        if (!has('package.json')) throw new Error('required tracked package.json is missing');
+        const pkg = JSON.parse(readFileSync(posix.join(directory, 'package.json'), 'utf8'));
+        if (pkg.packageManager && !/^(?:bun|npm)@/.test(pkg.packageManager)) throw new Error('unsupported package manager; no unfrozen fallback');
+        const bun = pkg.packageManager?.startsWith('bun@') || (!pkg.packageManager && (has('bun.lock') || has('bun.lockb')));
+        const locks = bun ? ['bun.lock', 'bun.lockb'] : ['package-lock.json', 'npm-shrinkwrap.json'];
+        if (!locks.some(has)) throw new Error('no matching tracked lockfile; refusing an unfrozen install');
+        appendFileSync(process.env.GITHUB_OUTPUT, `manager=${bun ? 'bun' : 'npm'}\n`);
+        NODE
+        node_version=$(node --version)
+        bun_version=$(bun --version)
+        printf 'node=%s\nbun=%s\n' "$node_version" "$bun_version" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.directory }}/node_modules
+        key: node-modules-v1-${{ inputs.directory }}-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.identity.outputs.node }}-bun-${{ steps.identity.outputs.bun }}-${{ hashFiles(format('{0}/package.json', inputs.directory), format('{0}/bun.lock', inputs.directory), format('{0}/bun.lockb', inputs.directory), format('{0}/package-lock.json', inputs.directory), format('{0}/npm-shrinkwrap.json', inputs.directory)) }}
+    - id: verify
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        MANAGER: ${{ steps.identity.outputs.manager }}
+        BUDGET_SCRIPT: ${{ github.workspace }}/scripts/ci-budget.mjs
+      run: |
+        set -euo pipefail
+        printf 'node_modules cache hit: %s\n' "${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
+        if [[ "$CACHE_HIT" != 'true' ]]; then
+          if [[ "$MANAGER" == 'bun' ]]; then
+            node "$BUDGET_SCRIPT" --seconds 30 --label node-dependency-install -- bun install --frozen-lockfile
+          elif [[ "$MANAGER" == 'npm' ]]; then
+            node "$BUDGET_SCRIPT" --seconds 30 --label node-dependency-install -- npm ci
+          else
+            printf 'Unknown frozen package manager\n' >&2
+            exit 2
+          fi
+        fi
+        if [[ ! -d node_modules ]]; then
+          printf 'Required node_modules is missing after cache restore or install; refusing repair\n' >&2
+          exit 1
+        fi
+    - id: save
+      if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.directory }}/node_modules
+        key: ${{ steps.restore.outputs.cache-primary-key }}

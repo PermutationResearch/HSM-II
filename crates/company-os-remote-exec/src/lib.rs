@@ -20,11 +20,18 @@
 //!   teardown. The host must submit them through governed memory admission;
 //!   nothing in this crate writes company memory.
 //!
-//! [`VibemonProvider`] boots one microVM per run: that is the isolation
-//! boundary. [`LocalProcessProvider`] runs the exec server as a host process in
-//! a temp directory: it exercises the full protocol but isolates nothing.
+//! Three providers ship here:
+//!
+//! - [`E2bProvider`] runs each sandbox as a Firecracker microVM on hosted E2B,
+//!   or on a self-hosted SPACE cluster through its E2B Compatibility Wrapper.
+//! - [`VibemonProvider`] boots one microVM per run on this machine.
+//! - [`LocalProcessProvider`] runs the exec server as a host process in a temp
+//!   directory: it exercises the full protocol but is **not** an isolation
+//!   boundary.
 
 pub mod client;
+#[cfg(feature = "e2b")]
+pub mod e2b;
 #[cfg(feature = "host")]
 pub mod executor;
 #[cfg(target_os = "linux")]
@@ -41,7 +48,9 @@ pub mod server;
 #[cfg(unix)]
 pub mod vibemon;
 
-pub use client::SandboxClient;
+pub use client::{SandboxClient, SandboxEndpoint};
+#[cfg(feature = "e2b")]
+pub use e2b::{E2bConfig, E2bProvider};
 #[cfg(feature = "host")]
 pub use executor::{RemoteExecutor, RemoteRunReport};
 pub use protocol::{

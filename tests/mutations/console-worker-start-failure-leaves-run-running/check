@@ -1,0 +1,1 @@
+cd web/company-console && node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/worker-execute-start.test.mjs

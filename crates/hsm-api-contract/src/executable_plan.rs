@@ -375,7 +375,8 @@ pub const MAX_PLAN_RETRY_BACKOFF_MS: u32 = 60_000;
 
 /// The plan-wire form of a step retry policy.
 ///
-/// The runtime evaluates it as `company_os_core::step_policy::RetryPolicy`.
+/// The runtime converts this wire type into a core `RetryPolicy` in
+/// `executable_plan_runtime::step_retry_policy` before scheduling a step.
 /// This mirror exists because the contract crate sits below `company-os-core`
 /// and because a sealed plan is hashed: the multiplier is an integer so the
 /// canonical digest never depends on float formatting. Bounds are small on

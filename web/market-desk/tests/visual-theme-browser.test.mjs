@@ -45,7 +45,7 @@ try{
 
   await page.locator('.workspace-menu summary').click();await page.getByRole('button',{name:/Visual theme/}).click();
   const dialog=page.getByRole('dialog',{name:'Visual theme'});await dialog.waitFor();
-  await dialog.getByLabel('Color theme').selectOption('midnight');
+  await dialog.locator('#visual-theme-select').selectOption('midnight'); // the native select under the picker
   const midnight=await read();
   assert.equal(midnight.attr,'midnight');
   assert.equal(midnight.label,'Midnight','the Tools menu names the theme in force');
@@ -66,7 +66,7 @@ try{
   assert.deepEqual({attr:reloaded.attr,bid:reloaded.bid,ask:reloaded.ask,opacity:reloaded.barOpacity},{attr:'midnight',bid:'rgb(255, 0, 0)',ask:rgb('#e2788f'),opacity:'0.5'},'the theme, override and opacity survive a reload');
 
   await page.locator('.workspace-menu summary').click();await page.getByRole('button',{name:/Visual theme/}).click();
-  await page.getByRole('dialog',{name:'Visual theme'}).getByLabel('Color theme').selectOption('desk');
+  await page.getByRole('dialog',{name:'Visual theme'}).locator('#visual-theme-select').selectOption('desk');
   const back=await read();
   assert.deepEqual({attr:back.attr,bid:back.bid,ask:back.ask,bg:back.strikeBg,depth:back.depth},{attr:null,bid:rgb('#5fd39a'),ask:rgb('#f07a8a'),bg:'rgba(0, 0, 0, 0)',depth:'rgba(63, 191, 131, 0.42)'},'choosing Desk restores today\'s colors and clears the override');
   console.log('visual theme browser test passed');

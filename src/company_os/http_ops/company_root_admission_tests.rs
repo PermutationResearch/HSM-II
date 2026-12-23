@@ -36,7 +36,7 @@ fn owner_cannot_patch_or_put_the_company_root() {
     for method in [Method::PATCH, Method::PUT, Method::POST] {
         assert_eq!(
             company_root_erasure_admission(&method, &root(company()), company(), true),
-            CompanyRootErasure::NotCompanyRootErasure,
+            CompanyRootErasure::PlatformOnly,
             "{method} on the company root must stay platform-only"
         );
     }
@@ -54,7 +54,7 @@ fn owner_cannot_delete_another_company_or_a_global_route() {
     ] {
         assert_eq!(
             company_root_erasure_admission(&Method::DELETE, &path, company(), true),
-            CompanyRootErasure::NotCompanyRootErasure,
+            CompanyRootErasure::PlatformOnly,
             "DELETE {path} must stay platform-only"
         );
     }

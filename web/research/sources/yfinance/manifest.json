@@ -1,0 +1,13 @@
+{
+  "schema":"research-source/v1",
+  "id":"yfinance",
+  "title":"Yahoo Finance via yfinance",
+  "module":"./yfinance.mjs",
+  "factory":"createTools",
+  "provider":"https://finance.yahoo.com",
+  "auth":"none; requires host yfinanceRead capability",
+  "tools":[{"name":"get_yfinance_market_data","group":"series","label":"Reading Yahoo data via yfinance"}],
+  "feeds":[],
+  "limits":"8 symbols/request, 4 parallel symbol reads, 10-second upstream timeout, 45-second worker deadline. Warm Python process, cookie/timezone cache, 30-second result cache; same requests coalesced. Yahoo limits and historical availability apply.",
+  "terms":"https://ranaroussi.github.io/yfinance/"
+}

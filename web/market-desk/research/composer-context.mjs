@@ -1,7 +1,7 @@
 // Pre-send context uses the desk's existing price readers. It never calls a model,
 // changes a conversation, or invents the event/consensus fields absent from them.
 import { createYahooChart } from '../../research/sources/yahoo-chart/yahoo-chart.mjs';
-import { guessKind } from '../../research/core/series-desk.mjs';
+import { guessKind } from '../../research/series/series-desk.mjs';
 
 const SYMBOL = /^[A-Z][A-Z0-9.-]{0,14}$/;
 const finite = Number.isFinite;

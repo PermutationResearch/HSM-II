@@ -70,6 +70,36 @@ pub struct Recommendation {
     pub confidence: f64,
     pub evidence_refs: Vec<String>,
     pub recommended_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provenance: Option<RecommendationModelProvenance>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecommendationModelProvenance {
+    pub provider: String,
+    pub requested_model: String,
+    pub reported_model: Option<String>,
+    /// Immutable checkpoint identity supplied by the provider, when available.
+    pub checkpoint: Option<String>,
+    pub provider_thread_id: String,
+    pub inference_receipt_id: Uuid,
+    pub input_digest: String,
+    pub output_digest: String,
+}
+
+impl RecommendationModelProvenance {
+    fn is_valid(&self) -> bool {
+        let non_empty = |value: &str| !value.trim().is_empty();
+        non_empty(&self.provider)
+            && non_empty(&self.requested_model)
+            && self.reported_model.as_deref().is_none_or(non_empty)
+            && self.checkpoint.as_deref().is_none_or(non_empty)
+            && non_empty(&self.provider_thread_id)
+            && !self.inference_receipt_id.is_nil()
+            && valid_digest(&self.input_digest)
+            && valid_digest(&self.output_digest)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -436,6 +466,16 @@ impl DecisionEpisode {
                     return Err(error(
                         "invalid_recommendation_time",
                         "recommendation.recommended_at",
+                    ));
+                }
+                if recommendation
+                    .model_provenance
+                    .as_ref()
+                    .is_some_and(|provenance| !provenance.is_valid())
+                {
+                    return Err(error(
+                        "invalid_model_provenance",
+                        "recommendation.model_provenance",
                     ));
                 }
                 self.recommendation = Some(recommendation.clone());

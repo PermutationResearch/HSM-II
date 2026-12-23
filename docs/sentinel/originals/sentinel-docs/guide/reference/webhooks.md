@@ -16,13 +16,13 @@ curl --request POST \
 
 ## Events
 
-| Event | When it fires |
-|-------|---------------|
-| `score.high_risk` | A request scores below 30 |
+| Event                 | When it fires                       |
+| --------------------- | ----------------------------------- |
+| `score.high_risk`     | A request scores below 30           |
 | `entity.tier_changed` | An entity moves between trust tiers |
-| `entity.blocked` | An entity enters the `blocked` tier |
-| `entity.recovered` | An entity exits probation |
-| `outcome.abuse` | An abuse outcome is reported |
+| `entity.blocked`      | An entity enters the `blocked` tier |
+| `entity.recovered`    | An entity exits probation           |
+| `outcome.abuse`       | An abuse outcome is reported        |
 
 ## Payload
 
@@ -52,8 +52,8 @@ import crypto from "crypto";
 
 function verify(payload: string, header: string, secret: string): boolean {
   const [ts, sig] = header.split(",");
-  const timestamp  = ts.replace("t=", "");
-  const expected   = crypto
+  const timestamp = ts.replace("t=", "");
+  const expected = crypto
     .createHmac("sha256", secret)
     .update(`${timestamp}.${payload}`)
     .digest("hex");

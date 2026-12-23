@@ -5,7 +5,8 @@ promotion inputs.
 
     discover   baseline rollouts, tasks x seeds        -> scorecard
     propose    most frequent first deviation           -> one rule (filled delta)
-    evaluate   fresh baseline vs candidate, interleaved -> verdict
+    evaluate   fresh baseline, candidate, and baseline replica, interleaved -> verdict
+               (optionally baseline vs candidate again under a second model)
     emit       filled delta, before/after metrics, and (with --baseline-policy)
                baseline + candidate RuntimePolicy
 
@@ -15,13 +16,26 @@ approves, or activates policy; Company OS governance owns that.
 The evaluation arm is fresh. Comparing the candidate against the same baseline
 runs the rule was mined from would favour it by selection alone.
 
+Noise floor: a second, untouched baseline arm (the replica) runs beside the
+baseline. The candidate must beat both, and its gain over their mean must exceed
+the gap between them. Repeat runs of one unchanged agent move pass counts on their
+own, so a gain no larger than that gap is not evidence the rule did anything.
+
+Second model (--cross-runner-arg): the baseline and candidate arms run again
+under a second runner, typically another --host-model-binding-file. A rule tuned
+to one model can hurt another; the candidate is rejected if any golden task
+passes less often there or the finalize rate drops. It runs only after the
+primary gate accepts.
+
 Candidate injection: during evaluation the rule rides along as a task note
 (evaluate_turn.py --extra-notes), not as a RuntimePolicy experiment layer. The
 verdict records this as `injection: task_note`; the paired runtime release
 gate checks the real policy placement before promotion.
 
 Rollout layout under --out-dir:
-    <arm>/<task label>/seed<k>.ndjson     arm = discovery | baseline | candidate
+    <arm>/<task label>/seed<k>.ndjson
+        arm = discovery | baseline | candidate | baseline_replica
+              | cross_model_baseline | cross_model_candidate
 
 A rollout is invalid (an infrastructure failure, not an agent deviation) when
 its file is missing, empty, or unparseable, or when it has an error line and no
@@ -31,7 +45,8 @@ Usage:
     python3 scripts/meta-harness/golden_loop.py score --pack PACK --rollouts DIR
     python3 scripts/meta-harness/golden_loop.py run --pack PACK --company-id UUID \\
         --out-dir DIR [--seeds 3] [--baseline-policy POLICY.json] [--discovery DIR] \\
-        [--runner-arg=--host-model-binding-file --runner-arg=binding.json]
+        [--runner-arg=--host-model-binding-file --runner-arg=binding.json] \\
+        [--cross-runner-arg=--host-model-binding-file --cross-runner-arg=other.json]
 
 Exit codes: 0 candidate accepted, 1 candidate rejected, 2 nothing to propose or bad input.
 """
@@ -270,26 +285,67 @@ def rollout_arm(tasks: list[dict], arm_dir: Path, seeds: int, notes: list, runne
             runner(task, notes, arm_dir / task["label"] / f"seed{seed}.ndjson")
 
 
-def judge(base: dict, cand: dict, target: str, seeds: int) -> dict:
-    checks = {}
-    short = [
+def _short_arms(arms: dict[str, dict], seeds: int) -> list[str]:
+    return [
         f"{arm}:{label} {t['valid']}/{seeds}"
-        for arm, card in (("baseline", base), ("candidate", cand))
+        for arm, card in arms.items()
         for label, t in card["tasks"].items()
         if t["valid"] != seeds
     ]
-    checks["all_rollouts_valid"] = {"ok": not short, "detail": short}
-    b, c = base["tasks"][target]["passed"], cand["tasks"][target]["passed"]
-    checks["target_improves"] = {"ok": c > b, "detail": f"{target}: {b} -> {c} of {seeds}"}
-    regressed = [
+
+
+def _regressions(base: dict, cand: dict) -> list[str]:
+    return [
         f"{label}: {t['passed']} -> {cand['tasks'][label]['passed']}"
         for label, t in base["tasks"].items()
         if cand["tasks"][label]["passed"] < t["passed"]
     ]
-    checks["no_regression"] = {"ok": not regressed, "detail": regressed}
+
+
+def _finalize_check(base: dict, cand: dict) -> dict:
     fb, fc = arm_metrics(base, "baseline")["finalize_rate"], arm_metrics(cand, "candidate")["finalize_rate"]
-    checks["finalize_not_lower"] = {"ok": fc >= fb, "detail": f"{fb} -> {fc}"}
-    return {"accepted": all(v["ok"] for v in checks.values()), "checks": checks}
+    return {"ok": fc >= fb, "detail": f"{fb} -> {fc}"}
+
+
+def noise(base: dict, replica: dict, target: str) -> dict:
+    """How far two unchanged baseline arms disagree, on the target and pack-wide."""
+    b, r = base["tasks"][target]["passed"], replica["tasks"][target]["passed"]
+    rb = arm_metrics(base, "baseline")["golden_pass_rate"]
+    rr = arm_metrics(replica, "baseline_replica")["golden_pass_rate"]
+    return {
+        "target": {"baseline": b, "replica": r, "spread": abs(b - r)},
+        "golden_pass_rate": {"baseline": rb, "replica": rr, "spread": round(abs(rb - rr), 4)},
+    }
+
+
+def judge(base: dict, cand: dict, target: str, seeds: int, replica: dict) -> dict:
+    checks = {}
+    short = _short_arms({"baseline": base, "candidate": cand, "baseline_replica": replica}, seeds)
+    checks["all_rollouts_valid"] = {"ok": not short, "detail": short}
+    b, c = base["tasks"][target]["passed"], cand["tasks"][target]["passed"]
+    checks["target_improves"] = {"ok": c > b, "detail": f"{target}: {b} -> {c} of {seeds}"}
+    floor = noise(base, replica, target)
+    r, spread = floor["target"]["replica"], floor["target"]["spread"]
+    gain = c - (b + r) / 2
+    checks["target_beats_noise"] = {
+        "ok": c > max(b, r) and gain > spread,
+        "detail": f"{target}: candidate {c} vs baselines {b} and {r} of {seeds}; gain {gain:g} vs noise {spread}",
+    }
+    regressed = _regressions(base, cand)
+    checks["no_regression"] = {"ok": not regressed, "detail": regressed}
+    checks["finalize_not_lower"] = _finalize_check(base, cand)
+    return {"accepted": all(v["ok"] for v in checks.values()), "checks": checks, "noise": floor}
+
+
+def cross_model_checks(base: dict, cand: dict, seeds: int) -> dict:
+    """Second-model gate: the rule must not cost any golden task or finalize rate there."""
+    short = _short_arms({"cross_model_baseline": base, "cross_model_candidate": cand}, seeds)
+    regressed = _regressions(base, cand)
+    return {
+        "cross_model_all_rollouts_valid": {"ok": not short, "detail": short},
+        "cross_model_no_regression": {"ok": not regressed, "detail": regressed},
+        "cross_model_finalize_not_lower": _finalize_check(base, cand),
+    }
 
 
 def evaluate_turn_runner(company_id: str, extra_args: list[str]) -> Runner:
@@ -323,6 +379,7 @@ def _write_json(path: Path, value: dict) -> None:
 def run_loop(
     pack_path: Path, out_dir: Path, runner: Runner, seeds: int,
     discovery_dir: Path | None = None, baseline_policy: Path | None = None,
+    cross_runner: Runner | None = None,
 ) -> int:
     if out_dir.exists() and any(out_dir.iterdir()):
         raise ValueError(f"--out-dir {out_dir} is not empty; stale rollouts would be scored")
@@ -351,15 +408,32 @@ def run_loop(
     _write_json(cand_dir / "golden_delta.filled.json", delta)
 
     note = [{"actor": RULE_ACTOR, "text": proposal["rule"]}]
-    for seed in range(seeds):  # interleave arms so drift hits both equally
+    for seed in range(seeds):  # interleave arms so drift hits all of them equally
         for task in tasks:
             name = task["label"]
             runner(task, [], cand_dir / "baseline" / name / f"seed{seed}.ndjson")
             runner(task, note, cand_dir / "candidate" / name / f"seed{seed}.ndjson")
+            runner(task, [], cand_dir / "baseline_replica" / name / f"seed{seed}.ndjson")
     base = scorecard(pack, cand_dir / "baseline")
     cand = scorecard(pack, cand_dir / "candidate")
+    replica = scorecard(pack, cand_dir / "baseline_replica")
     _write_json(cand_dir / "before_metrics.json", arm_metrics(base, "baseline"))
     _write_json(cand_dir / "after_metrics.json", arm_metrics(cand, "candidate"))
+    judged = judge(base, cand, proposal["label"], seeds, replica)
+
+    cross = None
+    if cross_runner is not None and judged["accepted"]:
+        for seed in range(seeds):
+            for task in tasks:
+                name = task["label"]
+                cross_runner(task, [], cand_dir / "cross_model_baseline" / name / f"seed{seed}.ndjson")
+                cross_runner(task, note, cand_dir / "cross_model_candidate" / name / f"seed{seed}.ndjson")
+        cross = {
+            "baseline": scorecard(pack, cand_dir / "cross_model_baseline"),
+            "candidate": scorecard(pack, cand_dir / "cross_model_candidate"),
+        }
+        judged["checks"].update(cross_model_checks(cross["baseline"], cross["candidate"], seeds))
+        judged["accepted"] = all(v["ok"] for v in judged["checks"].values())
 
     verdict = {
         "schema": "hsm.company_os.golden_loop_verdict.v1",
@@ -373,7 +447,12 @@ def run_loop(
         "pack_sha256": pack_sha,
         "golden_loop_sha256": _sha256(Path(__file__)),
         "git_head": _git_head(),
-        **judge(base, cand, proposal["label"], seeds),
+        **judged,
+        "cross_model": (
+            "not_requested" if cross_runner is None
+            else "evaluated" if cross is not None
+            else "skipped_primary_rejected"
+        ),
         "activation": "none_review_only",
     }
     if verdict["accepted"] and policy is not None:
@@ -382,6 +461,10 @@ def run_loop(
     _write_json(cand_dir / "verdict.json", verdict)
     _write_json(cand_dir / "baseline_scorecard.json", base)
     _write_json(cand_dir / "candidate_scorecard.json", cand)
+    _write_json(cand_dir / "baseline_replica_scorecard.json", replica)
+    if cross is not None:
+        _write_json(cand_dir / "cross_model_baseline_scorecard.json", cross["baseline"])
+        _write_json(cand_dir / "cross_model_candidate_scorecard.json", cross["candidate"])
 
     for name, check in verdict["checks"].items():
         print(f"{'PASS' if check['ok'] else 'FAIL'}  {name}: {check['detail']}")
@@ -411,6 +494,11 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--discovery", type=Path, help="reuse these rollouts instead of a discovery arm")
     rn.add_argument("--baseline-policy", type=Path, help="exact active RuntimePolicy JSON")
     rn.add_argument("--runner-arg", action="append", default=[], help="extra evaluate_turn.py argument")
+    rn.add_argument(
+        "--cross-runner-arg", action="append", default=[],
+        help="evaluate_turn.py argument for the second-model arms (replaces --runner-arg there); "
+             "giving any enables the cross-model gate",
+    )
     args = ap.parse_args(argv)
     try:
         if args.cmd == "score":
@@ -420,7 +508,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.seeds < 1:
             raise ValueError("--seeds must be at least 1")
         runner = evaluate_turn_runner(args.company_id, args.runner_arg)
-        return run_loop(args.pack, args.out_dir, runner, args.seeds, args.discovery, args.baseline_policy)
+        cross = evaluate_turn_runner(args.company_id, args.cross_runner_arg) if args.cross_runner_arg else None
+        return run_loop(
+            args.pack, args.out_dir, runner, args.seeds, args.discovery, args.baseline_policy, cross,
+        )
     except (OSError, ValueError, json.JSONDecodeError) as e:
         print(f"golden_loop: {e}", file=sys.stderr)
         return 2

@@ -362,22 +362,28 @@ async fn heartbeat_payload(pool: &PgPool, uptime: Duration, interval_secs: u64) 
         .fetch_one(pool)
         .await
         .is_ok();
-    let mut runs = json!({});
-    if postgres_ok {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+    let runs = if postgres_ok {
+        match sqlx::query_as::<_, (String, i64)>(
             "SELECT status::text, count(*) FROM agent_runs \
              WHERE started_at > now() - make_interval(secs => $1) GROUP BY 1",
         )
         .bind(interval_secs as f64)
         .fetch_all(pool)
         .await
-        .unwrap_or_default();
-        runs = rows
-            .into_iter()
-            .map(|(status, count)| (status, Value::from(count)))
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-    }
+        {
+            Ok(rows) => Value::Object(
+                rows.into_iter()
+                    .map(|(status, count)| (status, Value::from(count)))
+                    .collect(),
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "fleet heartbeat run counts unavailable");
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
     // Supervision detail carries worker names and instance ids; the heartbeat
     // keeps only the aggregate verdict and the counts.
     let supervision = crate::company_os::worker_supervisor::health_json();
@@ -407,6 +413,30 @@ async fn heartbeat_payload(pool: &PgPool, uptime: Duration, interval_secs: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn heartbeat_distinguishes_an_empty_interval_from_unavailable_counts(pool: PgPool) {
+        let session = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TEMP TABLE agent_runs (status text, started_at timestamptz)")
+            .execute(&session)
+            .await
+            .unwrap();
+        let empty = heartbeat_payload(&session, Duration::ZERO, 60).await;
+        assert_eq!(empty["runs_by_status"], json!({}));
+
+        sqlx::query("ALTER TABLE pg_temp.agent_runs DROP COLUMN status")
+            .execute(&session)
+            .await
+            .unwrap();
+        let unavailable = heartbeat_payload(&session, Duration::ZERO, 60).await;
+        assert_eq!(unavailable["postgres_ok"], true);
+        assert_eq!(unavailable.get("runs_by_status"), Some(&Value::Null));
+        session.close().await;
+    }
 
     #[test]
     fn ingest_path_matches_the_inventory_visible_router_literal() {

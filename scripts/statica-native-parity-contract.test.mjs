@@ -11,13 +11,31 @@ function read(path) {
 
 function assertIncludes(source, needles, label) {
   for (const needle of needles) {
-    assert.match(source, new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `${label} missing ${needle}`);
+    assert.match(
+      source,
+      new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      `${label} missing ${needle}`,
+    );
   }
 }
 
 test("Statica-native board runtime and dead-star routes are mounted and backed by schema", () => {
   const httpApi = read("src/company_os/http_api.rs");
-  assertIncludes(httpApi, [".merge(board::router())", ".merge(runtime_daemons::router())", ".merge(dead_star::router())"], "Company OS router");
+  assertIncludes(
+    httpApi,
+    [".merge(families::radar_routes())", ".merge(runtime_daemons::router())"],
+    "Company OS router",
+  );
+  const families = read("src/company_os/http_api/families.rs");
+  const radar = families.match(
+    /#\[cfg\(feature = "radars"\)\]\s+pub\(super\) fn radar_routes\(\)[^{]+\{([^}]+)\}/,
+  );
+  assert.ok(radar, "radars must have an enabled router");
+  assertIncludes(
+    radar[1],
+    [".merge(os::board::router())", ".merge(os::dead_star::router())"],
+    "radar routes",
+  );
 
   const board = read("src/company_os/board.rs");
   assertIncludes(
@@ -52,7 +70,13 @@ test("Statica-native board runtime and dead-star routes are mounted and backed b
   // worker runtime. The contract now pins BOTH halves of that decision.
   assertIncludes(
     daemon,
-    ["register_with_company_os", "send_heartbeat", "deregister", "presence_only", "execution_retired"],
+    [
+      "register_with_company_os",
+      "send_heartbeat",
+      "deregister",
+      "presence_only",
+      "execution_retired",
+    ],
     "hsm_daemon presence lifecycle",
   );
   for (const retired of ["poll_once", "checkout_task", "post_stigmergic_note"]) {
@@ -78,7 +102,11 @@ test("Statica-native board runtime and dead-star routes are mounted and backed b
   const migration = read("migrations/20260520120000__statica_runtime_and_dead_star.sql");
   assertIncludes(
     migration,
-    ["CREATE TABLE IF NOT EXISTS runtime_daemons", "CREATE TABLE IF NOT EXISTS dead_star_contributors", "CREATE TABLE IF NOT EXISTS dead_star_royalty_events"],
+    [
+      "CREATE TABLE IF NOT EXISTS runtime_daemons",
+      "CREATE TABLE IF NOT EXISTS dead_star_contributors",
+      "CREATE TABLE IF NOT EXISTS dead_star_royalty_events",
+    ],
     "Statica parity migration",
   );
 });
@@ -93,7 +121,7 @@ test("Company console API client keeps Statica hardening without depending on th
       "parseErrorBody",
       "X-Request-ID",
       "X-CSRF-Token",
-      "credentials: \"include\"",
+      'credentials: "include"',
       "res.status === 204",
       "new TextDecoder()",
     ],

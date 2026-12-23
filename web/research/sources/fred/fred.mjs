@@ -1,9 +1,11 @@
 // FRED (St. Louis Fed) series through its public CSV download (2026-11-08), no key: Treasury yields (DGS10, DGS2),
 // the effective fed funds rate (DFF), CPI (CPIAUCSL) and any other FRED id. Values are as FRED holds them today;
-// FRED revises some series, so a past value here is not what was known on that day.
+// FRED revises some series, so a past value here is not what was known on that day. Units, publication timing and
+// revision behaviour for the ids named here are in series/catalog.mjs; an id named here is always read as a rate.
 const CSV = 'https://fred.stlouisfed.org/graph/fredgraph.csv';
 const ID = /^[A-Z0-9_]{1,30}$/;
-export const FRED_NAMES = Object.freeze({ DGS10: '10-year Treasury yield', DGS2: '2-year Treasury yield', DGS3MO: '3-month Treasury yield', DFF: 'Effective fed funds rate', CPIAUCSL: 'CPI, all urban consumers', UNRATE: 'Unemployment rate', T10Y2Y: '10y minus 2y Treasury spread', VIXCLS: 'CBOE VIX close', DTWEXBGS: 'Broad trade-weighted US dollar index' });
+export const FRED_NAMES = Object.freeze({ DGS10: '10-year Treasury yield', DGS2: '2-year Treasury yield', DGS3MO: '3-month Treasury yield', DFF: 'Effective fed funds rate', CPIAUCSL: 'CPI, all urban consumers', UNRATE: 'Unemployment rate', T10Y2Y: '10y minus 2y Treasury spread', VIXCLS: 'CBOE VIX close', DTWEXBGS: 'Broad trade-weighted US dollar index',
+  DGS5: '5-year Treasury yield', DGS30: '30-year Treasury yield', DCOILWTICO: 'WTI crude oil spot price, Cushing' });
 
 export function createFred({ fetchImpl = fetch, now = () => Date.now() } = {}) {
   async function series({ id = 'DGS10', days = 365 } = {}) {

@@ -99,7 +99,7 @@ pub struct JudgeResponse {
 #[derive(Clone)]
 enum JudgeBackend {
     OpenJev(OpenJevClient),
-    Model(LlmClient),
+    Model(Box<LlmClient>),
 }
 
 impl JudgeBackend {
@@ -158,7 +158,7 @@ impl JudgeClient {
                     Err(error) => warn!(%error, "Open JEV judge provider is unavailable"),
                 },
                 "model" | "llm" => match LlmClient::new() {
-                    Ok(client) => backends.push(JudgeBackend::Model(client)),
+                    Ok(client) => backends.push(JudgeBackend::Model(Box::new(client))),
                     Err(error) => warn!(%error, "model judge provider is unavailable"),
                 },
                 unknown => warn!(%unknown, "unknown judge provider; expected openjev|model"),

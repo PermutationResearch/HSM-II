@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-10-07, migration head `20261005010000`)
+## Current inventory (2026-12-21, migration head `20261221080000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -22,17 +22,17 @@ the database migration head differs from the repository head, and
 migration lands without a regenerated inventory, so this section cannot
 silently go stale the way the 2026-05 table below did.
 
-| Coverage class | Tables | Meaning today |
-|---|---:|---|
-| `enforced` | 214 | RLS enabled with a policy; 74 of them are also `FORCE` |
-| `structural_only` | 265 | `company_id` exists, PostgreSQL enforces nothing |
-| `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
-| `rls_without_policy` | 0 | would be an accidental deny-all |
-| `policy_without_rls` | 0 | would be an inert policy |
+| Coverage class       | Tables | Meaning today                                                                            |
+| -------------------- | -----: | ---------------------------------------------------------------------------------------- |
+| `enforced`           |    271 | RLS enabled with a policy, including 132 with `FORCE`                                    |
+| `structural_only`    |    256 | `company_id` exists, PostgreSQL enforces nothing                                         |
+| `derived_scope`      |      3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
+| `rls_without_policy` |      0 | would be an accidental deny-all                                                          |
+| `policy_without_rls` |      0 | would be an inert policy                                                                 |
 
-Total: 482 scoped tables of 506 public tables. Generated from an isolated
-five-role release lane migrated from an empty database, not from a shared
-working database, except one row added by hand:
+The inventory covers 530 scoped tables. The fresh PostgreSQL 16 database
+and the database upgraded from the previous migration produced the same
+table, policy and grant records. Both were disposable test databases.
 `company_erasure_outbox` (migration 20261013010000) is `structural_only` by
 design, like `company_deletion_receipts`, because its rows must outlive the
 deleted company's cascade and are drained when no tenant context exists. This inventory is historical evidence from the recorded migration
@@ -50,10 +50,10 @@ What `enforced` means now, and how it differs from the plan below:
   this function's definition so a change to the fail-closed path shows up as
   drift.
 - **`NO FORCE` is not a gap for the lanes.** `FORCE ROW LEVEL SECURITY` only
-  affects the table owner, which is `hsm_company_migration_owner` for every
-  scoped table. The runtime, executor, reconciler, and read-only lanes are not
+  affects table owners. The inventory records `hsm_company_migration_owner`,
+  `hsm_review_ledger_owner` and `hsm_vcs_ledger_owner` as owners. The runtime, executor, reconciler, and read-only lanes are not
   owners, and none of the five lanes has `BYPASSRLS` or superuser. The only
-  bypass roles are the bootstrap superuser `hsm` and `hsm_admin`.
+  bypass role in the inventory is `hsm_admin`.
 - **One declared cross-tenant read.** `spend_events` carries a permissive
   `spend_events_global_read` policy (`USING (true)`) so analytics and
   reconciliation can read across companies; table grants decide which lanes
@@ -64,9 +64,9 @@ What `enforced` means now, and how it differs from the plan below:
 - **The historical exceptions list is wrong now.** `agent_bindings` has a
   `NOT NULL company_id` and is `structural_only`, not operator-scoped.
 
-The gap this inventory makes explicit: the 265 `structural_only` tables
+The gap this inventory makes explicit: the 256 `structural_only` tables
 (the 2026-05 baseline plus the tables added since) are isolated only by each
-handler's `WHERE` clause. 214 of them accept `INSERT`, `UPDATE`, or `DELETE`
+handler's `WHERE` clause. 212 of them accept `INSERT`, `UPDATE`, or `DELETE`
 from at least one runtime lane, and 8 have a nullable `company_id`
 (`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `host_cli_auth_exchanges`, `human_access_events`). That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
@@ -109,7 +109,7 @@ HTTP handlers, so it does not close TM-03 for the structural-only tables.
 What this inventory does **not** establish, and what a shared-hosted release
 still needs from the exact candidate:
 
-- handler predicates on the 261 `structural_only` tables, and the adversarial
+- handler predicates on the 256 `structural_only` tables, and the adversarial
   forged-tenant, absent-context, wrong-role tests against every enforced table
   through the HTTP layer rather than through `psql`;
 - read paths that open a transaction without installing signed context: on an
@@ -192,23 +192,23 @@ At this point, a missing `SET LOCAL` causes deterministic empty results instead 
 
 The migration enables RLS on these tables (anything per-company). New per-company tables added later must also be added to the list **and** the FORCE migration.
 
-| Table | RLS enabled | Policy keyed on |
-|-------|:-----------:|-----------------|
-| tasks | ✅ | company_id |
-| goals | ✅ | company_id |
-| projects | ✅ | company_id |
-| company_agents | ✅ | company_id |
-| company_memory_entries | ✅ | company_id |
-| governance_events | ✅ | company_id |
-| spend_events | ✅ | company_id |
-| agent_run_traces | ✅ | company_id |
-| task_run_snapshots | ✅ | company_id |
-| task_handoffs | ✅ | company_id |
-| company_credentials | ✅ | company_id |
-| company_eval_packs | ✅ | company_id |
-| runtime_daemons | ✅ | company_id |
-| dead_star_contributors | ✅ | company_id |
-| dead_star_royalty_events | ✅ | company_id |
+| Table                    | RLS enabled | Policy keyed on |
+| ------------------------ | :---------: | --------------- |
+| tasks                    |     ✅      | company_id      |
+| goals                    |     ✅      | company_id      |
+| projects                 |     ✅      | company_id      |
+| company_agents           |     ✅      | company_id      |
+| company_memory_entries   |     ✅      | company_id      |
+| governance_events        |     ✅      | company_id      |
+| spend_events             |     ✅      | company_id      |
+| agent_run_traces         |     ✅      | company_id      |
+| task_run_snapshots       |     ✅      | company_id      |
+| task_handoffs            |     ✅      | company_id      |
+| company_credentials      |     ✅      | company_id      |
+| company_eval_packs       |     ✅      | company_id      |
+| runtime_daemons          |     ✅      | company_id      |
+| dead_star_contributors   |     ✅      | company_id      |
+| dead_star_royalty_events |     ✅      | company_id      |
 
 Tables intentionally **not** RLS-protected (global-state by design):
 

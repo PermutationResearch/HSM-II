@@ -11,53 +11,68 @@ Use this skill to generate AI provider setup, configuration, and chat code. Pref
 ## Quick Setup
 
 ```typescript
-import { ai } from '@ax-llm/ax';
+import { ai } from "@ax-llm/ax";
 
-const openai = ai({ name: 'openai', apiKey: 'sk-...' });
-const claude = ai({ name: 'anthropic', apiKey: 'sk-ant-...' });
-const gemini = ai({ name: 'google-gemini', apiKey: 'AIza...' });
-const azure = ai({ name: 'azure-openai', apiKey: 'your-key', resourceName: 'your-resource', deploymentName: 'gpt-4' });
-const groq = ai({ name: 'groq', apiKey: 'gsk_...' });
-const deepseek = ai({ name: 'deepseek', apiKey: 'sk-...' });
-const mistral = ai({ name: 'mistral', apiKey: 'your-key' });
-const cohere = ai({ name: 'cohere', apiKey: 'your-key' });
-const together = ai({ name: 'together', apiKey: 'your-key' });
-const openrouter = ai({ name: 'openrouter', apiKey: 'your-key' });
-const ollama = ai({ name: 'ollama', url: 'http://localhost:11434' });
-const hf = ai({ name: 'huggingface', apiKey: 'hf_...' });
-const reka = ai({ name: 'reka', apiKey: 'your-key' });
-const grok = ai({ name: 'grok', apiKey: 'your-key' });
+const openai = ai({ name: "openai", apiKey: "sk-..." });
+const claude = ai({ name: "anthropic", apiKey: "sk-ant-..." });
+const gemini = ai({ name: "google-gemini", apiKey: "AIza..." });
+const azure = ai({
+  name: "azure-openai",
+  apiKey: "your-key",
+  resourceName: "your-resource",
+  deploymentName: "gpt-4",
+});
+const groq = ai({ name: "groq", apiKey: "gsk_..." });
+const deepseek = ai({ name: "deepseek", apiKey: "sk-..." });
+const mistral = ai({ name: "mistral", apiKey: "your-key" });
+const cohere = ai({ name: "cohere", apiKey: "your-key" });
+const together = ai({ name: "together", apiKey: "your-key" });
+const openrouter = ai({ name: "openrouter", apiKey: "your-key" });
+const ollama = ai({ name: "ollama", url: "http://localhost:11434" });
+const hf = ai({ name: "huggingface", apiKey: "hf_..." });
+const reka = ai({ name: "reka", apiKey: "your-key" });
+const grok = ai({ name: "grok", apiKey: "your-key" });
 ```
 
 ## Model Presets
 
 ```typescript
-import { ai, AxAIGoogleGeminiModel } from '@ax-llm/ax';
+import { ai, AxAIGoogleGeminiModel } from "@ax-llm/ax";
 
 const gemini = ai({
-  name: 'google-gemini',
+  name: "google-gemini",
   apiKey: process.env.GOOGLE_APIKEY!,
-  config: { model: 'simple' },
+  config: { model: "simple" },
   models: [
-    { key: 'tiny', model: AxAIGoogleGeminiModel.Gemini20FlashLite, description: 'Fast + cheap', config: { maxTokens: 1024, temperature: 0.3 } },
-    { key: 'simple', model: AxAIGoogleGeminiModel.Gemini20Flash, description: 'Balanced', config: { temperature: 0.6 } },
+    {
+      key: "tiny",
+      model: AxAIGoogleGeminiModel.Gemini20FlashLite,
+      description: "Fast + cheap",
+      config: { maxTokens: 1024, temperature: 0.3 },
+    },
+    {
+      key: "simple",
+      model: AxAIGoogleGeminiModel.Gemini20Flash,
+      description: "Balanced",
+      config: { temperature: 0.6 },
+    },
   ],
 });
 
-await gemini.chat({ model: 'tiny', chatPrompt: [{ role: 'user', content: 'Hi' }] });
+await gemini.chat({ model: "tiny", chatPrompt: [{ role: "user", content: "Hi" }] });
 ```
 
 ## Model Catalog
 
 ```typescript
-import { axGetSupportedAIModels } from '@ax-llm/ax';
+import { axGetSupportedAIModels } from "@ax-llm/ax";
 
 const providers = axGetSupportedAIModels();
-const openai = providers.find((provider) => provider.name === 'openai');
+const openai = providers.find((provider) => provider.name === "openai");
 console.log(openai?.models[0]?.promptTokenCostPer1M);
 
-const textProviders = axGetSupportedAIModels({ type: 'text' });
-const embeddingProviders = axGetSupportedAIModels({ type: 'embeddings' });
+const textProviders = axGetSupportedAIModels({ type: "text" });
+const embeddingProviders = axGetSupportedAIModels({ type: "embeddings" });
 ```
 
 Use `axGetSupportedAIModels()` to build provider/model selectors before creating an `ai(...)` instance. It returns bundled static metadata: provider names, display names, default models, raw `AxModelInfo` pricing/details, model type (`'text'`, `'embeddings'`, `'code'`, or `'audio'`), and normalized capability flags for thinking, thoughts, structured outputs, audio, temperature, and top-p support. Provider groups and models are sorted cheapest to most expensive based on bundled input + output token pricing; unpriced models sort last.
@@ -71,8 +86,8 @@ Dynamic providers such as Azure OpenAI deployments, OpenRouter, Ollama, and Hugg
 ```typescript
 const res = await llm.chat({
   chatPrompt: [
-    { role: 'system', content: 'You are concise.' },
-    { role: 'user', content: 'Write a haiku about the ocean.' },
+    { role: "system", content: "You are concise." },
+    { role: "user", content: "Write a haiku about the ocean." },
   ],
 });
 console.log(res.results[0]?.content);
@@ -89,17 +104,17 @@ console.log(res.results[0]?.content);
 ## Extended Thinking
 
 ```typescript
-import { ai, AxAIAnthropicModel } from '@ax-llm/ax';
+import { ai, AxAIAnthropicModel } from "@ax-llm/ax";
 
 const claude = ai({
-  name: 'anthropic',
+  name: "anthropic",
   apiKey: process.env.ANTHROPIC_APIKEY!,
   config: { model: AxAIAnthropicModel.Claude46Opus },
 });
 
 const res = await claude.chat(
-  { chatPrompt: [{ role: 'user', content: 'Solve step by step...' }] },
-  { thinkingTokenBudget: 'medium', showThoughts: true },
+  { chatPrompt: [{ role: "user", content: "Solve step by step..." }] },
+  { thinkingTokenBudget: "medium", showThoughts: true },
 );
 console.log(res.results[0]?.thought);
 console.log(res.results[0]?.content);
@@ -107,14 +122,14 @@ console.log(res.results[0]?.content);
 
 ### Budget Levels
 
-| Level | Anthropic (tokens) | Gemini (tokens) |
-|---|---|---|
-| `'none'` | disabled | minimal |
-| `'minimal'` | 1,024 | 200 |
-| `'low'` | 5,000 | 800 |
-| `'medium'` | 10,000 | 5,000 |
-| `'high'` | 20,000 | 10,000 |
-| `'highest'` | 32,000 | 24,500 |
+| Level       | Anthropic (tokens) | Gemini (tokens) |
+| ----------- | ------------------ | --------------- |
+| `'none'`    | disabled           | minimal         |
+| `'minimal'` | 1,024              | 200             |
+| `'low'`     | 5,000              | 800             |
+| `'medium'`  | 10,000             | 5,000           |
+| `'high'`    | 20,000             | 10,000          |
+| `'highest'` | 32,000             | 24,500          |
 
 ### Anthropic Model-Specific Behavior
 
@@ -126,8 +141,8 @@ console.log(res.results[0]?.content);
 
 ```typescript
 const claude = ai({
-  name: 'anthropic',
-  apiKey: '...',
+  name: "anthropic",
+  apiKey: "...",
   config: {
     model: AxAIAnthropicModel.Claude46Opus,
     thinkingTokenBudgetLevels: {
@@ -138,11 +153,11 @@ const claude = ai({
       highest: 40000,
     },
     effortLevelMapping: {
-      minimal: 'low',
-      low: 'medium',
-      medium: 'high',
-      high: 'high',
-      highest: 'max',
+      minimal: "low",
+      low: "medium",
+      medium: "high",
+      high: "high",
+      highest: "max",
     },
   },
 });
@@ -152,22 +167,26 @@ const claude = ai({
 
 ```typescript
 const { embeddings } = await llm.embed({
-  texts: ['hello', 'world'],
-  embedModel: 'text-embedding-005',
+  texts: ["hello", "world"],
+  embedModel: "text-embedding-005",
 });
 ```
 
 ## Context Caching
 
 ```typescript
-const result = await gen.forward(llm, { code, language }, {
-  mem,
-  sessionId: 'code-review-session',
-  contextCache: {
-    ttlSeconds: 3600,
-    cacheBreakpoint: 'after-examples',
+const result = await gen.forward(
+  llm,
+  { code, language },
+  {
+    mem,
+    sessionId: "code-review-session",
+    contextCache: {
+      ttlSeconds: 3600,
+      cacheBreakpoint: "after-examples",
+    },
   },
-});
+);
 ```
 
 Breakpoint values: `'system'` | `'after-functions'` | `'after-examples'`
@@ -181,19 +200,23 @@ Provider behavior:
 
 ```typescript
 const registry: AxContextCacheRegistry = {
-  get: async (key) => { /* redis.get */ },
-  set: async (key, entry) => { /* redis.set */ },
+  get: async (key) => {
+    /* redis.get */
+  },
+  set: async (key, entry) => {
+    /* redis.set */
+  },
 };
 ```
 
 ## AWS Bedrock
 
 ```typescript
-import { AxAIBedrock, AxAIBedrockModel } from '@ax-llm/ax-ai-aws-bedrock';
+import { AxAIBedrock, AxAIBedrockModel } from "@ax-llm/ax-ai-aws-bedrock";
 
 const bedrock = new AxAIBedrock({
-  region: 'us-east-2',
-  fallbackRegions: ['us-west-2'],
+  region: "us-east-2",
+  fallbackRegions: ["us-west-2"],
   config: { model: AxAIBedrockModel.ClaudeSonnet4 },
 });
 ```
@@ -201,27 +224,27 @@ const bedrock = new AxAIBedrock({
 ## Vercel AI SDK Integration
 
 ```typescript
-import { ai } from '@ax-llm/ax';
-import { AxAIProvider } from '@ax-llm/ax-ai-sdk-provider';
-import { generateText } from 'ai';
+import { ai } from "@ax-llm/ax";
+import { AxAIProvider } from "@ax-llm/ax-ai-sdk-provider";
+import { generateText } from "ai";
 
-const axAI = ai({ name: 'openai', apiKey: process.env.OPENAI_APIKEY! });
+const axAI = ai({ name: "openai", apiKey: process.env.OPENAI_APIKEY! });
 const model = new AxAIProvider(axAI);
 const result = await generateText({
   model,
-  messages: [{ role: 'user', content: 'Hello!' }],
+  messages: [{ role: "user", content: "Hello!" }],
 });
 ```
 
 ## MCP + AxJSRuntime
 
 ```typescript
-import { AxMCPClient } from '@ax-llm/ax';
-import { axCreateMCPStdioTransport } from '@ax-llm/ax-tools';
+import { AxMCPClient } from "@ax-llm/ax";
+import { axCreateMCPStdioTransport } from "@ax-llm/ax-tools";
 
 const transport = axCreateMCPStdioTransport({
-  command: 'npx',
-  args: ['-y', '@anthropic/mcp-server-filesystem'],
+  command: "npx",
+  args: ["-y", "@anthropic/mcp-server-filesystem"],
 });
 const client = new AxMCPClient(transport);
 ```

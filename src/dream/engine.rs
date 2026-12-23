@@ -81,7 +81,7 @@ impl StigmergicDreamEngine {
 
     /// Check if it's time to dream based on tick count.
     pub fn should_dream(&self, current_tick: u64) -> bool {
-        current_tick > 0 && current_tick % self.config.dream_interval == 0
+        current_tick > 0 && current_tick.is_multiple_of(self.config.dream_interval)
     }
 
     /// Run a full dream consolidation cycle.

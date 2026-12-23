@@ -24,7 +24,9 @@ export type RegistryConnector = {
   sourceDigest: string;
 };
 
-export type TrustResult = { ok: true; connector: RegistryConnector } | { ok: false; status: number; message: string };
+export type TrustResult =
+  | { ok: true; connector: RegistryConnector }
+  | { ok: false; status: number; message: string };
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -99,18 +101,17 @@ export async function trustRegistryConnector(
   companyId: string,
   connector: Pick<RegistryConnector, "key" | "sourceDigest">,
 ): Promise<TrustResult> {
-  const response = await fetchImpl(`${registryUrl(apiBase, companyId)}/${encodeURIComponent(connector.key)}/trust`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source_digest: connector.sourceDigest }),
-  });
+  const response = await fetchImpl(
+    `${registryUrl(apiBase, companyId)}/${encodeURIComponent(connector.key)}/trust`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_digest: connector.sourceDigest }),
+    },
+  );
   const body = await readJsonObject(response);
   if (!response.ok) {
-    return {
-      ok: false,
-      status: response.status,
-      message: getErrorMessage(body, `Trust failed (HTTP ${response.status})`),
-    };
+    return { ok: false, status: response.status, message: getErrorMessage(body, `Trust failed (HTTP ${response.status})`) };
   }
   const trusted = parseConnector(asObject(body.connector));
   if (!trusted) {

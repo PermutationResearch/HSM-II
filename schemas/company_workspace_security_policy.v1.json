@@ -108,11 +108,7 @@
     "Binding": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "host_id",
-        "container_id",
-        "client_ipv4"
-      ],
+      "required": ["host_id", "container_id", "client_ipv4"],
       "properties": {
         "host_id": {
           "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/ObjectId"
@@ -129,11 +125,7 @@
     "Enforcement": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "firewall_digest",
-        "proxy_digest",
-        "observer_digest"
-      ],
+      "required": ["firewall_digest", "proxy_digest", "observer_digest"],
       "properties": {
         "firewall_digest": {
           "$ref": "https://schemas.hsm.local/company_workspace_security_policy.v1.json#/definitions/Digest"

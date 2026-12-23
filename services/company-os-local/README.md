@@ -34,47 +34,47 @@ the Company's playwright-core package and Chrome or CHROME_BIN.
 
 ## Boundaries
 
-* The host passes JSON on stdin and a server-owned workspace directory as
+- The host passes JSON on stdin and a server-owned workspace directory as
   the only argument. Responses contain data or an error. The native executable
   has no listening socket. The web host restricts requests to the exact loopback
   origin. POST /workspace manages reviewed copies. POST /employees runs the
   selected procedure and POST /browse submits a confirmed browser plan.
-* The client sends text or saved HTML bytes. macOS Seatbelt confines the two
+- The client sends text or saved HTML bytes. macOS Seatbelt confines the two
   fixed system tools for word counts and HTML text conversion. These tools accept no
   executable names, live URLs, login profiles or filesystem paths.
   These tools run under process confinement.
-* The optional tally operation boots a separate 256 MiB Linux VM with QEMU
+- The optional tally operation boots a separate 256 MiB Linux VM with QEMU
   and HVF on Apple Silicon. The Rust guest in guest/init.rs acts as PID 1.
   Its disposable initramfs contains only that program and the supplied text.
   A private temporary directory holds the archive during execution. The VM has
   no network adapter, shell, writable host mount or attached disk. It returns
   line numbers and counts, then powers off. The host resolves the labels.
   The service provides no arbitrary command or persistent machine API.
-* Prepare creates an immutable text source and a working copy. Revision and
+- Prepare creates an immutable text source and a working copy. Revision and
   approval extend a validated HSM session checkpoint. Reload verifies the
   checkpoint and reuses the saved result. A changed task or instruction
   invalidates the pending review. Only the approved text is downloadable.
   Employee jobs persist the procedure, input and working result before each
   model call. A new request to resume uses that saved step. The owner can
   cancel pending work. Model output is text and cannot add steps or approve.
-* Live reads run through a Rust-validated, DNS-pinned destination and a fresh
+- Live reads run through a Rust-validated, DNS-pinned destination and a fresh
   Chrome session with a Node transport. Only same-origin public HTTPS GET and
   HEAD are forwarded. The site sees the supplied inputs. Use public data on
   trusted sites. No personal cookies or sign-in profiles are loaded. The
   COMPANY_BROWSER_TEST_ORIGIN loopback exception is for the isolated smoke
   server only. Never enable it on the normal workspace.
-* Drafts, edit history and approvals are stored as local plaintext in
+- Drafts, edit history and approvals are stored as local plaintext in
   company/.local/workspaces by default. Each company file is locked and
   atomically replaced. Discard removes an unapproved draft. Forget clears
   the standing workflow instruction for future work. Historical drafts and
   receipts retain the instructions used. The browser holds the task index.
   Keep both stores when moving this workspace.
-* Built-in model pool ranking and health are separate internal operations.
+- Built-in model pool ranking and health are separate internal operations.
   Health records carry model IDs, counters, timing and quota windows. The
   server imports legacy SQLite statistics once. Named tiers use the Rust
   router with their own history. The server uses a local metadata snapshot,
   direct API transports and provider clients. No OMP installation is needed.
-* A local approval cannot grant live authority. The operator can attach a
+- A local approval cannot grant live authority. The operator can attach a
   downloaded text copy to a planned task through the signed-in Console mount,
   inspect the complete brief and explicitly create the task. The existing
   Company OS ledger remains authoritative for live work.

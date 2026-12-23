@@ -2,24 +2,27 @@
   "name": "@hsm/company-os-desktop-mcp-server",
   "version": "0.1.0",
   "description": "Default-denied Desktop MCP surface mediated by the Company OS control plane",
-  "type": "module",
-  "main": "dist/mcp-server.js",
+  "bin": {
+    "company-os-desktop-mcp-server": "dist/mcp-server.js"
+  },
   "files": [
     "dist",
     "README.md",
     "!dist/**/*.test.js",
     "!dist/**/*.test.d.ts"
   ],
-  "bin": {
-    "company-os-desktop-mcp-server": "dist/mcp-server.js"
+  "type": "module",
+  "main": "dist/mcp-server.js",
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc",
     "start": "node dist/mcp-server.js",
     "dev": "node --import tsx/esm src/mcp-server.ts",
     "mcp": "node --import tsx/esm src/mcp-server.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test \"dist/**/*.test.js\""
+    "typecheck": "bun check --no-script",
+    "test": "bun run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.10.2",
@@ -33,7 +36,8 @@
   "engines": {
     "node": ">=20.0.0"
   },
-  "publishConfig": {
-    "access": "public"
-  }
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "esbuild"
+  ]
 }

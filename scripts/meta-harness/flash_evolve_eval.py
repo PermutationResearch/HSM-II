@@ -8,7 +8,7 @@ synchronization. Each result is tagged with ``pool_version`` (= candidate_id) fo
 future staleness guards when proposal/update stages are also async.
 
 Does not implement full multi-stage queues or reflective patching — see
-docs/company-os/ax-harness-evolution-stack.md.
+docs/EVAL_AND_META_HARNESS.md.
 """
 
 from __future__ import annotations

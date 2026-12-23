@@ -17,7 +17,9 @@ async fn ambiguous_external_operation_requires_server_observed_reconciliation(po
         run_id: None,
         idempotency_key: "control-v2-reconcile-claim".into(),
         offer_token: claim_offer.offer_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let (claim_status, claim_body) = request_json(
         state(&pool),
@@ -205,7 +207,9 @@ async fn an_operation_that_settled_after_its_offer_cannot_be_reconciled(pool: Pg
         run_id: None,
         idempotency_key: "control-v2-reconcile-settled-claim".into(),
         offer_token: claim_offer.offer_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let (claim_status, claim_body) = request_json(
         state(&pool),
@@ -340,7 +344,9 @@ async fn an_expired_offer_cannot_reconcile_a_still_ambiguous_operation(pool: PgP
         run_id: None,
         idempotency_key: "control-v2-reconcile-expired-claim".into(),
         offer_token: claim_offer.offer_token,
-        command: ControlCommand::ClaimWork,
+        command: ControlCommand::ClaimWork {
+            selection_decision_id: None,
+        },
     };
     let (claim_status, claim_body) = request_json(
         state(&pool),

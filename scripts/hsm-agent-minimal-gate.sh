@@ -73,12 +73,37 @@ if [[ "$no_config_status" -ne 2 || "$no_config_output" != *'provider-base-url'* 
   exit 1
 fi
 
+# A raw model must fail admission before the loopback provider is contacted.
+provider_args=(
+  --provider-base-url http://127.0.0.1:1/v1
+  --model minimal-gate
+  --session-id minimal-compact
+  --max-attempts 1
+)
+unset HSM_AGENT_VERIFIED_HOST_MODEL_BINDING HSM_ACP_VERIFIED_HOST_MODEL_BINDING
 set +e
-provider_output="$(printf 'stdin accepted\n' | "$binary_path" \
-  --provider-base-url http://127.0.0.1:1/v1 \
-  --model minimal-gate \
-  --session-id minimal-compact \
-  --max-attempts 1 2>"$probe_dir/provider.err")"
+unbound_output="$(printf 'stdin accepted\n' | "$binary_path" "${provider_args[@]}" 2>"$probe_dir/provider.err")"
+unbound_status=$?
+set -e
+if [[ "$unbound_status" -ne 2 || "$unbound_output" != *'HSM_AGENT_VERIFIED_HOST_MODEL_BINDING is required'* ]]; then
+  printf 'minimal gate: expected rejection of a raw model without a host binding\n' >&2
+  exit 1
+fi
+
+# Only the local refused-connection probe gets this synthetic host fixture.
+binding='{
+  "schema":"hsm.company_os.host_model_binding.v1",
+  "provider":"ollama",
+  "model":"minimal-gate",
+  "effective_model":"minimal-gate",
+  "source":"company_adopted_fallback",
+  "attestation":{"authority":"company_os","reference":"fixture:minimal-gate"},
+  "fallback_policy":"company_adopted",
+  "fallback_reason":"loopback-only compact event test"
+}'
+set +e
+provider_output="$(printf 'stdin accepted\n' | HSM_AGENT_VERIFIED_HOST_MODEL_BINDING="$binding" \
+  "$binary_path" "${provider_args[@]}" 2>"$probe_dir/provider.err")"
 provider_status=$?
 set -e
 if [[ "$provider_status" -ne 1 || "$provider_output" != *'"event_detail":"compact"'* ]]; then

@@ -708,6 +708,22 @@ async fn canonical_repair_sequence(pool: PgPool, reconcile_pending: bool, duplic
         "verification performs no live writes"
     );
     let run = Uuid::parse_str(verified["run_id"].as_str().unwrap()).unwrap();
+    let metadata: Value =
+        sqlx::query_scalar("SELECT meta FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(f.company)
+            .bind(run)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    use hyper_stigmergy::company_os::runtime_composition;
+    assert_eq!(
+        metadata["runtime_composition_schema"],
+        runtime_composition::SCHEMA
+    );
+    assert_eq!(
+        metadata["runtime_composition_digest"],
+        runtime_composition::current().digest
+    );
     assert_eq!(
         sqlx::query_scalar::<_, String>(
             "SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2"

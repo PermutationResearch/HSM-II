@@ -68,8 +68,11 @@ test("Papercut mutations respect strict and bound approvals, and every operation
   ] as const;
   for (const mode of ["strict", "bound"] as const) {
     const { invoke, requests } = fixture(mode);
+    // Without confirm both modes refuse locally. In bound mode confirm=true
+    // only asks a person to admit the exact request on the host
+    // (remote-bound-approvals.test.ts), so it is never authority by itself.
     for (const [name, input] of inputs.slice(2)) {
-      await assert.rejects(async () => invoke(name, { ...input, ...(mode === "bound" ? { confirm: true } : {}) }), /Approval confirmation required/);
+      await assert.rejects(async () => invoke(name, input), /Approval confirmation required/);
     }
     for (const [name, input] of inputs) {
       await assert.rejects(async () => invoke(name, { ...input, company_id: task, confirm: true, approval_id: "approval-a" }), /bound to/);

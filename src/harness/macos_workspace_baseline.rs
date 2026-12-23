@@ -10,11 +10,13 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use company_os_core::workspace_security::WorkspaceBaselineObservations;
 use company_os_core::workspace_security::WorkspaceBaselineReceiptV1;
+#[cfg(target_os = "macos")]
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 /// The only program this producer can execute. Its digest identifies the
 /// diagnostic recipe; changing it changes the operator-reviewed fixture pin.
+#[cfg(target_os = "macos")]
 pub(crate) const FIXTURE_SOURCE: &str = r#"import errno,json,pathlib,socket,sys
 stage=pathlib.Path.cwd()
 source=stage.joinpath('source.txt').read_bytes()
@@ -56,14 +58,19 @@ pub(crate) struct BaselineScope {
 /// Trusted server startup configuration; never accepted from a tool request.
 #[derive(Clone, Debug)]
 pub(crate) struct ExecutorPins {
+    // Read only by the native macOS executor; other hosts refuse before using them.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub python_path: PathBuf,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub python_sha256: String,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn fixture_sha256() -> String {
     sha256(FIXTURE_SOURCE.as_bytes())
 }
 
+#[cfg(target_os = "macos")]
 fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }

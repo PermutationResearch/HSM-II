@@ -1,6 +1,6 @@
 //! Immutable, as-of evidence snapshots for workflow economics.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgRow, types::BigDecimal, types::Json as SqlxJson, FromRow, PgPool, Row};
@@ -200,6 +200,16 @@ pub async fn materialize_evidence_snapshot(
     pool: &PgPool,
     request: &EvidenceSnapshotRequest,
 ) -> Result<WorkflowEvidenceSnapshot, EvidenceSnapshotError> {
+    // Reject invalid input before rounding. Then use the same window for
+    // selection, locking, hashing and reload as the PostgreSQL timestamp columns.
+    validate_request(request)?;
+    let stored = EvidenceSnapshotRequest {
+        starts_at: request.starts_at.trunc_subsecs(6),
+        ends_at: request.ends_at.trunc_subsecs(6),
+        as_of: request.as_of.trunc_subsecs(6),
+        ..request.clone()
+    };
+    let request = &stored;
     match materialize_evidence_snapshot_once(pool, request).await {
         // Under READ COMMITTED an event committed between this builder's
         // aggregation SELECT and its INSERT makes the grounding trigger
@@ -590,19 +600,15 @@ fn canonical_digest<T: Serialize>(value: &T) -> String {
 }
 
 fn spend_source_digest(company_id: Uuid, row: &SpendRow) -> String {
-    let canonical = (
+    canonical_spend_source_digest(
         company_id,
         row.spend_event_id,
         row.spend_task_id,
         row.company_agent_id,
-        row.kind.as_str(),
-        row.amount.to_string(),
-        row.unit.to_ascii_lowercase(),
+        &row.kind,
+        &row.amount.to_string(),
+        &row.unit,
         row.created_at,
-    );
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&canonical).unwrap())
     )
 }
 
@@ -625,7 +631,7 @@ pub fn canonical_spend_source_digest(
         kind,
         amount,
         unit.to_ascii_lowercase(),
-        created_at,
+        created_at.trunc_subsecs(6),
     );
     format!(
         "{:x}",
@@ -1068,7 +1074,8 @@ mod tests {
     async fn postgres_snapshot_is_tenant_safe_immutable_and_reports_spend_exclusions(pool: PgPool) {
         let company_a = insert_company(&pool, "a").await;
         let company_b = insert_company(&pool, "b").await;
-        let base = Utc::now() - Duration::days(3);
+        let base = chrono::SubsecRound::trunc_subsecs(Utc::now(), 6) - Duration::days(3)
+            + Duration::nanoseconds(789);
         let (workflow_a, task_a, run_a, agent_a) =
             insert_fixture(&pool, company_a, "invoice", base).await;
         let (_workflow_b, _task_b, _run_b, _agent_b) =
@@ -1325,7 +1332,8 @@ mod tests {
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn snapshot_capacity_holds_with_outcome_shaped_volume(pool: PgPool) {
         let company = insert_company(&pool, "outcome-capacity").await;
-        let base = Utc::now() - Duration::days(3);
+        let base = chrono::SubsecRound::trunc_subsecs(Utc::now(), 6) - Duration::days(3)
+            + Duration::nanoseconds(789);
         let workflow_id: Uuid = sqlx::query_scalar(
             "INSERT INTO company_workflow_states(company_id,workflow_key,title) VALUES($1,'outcome_capacity','Outcome capacity') RETURNING id",
         )

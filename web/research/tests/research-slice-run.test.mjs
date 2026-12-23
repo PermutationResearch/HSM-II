@@ -44,7 +44,7 @@ function providers(overrides = {}) {
       if (JSON.parse(options.body).dex === 'xyz') return json([{ universe: [] }, []]);
       return overrides.hyperliquid ? overrides.hyperliquid() : json(hyperliquidBody);
     }
-    if (text.includes('polymarket')) return overrides.polymarket ? overrides.polymarket() : json(polymarketBody);
+    if (text.includes('polymarket')) return overrides.polymarket ? overrides.polymarket(text) : json(polymarketBody);
     throw new Error(`Unexpected request: ${text}`);
   };
   return { fetchImpl, calls };
@@ -132,7 +132,7 @@ test('reopen from a fresh store recomputes the same values without any browser s
   assert.equal(reopened.run.thread_id, 'thread-1');
   assert.equal(reopened.receipt.id, payload.receipt_id);
   assert.equal(reopened.calculation.basis.bps_of_hyperliquid, '-9.8451');
-  const original = runEvents(payload);
+  const original = runEvents(payload, null, QUESTION);
   const restored = reopened.events.filter(e => e.type !== 'run_receipt');
   assert.deepEqual(restored, original.filter(e => e.type !== 'run_receipt'), 'cards redraw identically');
   const receipt = reopened.events.at(-1).data;
@@ -278,4 +278,39 @@ test('the tool makes only public reads to the three declared hosts', async t => 
   const { calls } = await askOnce(t);
   const hosts = new Set(calls.map(url => new URL(url).host));
   assert.deepEqual([...hosts].sort(), ['api.backpack.exchange', 'api.hyperliquid.xyz', 'gamma-api.polymarket.com']);
+});
+
+
+test('venue comparison displays only requested context without losing the receipt', async t => {
+  const { payload } = await askOnce(t);
+  const types = question => runEvents(payload, null, question).map(event => event.type);
+  const exchange = types('Compare BTC funding and prices on Backpack and Hyperliquid');
+  assert.ok(exchange.includes('book') && exchange.includes('ui_spec') && exchange.includes('run_receipt'));
+  assert.ok(!exchange.includes('macro') && !exchange.includes('market'));
+  assert.ok(types('Compare BTC venues and the macro board').includes('macro'));
+  assert.ok(types('Compare BTC venues and Polymarket odds').includes('market'));
+});
+
+
+test('oversized Polymarket venue comparison retains every bounded response and reopens offline', async t => {
+  const optimized={events:[{title:'Sports',slug:'sports',closed:false,markets:[{slug:'game-1',question:'Outcome?',closed:false,outcomes:['Yes','No'],outcomePrices:['0.4550','0.5450']}]}]};
+  const detail={slug:'game-1',question:'Outcome?',closed:false,outcomes:'["Yes","No"]',outcomePrices:'["0.4550","0.5450"]',clobTokenIds:'["11","22"]',description:'Resolution rules'};
+  const {home,venues,payload}=await askOnce(t,{polymarket:url=>{const u=new URL(url);if(u.pathname==='/markets')return json([detail]);if(u.searchParams.get('optimized'))return json(optimized);return json({padding:'x'.repeat(2_000_100)})}});
+  assert.equal(payload.committed,true);assert.equal(payload.polymarket[0].outcomes[0].price_decimal,'0.4550');
+  const store=openRunStore({home});const saved=store.readRun(payload.run_id);store.close();
+  assert.equal(saved.snapshots.polymarket.coverage.response_count,2);assert.equal(saved.snapshots.polymarket.fields.provider_responses.length,2);
+  venues.close();const reopened=createVenueCompare({home,fetchImpl:()=>{throw Error('replay must not fetch')}});t.after(()=>reopened.close());
+  const again=reopened.reopen(payload.run_id);assert.equal(again.reproduced,true,again.mismatches.join());assert.equal(again.calculation.polymarket.markets[0].outcomes[0].price,'0.4550');
+});
+
+test('a malformed optional Polymarket detail does not prevent a bounded search snapshot from reopening', async t => {
+  const optimized = { events: [{ closed: false, markets: [{ slug: 'game-1', question: 'Outcome?', closed: false, outcomes: ['Yes', 'No'], outcomePrices: ['0.4', '0.6'] }] }] };
+  const { venues, payload } = await askOnce(t, { polymarket: url => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/markets') return new Response('not json');
+    if (parsed.searchParams.get('optimized')) return json(optimized);
+    return json({ padding: 'x'.repeat(2_000_100) });
+  } });
+  assert.equal(payload.polymarket[0].outcomes[0].price_decimal, '0.4');
+  assert.equal(venues.reopen(payload.run_id).reproduced, true);
 });

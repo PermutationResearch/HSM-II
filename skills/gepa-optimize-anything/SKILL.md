@@ -33,10 +33,12 @@ metadata:
 
 GEPA (ICLR 2026 Oral) is a reflective evolutionary optimizer. Its `optimize_anything` API
 accepts any text artifact and a scoring function, then iterates: mutate → evaluate (LLM judge
-+ optional keyword/domain evals) → reflect (ASI: Actionable Side Information) → select survivors
-(elitism + Pareto pruning) → repeat until early-stopping or Pareto-stable.
+
+- optional keyword/domain evals) → reflect (ASI: Actionable Side Information) → select survivors
+  (elitism + Pareto pruning) → repeat until early-stopping or Pareto-stable.
 
 This skill wires that loop into HSM-II:
+
 - **Local fast path** — `src/optimize_anything/OptimizationSession` (Rust + Ollama, zero API cost)
 - **Remote high-quality path** — GEPA Python API (gepa-ai.github.io, requires `GEPA_API_KEY`)
 - **Compound memory** — every run is ingested into Company OS memory (`gepa_run`) so future runs
@@ -69,15 +71,15 @@ operation, while the built-in `radars` family owns the optional service adapter.
 
 ## Input contract
 
-| Field | Required | Description |
-|---|---|---|
-| `artifact` | ✅ | The text to optimize. Paste inline or reference a file path / skill slug. |
-| `objective` | ✅ | What "better" means in natural language: "be more specific and trigger correctly", "reduce token count while preserving accuracy", etc. |
-| `eval_mode` | optional | `llm_judge` (default) \| `keyword` \| `multi_objective` \| `domain:{rubric}` |
-| `mode` | optional | `single_task` (default) \| `multi_task` \| `generalization` |
-| `max_iter` | optional | Max optimization iterations (default: 10, remote max: 50) |
-| `population` | optional | Candidate pool size (default: 5) |
-| `persist` | optional | `memory` \| `skill` \| `both` \| `none` (default: `memory`) |
+| Field        | Required | Description                                                                                                                             |
+| ------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `artifact`   | ✅       | The text to optimize. Paste inline or reference a file path / skill slug.                                                               |
+| `objective`  | ✅       | What "better" means in natural language: "be more specific and trigger correctly", "reduce token count while preserving accuracy", etc. |
+| `eval_mode`  | optional | `llm_judge` (default) \| `keyword` \| `multi_objective` \| `domain:{rubric}`                                                            |
+| `mode`       | optional | `single_task` (default) \| `multi_task` \| `generalization`                                                                             |
+| `max_iter`   | optional | Max optimization iterations (default: 10, remote max: 50)                                                                               |
+| `population` | optional | Candidate pool size (default: 5)                                                                                                        |
+| `persist`    | optional | `memory` \| `skill` \| `both` \| `none` (default: `memory`)                                                                             |
 
 ## Output contract
 
@@ -112,6 +114,7 @@ gepa_run_{session_id}/
 ### Phase 2 — Optimization loop
 
 **Local path** (`scripts/run_local.py` → `OptimizationSession.run()`):
+
 ```
 for iter in 1..max_iter:
     parents = top_k(candidates, k=population//2)
@@ -126,6 +129,7 @@ for iter in 1..max_iter:
 ```
 
 **Remote path** (`scripts/run_remote.py` → GEPA API):
+
 ```python
 from gepa import optimize_anything
 result = optimize_anything(
@@ -143,6 +147,7 @@ Both paths emit progress JSON on stdout:
 ### Phase 3 — Reflection and ASI synthesis
 
 After the loop, the skill synthesizes the full ASI trail into a reflection report:
+
 - What changed most across generations?
 - Which mutations consistently improved score?
 - Which dimensions still have room to improve?
@@ -154,12 +159,14 @@ This reflection is stored as `run_summary.md` and ingested into memory.
 Based on `persist` flag:
 
 **`memory` (default)**:
+
 - Ingest `best_artifact.txt` + `run_summary.md` + `lineage.json` into Company OS memory
 - Tags: `gepa_run`, `artifact_type:{type}`, `session:{id}`
 - Temporal field: `run_date` (for recency weighting in future retrieval)
 - Link to prior run if warm-started (graph edge: `supersedes`)
 
 **`skill`** (only for SKILL.md artifacts):
+
 - Propose the winning variant to the CASS skill catalog as a `_proposals/` entry
 - Format: `skills/{slug}/_proposals/{timestamp}-gepa-optimized.SKILL.md`
 - This goes through the normal skill promotion gate before it's canonical
@@ -168,78 +175,38 @@ Based on `persist` flag:
 
 ### Phase 5 — Report to operator
 
-```
-## GEPA Optimization Complete ✅
-
-**Session:** {session_id}
-**Artifact:** {artifact_summary}
-**Objective:** {objective}
-**Path:** local (Ollama {model}) | remote (GEPA API)
-
-### Score trajectory
-Seed → {seed_score:.2f}  →  ...  →  Best: {best_score:.2f}  (+{delta:.2f})
-
-### Winner preview
-{first_200_chars_of_best}...
-
-### What improved
-{asi_synthesis_bullets}
-
-### Persisted to
-- Memory: {artifact_id}
-- Skill proposal: {proposal_path or "N/A"}
-
-Run `skill_md_read gepa-optimize-anything/receipts/{session_id}` for full lineage.
-```
-
----
+Identify the session, artifact, objective and execution path (local Ollama model or remote GEPA API).
+Show the score trajectory from seed to best with the delta, the first 200 characters of the winner and a summary of ASI improvements.
+Include the memory artifact ID, the skill proposal path (or N/A) and the lineage command `skill_md_read gepa-optimize-anything/receipts/{session_id}`.
 
 ## Eval modes
 
-### `llm_judge` (default)
-LLM-as-judge rubric (see `evals/rubric.md`). Scores on:
-- Specificity (0–0.25)
-- Correctness (0–0.25)
-- Trigger coverage / objective alignment (0–0.25)
-- Conciseness (0–0.25)
-
-### `keyword`
-Fast heuristic: presence/absence of required terms. Use for config validation or schema checks.
-
-### `multi_objective`
-Pareto front across ≥2 metrics (e.g. quality × cost, specificity × brevity). Survivors are
-Pareto-non-dominated. Uses `OptimizationMode::MultiTask` internally.
-
-### `domain:{rubric}`
-Load a domain-specific rubric from `evals/rubrics/{rubric}.md`. Built-in domains:
-- `domain:skill` — for SKILL.md files
-- `domain:prompt` — for system prompts
-- `domain:code` — for code snippets
-- `domain:config` — for TOML/YAML/JSON configs
-- `domain:agent` — for agent AGENTS.md files
-
----
+- `llm_judge` (default) uses `evals/rubric.md`. Award 0–0.25 each for specificity, correctness, trigger coverage or objective alignment, and conciseness.
+- `keyword` checks the presence or absence of required terms for fast config or schema validation.
+- `multi_objective` uses `OptimizationMode::MultiTask` to retain the Pareto front across at least two metrics, such as quality and cost or specificity and brevity.
+- `domain:{rubric}` loads `evals/rubrics/{rubric}.md`. Use `domain:skill` for SKILL.md, `domain:prompt` for system prompts, `domain:code` for snippets, `domain:config` for TOML/YAML/JSON or `domain:agent` for AGENTS.md.
 
 ## Resolver triggers
 
 The model picks this skill when the user says any of:
 
-| Trigger pattern | Example |
-|---|---|
-| `/gepa optimize <artifact>` | `/gepa optimize skills/my-skill/SKILL.md` |
-| `optimize this [skill/prompt/config/agent]` | "optimize this SKILL.md" |
-| `run GEPA on ...` | "run GEPA on my morning briefing prompt" |
-| `evolve this ...` | "evolve this agent architecture" |
-| `make [this/my] ... better [using GEPA]` | "make this prompt better" |
-| `self-improve this workflow` | |
-| `find a better version of ...` | |
-| `gepa [optimize/run/evolve]` | |
+| Trigger pattern                             | Example                                   |
+| ------------------------------------------- | ----------------------------------------- |
+| `/gepa optimize <artifact>`                 | `/gepa optimize skills/my-skill/SKILL.md` |
+| `optimize this [skill/prompt/config/agent]` | "optimize this SKILL.md"                  |
+| `run GEPA on ...`                           | "run GEPA on my morning briefing prompt"  |
+| `evolve this ...`                           | "evolve this agent architecture"          |
+| `make [this/my] ... better [using GEPA]`    | "make this prompt better"                 |
+| `self-improve this workflow`                |                                           |
+| `find a better version of ...`              |                                           |
+| `gepa [optimize/run/evolve]`                |                                           |
 
 ---
 
 ## Self-optimization demo
 
 The skill can optimize itself. Run:
+
 ```
 /gepa optimize skills/gepa-optimize-anything/SKILL.md --objective "improve trigger coverage and phase descriptions"
 ```

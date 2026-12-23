@@ -20,6 +20,20 @@ _Avoid_: Improved agent, successful promotion
 An independently evaluated, promoted policy delta with matching observed-successor evidence that may be supplied to a later recommendation with immutable attribution. It grants no policy or execution authority.
 _Avoid_: Learned policy, automatic improvement
 
+## Operating rules
+
+**Adversarial-client spiral**:
+The failure where work keeps being accepted from a customer whose earlier task failed, until failures cascade. Prevented by checking the customer's failure history on every new task.
+_Avoid_: Bad client, RAT client
+
+**Memory loss**:
+The failure where an agent acts on a stale picture after its context was wiped (compaction, resume, clear). Prevented by reading the task's current ledger state back before doing anything.
+_Avoid_: Amnesia, context reset (the event, not the failure)
+
+**Split staffing**:
+The failure where agents are spread across concurrent tasks so none finishes. Prevented by giving each agent one task at a time.
+_Avoid_: Parallelism, multitasking
+
 ## Execution and integrations
 
 **Governed integration execution**:

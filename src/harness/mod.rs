@@ -87,7 +87,6 @@ mod thread_workspace;
 pub mod tool_checkpoint;
 pub mod tool_program;
 pub mod types;
-pub mod unified_memory;
 
 pub use agent_capabilities::baseline_coding_agent_contract;
 pub use anti_sycophancy::{

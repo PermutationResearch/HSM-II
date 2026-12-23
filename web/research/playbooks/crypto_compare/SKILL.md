@@ -6,7 +6,7 @@ order: 8
 groups:
   - markets
 patterns:
-  - /\bcompare\b.*\b(btc|eth|sol|bnb|bitcoin|ether(eum)?|solana)\b.*\b(and|vs\.?|versus|with)\b.*\b(btc|eth|sol|bnb|bitcoin|ether(eum)?|solana)\b/i
+  - /^(?!.*\bfunding\b).*\bcompare\b.*\b(btc|eth|sol|bnb|bitcoin|ether(eum)?|solana)\b.*\b(and|vs\.?|versus|with)\b.*\b(btc|eth|sol|bnb|bitcoin|ether(eum)?|solana)\b/i
 ---
 # Compare two crypto assets
 

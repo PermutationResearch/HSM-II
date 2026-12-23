@@ -40,6 +40,8 @@ use crate::console::ConsoleState;
 
 use super::no_db;
 
+pub(super) mod lookup;
+
 /// Max response body size from external APIs (4 MiB).
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -81,9 +83,48 @@ pub(super) fn canonical_origin(url_str: &str) -> Option<String> {
     crate::tools::security::canonical_origin_with_port(url_str)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static WORK_ORDER_LISTENER: std::net::SocketAddr;
+}
+
+pub(super) fn secure_connector_url(url: &str) -> bool {
+    #[cfg(test)]
+    if WORK_ORDER_LISTENER
+        .try_with(|addr| {
+            let base = format!("http://contractor.test:{}", addr.port());
+            addr.ip().is_loopback() && (url == base || url == format!("{base}/work-orders"))
+        })
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    url::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
+}
+
 /// Resolve once, reject any non-public answer, and pin the request client to a
 /// vetted address. This closes DNS-rebinding between validation and dispatch.
 pub(super) async fn pinned_public_client(url_str: &str) -> Result<reqwest::Client, String> {
+    #[cfg(test)]
+    if let Ok(addr) = WORK_ORDER_LISTENER.try_with(|addr| *addr) {
+        let base = format!("http://contractor.test:{}", addr.port());
+        let route = url_str.strip_prefix(&base).unwrap_or_default();
+        if !addr.ip().is_loopback()
+            || (!matches!(route, "/work-orders" | "/openapi.json")
+                && !route
+                    .strip_prefix("/work-orders/")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok()))
+        {
+            return Err("unexpected work order test destination".into());
+        }
+        return reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("contractor.test", addr)
+            .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .build()
+            .map_err(|error| error.to_string());
+    }
     crate::tools::security::public_internet_client(
         url_str,
         std::time::Duration::from_secs(HTTP_TIMEOUT_SECS),
@@ -122,6 +163,9 @@ struct IngestBody {
     /// Only ingest operations with these tags (empty = ingest all)
     #[serde(default)]
     filter_tags: Vec<String>,
+    /// Operator-selected GET contracts keyed by the mutation's operationId.
+    #[serde(default)]
+    reconciliation: std::collections::BTreeMap<String, Value>,
     /// Max operations to ingest (0 = unlimited)
     #[serde(default)]
     limit: Option<usize>,
@@ -221,26 +265,7 @@ async fn ingest_openapi_spec(
     }
     if auth_scheme == "api_key_header" {
         let header = body.api_key_header.as_deref().unwrap_or("X-API-Key");
-        let normalized = header.trim().to_ascii_lowercase();
-        if normalized.parse::<reqwest::header::HeaderName>().is_err()
-            || matches!(
-                normalized.as_str(),
-                "host"
-                    | "content-length"
-                    | "connection"
-                    | "transfer-encoding"
-                    | "proxy-authorization"
-                    | "cookie"
-                    | "set-cookie"
-            )
-        {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error":"api_key_header is invalid or security-sensitive"
-                })),
-            ));
-        }
+        lookup::api_key_header(header)?;
     }
 
     // Fetch the spec
@@ -301,12 +326,7 @@ async fn ingest_openapi_spec(
         Vec::new()
     };
     if !credential_keys.is_empty() {
-        if url::Url::parse(&base_url)
-            .ok()
-            .map(|url| url.scheme().to_string())
-            .as_deref()
-            != Some("https")
-        {
+        if !secure_connector_url(&base_url) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error":"credential-bearing OpenAPI sources require HTTPS"})),
@@ -367,6 +387,32 @@ async fn ingest_openapi_spec(
     } else {
         operations
     };
+
+    for (id, lookup) in &body.reconciliation {
+        let mut matching = operations
+            .iter()
+            .filter(|op| op.operation_id.as_ref() == Some(id));
+        if !lookup::supports(&auth_scheme)
+            || id.is_empty()
+            || !matching
+                .next()
+                .is_some_and(|op| matches!(op.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))
+            || matching.next().is_some()
+        {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(
+                    json!({"error":"reconciliation requires a unique mutation operationId with none, bearer, or api_key_header authentication"}),
+                ),
+            ));
+        }
+        super::tool_catalog::validate_lookup(lookup, &base_url).map_err(|error| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error":error})),
+            )
+        })?;
+    }
 
     // Source refresh is all-or-nothing. Removed operations are deactivated,
     // and another source can never silently steal this source's tool key.
@@ -469,7 +515,7 @@ async fn ingest_openapi_spec(
                 .unwrap_or(&sanitize_tool_key(&op.path))
         ));
 
-        let meta = json!({
+        let mut meta = json!({
             "source_kind": "openapi_http",
             "connector_name": connector_name,
             "credential_key": credential_key,
@@ -487,6 +533,13 @@ async fn ingest_openapi_spec(
             "capabilities": op.capabilities,
             "cost": op.cost,
         });
+        if let Some(lookup) = op
+            .operation_id
+            .as_ref()
+            .and_then(|id| body.reconciliation.get(id))
+        {
+            meta["reconciliation"] = lookup.clone();
+        }
 
         let result = sqlx::query(
             r#"INSERT INTO company_tool_catalog
@@ -607,7 +660,7 @@ async fn execute_openapi_tool(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     bound: Option<Extension<super::run_capability_actions::VerifiedBoundMcpContext>>,
     Json(body): Json<ExecuteBody>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -635,23 +688,30 @@ async fn execute_openapi_tool(
         .map_err(|error| super::db_err("OpenAPI handler admission commit", error))?;
     let tk = sanitize_tool_key(&body.tool_key);
     let args = body.args.unwrap_or_else(|| json!({}));
-    let (_, Json(response)) = execute_governed_http_tool(
+    let lease =
+        super::tool_catalog::verified_worker_lease_assertion(pool, &headers, company_id).await?;
+    let mut flow = json!({"idempotency_key":body.idempotency_key});
+    if let Some(claims) = lease.as_ref() {
+        super::tool_catalog::bind_executor_lease(pool, claims, &tk, &mut flow).await?;
+        flow["task_id"] = json!(claims.task_id);
+        flow["run_id"] = json!(claims.run_id);
+    }
+    execute_governed_http_tool(
         pool,
         &headers,
         &admission,
         company_id,
         &tk,
         args,
-        json!({"idempotency_key":body.idempotency_key}),
+        flow,
         super::governed_effect::AuthenticatedRunEvidence::from_request(
             company_id,
             bound.as_ref().map(|Extension(bound)| bound),
-            None,
+            lease.as_ref(),
         )?
         .run_capability_grant,
     )
-    .await?;
-    Ok(Json(response))
+    .await
 }
 
 /// Compatibility entrypoint for the dedicated OpenAPI route. The catalog call
@@ -821,13 +881,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
             .await?;
         return Err((StatusCode::FORBIDDEN, Json(json!({"error":message}))));
     }
-    if auth_scheme != "none"
-        && url::Url::parse(&url)
-            .ok()
-            .map(|url| url.scheme().to_string())
-            .as_deref()
-            != Some("https")
-    {
+    if auth_scheme != "none" && !secure_connector_url(&url) {
         super::integration_executor::reject_prepared_openapi_effect(
             pool,
             prepared,
@@ -1231,7 +1285,6 @@ pub(super) async fn execute_prepared_governed_http_tool(
     };
 
     let http_status = http_resp.status();
-    let succeeded = http_status.is_success();
     if http_status == reqwest::StatusCode::UNAUTHORIZED {
         if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
             // Never replay an admitted provider request. A stale 401 must also
@@ -1252,6 +1305,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
                         "error":"The provider rejected this account's credentials. Reconnect the account before trying again."
                     }),
                     http_status.as_u16(),
+                    &method,
                     false,
                 ),
             ).await;
@@ -1291,19 +1345,24 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     };
 
-    // Slack returns HTTP 200 for logical failures such as missing_scope.
-    // Those responses cannot settle a successful tool read or light up Connected.
-    let succeeded = succeeded
-        && !(native_account
+    let safe_response_text = super::credential_bindings::redact_bound_secrets(
+        &super::work_package_governance::redact_secret_text(&resp_text),
+        &resolved_secrets,
+    );
+    let result: Value = serde_json::from_str(&safe_response_text)
+        .unwrap_or_else(|_| json!({ "raw": safe_response_text }));
+    let outcome = super::integration_executor::TerminalOutcome::openapi_response(
+        result,
+        http_status.as_u16(),
+        &method,
+        native_account
             .as_ref()
-            .is_some_and(|a| a.provider == "slack")
-            && serde_json::from_str::<Value>(&resp_text)
-                .ok()
-                .is_none_or(|value| value["ok"] != true));
+            .is_some_and(|a| a.provider == "slack"),
+    );
 
     // A successful status alone does not prove usable data access: record a
     // successful native read only after the complete bounded body was received.
-    if succeeded && method == "GET" {
+    if outcome.confirmed() && method == "GET" {
         if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
             if let Err(error) = record_native_oauth_access_result(
                 pool,
@@ -1320,10 +1379,6 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     }
 
-    let safe_response_text = super::credential_bindings::redact_bound_secrets(
-        &super::work_package_governance::redact_secret_text(&resp_text),
-        &resolved_secrets,
-    );
     super::provider_cassette::record_best_effort(
         tool_key,
         &method,
@@ -1336,19 +1391,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
     )
     .await;
 
-    let result: Value = serde_json::from_str(&safe_response_text)
-        .unwrap_or_else(|_| json!({ "raw": safe_response_text }));
-    super::integration_executor::settle_terminal(
-        pool,
-        prepared,
-        request,
-        super::integration_executor::TerminalOutcome::openapi_response(
-            result,
-            http_status.as_u16(),
-            succeeded,
-        ),
-    )
-    .await
+    super::integration_executor::settle_terminal(pool, prepared, request, outcome).await
 }
 
 // ── OpenAPI spec parsing ──────────────────────────────────────────────────────
@@ -2372,7 +2415,7 @@ pub(super) async fn read_response_capped(
     clippy::items_after_test_module,
     reason = "URL security tests stay beside response validation while connector execution follows"
 )]
-mod security_tests {
+pub(super) mod security_tests {
     use super::*;
 
     #[test]
@@ -2541,25 +2584,19 @@ mod security_tests {
         })
     }
 
-    struct NativeExecutorLeaseFixture {
-        context: super::super::worker_environment_lease::WorkerEnvironmentLeaseContext,
+    pub(in crate::company_os) struct ExecutorLeaseFixture {
+        pub(in crate::company_os) context:
+            super::super::worker_environment_lease::WorkerEnvironmentLeaseContext,
         _workspace: tempfile::TempDir,
     }
 
-    async fn native_executor_lease_fixture(
+    pub(in crate::company_os) async fn executor_lease_fixture(
         pool: &sqlx::PgPool,
         company_id: Uuid,
         company_agent_id: Uuid,
+        task_id: Uuid,
         tool_keys: &[String],
-    ) -> NativeExecutorLeaseFixture {
-        let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,display_number,owner_persona) \
-         VALUES($1,'native OAuth governed refusal fixture',1,'native-owner') RETURNING id",
-        )
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .expect("seed native OAuth worker task");
+    ) -> ExecutorLeaseFixture {
         let dispatch_generation = Uuid::new_v4();
         let run_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO agent_runs(
@@ -2567,7 +2604,7 @@ mod security_tests {
                native_session_id,worker_lease_generation,
                worker_lease_expires_at,worker_lease_heartbeat_at,meta
            ) VALUES(
-               $1,$2,$3,'hsm','running','native-oauth-refusal-fixture',$4,
+               $1,$2,$3,'hsm','running',$2::uuid::text,$4,
                clock_timestamp()+interval '1 hour',clock_timestamp(),
                jsonb_build_object('dispatch_generation',$4::text)
            ) RETURNING id"#,
@@ -2633,7 +2670,7 @@ mod security_tests {
             .path()
             .canonicalize()
             .expect("canonical native OAuth worker workspace");
-        NativeExecutorLeaseFixture {
+        ExecutorLeaseFixture {
             context: super::super::worker_environment_lease::WorkerEnvironmentLeaseContext {
                 pool: pool.clone(),
                 owner,
@@ -2886,9 +2923,22 @@ mod security_tests {
             .iter()
             .map(|(name, _, _, _, _)| format!("native_oauth_refusal_{name}"))
             .collect::<Vec<_>>();
-        let worker_fixture =
-            native_executor_lease_fixture(&pool, company_id, principal_id, &admitted_tool_keys)
-                .await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,display_number,owner_persona) \
+         VALUES($1,'native OAuth governed refusal fixture',1,'native-owner') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed native OAuth worker task");
+        let worker_fixture = executor_lease_fixture(
+            &pool,
+            company_id,
+            principal_id,
+            task_id,
+            &admitted_tool_keys,
+        )
+        .await;
 
         for (name, mut args, account_patch, _meta_patch, expected_status) in cases {
             if name == "registry_disabled" {

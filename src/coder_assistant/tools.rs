@@ -899,7 +899,7 @@ impl ToolExecutor {
         let engine = wasmtime::Engine::new(&config).map_err(|error| {
             ToolError::IoError(format!("Cannot initialize bounded wasm engine: {error}"))
         })?;
-        let module = wasmtime::Module::from_file(engine, &module_path)
+        let module = wasmtime::Module::from_file(&engine, &module_path)
             .map_err(|e| ToolError::IoError(format!("Cannot load wasm module: {}", e)))?;
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(MAX_WASM_MEMORY_BYTES)
@@ -908,7 +908,7 @@ impl ToolExecutor {
             .tables(MAX_WASM_TABLES)
             .memories(MAX_WASM_MEMORIES)
             .build();
-        let mut store = wasmtime::Store::new(engine, limits);
+        let mut store = wasmtime::Store::new(&engine, limits);
         store.limiter(|limits| limits);
         store
             .set_fuel(MAX_WASM_FUEL)
@@ -2129,9 +2129,7 @@ fn extract_network_hosts(command: &str) -> Vec<String> {
             });
         }
     }
-    for segment in
-        command.split(|c: char| matches!(c, ';' | '&' | '|' | '\n' | '(' | ')' | '`' | '{' | '}'))
-    {
+    for segment in command.split([';', '&', '|', '\n', '(', ')', '`', '{', '}']) {
         let tokens: Vec<String> = segment
             .split_whitespace()
             .map(|token| token.replace(['"', '\'', '\\'], ""))
@@ -3253,6 +3251,12 @@ mod tests {
         let mut context = healthy_mutation_context(workspace.path());
         context.execution_policy.sandbox_mode = SandboxMode::WorkspaceWrite;
         context.execution_policy.secret_boundary.deny_secret_echo = false;
+        // This fixture runs a fixed printf. Test failure redaction even on hosts
+        // where the default network policy would refuse to start a shell.
+        context
+            .execution_policy
+            .network_boundary
+            .block_network_for_bash = false;
         context
             .env_vars
             .insert("API_TOKEN".into(), "super-secret-value".into());

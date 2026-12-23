@@ -27,7 +27,12 @@ export function words(value?: string) {
 
 export function PaceTag({ pace, className }: { pace: Pace; className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground", className)}>
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground",
+        className,
+      )}
+    >
       <span aria-hidden className={cn("size-1.5 rounded-full", PACE_FILL[pace])} />
       {PACE_LABEL[pace]}
     </span>
@@ -37,7 +42,10 @@ export function PaceTag({ pace, className }: { pace: Pace; className?: string })
 /** Ids can run past 50 characters; callers decide whether to truncate or let them break. */
 export function TaskId({ id, className }: { id: string; className?: string }) {
   return (
-    <span title={id} className={cn("font-mono text-[11px] leading-5 text-muted-foreground", className)}>
+    <span
+      title={id}
+      className={cn("font-mono text-[11px] leading-5 text-muted-foreground", className)}
+    >
       {id}
     </span>
   );
@@ -64,7 +72,12 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 export function SectionLabel({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <h3 className={cn("font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground", className)}>
+    <h3
+      className={cn(
+        "font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground",
+        className,
+      )}
+    >
       {children}
     </h3>
   );

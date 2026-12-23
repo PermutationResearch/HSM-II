@@ -1,49 +1,65 @@
-# AI security review of pull requests — anthropics/claude-code-security-review.
-#
-# OPERATOR-OWNED STEP (not settable from code, and credentials are never
-# entered here): add a repository secret `CLAUDE_API_KEY` (an Anthropic API
-# key enabled for both the Claude API and Claude Code). Without it this
-# workflow no-ops on the API-key step.
-#
-# Hardening (the upstream README states this action is NOT hardened against
-# prompt injection and should only review TRUSTED PRs):
-#  - Trigger is `pull_request` (NOT `pull_request_target`): secrets are not
-#    exposed to code from fork PRs.
-#  - Explicit job guard skips fork PRs entirely, so untrusted code is never
-#    fed to the reviewer with repo context. Same-repo PRs only.
-#  - Third-party action pinned to a full commit SHA (no releases/tags exist
-#    upstream; `@main` is a moving supply-chain target). Update the SHA
-#    deliberately, reviewing the diff — do not float to @main.
-#  - Least-privilege permissions: only PR-comment + read.
-
 name: Security Review
 
 on:
   pull_request:
 
 permissions:
-  pull-requests: write   # leave findings as PR comments
   contents: read
+
+concurrency:
+  group: security-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   security:
-    runs-on: ubuntu-latest
-    # Only same-repo PRs. Fork PRs (untrusted code) are not reviewed with
-    # repo/secret context — the prompt-injection mitigation.
     if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    outputs:
+      report: ${{ steps.review.outputs.report }}
+      count: ${{ steps.review.outputs.count }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 2
-
-      # anthropics/claude-code-security-review @main as of 2026-05-18.
-      # Pinned by SHA; bump deliberately after reviewing upstream changes.
-      - uses: anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda
+          ref: ${{ github.event.pull_request.head.sha }}
+          filter: blob:none
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          comment-pr: true
-          claude-api-key: ${{ secrets.CLAUDE_API_KEY }}
-          # Keep the reviewer on real source; exclude build output, vendored
-          # deps, generated docs, and harness data (noise + cost + false
-          # positives, not security-relevant source).
-          exclude-directories: "target,node_modules,.next,docs-site/.vitepress/dist,.hsm,web/company-console/.next"
+          node-version: "22"
+      - name: Test the reviewer
+        run: node --test scripts/security-review.test.mjs
+      - name: Review changes since the merge base
+        id: review
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/security-review.mjs "$BASE" "$HEAD"
+
+  # Only the publisher can comment. It never checks out or executes PR code.
+  comment:
+    needs: security
+    if: ${{ !cancelled() && needs.security.outputs.report != '' }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          REPORT: ${{ needs.security.outputs.report }}
+          COUNT: ${{ needs.security.outputs.count }}
+        with:
+          script: |
+            const marker = '<!-- hsm-security-review -->';
+            const issues = github.rest.issues;
+            const pr = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(issues.listComments, { ...pr, per_page: 100 });
+            const existing = comments.find(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
+            const sha = context.payload.pull_request.head.sha;
+            const body = [marker, JSON.parse(process.env.REPORT), '', 'Reviewed commit ' + sha].join('\n');
+            if (existing) {
+              await issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else if (Number(process.env.COUNT) > 0) {
+              await issues.createComment({ ...pr, body });
+            }

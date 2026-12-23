@@ -372,6 +372,7 @@ function renderDownloadPage() {
         ${intro}
         <div class="dl-banner" id="dl-template-banner" hidden></div>
       </div>
+      ${published ? "" : `<p class="dl-note">${esc(c.stepsPendingNote)}</p>`}
       <div class="steps">${steps}
       </div>
       <div class="alts">${alts}</div>

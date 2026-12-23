@@ -9,7 +9,8 @@ mod common;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use common::{Run, HOST_SIGNING_KEY, OTHER_SIGNING_KEY};
 use company_os_remote_exec::{
-    ExecRequest, RateCard, Sandbox, SandboxClient, SandboxProvider, SharedCheckout, VibemonProvider,
+    ExecRequest, RateCard, Sandbox, SandboxClient, SandboxEndpoint, SandboxProvider,
+    SharedCheckout, VibemonProvider,
 };
 use std::path::PathBuf;
 use std::process::Command;
@@ -39,7 +40,7 @@ fn boot_with(provider: &VibemonProvider, run: &Run) -> (Box<dyn Sandbox>, Sandbo
     let sandbox = provider.provision(&run.spec()).expect("microVM boots");
     let workspace = sandbox.workspace_root().display().to_string();
     let grant = run.grant(&HOST_SIGNING_KEY, run.run_id, &workspace);
-    let client = SandboxClient::new(sandbox.address(), &grant);
+    let client = SandboxClient::new(sandbox.endpoint(), &grant);
     (sandbox, client)
 }
 
@@ -141,7 +142,7 @@ fn a_guest_refuses_bad_requests_and_kills_a_command_at_its_timeout() {
         ),
         (run.grant(&HOST_SIGNING_KEY, run.run_id, "/elsewhere"), 403),
     ] {
-        let (status, body) = SandboxClient::new(sandbox.address(), &grant)
+        let (status, body) = SandboxClient::new(sandbox.endpoint(), &grant)
             .raw("GET", "/v1/health", &[])
             .expect("request");
         assert_eq!(status, expected, "{}", String::from_utf8_lossy(&body));
@@ -167,7 +168,10 @@ fn destroying_or_dropping_a_sandbox_leaves_no_vm() {
     for explicitly in [true, false] {
         let run = Run::new();
         let (sandbox, _client) = boot(&run);
-        let address = sandbox.address();
+        #[allow(irrefutable_let_patterns)]
+        let SandboxEndpoint::Socket(address) = sandbox.endpoint() else {
+            panic!("a local VM answers on a socket");
+        };
         assert_eq!(vm_processes(&run), 1, "the VM is running");
         if explicitly {
             let lifetime = sandbox.destroy().expect("destroy");

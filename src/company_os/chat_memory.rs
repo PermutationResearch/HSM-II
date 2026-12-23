@@ -689,7 +689,7 @@ impl Tree {
     pub fn zoom(&self, id: u64, n: u64) -> Zoom {
         let valid = n >= 1
             && n.is_power_of_two()
-            && id % n == 0
+            && id.is_multiple_of(n)
             && id.checked_add(n).is_some_and(|end| end <= self.len());
         if !valid {
             return Zoom::Refused(format!("No line {id}+{n}."));

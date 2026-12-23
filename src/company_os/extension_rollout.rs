@@ -1905,7 +1905,9 @@ mod tests {
             company_id,
             provider.id,
             "crm.customer.read",
-            operational_authority(Utc::now()),
+            operational_authority(
+                chrono::SubsecRound::trunc_subsecs(Utc::now(), 6) + Duration::nanoseconds(789),
+            ),
             None,
             "test",
             "seed authoritative provider facts",

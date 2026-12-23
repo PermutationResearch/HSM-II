@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Monthly AI-history rebuild and missed-skill mining. Install per docs/company-os/AI_HISTORY_VAULT.md; replace __HOME__, __PYTHON__ and __REPO__ first. -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.hsmii.ai-history-monthly</string>
+  <key>ProgramArguments</key><array>
+    <string>__PYTHON__</string>
+    <string>-I</string>
+    <string>__HOME__/.hsmii/bin/ai_history_vault.py</string>
+    <string>--vault</string>
+    <string>/Volumes/AI History Vault</string>
+    <string>with</string>
+    <string>--image</string>
+    <string>/Volumes/LaCie/AI-History-Vault.sparsebundle</string>
+    <string>--passphrase-item</string>
+    <string>com.hsmii.ai-history-vault</string>
+    <string>--</string>
+    <string>/bin/sh</string>
+    <string>__HOME__/.hsmii/bin/ai-history-monthly.sh</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>AIHISTORY_PYTHON</key><string>__PYTHON__</string></dict>
+  <!-- the repository's own skills are on the menu when mine runs from it -->
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>StartCalendarInterval</key><dict><key>Day</key><integer>1</integer><key>Hour</key><integer>4</integer><key>Minute</key><integer>30</integer></dict>
+  <key>StandardOutPath</key><string>__HOME__/.hsmii/logs/ai-history-monthly.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.hsmii/logs/ai-history-monthly.log</string>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+</dict></plist>

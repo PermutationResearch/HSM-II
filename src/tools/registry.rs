@@ -275,6 +275,8 @@ fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<
             | "company_promote_feedback_to_task"
             | "company_agent_mail_send"
             | "company_agent_mail_ack"
+            | "company_instance_send"
+            | "company_instance_alarm"
             | "agent_channel"
     );
     if tasks {
@@ -1828,7 +1830,7 @@ impl ToolRegistry {
         ToolPermissionContext::from_env().check(name)?;
         permissions.check(name)?;
         let mut registry = Self::new_with_permissions(permissions);
-        registry.operator_workspace_baseline = Some(scope.clone());
+        registry.operator_workspace_baseline = Some(scope);
         registry.register(Arc::new(
             super::workspace_baseline::WorkspaceBaselineTool::new(scope, pins),
         ));
@@ -1848,7 +1850,7 @@ impl ToolRegistry {
             tools: self.tools.clone(),
             model_tool_profile: self.model_tool_profile,
             credential_boundary: self.credential_boundary.clone(),
-            operator_workspace_baseline: self.operator_workspace_baseline.clone(),
+            operator_workspace_baseline: self.operator_workspace_baseline,
             timeout: self.timeout,
             stats: self.stats.clone(),
             gate: self.gate.clone(),

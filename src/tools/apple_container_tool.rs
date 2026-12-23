@@ -16,6 +16,15 @@ const MAX_TIMEOUT_MS: u64 = 15 * 60 * 1000;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 128 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
+/// Operator switch for container egress. A caller may ask for `network`, but
+/// only the operator can grant it: unless this is set to `allow`, every run
+/// gets `--network none --no-dns` and a request for network is refused.
+pub const NETWORK_POLICY_ENV: &str = "HSM_APPLE_CONTAINER_NETWORK";
+
+fn operator_allows_network(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    lookup(NETWORK_POLICY_ENV).is_some_and(|value| value.trim().eq_ignore_ascii_case("allow"))
+}
+
 #[derive(Clone, Debug)]
 pub struct AppleContainerProvider {
     container_bin: String,
@@ -226,7 +235,7 @@ impl Tool for AppleContainerSandboxExecTool {
                 },
                 "network": {
                     "type": "boolean",
-                    "description": "Allow default container network. False uses --network none --no-dns."
+                    "description": "Request the default container network. Refused unless the operator set HSM_APPLE_CONTAINER_NETWORK=allow. False uses --network none --no-dns."
                 },
                 "read_only": {
                     "type": "boolean",
@@ -240,7 +249,8 @@ impl Tool for AppleContainerSandboxExecTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        let req = match parse_request(params) {
+        let network_allowed = operator_allows_network(|name| std::env::var(name).ok());
+        let req = match parse_request(params, network_allowed) {
             Ok(req) => req,
             Err(e) => return ToolOutput::error(e),
         };
@@ -248,7 +258,7 @@ impl Tool for AppleContainerSandboxExecTool {
     }
 }
 
-fn parse_request(params: Value) -> Result<SandboxExecRequest, String> {
+fn parse_request(params: Value, network_allowed: bool) -> Result<SandboxExecRequest, String> {
     let image = params
         .get("image")
         .and_then(Value::as_str)
@@ -307,6 +317,19 @@ fn parse_request(params: Value) -> Result<SandboxExecRequest, String> {
         }
     }
 
+    // Egress is how a sandboxed run sends data off the machine, so the caller
+    // cannot grant it to itself. Refuse instead of silently downgrading so the
+    // caller learns the run would not have had network.
+    let network = params
+        .get("network")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if network && !network_allowed {
+        return Err(format!(
+            "company_sandbox_exec network is disabled by operator policy ({NETWORK_POLICY_ENV} is not `allow`); rerun with network false"
+        ));
+    }
+
     Ok(SandboxExecRequest {
         image,
         argv,
@@ -322,10 +345,7 @@ fn parse_request(params: Value) -> Result<SandboxExecRequest, String> {
             .map(|v| v as usize)
             .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES)
             .clamp(1024, MAX_OUTPUT_BYTES),
-        network: params
-            .get("network")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        network,
         read_only: params
             .get("read_only")
             .and_then(Value::as_bool)
@@ -347,17 +367,20 @@ mod tests {
 
     #[test]
     fn parses_env_allowlist_and_bounds() {
-        let req = parse_request(json!({
-            "image": "alpine:latest",
-            "command": "echo ok",
-            "env": {"SAFE": "1", "SECRET": "no"},
-            "env_allowlist": ["SAFE"],
-            "timeout_ms": 9_999_999,
-            "max_output_bytes": 9_999_999,
-            "network": false,
-            "task_id": "task-1",
-            "agent_id": "agent-1"
-        }))
+        let req = parse_request(
+            json!({
+                "image": "alpine:latest",
+                "command": "echo ok",
+                "env": {"SAFE": "1", "SECRET": "no"},
+                "env_allowlist": ["SAFE"],
+                "timeout_ms": 9_999_999,
+                "max_output_bytes": 9_999_999,
+                "network": false,
+                "task_id": "task-1",
+                "agent_id": "agent-1"
+            }),
+            false,
+        )
         .unwrap();
 
         assert_eq!(req.argv, vec!["/bin/sh", "-lc", "echo ok"]);
@@ -368,19 +391,74 @@ mod tests {
         assert!(!req.network);
     }
 
+    #[test]
+    fn caller_cannot_grant_itself_network() {
+        let error = parse_request(
+            json!({"image": "alpine:latest", "argv": ["true"], "network": true}),
+            false,
+        )
+        .expect_err("network without operator policy must be refused");
+
+        assert!(
+            error.contains(NETWORK_POLICY_ENV),
+            "refusal should name the operator switch: {error}"
+        );
+    }
+
+    #[test]
+    fn only_the_operator_switch_grants_network() {
+        let lookup = |value: Option<&'static str>| {
+            move |name: &str| {
+                (name == NETWORK_POLICY_ENV)
+                    .then_some(value)
+                    .flatten()
+                    .map(str::to_string)
+            }
+        };
+        assert!(!operator_allows_network(lookup(None)), "unset must deny");
+        assert!(
+            !operator_allows_network(lookup(Some("true"))),
+            "only `allow` grants"
+        );
+        assert!(operator_allows_network(lookup(Some(" Allow "))));
+
+        let req = parse_request(
+            json!({"image": "alpine:latest", "argv": ["true"], "network": true}),
+            true,
+        )
+        .expect("operator-granted network is accepted");
+        assert!(req.network);
+    }
+
+    #[test]
+    fn env_allowlist_never_reads_the_host_environment() {
+        // PATH and HOME are always set in the test process; naming them must
+        // not copy host values into the container.
+        let req = parse_request(
+            json!({"image": "alpine:latest", "argv": ["env"], "env_allowlist": ["PATH", "HOME"]}),
+            false,
+        )
+        .unwrap();
+
+        assert!(req.env.is_empty(), "host env leaked: {:?}", req.env.keys());
+    }
+
     #[tokio::test]
     async fn admitted_provider_uses_owned_process_supervisor_and_bounded_metadata() {
         let provider = AppleContainerProvider {
             container_bin: "/bin/echo".to_string(),
         };
-        let req = parse_request(json!({
-            "image": "fixture:latest",
-            "argv": ["probe"],
-            "timeout_ms": 1_000,
-            "max_output_bytes": 1_024,
-            "network": false,
-            "read_only": true
-        }))
+        let req = parse_request(
+            json!({
+                "image": "fixture:latest",
+                "argv": ["probe"],
+                "timeout_ms": 1_000,
+                "max_output_bytes": 1_024,
+                "network": false,
+                "read_only": true
+            }),
+            false,
+        )
         .unwrap();
 
         let output = provider.execute_admitted(req).await;

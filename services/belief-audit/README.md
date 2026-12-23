@@ -116,16 +116,16 @@ The five dimensions are problem, urgency, budget owner, alternative, and
 willingness to pay. Each hypothesis is Known, Assumed, or Contradicted and cites
 its supporting and opposing receipt IDs. Missing dimensions remain Assumed.
 
-| Signal | Classification | Hypothesis support |
-|---|---|---|
-| `compliment` | Compliment | Assumption only |
-| `statement` | Statement | Assumption or opposing statement |
-| `second_call_booked` | Commitment | Engagement; no payment or urgency authority |
-| `dated_next_step` | Commitment | Direct urgency evidence |
-| `budget_owner_introduced` | Commitment | Direct budget-owner evidence |
-| `problem_observed` | Statement | Direct problem evidence |
-| `alternative_in_use` | Statement | Direct alternative evidence |
-| `explicit_rejection`, `renewal_lapsed` | Counter-evidence | Opposing receipt |
+| Signal                                 | Classification   | Hypothesis support                          |
+| -------------------------------------- | ---------------- | ------------------------------------------- |
+| `compliment`                           | Compliment       | Assumption only                             |
+| `statement`                            | Statement        | Assumption or opposing statement            |
+| `second_call_booked`                   | Commitment       | Engagement; no payment or urgency authority |
+| `dated_next_step`                      | Commitment       | Direct urgency evidence                     |
+| `budget_owner_introduced`              | Commitment       | Direct budget-owner evidence                |
+| `problem_observed`                     | Statement        | Direct problem evidence                     |
+| `alternative_in_use`                   | Statement        | Direct alternative evidence                 |
+| `explicit_rejection`, `renewal_lapsed` | Counter-evidence | Opposing receipt                            |
 
 Structured signals are operator attestations, not independent verification.
 Words such as “paid” in a quote cannot promote it into a payment receipt.
@@ -140,14 +140,14 @@ the separately authorized library method. Items contain `source_id`,
 `evidence_ref`, `occurred_at`, `kind`, `source_authority`, `confidence`, and
 optional `supersedes_id`. High/verified qualifying combinations are:
 
-| Kind | Source authority |
-|---|---|
+| Kind                  | Source authority                         |
+| --------------------- | ---------------------------------------- |
 | `paid_pilot_accepted` | `paid_pilot_contract`, `payment_receipt` |
-| `payment_received` | `payment_receipt` |
-| `contract_signed` | `signed_contract`, `crm_stage` |
-| `renewal` | `renewal_record`, `crm_stage` |
-| `expansion` | `expansion_record`, `crm_stage` |
-| `explicit_rejection` | `customer_rejection`, `crm_stage` |
+| `payment_received`    | `payment_receipt`                        |
+| `contract_signed`     | `signed_contract`, `crm_stage`           |
+| `renewal`             | `renewal_record`, `crm_stage`            |
+| `expansion`           | `expansion_record`, `crm_stage`          |
+| `explicit_rejection`  | `customer_rejection`, `crm_stage`        |
 
 Internal estimates, model claims, and lower-confidence events remain excluded.
 These are explicit trusted imports; the library does not verify Stripe

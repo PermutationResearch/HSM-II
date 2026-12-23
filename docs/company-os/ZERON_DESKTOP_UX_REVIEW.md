@@ -8,24 +8,24 @@ The earlier design failed the generic UI check. The setup checklist competed wit
 
 This is a qualitative review of the native macOS experience before this pass. The score is a design assessment, not a performance benchmark or accessibility certification.
 
-| Dimension | Points out of 4 | Main observation |
-| --- | ---: | --- |
-| Accessibility | 2 | Clicking a workflow row worked, but keyboard selection was missing. |
-| Performance | 1 | Optional reads blocked useful content. Returning to a page repeated work. |
-| Responsive layout | 2 | A run with no detail left two large, empty regions. |
-| Theming | 3 | Shared typography and surfaces worked well. Status messages drew too much attention during startup. |
-| Anti-patterns | 2 | Setup, connection state and repeated suggestions competed with the next task. |
+| Dimension         | Points out of 4 | Main observation                                                                                    |
+| ----------------- | --------------: | --------------------------------------------------------------------------------------------------- |
+| Accessibility     |               2 | Clicking a workflow row worked, but keyboard selection was missing.                                 |
+| Performance       |               1 | Optional reads blocked useful content. Returning to a page repeated work.                           |
+| Responsive layout |               2 | A run with no detail left two large, empty regions.                                                 |
+| Theming           |               3 | Shared typography and surfaces worked well. Status messages drew too much attention during startup. |
+| Anti-patterns     |               2 | Setup, connection state and repeated suggestions competed with the next task.                       |
 
 **10/20, significant work needed.** Three major issues and three minor issues drove the changes below. Paths are relative to `external/company-os-desktop`.
 
-| Priority | Location | Operator impact and change |
-| --- | --- | --- |
-| P1 | `apps/zeron/src/main.rs` around 316 and `crates/ui/src/company.rs` around 744 | Startup looked like a failed connection. Allow drafting during managed startup, verify identity, then load company work ahead of optional diagnostics. |
-| P1 | `crates/ui/src/shell.rs` around 4960 and `crates/ui/src/company/connectors.rs` around 796 | Reopening a page reset progress. Keep views within the active company, warm the directory and preserve a valid selection. Discard the old company's state when scope changes. |
-| P1 | `crates/engine/src/company_surfaces.rs` around 2440 and `crates/ui/src/workflow_story.rs` around 1100 | A story error discarded the entire run list. Show the authorized summary and linked task. Only the full story can supply replay and decision controls. |
-| P2 | `crates/ui/src/company/starters.rs` around 43 | Repeated review prompts crowded out the active goal. Offer up to three editable suggestions across review, planning and work in progress. |
-| P2 | `crates/ui/src/workflow_story.rs` around 970 | Pointer-only selection excluded keyboard users. Give rows a label, visible focus, Enter and Space activation. Check focus order and contrast with assistive technology. |
-| P2 | `crates/ui/src/pickers/directory.rs` around 30 | A short connected list hid discovery. Keep the directory searchable and distinguish catalog entries from usable models. |
+| Priority | Location                                                                                              | Operator impact and change                                                                                                                                                    |
+| -------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1       | `apps/zeron/src/main.rs` around 316 and `crates/ui/src/company.rs` around 744                         | Startup looked like a failed connection. Allow drafting during managed startup, verify identity, then load company work ahead of optional diagnostics.                        |
+| P1       | `crates/ui/src/shell.rs` around 4960 and `crates/ui/src/company/connectors.rs` around 796             | Reopening a page reset progress. Keep views within the active company, warm the directory and preserve a valid selection. Discard the old company's state when scope changes. |
+| P1       | `crates/engine/src/company_surfaces.rs` around 2440 and `crates/ui/src/workflow_story.rs` around 1100 | A story error discarded the entire run list. Show the authorized summary and linked task. Only the full story can supply replay and decision controls.                        |
+| P2       | `crates/ui/src/company/starters.rs` around 43                                                         | Repeated review prompts crowded out the active goal. Offer up to three editable suggestions across review, planning and work in progress.                                     |
+| P2       | `crates/ui/src/workflow_story.rs` around 970                                                          | Pointer-only selection excluded keyboard users. Give rows a label, visible focus, Enter and Space activation. Check focus order and contrast with assistive technology.       |
+| P2       | `crates/ui/src/pickers/directory.rs` around 30                                                        | A short connected list hid discovery. Keep the directory searchable and distinguish catalog entries from usable models.                                                       |
 
 ## How the design should behave
 

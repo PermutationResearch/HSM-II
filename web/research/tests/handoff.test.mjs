@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { crossesThreshold, checkAuthored, createHandoffs, renderPacket } from '../core/handoff.mjs';
 import { createEvidenceStore } from '../core/evidence-store.mjs';
 import { createJobRunner } from '../core/job-runner.mjs';
-import { labelStats, ruleSearch, backtest, regimes } from '../core/series-compute.mjs';
+import { labelStats, ruleSearch, backtest, regimes } from '../series/series-compute.mjs';
 import { runAgentTurn } from '../core/local-research-agent.mjs';
 
 function setup(t) {

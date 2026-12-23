@@ -135,6 +135,7 @@ pub enum DecisionEpisodeStoreError {
     InvalidOutcomeRequest,
     InvalidBindingActor,
     IdempotencyConflict,
+    HeadConflict,
     NotFound,
     ExecutionSourceNotFound,
     SettlementEvidenceUnavailable,
@@ -354,10 +355,15 @@ impl PostgresDecisionEpisodeRepository {
         DecisionEpisode::open(open.clone())?;
         set_tenant(tx, open.company_id).await?;
         let open_digest = document_digest(&open)?;
+        // PostgreSQL rounds JSON timestamps to microseconds. SQLx's binary
+        // timestamp encoder truncates them. Derive both indexed columns from
+        // the digested document, exactly as the identity constraint does.
         let inserted = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO company_decision_episodes \
              (id, company_id, decision_key, task_id, goal_id, dri_ref, open_document, open_digest, outcome_horizon_at, opened_at) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8, \
+                     ($7::jsonb->>'outcome_horizon_at')::timestamptz, \
+                     ($7::jsonb->>'opened_at')::timestamptz) \
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(open.episode_id)
@@ -368,8 +374,6 @@ impl PostgresDecisionEpisodeRepository {
         .bind(&open.dri_ref)
         .bind(Json(open.clone()))
         .bind(&open_digest)
-        .bind(open.outcome_horizon_at)
-        .bind(open.opened_at)
         .fetch_optional(&mut **tx)
         .await?;
 
@@ -398,8 +402,31 @@ impl PostgresDecisionEpisodeRepository {
         episode_id: Uuid,
         command: DecisionCommand,
     ) -> Result<StoredDecisionEpisode, DecisionEpisodeStoreError> {
+        Self::append_with_head_tx(tx, company_id, episode_id, command, None).await
+    }
+
+    pub async fn append_if_head_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        episode_id: Uuid,
+        command: DecisionCommand,
+        expected_head: &DecisionEpisodeHead,
+    ) -> Result<StoredDecisionEpisode, DecisionEpisodeStoreError> {
+        Self::append_with_head_tx(tx, company_id, episode_id, command, Some(expected_head)).await
+    }
+
+    async fn append_with_head_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        episode_id: Uuid,
+        command: DecisionCommand,
+        expected_head: Option<&DecisionEpisodeHead>,
+    ) -> Result<StoredDecisionEpisode, DecisionEpisodeStoreError> {
         set_tenant(tx, company_id).await?;
         let current = load_in_transaction(tx, company_id, episode_id, true).await?;
+        if expected_head.is_some_and(|head| *head != current.head) {
+            return Err(DecisionEpisodeStoreError::HeadConflict);
+        }
         let (_, event) = current.document.replay()?.handle(command)?;
         let sequence = current.head.sequence + 1;
         let previous_event_hash = current.head.event_hash;
@@ -441,13 +468,31 @@ impl PostgresDecisionEpisodeRepository {
         tx: &mut Transaction<'_, Postgres>,
         company_id: Uuid,
     ) -> Result<Vec<DecisionEpisodeListItem>, DecisionEpisodeStoreError> {
+        Self::list_matching_task_tx(tx, company_id, None).await
+    }
+
+    pub async fn list_for_task_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        task_id: Uuid,
+    ) -> Result<Vec<DecisionEpisodeListItem>, DecisionEpisodeStoreError> {
+        Self::list_matching_task_tx(tx, company_id, Some(task_id)).await
+    }
+
+    async fn list_matching_task_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        company_id: Uuid,
+        task_id: Option<Uuid>,
+    ) -> Result<Vec<DecisionEpisodeListItem>, DecisionEpisodeStoreError> {
         set_tenant(tx, company_id).await?;
         let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
             "SELECT id, decision_key, dri_ref, opened_at, outcome_horizon_at \
              FROM company_decision_episodes WHERE company_id=$1 \
+             AND ($2::uuid IS NULL OR task_id=$2) \
              ORDER BY opened_at DESC, id",
         )
         .bind(company_id)
+        .bind(task_id)
         .fetch_all(&mut **tx)
         .await?;
         Ok(rows
@@ -487,7 +532,7 @@ impl PostgresDecisionEpisodeRepository {
                           episode.outcome_horizon_at AS due_at
                      FROM company_decision_episodes episode
                     WHERE episode.company_id=$1
-                      AND episode.outcome_horizon_at <= $2
+                      AND episode.outcome_horizon_at <= $2::text::timestamptz
                       AND EXISTS (
                           SELECT 1
                             FROM company_decision_episode_events resolved
@@ -510,7 +555,7 @@ impl PostgresDecisionEpisodeRepository {
                    INSERT INTO company_decision_outcome_requests
                        (company_id, episode_id, request_key, due_at,
                         requested_by, requested_at)
-                   SELECT company_id, episode_id, request_key, due_at, $3, $2
+                   SELECT company_id, episode_id, request_key, due_at, $3, $2::text::timestamptz
                      FROM candidates
                    ON CONFLICT (company_id, episode_id) DO NOTHING
                    RETURNING company_id, episode_id, request_key, due_at,
@@ -523,7 +568,7 @@ impl PostgresDecisionEpisodeRepository {
                 ORDER BY inserted.due_at, inserted.episode_id"#,
         )
         .bind(company_id)
-        .bind(as_of)
+        .bind(as_of.to_rfc3339())
         .bind(requested_by)
         .bind(i64::from(limit))
         .fetch_all(&mut **tx)
@@ -598,7 +643,15 @@ async fn materialize_outcome_request(
     let (company_id, episode_id, request_key, due_at, requested_by, requested_at) = row;
     let stored = load_in_transaction(tx, company_id, episode_id, false).await?;
     let open = &stored.document.open;
-    if open.outcome_horizon_at != due_at {
+    // A sub-microsecond document still has to match the exact PostgreSQL
+    // representation of its horizon. Never accept a tolerance window.
+    if open.outcome_horizon_at != due_at
+        && !sqlx::query_scalar::<_, bool>("SELECT $1::text::timestamptz = $2")
+            .bind(open.outcome_horizon_at.to_rfc3339())
+            .bind(due_at)
+            .fetch_one(&mut **tx)
+            .await?
+    {
         return Err(DecisionEpisodeStoreError::Integrity {
             code: "outcome_request_root_mismatch",
             sequence: 0,

@@ -40,7 +40,7 @@ impl Tool for WorkspaceBaselineTool {
         {
             return ToolOutput::error("fixed baseline accepts no execution parameters");
         }
-        match macos_workspace_baseline::execute(self.scope.clone(), self.pins.clone()).await {
+        match macos_workspace_baseline::execute(self.scope, self.pins.clone()).await {
             Ok(receipt) => ToolOutput::success("fixed Mac workspace baseline completed")
                 .with_metadata(json!({"workspace_baseline": receipt})),
             Err(error) => ToolOutput::error(error),

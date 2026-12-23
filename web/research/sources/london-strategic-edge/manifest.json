@@ -1,0 +1,35 @@
+{
+  "schema": "research-source/v1",
+  "id": "london-strategic-edge",
+  "title": "London Strategic Edge — personal history and macro",
+  "module": "./london-strategic-edge.mjs",
+  "factory": "createTools",
+  "enabled": true,
+  "provider": "https://download.londonstrategicedge.com",
+  "auth": "personal API key: LSE_API_KEY, LSE_API_KEY_FILE or <research-home>/credentials/lse-api-key; sent only in X-API-Key",
+  "tools": [
+    {
+      "name": "search_lse_instruments",
+      "group": "catalog",
+      "label": "Searching the LSE instrument catalogue"
+    },
+    {
+      "name": "get_lse_price_history",
+      "group": "series",
+      "label": "Reading LSE price history"
+    },
+    {
+      "name": "search_lse_macro_series",
+      "group": "catalog",
+      "label": "Searching LSE macro series"
+    },
+    {
+      "name": "get_lse_macro_series",
+      "group": "series",
+      "label": "Reading LSE macro observations"
+    }
+  ],
+  "feeds": [],
+  "limits": "Personal use only. Free plan: 60 calls/minute, 12.5 million export rows/day, 12.5 GiB/week, one export at a time. Adapter: one call for catalogue or prices, two for macro metadata plus observations; no retries; 20-second timeout and 4 MiB/call. Daily/weekly/monthly prices only, at most 3660 days and 10000 fetched candles; macro observations and yields only, at most 36525 days and 40000 observations. At most 5000 result rows, truncation explicit. Paid exchange feeds, live data, options and releases excluded.",
+  "terms": "https://londonstrategicedge.com/licence/"
+}

@@ -56,6 +56,7 @@ const call = (method, params, id = 1) => handleMcpMessage({ jsonrpc: '2.0', id, 
   assert.equal((await call('resources/list', {})).error.code, -32601);
   assert.equal((await handleMcpMessage([{ jsonrpc: '2.0', id: 1, method: 'ping' }], server)).error.code, -32600, 'batches are refused');
   assert.equal(validateArguments(echo.inputSchema, 'x'), 'arguments must be an object');
+  assert.equal(validateArguments(echo.inputSchema, { word: 'a', x: 1 }), 'unknown argument "x"; accepted: word, count, list', 'an unknown argument names the accepted ones, so the model can correct its call');
 }
 
 // 4. HTTP edge: POST only, origin check, body cap, 202 for notifications, protocol header on initialize

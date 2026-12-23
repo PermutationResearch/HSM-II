@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {researchMarketPulse} from '../../research/core/market-pulse.mjs';
+import {researchMarketPulse} from '../research/market-pulse.mjs';
 import {researchTools} from '../research-mcp.mjs';
 import {handleMcpMessage} from '../agent-mcp.mjs';
 import {runAgentTurn} from '../../research/core/local-research-agent.mjs';

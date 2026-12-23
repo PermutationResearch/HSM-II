@@ -7,18 +7,22 @@ const models = JSON.parse(await readFile(new URL("directory.json", from), "utf8"
 const license = await readFile(new URL("directory.LICENSE", from), "utf8");
 // Missing benchmarks must not exclude models from provider discovery.
 const directory = models.map(({ id, label, context }) => JSON.stringify({ id, label, context }));
-const metrics = models.filter(m => m.price != null || m.int != null || m.tps != null)
-  .map(({id, int, price, tps}) => JSON.stringify(id) + ":" + JSON.stringify({int, price, tps}));
+const metrics = models
+  .filter((m) => m.price != null || m.int != null || m.tps != null)
+  .map(({ id, int, price, tps }) => JSON.stringify(id) + ":" + JSON.stringify({ int, price, tps }));
 const files = {
   "harness/src/company_directory.json": "[\n" + directory.join(",\n") + "\n]\n",
   "harness/src/company_directory.LICENSE": license,
   "ui/src/pickers/metrics.json": "{\n" + metrics.join(",\n") + "\n}\n",
   "ui/src/pickers/metrics.LICENSE": license,
-  "ui/src/pickers/pool_score.rs": await readFile(new URL("../services/company-os-local/src/pool_score.rs", import.meta.url),"utf8"),
+  "ui/src/pickers/pool_score.rs": await readFile(
+    new URL("../services/company-os-local/src/pool_score.rs", import.meta.url),
+    "utf8",
+  ),
 };
 for (const [name, text] of Object.entries(files)) {
   const path = new URL(name, to);
-  const existing = await readFile(path, "utf8").catch(error => {
+  const existing = await readFile(path, "utf8").catch((error) => {
     if (error.code !== "ENOENT") throw error;
   });
   if (existing === text) continue;

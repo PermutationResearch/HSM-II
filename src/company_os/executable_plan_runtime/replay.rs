@@ -40,7 +40,7 @@ pub async fn replay_executable_plan(
     .bind(task_id)
     .bind(run_id.to_string())
     .bind(&plan.plan_digest)
-    .bind(&[
+    .bind([
         execution_log::EXECUTABLE_PLAN_EFFECT_STARTED_EVENT,
         EXECUTABLE_PLAN_STEP_RESULT_EVENT,
         EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT,

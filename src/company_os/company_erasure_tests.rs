@@ -654,6 +654,8 @@ async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
         seed_workbench_helper(&pool, target.id).await;
         seed_extension_policy_challenge(&pool, target.id).await;
         seed_shared_memory_captures(&pool, target.id).await;
+        sqlx::query("INSERT INTO company_world_events(company_id,kind,name,actor,actor_kind) VALUES ($1,'requested','example','owner','human'),($1,'call_failed','example','owner','human')")
+            .bind(target.id).execute(&pool).await.unwrap();
         let agent_id = worker_agent(&pool, target.id, "ledger-agent").await;
         let run = live_run(&pool, target.id, agent_id).await;
         let mut tx = company_os_core::database::begin_tenant_transaction(&pool, target.id)
@@ -728,6 +730,8 @@ async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
     .unwrap();
     for seeded in [
         "public.company_extension_effect_policy_challenges",
+        "public.company_world_projection",
+        "public.company_world_repair_intake",
         "public.company_memory_entries_stored",
         "public.memory_artifacts",
     ] {

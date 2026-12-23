@@ -12,6 +12,7 @@ export function equitySymbol(input) {
 }
 
 export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } = {}) {
+  const cache=new Map(),pending=new Map();
   async function search({ query, limit = 8 } = {}) {
     const text = String(query || '').trim();
     if (text.length < 2 || text.length > 120) throw Error('Search needs 2–120 characters');
@@ -26,7 +27,7 @@ export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } =
         .map(quote => ({ symbol: quote.symbol.toUpperCase(), name: quote.longname || quote.shortname || quote.symbol,
           exchange: quote.exchDisp || quote.exchange || null, instrument_type: quote.quoteType || quote.typeDisp || null })) };
   }
-  async function chart({ symbol, interval = '1d', days = 365 } = {}) {
+  async function fetchChart({ symbol, interval = '1d', days = 365 } = {}) {
     const s = equitySymbol(symbol), [iv] = RANGES[interval] || [];
     if (!iv) throw new Error(`interval must be one of ${Object.keys(RANGES).join(', ')}`);
     const end = Math.floor(now() / 1000), start = end - Math.min(Math.max(days, 1), interval === '1h' ? 729 : 3650) * 86400;
@@ -40,6 +41,15 @@ export function createYahooChart({ fetchImpl = fetch, now = () => Date.now() } =
     return { kind: 'price_series', source: 'Yahoo Finance chart (unofficial public endpoint)', venue: 'yahoo', symbol: s, name: m.longName || m.shortName || null, currency: m.currency || null, exchange: m.fullExchangeName || m.exchangeName || null, interval, observed_at: Math.floor(now() / 1000),
       last_price: num(m.regularMarketPrice), last_time: num(m.regularMarketTime), rows,
       note: 'Exchange-session bars from Yahoo; close is split-adjusted, adj_close also includes dividends. Unofficial endpoint; not exchange data you can redistribute.' };
+  }
+  async function chart({symbol,interval='1d',days=365}={}){
+    const s=equitySymbol(symbol);if(!RANGES[interval])throw Error('Unsupported Yahoo interval');
+    if(!Number.isFinite(days)||days<1)throw Error('days must be positive');
+    const args={symbol:s,interval,days:Math.min(Math.ceil(days),interval==='1h'?729:3650)},key=JSON.stringify(args),hit=cache.get(key);
+    if(hit && now()<hit.expires)return {...structuredClone(hit.value),cache:{hit:true,ttl_ms:15000}};
+    if(pending.has(key))return structuredClone(await pending.get(key));
+    const work=fetchChart(args).then(value=>{if(cache.size>=64)cache.delete(cache.keys().next().value);cache.set(key,{value,expires:now()+15000});return {...value,cache:{hit:false,ttl_ms:15000}}});
+    pending.set(key,work);try{return structuredClone(await work)}finally{pending.delete(key)}
   }
   return { chart, search };
 }

@@ -65,3 +65,31 @@ test('Aave reader: filters to the asset and size floor, and surfaces GraphQL err
   await assert.rejects(bad.reserves({ chains: ['ethereum'] }), /Aave API: bad query/);
   await assert.rejects(aave.reserves({ chains: ['mars'] }), /chains must be among/);
 });
+
+
+test('an unfilled round trip has no complete cost estimate', async () => {
+  const r = await compare().trueCost({ coin: 'BTC', side: 'long', notional_usd: 1_000_000 });
+  assert.equal(r.total_usd, null, 'the requested size cannot be priced from a partially filled book');
+  assert.equal(r.total_bps, null);
+  assert.equal(r.book.complete, false);
+  assert.ok(r.incomplete_reasons.some(reason => /book/i.test(reason)));
+});
+
+test('unavailable funding remains unknown and withholds the total', async () => {
+  const hp = { book: async () => book, funding: async () => ({ mean_hourly: null, current: null, history: [] }) };
+  const r = await compare({ hyperliquidPerps: hp }).trueCost({ coin: 'BTC', side: 'long', notional_usd: 1000 });
+  assert.equal(r.funding.hourly_rate_used, null, 'missing observations are not a zero funding rate');
+  assert.equal(r.funding.usd, null);
+  assert.equal(r.funding.basis, 'unavailable');
+  assert.equal(r.total_usd, null);
+  assert.equal(r.book.complete, true);
+  assert.ok(r.incomplete_reasons.some(reason => /funding/i.test(reason)));
+});
+
+test('a measured zero funding rate stays zero and labels the current-rate fallback', async () => {
+  const hp = { book: async () => book, funding: async () => ({ current: { rate: 0 }, history: [] }) };
+  const r = await compare({ hyperliquidPerps: hp }).trueCost({ coin: 'BTC', side: 'long', notional_usd: 1000 });
+  assert.equal(r.funding.usd, 0);
+  assert.equal(r.funding.basis, 'current rate');
+  assert.ok(Number.isFinite(r.total_usd));
+});

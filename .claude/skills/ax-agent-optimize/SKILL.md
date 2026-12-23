@@ -114,54 +114,54 @@ import {
   fn,
   axDeserializeOptimizedProgram,
   axSerializeOptimizedProgram,
-} from '@ax-llm/ax';
+} from "@ax-llm/ax";
 
 const tools = [
-  fn('sendEmail')
-    .namespace('email')
-    .description('Send an email message')
-    .arg('to', f.string('Recipient email address'))
-    .arg('body', f.string('Email body text'))
+  fn("sendEmail")
+    .namespace("email")
+    .description("Send an email message")
+    .arg("to", f.string("Recipient email address"))
+    .arg("body", f.string("Email body text"))
     .returns(
       f.object({
-        sent: f.boolean('Whether the email was sent'),
-        to: f.string('Recipient email address'),
-      })
+        sent: f.boolean("Whether the email was sent"),
+        to: f.string("Recipient email address"),
+      }),
     )
     .handler(async ({ to }) => ({ sent: true, to }))
     .build(),
 ];
 
 const studentAI = ai({
-  name: 'google-gemini',
+  name: "google-gemini",
   apiKey: process.env.GOOGLE_APIKEY!,
   config: { model: AxAIGoogleGeminiModel.Gemini25FlashLite, temperature: 0.2 },
 });
 
 const judgeAI = ai({
-  name: 'google-gemini',
+  name: "google-gemini",
   apiKey: process.env.GOOGLE_APIKEY!,
   config: { model: AxAIGoogleGeminiModel.Gemini3Pro, temperature: 1.0 },
 });
 
-const assistant = agent('query:string -> answer:string', {
+const assistant = agent("query:string -> answer:string", {
   ai: studentAI,
   judgeAI,
   contextFields: [],
   runtime: new AxJSRuntime(),
   functions: { local: tools },
-  contextPolicy: { preset: 'checkpointed', budget: 'balanced' },
+  contextPolicy: { preset: "checkpointed", budget: "balanced" },
   judgeOptions: {
-    description: 'Prefer correct tool use over polished wording.',
-    model: 'judge-model',
+    description: "Prefer correct tool use over polished wording.",
+    model: "judge-model",
   },
 });
 
 const tasks = [
   {
-    input: { query: 'Send an email to Jim saying good morning.' },
-    criteria: 'Use the email tool and send the message to Jim.',
-    expectedActions: ['email.sendEmail'],
+    input: { query: "Send an email to Jim saying good morning." },
+    criteria: "Use the email tool and send the message to Jim.",
+    expectedActions: ["email.sendEmail"],
   },
 ];
 
@@ -182,9 +182,9 @@ Start here unless the user clearly needs a hand-built scorer:
 ```typescript
 const tasks = [
   {
-    input: { query: 'Send an email to Jim saying good morning.' },
-    criteria: 'Use the email tool and send the message to Jim.',
-    expectedActions: ['email.sendEmail'],
+    input: { query: "Send an email to Jim saying good morning." },
+    criteria: "Use the email tool and send the message to Jim.",
+    expectedActions: ["email.sendEmail"],
   },
 ];
 
@@ -204,21 +204,17 @@ Use this when the task has crisp correctness and cost/behavior tradeoffs:
 
 ```typescript
 const result = await assistant.optimize(tasks, {
-  target: 'actor',
+  target: "actor",
   metric: ({ prediction, example }) => {
-    if (prediction.completionType !== 'final' || !prediction.output) {
+    if (prediction.completionType !== "final" || !prediction.output) {
       return 0;
     }
 
     let score = 0;
 
-    if (prediction.output.answer.includes('Jim')) score += 0.4;
+    if (prediction.output.answer.includes("Jim")) score += 0.4;
 
-    if (
-      prediction.functionCalls.some(
-        (call) => call.qualifiedName === 'email.sendEmail'
-      )
-    ) {
+    if (prediction.functionCalls.some((call) => call.qualifiedName === "email.sendEmail")) {
       score += 0.4;
     }
 
@@ -247,7 +243,7 @@ const result = await assistant.optimize(tasks, {
   judgeOptions: {
     model: AxAIGoogleGeminiModel.Gemini3Pro,
     description:
-      'Be strict about unnecessary delegation, weak clarifications, and incorrect tool choices.',
+      "Be strict about unnecessary delegation, weak clarifications, and incorrect tool choices.",
   },
   maxMetricCalls: 12,
 });
@@ -264,7 +260,7 @@ Use this pattern when:
 Use this only when the user needs LLM judging outside the built-in `agent.optimize(...)` path:
 
 ```typescript
-import { AxGen, s } from '@ax-llm/ax';
+import { AxGen, s } from "@ax-llm/ax";
 
 const judgeGen = new AxGen(
   s(`
@@ -273,10 +269,10 @@ const judgeGen = new AxGen(
     expectedOutput?:json "Optional reference output"
     ->
     score:number "Normalized score from 0 to 1"
-  `)
+  `),
 );
 judgeGen.setInstruction(
-  'Score the candidate output from 0 to 1. Reward correctness and task completion. Return only the score field.'
+  "Score the candidate output from 0 to 1. Reward correctness and task completion. Return only the score field.",
 );
 
 const metric = async ({ prediction, example }) => {

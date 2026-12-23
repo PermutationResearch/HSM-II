@@ -8,7 +8,8 @@
   "tools": [
     {
       "name": "solana_token",
-      "group": "onchain"
+      "group": "onchain",
+      "label": "Checking the Solana token"
     }
   ],
   "feeds": [],

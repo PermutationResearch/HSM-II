@@ -15,6 +15,23 @@ from failure_taxonomy import FailureType, classify_failure  # noqa: E402
 
 
 class WorkerBoundaryScoringTests(unittest.TestCase):
+    def test_only_successful_finalizer_completions_count(self) -> None:
+        for kind, success, expected in [
+            ("tool_start", True, False),
+            ("tool_error", False, False),
+            ("tool_complete", False, False),
+            ("tool_complete", True, True),
+            ("tool_end", True, True),
+        ]:
+            with self.subTest(kind=kind, success=success):
+                payload = {
+                    "event_type": kind,
+                    "tool_name": "finalize_response",
+                    "success": success,
+                }
+                metrics = score_turn([{"type": "runtime", "payload": payload}], 1.0)
+                self.assertEqual(metrics["finalized"], expected)
+
     def test_error_envelope_with_run_id_is_observable_worker_run(self) -> None:
         line = {
             "type": "error",

@@ -323,8 +323,8 @@ mod tests {
                 (core instance $allocator-instance (instantiate $allocator))
                 (core func $invoke-lowered
                     (canon lower (func $invoke)
-                        (memory $allocator-instance "memory")
-                        (realloc (func $allocator-instance "realloc"))))
+                        (memory (core memory $allocator-instance "memory"))
+                        (realloc (core func $allocator-instance "realloc"))))
                 (core module $wrapper
                     (import "" "invoke" (func $invoke (param i32 i32 i32)))
                     (import "" "memory" (memory 8))
@@ -347,8 +347,8 @@ mod tests {
                             (export "memory" (memory $allocator-instance "memory"))))))
                 (func (export "handle") (type $handle-type)
                     (canon lift (core func $wrapper-instance "handle")
-                        (memory $allocator-instance "memory")
-                        (realloc (func $allocator-instance "realloc")))))"#,
+                        (memory (core memory $allocator-instance "memory"))
+                        (realloc (core func $allocator-instance "realloc")))))"#,
             import_name = hsm_extension_wasi_runtime::HOST_OPERATIONS_IMPORT,
             host_request_length = host_request.len(),
             lifecycle_response_length = lifecycle_response.len(),
@@ -372,8 +372,8 @@ mod tests {
         assert!(serde_json::from_value::<ExtensionHostOperation>(operation).is_err());
     }
 
-    #[test]
-    fn governed_runtime_composition_rejects_an_invalid_component() {
+    #[tokio::test]
+    async fn governed_runtime_composition_rejects_an_invalid_component() {
         let company_id = Uuid::new_v4();
         let principal_id = Uuid::new_v4();
         let run_id = Uuid::new_v4();

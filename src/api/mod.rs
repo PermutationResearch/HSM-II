@@ -792,7 +792,7 @@ async fn decide_approval(
             req.key
         )));
     }
-    svc.decide(&req.key, outcome.clone(), &actor)
+    svc.decide(&req.key, outcome.clone(), actor)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(ApprovalDecisionResponse {
         ok: true,

@@ -1,0 +1,12 @@
+{
+  "schema": "research-source/v1",
+  "id": "kraken",
+  "title": "Kraken spot prices",
+  "module": "./kraken.mjs",
+  "provider": "https://api.kraken.com/0/public/OHLC",
+  "auth": "none",
+  "tools": [{"name":"kraken_spot_volatility","group":"options","label":"Reading Kraken spot volatility"}],
+  "feeds": [],
+  "limits": "Kraken provides up to 720 recent OHLC bars plus the current incomplete bar; older bars cannot be paginated",
+  "terms": "public spot market data"
+}

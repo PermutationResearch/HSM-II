@@ -93,9 +93,7 @@ export default defineConfig({
         },
         {
           text: "Benchmarks",
-          items: [
-            { text: "Security benchmarks", link: "/guide/benchmarks" },
-          ],
+          items: [{ text: "Security benchmarks", link: "/guide/benchmarks" }],
         },
         {
           text: "API Reference",

@@ -1302,3 +1302,128 @@ async fn an_expired_operator_hold_resumes_instead_of_failing(pool: sqlx::PgPool)
     .unwrap();
     assert_eq!(expired_events, 1);
 }
+
+/// Record an approval request for `task_id`, decided (approved) when
+/// `decided` is set.
+async fn approval_request(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    decision_kind: &str,
+    decided: bool,
+    expires_in: chrono::Duration,
+) -> Uuid {
+    sqlx::query_scalar(
+        r#"INSERT INTO company_approval_requests
+             (company_id,risk_domain,risk_level,action_type,subject_type,subject_id,
+              status,requested_by,decided_by,decided_at,expires_at)
+           VALUES($1,'workflow','high',$2,'task',$3,
+                  CASE WHEN $4 THEN 'approved' ELSE 'pending' END,'producer',
+                  CASE WHEN $4 THEN 'operator:alice' END,
+                  CASE WHEN $4 THEN clock_timestamp() END,
+                  clock_timestamp() + ($5::bigint * interval '1 second'))
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(decision_kind)
+    .bind(task_id.to_string())
+    .bind(decided)
+    .bind(expires_in.num_seconds())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn park_on_approval(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Uuid,
+    args: Value,
+) {
+    let mut tx = pool.begin().await.unwrap();
+    park_run_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        Some(task_id),
+        WaitPredicateKind::HumanApproval,
+        args,
+        WaitSchedule::default(),
+        Utc::now() + chrono::Duration::hours(2),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn a_pinned_approval_wait_ignores_an_earlier_approval_of_the_same_kind(pool: sqlx::PgPool) {
+    let (company_id, task_id) = seed(&pool, "poller-pinned-approval").await;
+    let run_id = start_run(&pool, company_id, task_id).await;
+    let hour = chrono::Duration::hours(1);
+    // A previous attempt of the same workflow node was approved.
+    approval_request(&pool, company_id, task_id, "workflow:gate", true, hour).await;
+    let current = approval_request(&pool, company_id, task_id, "workflow:gate", false, hour).await;
+    park_on_approval(
+        &pool,
+        company_id,
+        run_id,
+        task_id,
+        json!({
+            "task_id": task_id.to_string(),
+            "decision_kind": "workflow:gate",
+            "approval_request_id": current,
+        }),
+    )
+    .await;
+
+    let decisions = poll_tick(&pool, Utc::now(), 16).await.unwrap();
+    assert!(
+        matches!(decisions.as_slice(), [WaitDecision::Reschedule { .. }]),
+        "the earlier approval must not release this attempt: {decisions:?}"
+    );
+    assert_eq!(run_status(&pool, run_id).await, "deferred");
+
+    sqlx::query(
+        "UPDATE company_approval_requests SET status='approved',decided_by='operator:alice',decided_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(current)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let decisions = poll_tick(&pool, Utc::now() + hour, 16).await.unwrap();
+    assert_eq!(decisions, vec![WaitDecision::Resume]);
+    assert_eq!(run_status(&pool, run_id).await, "running");
+}
+
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn an_approval_decided_after_its_request_lapsed_does_not_resume(pool: sqlx::PgPool) {
+    let (company_id, task_id) = seed(&pool, "poller-lapsed-approval").await;
+    let run_id = start_run(&pool, company_id, task_id).await;
+    // Approved now, but its request window closed an hour ago.
+    approval_request(
+        &pool,
+        company_id,
+        task_id,
+        "release",
+        true,
+        -chrono::Duration::hours(1),
+    )
+    .await;
+    park_on_approval(
+        &pool,
+        company_id,
+        run_id,
+        task_id,
+        json!({"task_id": task_id.to_string(), "decision_kind": "release"}),
+    )
+    .await;
+
+    let decisions = poll_tick(&pool, Utc::now(), 16).await.unwrap();
+    assert!(
+        matches!(decisions.as_slice(), [WaitDecision::Reschedule { .. }]),
+        "{decisions:?}"
+    );
+    assert_eq!(run_status(&pool, run_id).await, "deferred");
+}

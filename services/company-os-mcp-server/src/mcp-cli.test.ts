@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { CompanyOsMcpClient } from "./client.js";
-import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult } from "./mcp-cli.js";
+import { executeMcpCommand, mcpExitCode, parseMcpArgs, renderMcpResult, withChildReason } from "./mcp-cli.js";
 
 function fixture(responses: Record<string, unknown>) {
   const requests: Array<{ method: string; path: string; body?: unknown }> = [];
@@ -84,7 +84,7 @@ test("MCP doctor reports a failed host check and does not pretend the handshake 
   }) as Record<string, unknown>;
 
   assert.equal(value.ok, false);
-  assert.equal(mcpExitCode(command, value), 1);
+  assert.equal(mcpExitCode(command, value), 10, "a failed doctor check is the check_failed exit");
   assert.equal(probed, false);
   assert.match(renderMcpResult(command, value), /host\s+FAIL/i);
 });
@@ -104,7 +104,7 @@ test("MCP doctor checks the OMP profile when --client omp is selected", async ()
     ompPluginDoctor: async () => {},
   }) as { ok: boolean; checks: Array<{ id: string; ok: boolean; detail: string }> };
   assert.equal(value.ok, false);
-  assert.equal(mcpExitCode(command, value), 1);
+  assert.equal(mcpExitCode(command, value), 10, "a failed doctor check is the check_failed exit");
   assert.deepEqual(value.checks.find((check) => check.id === "omp_profile"), {
     id: "omp_profile", ok: false, detail: "OMP company-os profile is missing",
   });
@@ -184,4 +184,29 @@ test("MCP connector lifecycle prints the host receipt and treats a typed refusal
   assert.match(renderMcpResult(command, value), /Receipt: receipt-1/);
   assert.deepEqual(requests[0].body, { action: "enable", idempotency_key: "enable-1" });
   assert.throws(() => parseMcpArgs(["connectors", "enable", "github"]), /--confirm/);
+});
+
+test("MCP handshake failure names the server's own reason, not only the closed connection", () => {
+  const stderr = "starting\nCompany OS OMP MCP: Company OS authentication failed (404): HTTP 404\n";
+  const error = withChildReason(new Error("MCP error -32000: Connection closed"), stderr);
+  assert.equal(
+    error.message,
+    "MCP error -32000: Connection closed (server: Company OS OMP MCP: Company OS authentication failed (404): HTTP 404)",
+  );
+  assert.equal(withChildReason(new Error("closed"), "").message, "closed", "no stderr leaves the message alone");
+});
+
+test("MCP doctor's next step after a failed check does not just say to rerun itself", async () => {
+  const { client } = fixture({
+    [`GET ${COMPANY}`]: { company: { id: "company-1", display_name: "Acme" } },
+    "GET /api/company/health": { probe_ok: true },
+    [`GET ${CONNECTORS}`]: { connectors: [] },
+  });
+  const value = await executeMcpCommand(parseMcpArgs(["doctor"]), {
+    client,
+    probe: async () => { throw new Error("MCP error -32000: Connection closed"); },
+  }) as { ok: boolean; next_step?: string; checks: Array<{ id: string; ok: boolean }> };
+  assert.equal(value.ok, false);
+  assert.equal(value.checks.find((check) => check.id === "mcp_handshake")?.ok, false);
+  assert.doesNotMatch(String(value.next_step), /^Run companyos mcp doctor/);
 });
