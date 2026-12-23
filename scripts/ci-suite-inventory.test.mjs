@@ -318,6 +318,24 @@ test("the real sandbox test stays out of the ordinary scripts suite", (t) => {
   assert.ok(suite.requirements.notes.some((note) => note.includes("tools/srt")));
 });
 
+test("the omp real sandbox test stays out of the ordinary omp suite", (t) => {
+  const bunPass = 'import { test } from "bun:test"; test("pass", () => {});';
+  const ordinary = "tools/omp-extensions/tests/plain.test.ts";
+  const sandbox = "tools/omp-extensions/tests/sandbox-real.test.ts";
+  const repo = fixture(t, {
+    "tools/omp-extensions/package.json": "{}",
+    [ordinary]: bunPass,
+    [sandbox]: bunPass,
+  });
+
+  const result = listing(repo.root);
+  const full = result.suites.find(({ id }) => id === "bun:tools/omp-extensions/tests");
+  assert.deepEqual(full.inputs, [ordinary]);
+  const suite = result.suites.find(({ inputs }) => inputs.includes(sandbox));
+  assert.equal(suite.id, "bun:tools/omp-extensions/tests/sandbox-real");
+  assert.equal(suite.profile, "scenario");
+});
+
 test("live Research series remain inventoried separately from offline Research tests", (t) => {
   const offline = "web/research/tests/series-catalog.test.mjs";
   const live = "web/research/tests/series-catalog-live.test.mjs";

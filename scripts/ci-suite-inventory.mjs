@@ -374,6 +374,24 @@ function inventory(root) {
     });
   }
 
+  // Like node:scripts:srt, this starts a real sandbox.
+  const ompSandbox = "tools/omp-extensions/tests/sandbox-real.test.ts";
+  if (canonical.includes(ompSandbox)) {
+    suites.push({
+      id: "bun:tools/omp-extensions/tests/sandbox-real",
+      kind: "bun",
+      runner: "bun",
+      cwd: "tools/omp-extensions",
+      profile: "scenario",
+      args: ["test", "./tests/sandbox-real.test.ts"],
+      inputs: [ompSandbox],
+      requirements: {
+        manifest: "tools/omp-extensions/package.json",
+        notes: ["Run on macOS after: bun install --frozen-lockfile in tools/omp-extensions"],
+      },
+    });
+  }
+
   const packageDirs = suites.filter(({ kind }) => kind === "package").map(({ cwd }) => cwd);
   const standalone = canonical.filter(
     (path) =>
