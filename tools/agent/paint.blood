@@ -16,8 +16,6 @@ pub struct Paint {
     priv code: bool = false
     priv heading: bool = false
     priv fence: bool = false
-    /// A table row, which wrapping would ruin.
-    priv rigid: bool = false
     /// The line is only a mark, so nothing of it is shown.
     priv hidden: bool = false
     /// The next word comes without the space before it.
@@ -25,6 +23,8 @@ pub struct Paint {
     /// Empty lines wait for what follows them, as nothing may.
     priv blank: bool = false
     priv started: bool = false
+    /// The rows of a table, which can only be laid out once all are there.
+    priv table: Vec<str> = []
 }
 
 pub const CODE: str = "\u{1b}[36m"
@@ -34,6 +34,15 @@ pub fn Paint.feed(mut p: Paint, text: str) -> str {
     let out: str = ""
     let from: u64 = 0
     while true {
+        if p.fresh && !p.fence && from < p.rest.len() {
+            if p.rest.byte(from) == 124 {
+                let stop = std.text.find_byte_from(p.rest, from, { b => b == 10 }) ?? break
+                p.table.push(p.rest[from..stop].clone())
+                from = stop + 1
+                continue
+            }
+            p.lay_out(mut out)
+        }
         let end = from
         // In a code block a line is taken whole, elsewhere a word.
         while end < p.rest.len() && p.rest.byte(end) != 10 && (p.fence || p.rest.byte(end) != 32) { end += 1 }
@@ -59,6 +68,8 @@ pub fn Paint.end(mut p: Paint) -> str {
     let out: str = ""
     let word = p.rest.clone()
     p.rest = ""
+    if p.fresh && !p.fence && word.starts_with("|") { p.table.push(word); word = "" }
+    p.lay_out(mut out)
     if !word.is_empty() { p.word(word, mut out) }
     if !p.fresh || p.fence || p.hidden { p.close(mut out) }
     p.fence = false
@@ -79,7 +90,6 @@ priv fn Paint.close(mut p: Paint, mut out: str) {
     p.bold = false
     p.code = false
     p.heading = false
-    p.rigid = false
 }
 
 priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
@@ -105,7 +115,6 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
         if marks == word.len() && marks <= 6 { p.heading = true; out.push("\u{1b}[1m"); p.glued = true; return }
         if word == "-" || word == "*" || word == "+" { out.push("•"); p.at += 1; p.indent += 2; return }
         if word == ">" { out.push("│"); p.at += 1; p.indent += 2; return }
-        if word.starts_with("|") { p.rigid = true }
         let digits: u64 = 0
         while digits < word.len() && word.byte(digits) >= 48 && word.byte(digits) <= 57 { digits += 1 }
         if digits > 0 && digits < 4 && word[digits..word.len()] == "." { p.indent += digits + 2 }
@@ -114,13 +123,13 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     let wide: u64 = 0
     let k: u64 = 0
     while k < word.len() {
-        if word.byte(k) == 96 && !p.rigid {
+        if word.byte(k) == 96 {
             p.code = !p.code
             shown.push(if p.code { CODE } else { "\u{1b}[39m" })
             k += 1
             continue
         }
-        if !p.code && !p.heading && !p.rigid && k + 1 < word.len() && word.byte(k) == 42 && word.byte(k + 1) == 42 {
+        if !p.code && !p.heading && k + 1 < word.len() && word.byte(k) == 42 && word.byte(k + 1) == 42 {
             // `2**3` is not bold: that starts only where a word does.
             let opens = k == 0 || "([\"'".contains(word[k - 1..k])
             if p.bold || opens {
@@ -140,7 +149,7 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     let gap = if p.glued { 0 } else { p.spaces }
     p.glued = false
     p.spaces = 0
-    if !p.rigid && p.at + gap + wide >= p.cols && p.at > p.indent {
+    if p.at + gap + wide >= p.cols && p.at > p.indent {
         out.push("\n${std.text.repeat(" ", p.indent)}")
         p.at = p.indent
         gap = 0
@@ -148,4 +157,48 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     out.push(std.text.repeat(" ", gap))
     out.push(shown)
     p.at += gap + wide
+}
+
+priv fn cells(row: str) -> Vec<str> {
+    let inner = std.text.trim(row)
+    let to = if inner.len() > 1 && inner.ends_with("|") { inner.len() - 1 } else { inner.len() }
+    let out: Vec<str> = []
+    for c in std.text.split(inner[1..to].clone(), "|") { out.push(std.text.replace(std.text.replace(std.text.trim(c), "`", ""), "**", "")) }
+    out
+}
+
+/// Shows the table that has ended, its columns under each other. One that is
+/// wider than the window stays as it was written.
+priv fn Paint.lay_out(mut p: Paint, mut out: str) {
+    if p.table.is_empty() { return }
+    if p.blank { out.push("\n") }
+    p.blank = false
+    p.started = true
+    let rows: Vec<Vec<str>> = []
+    let wide: Vec<u64> = []
+    for line in p.table {
+        // The row of dashes under the names.
+        if rows.len() == 1 && std.text.trim(std.text.replace(std.text.replace(std.text.replace(line, "|", ""), "-", ""), ":", "")).is_empty() { continue }
+        let row = cells(line)
+        for k in 0..row.len() {
+            if k == wide.len() { wide.push(0) }
+            wide[k] = std.num.max(wide[k], std.text.str_width(row[k]))
+        }
+        rows.push(row)
+    }
+    let all: u64 = 0
+    for w in wide { all += w + 2 }
+    if all > p.cols {
+        for line in p.table { out.push("  $line\n") }
+    } else {
+        for r in 0..rows.len() {
+            let shown: str = ""
+            for k in 0..rows[r].len() {
+                shown.push("  ${rows[r][k]}")
+                if k + 1 < rows[r].len() { shown.push(std.text.repeat(" ", wide[k] - std.text.str_width(rows[r][k]))) }
+            }
+            out.push(if r == 0 { "\u{1b}[1m$shown\u{1b}[22m\n" } else { "$shown\n" })
+        }
+    }
+    p.table = []
 }

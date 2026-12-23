@@ -300,7 +300,7 @@ test("Tern is told how a run goes, and nothing else is", (t) => {
     return [...ran.stdout.matchAll(/\x1b\]7501;state=(\w+):title=([^:]+):msg=([^:]+)\x1b\\/g)].map((m) => [m[1], ...m.slice(2).map((x) => Buffer.from(x, "base64").toString())]);
   };
   assert.deepEqual(states({ TERN_PANE: "1" }), [["working", "Agent", "Change the greeting"], ["done", "Agent", "Ready to review: Change the greeting"]]);
-  assert.deepEqual(states({ TERN_PANE: undefined }), []);
+  assert.deepEqual(states({ TERN_PANE: undefined, TERM_PROGRAM: "other" }), []);
 });
 
 test("the newest Claude of the desktop app is found", (t) => {

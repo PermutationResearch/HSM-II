@@ -1,0 +1,288 @@
+namespace agent
+
+/// The key for the server: from the environment, or from the login keychain,
+/// where `security add-generic-password -s agent-chat -a HOST -w` puts one.
+priv fn key_for(url: str) -> str needs { Machine } fails { Failed } {
+    let host = std.text.trim_matches(std.text.replace(std.text.replace(url, "https://", ""), "http://", ""), "/")
+    let end = std.text.find(host, "/") ?? host.len()
+    host = host[0..end].clone()
+    let ours = host.starts_with("127.0.0.1") || host.starts_with("localhost")
+    if !ours && !url.starts_with("https://") { fail Failed { why: "$url is not https, so a key and your code would travel in the open" } }
+    let key = std.sys.Env.var("AGENT_API_KEY") ?? ""
+    if key.is_empty() && host == "api.deepseek.com" { key = std.sys.Env.var("DEEPSEEK_API_KEY") ?? "" }
+    if key.is_empty() && !ours {
+        let cmd = std.sys.command("/usr/bin/security")
+        for a in ["find-generic-password", "-s", "agent-chat", "-a", host.clone(), "-w"] { std.sys.arg(mut cmd, a) }
+        let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if got is .Some(out) { key = std.text.trim(out.stdout) }
+        if key.is_empty() { fail Failed { why: "no key for $host. Store one with\n  security add-generic-password -s agent-chat -a $host -w\nor set AGENT_API_KEY" } }
+    }
+    if key.contains("\n") || key.contains("\"") || key.contains("\\") { fail Failed { why: "the key has characters no key has" } }
+    key
+}
+
+@derive(std.Json)
+priv struct Offers { data: Vec<Offer> = [] }
+@derive(std.Json)
+priv struct Offer { id: str = "" }
+
+/// The models of the server.
+priv fn offered(url: str, key: str) -> Vec<str> needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail-with-body", "--max-time", "20", "-K", "-", "${std.text.trim_matches(url, "/")}/models"] { std.sys.arg(mut cmd, a) }
+    let ran = try { talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
+    let read = try std.json.decode<Offers>(ran.text)
+    let .Ok(o) = read else { fail Failed { why: "the server did not list its models: ${clip(ran.text, 300)}" } }
+    let out: Vec<str> = []
+    for x in o.data { out.push(x.id.clone()) }
+    out
+}
+
+@derive(std.Json)
+priv struct CallDelta { index: u64 = 0, id: Option<str> = .None, function: Option<NameDelta> = .None }
+@derive(std.Json)
+priv struct NameDelta { name: Option<str> = .None, arguments: Option<str> = .None }
+@derive(std.Json)
+priv struct Delta { content: Option<str> = .None, reasoning_content: Option<str> = .None, tool_calls: Option<Vec<CallDelta>> = .None }
+@derive(std.Json)
+priv struct DeltaChoice { delta: Delta = Delta {}, finish_reason: Option<str> = .None }
+@derive(Copy, std.Json)
+priv struct Usage { prompt_tokens: u64 = 0, completion_tokens: u64 = 0, prompt_cache_hit_tokens: u64 = 0 }
+@derive(std.Json)
+priv struct Chunk { choices: Vec<DeltaChoice> = [], usage: Option<Usage> = .None }
+
+/// One answer, put together from its pieces.
+priv struct Answer {
+    said: str = ""
+    thought: str = ""
+    calls: Vec<ToolCall> = []
+    usage: Usage = Usage {}
+    /// The server said it was finished.
+    whole: bool = false
+    halted: bool = false
+}
+
+/// Asks, shows the answer as it comes, does what the model asks for, and goes
+/// on until it asks for nothing more. Gives back what it used.
+pub fn Mind.converse(m: Mind, s: Shop, prompt: str, key: str, mut messages: Vec<str>, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let kept = std.path.join(m.desk, "talk.jsonl")
+    let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
+    messages.push(asked.clone())
+    // Written with the first answer, so that what is kept can always be sent.
+    let unsaved = "$asked\n"
+    let tools: Vec<str> = []
+    for t in std.json.decode<Vec<Offered>>(TOOLS) ?? [] {
+        tools.push("{\"type\":\"function\",\"function\":{\"name\":\"${t.name}\",\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
+    }
+    let total = Usage {}
+    let think = if m.think.is_empty() { "" } else { ",\"reasoning_effort\":\"${m.think}\"" }
+    for _ in 0..MOST_CALLS {
+        shorten(mut messages)
+        v.tick()?
+        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[${std.text.join(tools, ",")}],\"stream\":true,\"stream_options\":{\"include_usage\":true}$think}"
+        let got = try m.stream(body, key, mut v)
+        let a = match got {
+            .Ok(x) => x,
+            .Err(e) => {
+                // Nothing was answered, so the question can be asked again.
+                if !unsaved.is_empty() && messages[messages.len() - 1] == asked { messages.truncate(messages.len() - 1) }
+                fail e
+            },
+        }
+        total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
+        // DeepSeek refuses a conversation with tools that lacks its thoughts.
+        let thought = if a.thought.is_empty() { "" } else { ",\"reasoning_content\":${std.json.encode(a.thought)}" }
+        if a.halted || a.calls.is_empty() {
+            let said = if a.said.is_empty() { "[stopped]" } else { a.said.clone() }
+            let last = "{\"role\":\"assistant\",\"content\":${std.json.encode(said)}$thought}"
+            append(kept, "$unsaved$last\n")?
+            messages.push(last)
+            if a.halted { fail Failed { why: "stopped" } }
+            if !a.whole { fail Failed { why: "the answer broke off" } }
+            return "${total.prompt_tokens} tokens in (${total.prompt_cache_hit_tokens} cached), ${total.completion_tokens} out"
+        }
+        let named: Vec<str> = []
+        let answers: Vec<str> = []
+        for c in a.calls {
+            named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
+            let text: str = "Not done: the person stopped it"
+            if !Halt.asked() {
+                v.call(c.function.name, c.function.arguments)?
+                let sound = try std.json.Value.parse(c.function.arguments)
+                text = "Failed: the arguments are not JSON"
+                if sound is .Ok(_) {
+                    let went = try s.act(c.id, c.function.name, c.function.arguments)
+                    text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
+                }
+                v.result(c.function.name, text)?
+            }
+            answers.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(c.id)},\"content\":${std.json.encode(text)}}")
+        }
+        // Together, since a request without its answers cannot be sent again.
+        let more: Vec<str> = ["{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought,\"tool_calls\":[${std.text.join(named, ",")}]}"]
+        for x in answers { more.push(x.clone()) }
+        append(kept, "$unsaved${std.text.join(more, "\n")}\n")?
+        unsaved = ""
+        for x in more { messages.push(x.clone()) }
+        if Halt.asked() { fail Failed { why: "stopped" } }
+    }
+    fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
+}
+
+/// The next line a program prints, showing meanwhile that it is at work. None
+/// at its end, or when the person stops it.
+priv fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let seen: u64 = 0
+    while true {
+        for k in seen..got.len() {
+            if got.view_of()[k] != 10 { continue }
+            let line = std.text.from_utf8_lossy(got.view_of()[0..k])
+            got.consume(k + 1)
+            return .Some(line)
+        }
+        seen = got.len()
+        if Halt.asked() { return .None }
+        v.tick()?
+        let n = try child.read_stdout_within(mut got, 80_000_000)
+        match n {
+            .Ok(k) => if k == 0 {
+                if got.len() == 0 { return .None }
+                let rest = std.text.from_utf8_lossy(got.view_of())
+                got.clear()
+                return .Some(rest)
+            },
+            .Err(e) => if !(e.kind is .TimedOut) { fail Failed { why: "cannot hear the model: ${e.kind.message()}" } },
+        }
+    }
+    .None
+}
+
+priv fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild needs { Machine } fails { Failed } {
+    try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${cmd.program}: ${kind.message()}" },
+    }
+}
+
+/// Sends a request with curl and shows the answer while it arrives.
+priv fn Mind.stream(m: Mind, body: str, key: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let data = std.path.join(m.desk, "request.json")
+    try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "1800", "--retry", "4", "-K", "-", "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
+    let child = start(cmd, .Pipe)?
+    // The key goes in here, where no list of running programs shows it.
+    let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
+    let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n$sign"))
+    child.close_stdin()
+    let a = Answer {}
+    let heard = try m.hear_answer(mut child, mut a, mut v)
+    child.abort()
+    let _ = try std.sys.Fs.remove(data)
+    v.rest()?
+    let other = heard?
+    if Halt.asked() { a.halted = true }
+    if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() { fail Failed { why: "the model server: ${clip(if other.is_empty() { "no answer" } else { std.text.trim(other) }, 600)}" } }
+    // A call that did not fully arrive must not run.
+    if !a.whole { a.calls = [] }
+    a
+}
+
+/// Fills in the answer; gives back what else the server said.
+priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let got = std.bytes.Bytes.new()
+    let other: str = ""
+    while !a.whole {
+        let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
+        if !line.starts_with("data:") {
+            if !line.is_empty() && !line.starts_with(":") && other.len() < 10_000 { other.push("$line\n") }
+            continue
+        }
+        let piece = std.text.trim(line[5..line.len()])
+        if piece == "[DONE]" { a.whole = true } else { a.add(piece, mut v)? }
+    }
+    other
+}
+
+/// Adds one piece of an answer and shows it.
+priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Stdio } fails { Failed } {
+    let read = try std.json.decode<Chunk>(piece)
+    let .Ok(c) = read else { return }
+    if c.usage is .Some(u) { a.usage = u }
+    for choice in c.choices {
+        if choice.delta.reasoning_content is .Some(t) { a.thought.push(t); v.think(t) }
+        if choice.delta.content is .Some(t) && !t.is_empty() { a.said.push(t); v.speak(t)? }
+        for d in choice.delta.tool_calls ?? [] {
+            if d.index > 63 { continue }
+            while a.calls.len() <= d.index { a.calls.push(ToolCall { id: "call-${a.calls.len()}", function: Called { name: "", arguments: "" } }) }
+            if d.id is .Some(id) && !id.is_empty() { a.calls[d.index].id = id.clone() }
+            if d.function is .Some(f) {
+                if f.name is .Some(x) { a.calls[d.index].function.name.push(x) }
+                if f.arguments is .Some(x) { a.calls[d.index].function.arguments.push(x) }
+            }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct ClaudeEvent { type: str = "", session_id: str = "", event: std.json.Value = .Null, message: std.json.Value = .Null }
+
+priv fn text_at(v: std.json.Value, key: str) -> str { (v.get(key) ?? std.json.Value.Null).as_str() ?? "" }
+
+/// Like `Mind.claude`, showing everything as it happens.
+pub fn Mind.claude_live(m: Mind, s: Shop, prompt: str, talk: str, branch: bool, budget: f64, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let how: Vec<str> = ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    if branch { how.push("--fork-session") }
+    let child = start(m.claude_command(s, prompt, talk, budget, how)?, .Null)?
+    let turn = Turn { said: "", talk: talk.clone(), cost: 0.0, trouble: "it ended without an answer" }
+    let heard = try hear_claude(mut child, mut turn, mut v)
+    child.abort()
+    v.rest()?
+    heard?
+    if Halt.asked() { turn.trouble = "stopped" }
+    turn
+}
+
+priv fn hear_claude(mut child: std.sys.IoChild, mut turn: Turn, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let got = std.bytes.Bytes.new()
+    let names: std.Map<str, str> = std.Map.new()
+    while true {
+        let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
+        if line.is_empty() { continue }
+        let read = try std.json.decode<ClaudeEvent>(line)
+        let .Ok(e) = read else { turn.trouble = "claude: ${clip(line, 600)}"; continue }
+        let parts = e.message.get("content") ?? std.json.Value.Null
+        match e.type {
+            "stream_event" => {
+                // Only now is there something to go back to.
+                if !e.session_id.is_empty() { turn.talk = e.session_id.clone() }
+                let d = e.event.get("delta") ?? std.json.Value.Null
+                match text_at(d, "type") { "text_delta" => v.speak(text_at(d, "text"))?, "thinking_delta" => v.think(text_at(d, "thinking")), _ => {} }
+                if text_at(e.event, "type") == "content_block_stop" { v.rest()? }
+            },
+            "assistant" => for k in 0..parts.len() {
+                let p = parts.at(k) ?? continue
+                if text_at(p, "type") != "tool_use" { continue }
+                let name = std.text.replace(text_at(p, "name"), "mcp__agent__", "")
+                names.insert(text_at(p, "id"), name.clone())
+                v.call(name, (p.get("input") ?? std.json.Value.Null).encode())?
+            },
+            "user" => for k in 0..parts.len() {
+                let p = parts.at(k) ?? continue
+                if text_at(p, "type") != "tool_result" { continue }
+                let c = p.get("content") ?? std.json.Value.Null
+                let text = text_at(p, "content")
+                for i in 0..c.len() { text.push(text_at(c.at(i) ?? continue, "text")) }
+                v.result(names.get(text_at(p, "tool_use_id")) ?? "", text)?
+            },
+            "result" => {
+                let r = std.json.decode<ClaudeReply>(line) ?? continue
+                turn.said = r.result.clone()
+                turn.cost = r.total_cost_usd
+                if !r.session_id.is_empty() { turn.talk = r.session_id.clone() }
+                turn.trouble = if r.is_error || r.subtype.starts_with("error") { if r.result.is_empty() { r.subtype.clone() } else { r.result.clone() } } else { "" }
+                break
+            },
+            _ => {},
+        }
+    }
+}

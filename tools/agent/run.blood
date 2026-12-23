@@ -111,16 +111,27 @@ priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError 
     std.sys.Fs.write_atomic(std.path.join(desk, "run.json"), std.json.encode(saved))?
 }
 
-/// Tells the terminal how the run is going, in the Program Status Protocol.
-/// Tern shows it on the tab, and in its inbox once a run out of sight ends.
-priv fn tell(state: str, said: str) needs { Machine, std.sys.Stdio } {
-    if std.sys.Env.var("TERN_PANE") is .None || !std.sys.Stdio.is_tty(2) { return }
-    let _ = try std.sys.Stdio.write_err_bytes(status_line(state, said))
+/// Tells the terminal how it is going, in the Program Status Protocol where it
+/// is known: Tern and Blood Terminal show it on the tab. Other terminals get a title, and a notification with `call`, for
+/// when the person may have gone to do something else.
+priv fn tell(state: str, said: str, call: bool = false) needs { Machine, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(2) { return }
+    let _ = try std.sys.Stdio.write_err_bytes(if std.sys.Env.var("TERN_PANE") is .None && (std.sys.Env.var("TERM_PROGRAM") ?? "") != "BloodTerminal" { title_line(state, said, call) } else { status_line(state, said) })
+}
+
+priv fn title_line(state: str, said: str, call: bool) -> str {
+    let mark = match state { "working" => "●", "done" => "✓", "error" => "✗", _ => "" }
+    let words = one_line(plain(said), 60)
+    let title = "\u{1b}]2;${if mark.is_empty() { "" } else { "$mark $words" }}\u{1b}\\"
+    if !call { return title }
+    let head = if state == "done" { "Agent is done" } else { "Agent has stopped" }
+    "$title\u{1b}]99;i=agent:d=0:e=1:o=unfocused;${coded(head)}\u{1b}\\\u{1b}]99;i=agent:d=1:e=1:p=body:o=unfocused;${coded(words)}\u{1b}\\"
 }
 
 priv fn coded(text: str) -> str { std.enc.base64_str(text, .Standard) }
 
 priv fn status_line(state: str, said: str) -> str {
+    if state == "clear" { return "\u{1b}]7501;state=clear\u{1b}\\" }
     "\u{1b}]7501;state=$state:title=${coded("Agent")}:msg=${coded(clip(said, 200))}\u{1b}\\"
 }
 
@@ -189,5 +200,5 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
-    if passed { tell("done", "Ready to review: ${j.task}"); 0 } else { tell("error", "Not done, ${if why.is_empty() { "the check fails" } else { why }}: ${j.task}"); 1 }
+    if passed { tell("done", "Ready to review: ${j.task}", true); 0 } else { tell("error", "Not done, ${if why.is_empty() { "the check fails" } else { why }}: ${j.task}", true); 1 }
 }

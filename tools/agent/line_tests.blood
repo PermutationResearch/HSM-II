@@ -59,3 +59,22 @@ test "long and wide text is broken into rows, with the cursor in the right one" 
 test "text from elsewhere cannot steer the terminal" {
     assert plain("a\u{1b}]0;x\u{7}b\u{9b}2Jé\n\tz") == "a]0;xb2Jé\n\tz"
 }
+
+test "tab adds only what is certain" {
+    let l = Line {}
+    let _ = l.take(std.bytes.of_str("see src/ma"))
+    assert l.take([9]) == .Complete
+    assert l.word_before() == "src/ma"
+    assert shared_start(["main.c ", "map/", "x"], "ma") == ""
+    assert shared_start(["main.c ", "main.h "], "ma") == "in."
+    assert shared_start(["né ", "nè "], "n") == ""
+    assert shared_start(["main.c "], "ma") == "in.c "
+    assert shared_start([], "ma") == ""
+}
+
+test "the title says how it goes, and nothing in it can steer the terminal" {
+    assert title_line("working", "fix\nit\u{7}", false) == "\u{1b}]2;● fix it\u{1b}\\"
+    assert title_line("clear", "", false) == "\u{1b}]2;\u{1b}\\"
+    let done = title_line("done", "fix", true)
+    assert done.contains("]2;✓ fix") && done.contains("]99;i=agent:d=1:e=1:p=body:o=unfocused;${coded("fix")}")
+}

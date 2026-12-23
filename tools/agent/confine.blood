@@ -51,6 +51,8 @@ pub struct Shop {
     pub network: Network
     /// Every action is written here, out of the agent's reach.
     pub log: str
+    /// Only look: the checkout may not be changed either.
+    pub looking: bool = false
 }
 
 pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
@@ -59,7 +61,8 @@ pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
 priv const MOST_OUTPUT: u64 = 8_388_608
 
 /// What a command may do. The last rule that matches wins.
-priv fn rules(network: Network) -> str {
+priv fn rules(network: Network, looking: bool) -> str {
+    let own = if looking { "(deny file-write* (subpath (param \"ROOT\")))\n" } else { "" }
     let reach = match network {
         .None => "(deny network*)",
         .Local => "(deny network*)\n(allow network* (local ip \"localhost:*\"))\n(allow network-outbound (remote ip \"localhost:*\"))",
@@ -97,7 +100,7 @@ priv fn rules(network: Network) -> str {
 (deny signal)
 (allow signal (target same-sandbox))
 "#
-    "$fixed$reach"
+    "$fixed$own$reach"
 }
 
 /// Runs a program confined to the shop, in it, for at most `seconds`. It gets
@@ -105,7 +108,7 @@ priv fn rules(network: Network) -> str {
 pub fn Shop.run(s: Shop, words: [str], seconds: u64) -> Ran needs { Machine } fails { Failed } {
     let home = std.sys.Env.var("HOME") ?? ""
     let cmd = std.sys.command("/usr/bin/sandbox-exec")
-    for a in ["-p", rules(s.network), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
+    for a in ["-p", rules(s.network, s.looking), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
     std.sys.in_dir(mut cmd, s.root)
     let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1"]

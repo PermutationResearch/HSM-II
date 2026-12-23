@@ -32,7 +32,9 @@ with `agent resume NAME`. `--engine`, `--model` and
 `--url` go on with another model, which is told the whole task.
 
 In a Tern tab the run shows on the tab while it works, and lands in Tern's
-inbox when it is done or has stopped.
+inbox when it is done or has stopped. In other terminals, such as Blood Terminal,
+the title says how it goes, and a notification comes when it ends. A chat does
+the same, with a notification only after more than 10 seconds.
 
 ## Chat
 
@@ -51,7 +53,14 @@ the cost.
 | Ctrl-J, Alt-Enter | A new line. A paste keeps its lines too |
 | Up, Down | What you sent before |
 | `!git diff` | Runs a command yourself, with the same limits. The model does not see it |
-| `/model NAME`, `/new`, `/chats`, `/help`, `/quit` | |
+| Tab | Completes paths and commands |
+| `@src/main.c` | Gives the model that file or folder with the question |
+| `/plan`, `/go` | Look and plan with the files locked, then carry it out |
+| `/chats`, `/resume 2`, `/fork` | The list of earlier chats, going to one, and going on in a copy |
+| `/model`, `/think high` | Another model from the server's list, more or less thinking |
+| `/export talk.md` | Writes the chat to a file |
+| `/release v2` | Works by the project's skill `release`, from `.claude/skills`, `.agents/skills` or `skills`. The model also picks them by itself |
+| `/new`, `/help`, `/quit` | |
 
 What you type during an answer waits for the next prompt. `--resume last` goes on
 with the newest chat in this folder, `--resume NAME` with another one. Lines from
@@ -63,7 +72,8 @@ your login can read it:
 
     security add-generic-password -s agent-chat -a api.deepseek.com -w
 
-`$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Codex and omp show their
+`$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
+a server can be forked. Codex and omp show their
 answer only when it is finished.
 
 ## Measured
@@ -134,7 +144,8 @@ agent cannot change.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
 - From omp: its `eval` sessions that stay open (`bash` runs Python), images,
-  subagents, themes and the choice of model from a list.
+  subagents, MCP servers, asking before each action (`/plan` and the sandbox
+  instead) and themes.
 
 ## Tests
 

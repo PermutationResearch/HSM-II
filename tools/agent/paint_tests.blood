@@ -50,3 +50,9 @@ test "empty lines around an answer are not shown" {
     assert painted(60, "\n\na\n\n\n\nb\n\n") == "  a\n\n  b\n"
     assert painted(60, "```\na\n\n\nb\n```\n\n") == "  \u{1b}[36ma\u{1b}[39m\n  \u{1b}[36m\u{1b}[39m\n  \u{1b}[36m\u{1b}[39m\n  \u{1b}[36mb\u{1b}[39m\n"
 }
+
+test "a table has its columns under each other, unless it does not fit" {
+    let table = "a:\n\n| Name | n |\n|---|:--|\n| `漢字` x | 1 |\n| b | 22 |\n\nend"
+    assert painted(60, table) == "  a:\n\n\u{1b}[1m  Name    n\u{1b}[22m\n  漢字 x  1\n  b       22\n\n  end\n"
+    assert painted(9, "| Name | n |\n|---|---|\n| b | 22 |") == "  | Name | n |\n  |---|---|\n  | b | 22 |\n"
+}

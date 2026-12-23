@@ -2,7 +2,7 @@ namespace agent
 
 /// What a key press asks for beyond changing the text.
 @derive(Copy, Eq)
-pub enum Asked { Nothing, Send, Quit, Drop }
+pub enum Asked { Nothing, Send, Quit, Drop, Complete }
 
 /// The text being typed. It knows nothing of the terminal: bytes go in, and
 /// rows to show come out.
@@ -35,6 +35,15 @@ pub fn Line.next(mut l: Line) {
 priv fn Line.insert(mut l: Line, s: str) {
     l.text = "${l.text[0..l.at]}$s${l.text[l.at..l.text.len()]}"
     l.at += s.len()
+}
+
+pub fn Line.put(mut l: Line, s: str) { l.insert(s) }
+
+/// The word that ends at the cursor.
+pub fn Line.word_before(l: Line) -> str {
+    let k = l.at
+    while k > 0 && l.text.byte(k - 1) > 32 { k -= 1 }
+    l.text[k..l.at].clone()
 }
 
 priv fn Line.before(l: Line, at: u64) -> u64 {
@@ -145,7 +154,7 @@ priv fn Line.press(mut l: Line, name: str) -> Asked {
         "\u{17}" | "\u{1b}\u{7f}" => l.cut(l.word(), l.at),
         "\u{10}" | "\u{1b}[A" | "\u{1b}OA" => if l.shown > 0 { l.look(l.shown - 1) },
         "\u{e}" | "\u{1b}[B" | "\u{1b}OB" => if l.shown < l.past.len() { l.look(l.shown + 1) },
-        "\t" => l.insert("    "),
+        "\t" => return .Complete,
         _ => if name.byte(0) >= 32 { l.insert(name) },
     }
     .Nothing

@@ -20,6 +20,7 @@ async function lab(t, steps) {
   execFileSync("git", ["init", "-q"], { cwd: src });
   const asked = [];
   const server = createServer(async (req, res) => {
+    if (req.url.endsWith("/models")) return res.end(JSON.stringify({ data: [{ id: "m" }, { id: "m-large" }] }));
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
     const step = steps[asked.length - 1] ?? { say: "ok" };
@@ -66,7 +67,7 @@ async function lab(t, steps) {
     return { code, out, err };
   };
   const state = () => readdirSync(join(root, "state")).filter((n) => n.startsWith("chat-"));
-  return { root, src, url, asked, pipe, type, state, talk: () => readFileSync(join(root, "state", state()[0], "talk.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) };
+  return { root, src, url, env, asked, pipe, type, state, talk: () => readFileSync(join(root, "state", state()[0], "talk.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) };
 }
 
 const PTY = `
@@ -240,4 +241,115 @@ test("it cannot leave a Git hook that would run later without limits", async (t)
   assert.ok(!existsSync(join(l.src, ".git/hooks/pre-commit")));
   assert.equal(readFileSync(join(l.src, ".git/config"), "utf8"), before);
   assert.equal(l.asked[2].body.messages.at(-1).content.trim(), "works", "committing still works");
+});
+
+test("tab completes a path, the title says how it goes, and /model lists models", async (t) => {
+  const l = await lab(t, [{ say: "ok" }]);
+  const r = await l.type([["› ", "read gr\t please\r"], ["7 out", "/mo\t\r"], ["m-large", "\u0004"]], { TERN_PANE: undefined, TERM_PROGRAM: "other" });
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.asked[0].body.messages.at(-1).content, "read greet.txt  please");
+  assert.match(r.out, /\]2;● read greet[^]*\]2;✓ read greet[^]*● m\r?\n  m-large[^]*\]2;\u001b/);
+  assert.ok(!r.out.includes("]7501;") && !r.out.includes("]99;"), "a short answer calls nobody");
+});
+
+test("files and folders named with @ go with the question, other words with @ do not", async (t) => {
+  const l = await lab(t, []);
+  mkdirSync(join(l.src, "sub"));
+  writeFileSync(join(l.src, "sub", "it's.txt"), "x");
+  const r = await l.pipe("look at @greet.txt, @sub and @types/node or @../state\n");
+  const said = l.asked[0].body.messages.at(-1).content;
+  assert.match(said, /^look at @greet\.txt, @sub[^]*<file path="greet\.txt">\n1\thello[^]*<file path="sub">\nit's\.txt/);
+  assert.doesNotMatch(said, /path="types/);
+  assert.match(r.out, /\+ greet\.txt\n/);
+});
+
+test("plan mode locks the files until /go", async (t) => {
+  const l = await lab(t, [
+    { calls: [["write", { path: "a", content: "x" }], ["bash", { command: "echo x > b; cat greet.txt" }], ["bash", { command: "echo ok > $TMPDIR/t && cat $TMPDIR/t" }]] },
+    { say: "the plan" },
+    { calls: [["write", { path: "a", content: "x" }]] },
+    { say: "made" },
+  ]);
+  const r = await l.pipe("/plan add a file\n/go but call it a\n/go\n");
+  const got = l.asked[1].body.messages.slice(-3).map((m) => m.content);
+  assert.match(got[0], /plan mode/);
+  assert.match(got[1], /not permitted[^]*hello/);
+  assert.equal(got[2], "ok\n");
+  assert.match(l.asked[0].body.messages[1].content, /^\[Plan mode[^]*add a file$/);
+  assert.equal(l.asked[2].body.messages.at(-1).content, "Go ahead with the plan. but call it a");
+  assert.ok(existsSync(join(l.src, "a")) && !existsSync(join(l.src, "b")));
+  assert.match(r.out, /there is no plan/);
+});
+
+test("a fork or a later chat stays in plan mode", async (t) => {
+  const write = { calls: [["write", { path: "a", content: "x" }]] };
+  const l = await lab(t, [{ say: "plan" }, write, {}, write, {}]);
+  await l.pipe("/plan b\n/fork\nc\n");
+  const r = await l.pipe("d\n", "--resume", "last");
+  assert.ok(!existsSync(join(l.src, "a")));
+  assert.match(r.out, /no network · plan mode/);
+});
+
+test("how much to think is sent, and kept for later", async (t) => {
+  const l = await lab(t, []);
+  await l.pipe("a\n/think high\nb\n");
+  await l.pipe("c\n/think default\nd\n", "--resume", "last");
+  assert.deepEqual(l.asked.map((a) => a.body.reasoning_effort), [undefined, "high", "high", undefined]);
+});
+
+test("a fork goes its own way, and /resume goes back", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two" }, { say: "three" }]);
+  const r = await l.pipe("a\n/fork\nb\n/chats\n/resume 2\nc\n/export talk.md\n");
+  assert.equal(r.code, 0, r.err);
+  const said = l.asked.map((a) => a.body.messages.slice(1).map((m) => m.content).join());
+  assert.deepEqual(said, ["a", "a,one,b", "a,one,c"]);
+  assert.match(r.out, /● 1  \d{8}  a\n  2  \d{8}  a\n/);
+  assert.match(readFileSync(join(l.src, "talk.md"), "utf8"), /## You\n\na\n\n## Agent\n\none\n\n## You\n\nc\n\n## Agent\n\nthree\n$/);
+  assert.equal(l.state().length, 2);
+});
+
+test("an export cannot land outside the folder", async (t) => {
+  const l = await lab(t, []);
+  const r = await l.pipe("a\n/export ../out.md\n");
+  assert.ok(!existsSync(join(l.root, "out.md")));
+  assert.match(r.out, /not permitted/);
+});
+
+test("the project's skills are told to the model, and can be asked for", async (t) => {
+  const l = await lab(t, []);
+  mkdirSync(join(l.src, ".claude/skills/release"), { recursive: true });
+  writeFileSync(join(l.src, ".claude/skills/release/SKILL.md"), "---\nname: release\ndescription: >-\n  How to ship.\n  Use it before a tag.\n---\nSteps\n");
+  await l.pipe("/release version 2\n");
+  assert.match(l.asked[0].body.messages[0].content, /- \.claude\/skills\/release\/SKILL\.md: How to ship\. Use it before a tag\./);
+  assert.equal(l.asked[0].body.messages[1].content, "Read .claude/skills/release/SKILL.md and work by it.\n\nversion 2");
+});
+
+test("claude is told the plan mode, the thinking and the fork", async (t) => {
+  const l = await lab(t, []);
+  const program = join(l.root, "claude");
+  writeFileSync(program, CLAUDE, { mode: 0o755 });
+  const child = spawn(BIN, ["chat", l.src, "--engine", "claude", "--think", "low"], { env: { ...l.env, CLAUDE_BIN: program, ARGS: join(l.root, "args") }, stdio: ["pipe", "ignore", "inherit"] });
+  child.stdin.end("a\n/fork\n/plan b\n");
+  await once(child, "close");
+  const args = readFileSync(join(l.root, "args"), "utf8").split("--print ").slice(1);
+  assert.match(args[0], /--effort low/);
+  assert.doesNotMatch(args[0], /--fork-session|--looking/);
+  assert.match(args[1], /--looking[^]*--fork-session[^]*--effort low --resume s-1/);
+});
+
+test("Blood Terminal gets the full status, and nothing twice", async (t) => {
+  const l = await lab(t, [{ say: "ok" }]);
+  const r = await l.type([["› ", "a\r"], ["7 out", "\u0004"]], { TERN_PANE: undefined, TERM_PROGRAM: "BloodTerminal" });
+  assert.deepEqual([...r.out.matchAll(/\]7501;state=(\w+)/g)].map((x) => x[1]), ["working", "done", "clear"]);
+  assert.ok(!r.out.includes("]2;") && !r.out.includes("]99;"));
+});
+
+test("a chat of the first version is still found", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two" }]);
+  await l.pipe("a\n");
+  const desk = join(l.root, "state", l.state()[0]);
+  rmSync(join(desk, "turns.jsonl"));
+  writeFileSync(join(desk, "asked.jsonl"), '"a"\n');
+  await l.pipe("b\n", "--resume", "last");
+  assert.deepEqual(l.asked[1].body.messages.slice(1).map((m) => m.content), ["a", "one", "b"]);
 });

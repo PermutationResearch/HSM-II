@@ -18,6 +18,8 @@ pub struct View {
     priv began: i64 = 0
     priv drawn: i64 = 0
     priv thought: str = ""
+    /// The last thing that was said in this answer.
+    pub last: str = ""
 }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
@@ -54,6 +56,7 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 } }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
+    v.last = ""
 }
 
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -99,8 +102,9 @@ pub fn View.think(mut v: View, text: str) {
 pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
-    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols } }
+    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }
     v.spoke = true
+    v.last.push(text)
     v.say(v.paint.feed(text))?
 }
 
@@ -129,6 +133,9 @@ priv struct Hit { path: str = "", start_line: u64 = 0, end_line: u64 = 0 }
 @derive(std.Json)
 priv struct Found { hits: Vec<Hit> = [] }
 
+/// Long enough for the person to have looked away.
+pub fn View.long(v: View) -> bool needs { std.sys.Clock } { std.sys.Clock.wall().ns - v.began > 10_000_000_000 }
+
 /// How long this answer took so far.
 pub fn View.took(v: View) -> str needs { std.sys.Clock } {
     let s = (std.sys.Clock.wall().ns - v.began) / 1_000_000_000
@@ -156,4 +163,13 @@ priv fn first_lines(text: str, most: u64) -> Vec<str> {
     for k in 0..std.num.min(all.len(), most) { out.push(all[k].clone()) }
     if all.len() > most { out.push("... ${all.len() - most} more lines") }
     out
+}
+
+/// The end of an earlier chat, to pick up the thread.
+pub fn View.recall(mut v: View, x: Exchange) needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { Failed } {
+    v.say("${DIM}› ${plain(clip(x.asked, 400))}$OFF\n")?
+    if x.said.is_empty() { return }
+    v.begin()
+    v.speak(x.said)?
+    v.rest()?
 }

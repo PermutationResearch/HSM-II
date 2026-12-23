@@ -14,6 +14,8 @@ pub struct Mind {
     pub desk: str
     /// This program, which the engines start again to serve the tools.
     pub me: str
+    /// How much to think, in the engine's own words; empty for its default.
+    pub think: str = ""
 }
 
 /// One turn: from a prompt until the model stops by itself.
@@ -50,7 +52,9 @@ pub fn claude_program() -> Option<str> needs { Machine } {
 }
 
 priv fn Shop.server_words(s: Shop) -> Vec<str> {
-    ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
+    let words: Vec<str> = ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
+    if s.looking { words.push("--looking") }
+    words
 }
 
 /// Runs a program and gives back its output even if it fails.
@@ -103,6 +107,7 @@ pub fn Mind.claude_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64
     for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     for a in how { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, m.think) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--resume"); std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, prompt)
@@ -139,6 +144,7 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
         "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
         "-c", "developer_instructions=${std.json.encode(m.rules)}"] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(m.think)}") }
     std.sys.arg(mut cmd, "--")
     if !talk.is_empty() { std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, prompt)
@@ -189,6 +195,7 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
     for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
         "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, m.think) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, home)

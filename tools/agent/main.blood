@@ -51,6 +51,8 @@ priv enum Command {
         engine: str = "local",
         @cli.Command(help: "Default for local: deepseek-flash")
         model: str = "",
+        @cli.Command(help: "How much to think, in the engine's own words, such as low or high")
+        think: str = "",
         @cli.Command(help: "For local: the server. $$AGENT_API_KEY is its key, or $$DEEPSEEK_API_KEY")
         url: str = "",
         @cli.Command(help: "For claude and omp: stop the chat at this many dollars")
@@ -63,6 +65,8 @@ priv enum Command {
         scratch: str,
         log: str,
         network: str = "none",
+        @cli.Command(help: "Allow no changes in the folder")
+        looking: bool = false,
     },
 }
 
@@ -84,12 +88,12 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
             resume_job(name, other, model, url, Limits { budget, minutes }, me)?
         },
-        .Chat { dir, resume, network, engine, model, url, budget } => {
-            let w = Wish { dir: dir.clone(), resume: resume.clone(), network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, me: me.clone() }
+        .Chat { dir, resume, network, engine, model, think, url, budget } => {
+            let w = Wish { dir: dir.clone(), resume: resume.clone(), network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), think: think.clone(), url: url.clone(), budget, me: me.clone() }
             chat_here(w)?
         },
-        .Tools { root, scratch, log, network } => {
-            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone() }
+        .Tools { root, scratch, log, network, looking } => {
+            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking }
             s.serve()?
             0
         },
