@@ -139,7 +139,7 @@ impl Persona {
         let voice = Self::extract_section(content, "## Voice")
             .map(Self::parse_voice_section)
             .filter(|v| !v.tone.is_empty())
-            .unwrap_or_else(Voice::default);
+            .unwrap_or_default();
 
         // Extract capabilities - round-trips "- **Name**: description" lines
         let capabilities = Self::extract_section(content, "## Capabilities")

@@ -553,7 +553,15 @@ async fn post_publish(
         .bind(company_id)
         .bind(memory_id)
         .bind(old_id)
-        .bind(SqlxJson(json!({ "kind": "context_repo_publish" })))
+        // A publish is the moment the document changed, so its time is the
+        // predecessor's valid end. It stays on the edge rather than in
+        // valid_to: rollback deletes the edge and must reinstate the
+        // predecessor, and widening valid_to again is not allowed.
+        .bind(SqlxJson(json!({
+            "kind": "context_repo_publish",
+            "supersession": "change",
+            "effective_at": chrono::Utc::now().to_rfc3339(),
+        })))
         .execute(&mut *tx)
         .await
         .map_err(|e| db_err("publish_edge", &e))?;

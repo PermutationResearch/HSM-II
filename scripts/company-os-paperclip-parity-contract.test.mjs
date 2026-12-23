@@ -20,7 +20,16 @@ test("Company OS exposes productized Paperclip parity surfaces", () => {
   const shell = read("web/company-console/app/components/console/ConsoleAppShell.tsx");
 
   assert.match(module, /mod paperclip_parity/);
-  assert.match(api, /paperclip_parity::router\(\)/);
+  assert.ok(api.includes(".merge(families::radar_routes())"));
+  const families = read("src/company_os/http_api/families.rs");
+  const radar = families.match(
+    /#\[cfg\(feature = "radars"\)\]\s+pub\(super\) fn radar_routes\(\)[^{]+\{([^}]+)\}/,
+  );
+  assert.ok(
+    radar?.[1].includes(".merge(os::paperclip_parity::router())"),
+    "Paperclip parity must be mounted by the enabled radar router",
+  );
+  assert.match(read("Cargo.toml"), /^full = \[[^\]]*"radars"/m);
 
   [
     "/api/company/companies/:company_id/paperclip-parity/status",
@@ -88,7 +97,16 @@ test("Per-agent monthly budgets are enforced from roster budgets", () => {
   assert.match(parity, /pub\(crate\) async fn enforce_resolved_agent_monthly_budget/);
   assert.match(parity, /budget_warning_80/);
   assert.match(parity, /budget_hard_pause_100/);
-  assert.match(httpApi, /paperclip_parity::enforce_resolved_agent_monthly_budget/);
+  assert.match(httpApi, /use super::http_ops::\{[^}]*\benforce_runtime_budget_stop\b/);
+  const stop = read("src/company_os/http_ops.rs").match(
+    /async fn enforce_runtime_budget_stop\([\s\S]*?\n\}/,
+  );
+  assert.ok(
+    stop?.[0].includes(
+      "paperclip_parity::enforce_resolved_agent_monthly_budget(pool, company_id, &identity).await?;",
+    ),
+    "budget errors must stop execution",
+  );
   assert.match(httpTasks, /enforce_runtime_budget_stop/);
   assert.match(worker, /enforce_runtime_budget_stop/);
   assert.match(externalDispatch, /hsm\.company_os\.external_runner\.instructions\.v1/);

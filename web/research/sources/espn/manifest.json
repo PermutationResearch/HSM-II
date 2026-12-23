@@ -1,0 +1,20 @@
+{
+  "schema": "research-source/v1",
+  "id": "espn",
+  "title": "ESPN scoreboard",
+  "module": "./espn.mjs",
+  "factory": "createTools",
+  "enabled": true,
+  "provider": "https://site.api.espn.com",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_sports_scoreboard",
+      "group": "prediction",
+      "label": "Reading the sports scoreboard"
+    }
+  ],
+  "feeds": [],
+  "limits": "Unofficial, undocumented site endpoint: no published rate limit or terms; fields may change without notice. Adapter: one request per call, 12-second timeout, 2 MiB response cap, at most 64 games. NBA, NFL, NHL and MLB only. Odds are one sportsbook's pre-game line as ESPN displays it.",
+  "terms": ""
+}

@@ -1,345 +1,398 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sentinel — Evidence for agent trust</title>
-  <meta name="description" content="Build agent trust from verified outcomes. Explain which work needs review, alongside your existing security infrastructure.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <noscript>
-<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
-</noscript>
-  <link rel="preload" as="image" href="assets/hero-bg-selected.png">
-  <link rel="stylesheet" href="styles.css">
-</head>
-<body>
-<nav class="nav">
-<div class="nav-edge">
-<div class="nav-inner">
-<a href="#hero" class="nav-logo">
-<img src="assets/logo.png" alt="Sentinel mark">[ SENTINEL ]</a>
-<div class="nav-links">
-<a href="#catalog">Product</a>
-<a href="#how-it-works">How it works</a>
-<a href="#feed">Example</a>
-<a href="#cta">Pilot plan</a>
-<a href="/docs/">Docs</a>
-</div>
-<div class="nav-right">
-<a href="#cta" class="btn btn--green btn--sm">Explore a pilot</a>
-</div>
-</div>
-</div>
-</nav>
-<main class="edge" style="padding-top: var(--nav-h)">
-<section class="hero" id="hero">
-<canvas class="hero-dots" id="heroDots" aria-hidden="true">
-</canvas>
-<div class="hero-center">
-<a class="hero-chip" href="#cta">
-<span class="tag">PILOT</span>
-<span class="txt">Evidence-backed agent reputation →</span>
-</a>
-<h1>Know when your agents<br>have earned <em>trust.</em>
-</h1>
-<p class="hero-sub">Turn verified outcomes and human corrections into explainable review decisions for agents and tools. Start by observing. Measure the difference before changing your workflow.</p>
-<div class="hero-ctas">
-<div class="hero-ctas-row">
-<a href="#cta" class="btn btn--green">Explore a pilot</a>
-<a href="#how-it-works" class="btn btn--outline">How it works</a>
-</div>
-<span class="hero-note">Verified history · clear reasons · your approval policy</span>
-</div>
-</div>
-<div class="hero-ticker">
-<p class="hero-ticker-label">Built around your workflow</p>
-<div class="ticker-track">
-<div class="ticker-inner" id="tickerInner">
-<span>Agents</span>
-<span>Tools</span>
-<span>Verified outcomes</span>
-<span>Human review</span>
-<span>Existing infrastructure</span>
-</div>
-</div>
-</div>
-</section>
-<section id="catalog">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>PRODUCT</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<h2 class="sec-title reveal">Trust built on <em>what happened.</em>
-</h2>
-<p class="sec-sub reveal">A focused reputation layer for teams operating agents and tools.</p>
-<div class="catalog reveal">
-<div class="catalog-list" id="catalogList" role="tablist" aria-label="Product capabilities">
-</div>
-<div class="catalog-detail" id="catalogDetail">
-</div>
-</div>
-</div>
-</section>
-<section id="what-we-do">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>YOUR INFRASTRUCTURE, MORE CONTEXT</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<div class="wwd">
-<div class="lines reveal">
-<div class="dim">Keep your security infrastructure.</div>
-<div>Add verified operational history.</div>
-<div class="green">Give reviewers <em>better evidence.</em>
-</div>
-</div>
-<p class="tagline reveal">Use Sentinel alongside gateways, firewalls, identity, and prompt guardrails. Its focus is agent and tool outcomes over time. Cloudflare can remain your infrastructure provider; a dedicated Cloudflare integration is not currently promised.</p>
-</div>
-</div>
-</section>
-<section id="how-it-works">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>HOW IT WORKS</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<h2 class="sec-title reveal">From outcomes to <em>review.</em>
-</h2>
-<div class="hiw-grid">
-<div class="hiw-steps">
-<div class="hiw-step reveal">
-<span class="step-tag">
-<b>01</b> / IDENTIFY</span>
-<h3>Keep the history attached to the right subject.</h3>
-<p>Use stable agent and tool identities. A task title or prompt is not an identity.</p>
-</div>
-<div class="hiw-step reveal">
-<span class="step-tag">
-<b>02</b> / VERIFY</span>
-<h3>Learn from completed work.</h3>
-<p>Tie outcomes to completion receipts and human corrections. Do not treat an agent’s self-reported success as proof.</p>
-</div>
-<div class="hiw-step reveal">
-<span class="step-tag">
-<b>03</b> / EXPLAIN</span>
-<h3>Show the evidence behind a recommendation.</h3>
-<p>Read score, confidence, evidence maturity, and reason codes together. New subjects need review while their history develops.</p>
-</div>
-<div class="hiw-step reveal">
-<span class="step-tag">
-<b>04</b> / OBSERVE</span>
-<h3>Measure before enforcing.</h3>
-<p>Compare proposed review routes with existing policy. Unavailable evidence stays visibly unavailable.</p>
-</div>
-<div class="hiw-step reveal">
-<span class="step-tag">
-<b>05</b> / EVALUATE</span>
-<h3>Earn a broader rollout.</h3>
-<p>Agree on pilot goals and review measured failures, reviewer workload, and false alarms before enabling approval changes.</p>
-</div>
-</div>
-</div>
-</div>
-</section>
-<section id="feed">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>ILLUSTRATIVE EXAMPLE</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<div class="feed-grid">
-<div class="reveal">
-<h2 class="sec-title">A recommendation you can <em>question.</em>
-</h2>
-<p class="sec-sub">Illustrative data, not a live service feed. A strong-looking score with little evidence still deserves review.</p>
-</div>
-<div class="terminal reveal">
-<div class="terminal-bar">
-<span class="terminal-title">Example observations · simulated</span>
-</div>
-<div class="terminal-body" id="termBody">
-</div>
-</div>
-</div>
-</div>
-</section>
-<section id="use-cases">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>WHO IT HELPS</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<h2 class="sec-title reveal">For teams responsible for <em>agent results.</em>
-</h2>
-<div class="uc-grid reveal">
-<div class="uc-card">
-<p class="kicker">Agent operators</p>
-<h3>Find work that needs attention.</h3>
-<p>Evaluate whether outcome history helps reviewers prioritize risky work.</p>
-</div>
-<div class="uc-card">
-<p class="kicker">Tool platform teams</p>
-<h3>Review tools with context.</h3>
-<p>Track version-specific outcomes rather than treating every tool call as equally proven.</p>
-</div>
-<div class="uc-card">
-<p class="kicker">Quality teams</p>
-<h3>Learn from corrections.</h3>
-<p>Connect human review to a durable evidence trail for later decisions.</p>
-</div>
-<div class="uc-card">
-<p class="kicker">Security teams</p>
-<h3>Add operational history.</h3>
-<p>Keep perimeter and request inspection controls while evaluating a separate source of evidence.</p>
-</div>
-</div>
-</div>
-</section>
-<section id="integration">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>INTEGRATION</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<h2 class="sec-title reveal">Start with an <em>observed workflow.</em>
-</h2>
-<p class="sec-sub reveal">The current Company OS adapter reads an authenticated reputation endpoint and records an advisory route. The pilot will validate the server contract, delivery receipts, isolation, and operational behavior before broader availability.</p>
-<ul class="check-list reveal">
-<li>Stable identities for agents and tools</li>
-<li>Verified completion and correction evidence</li>
-<li>Explicit confidence and evidence maturity</li>
-<li>Observation first; approvals require a deliberate policy choice</li>
-</ul>
-<p class="sec-sub reveal">No public service URL, SDK availability, webhook delivery, or performance guarantee is promised by this preview.</p>
-</div>
-</section>
-<section id="tiers">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>DECISION CONTEXT</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<h2 class="sec-title reveal">A score needs <em>context.</em>
-</h2>
-<div class="tiers reveal">
-<div class="tier">
-<div class="tier-name">New history</div>
-<p class="tier-desc">Cold-start and thin-file subjects remain candidates for review.</p>
-</div>
-<div class="tier">
-<div class="tier-name">Developing history</div>
-<p class="tier-desc">Look at verified outcomes and human corrections while confidence develops.</p>
-</div>
-<div class="tier">
-<div class="tier-name">Established history</div>
-<p class="tier-desc">Use mature evidence with your policy to consider normal, approval, or block routes.</p>
-</div>
-</div>
-<p class="tiers-note reveal">Reputation is advisory by default. It does not override your authorization rules.</p>
-</div>
-</section>
-<section id="faq">
-<div class="sh">
-<div class="sh-inner">
-<span>
-<span class="chev">〉</span>QUESTIONS</span>
-<span class="fill">
-</span>
-</div>
-</div>
-<div class="section-body">
-<h2 class="sec-title reveal">Clear expectations for a <em>pilot.</em>
-</h2>
-<div class="faq-list reveal">
-<div class="faq-item">
-<button class="faq-q" aria-expanded="false">Does Sentinel replace Cloudflare?<span class="qs">+</span>
-</button>
-<div class="faq-a">Sentinel is designed to add agent and tool outcome history alongside existing infrastructure. Continue using your gateway, firewall, identity, and request guardrails. A Cloudflare integration still needs to be designed and tested.</div>
-</div>
-<div class="faq-item">
-<button class="faq-q" aria-expanded="false">Can a score automatically approve work?<span class="qs">+</span>
-</button>
-<div class="faq-a">Observation is the starting point. Enforcing approval changes requires an explicit policy decision and pilot validation. Missing evidence is not a positive trust verdict.</div>
-</div>
-<div class="faq-item">
-<button class="faq-q" aria-expanded="false">What will the pilot measure?<span class="qs">+</span>
-</button>
-<div class="faq-a">Prevented failures, review workload, false alarms, coverage, delivery reliability, and measured latency. Success thresholds and pilot pricing should be agreed before the trial.</div>
-</div>
-</div>
-</div>
-</section>
-<section class="wordmark-cta" id="cta">
-<div class="wm-card">
-<div class="rot-line">Put agent trust<br>to the <em>test.</em>
-</div>
-<p class="sec-sub">Pilot preparation is underway. Choose one recurring agent workflow, a current review baseline, and a measurable success criterion.</p>
-<a href="#how-it-works" class="btn btn--green">Review the pilot approach</a>
-<p class="wm-contact">Preview material · contact and enrollment details are not yet published.</p>
-</div>
-</section>
-</main>
-<footer class="footer">
-<div class="footer-edge">
-<div class="footer-top">
-<div class="footer-editorial">
-<p class="statement">Evidence for agent trust.<br>Alongside your <em>infrastructure.</em>
-</p>
-<p class="craft">Verified outcomes. Explainable review.</p>
-</div>
-<div class="footer-col">
-<h4>Explore</h4>
-<a href="#catalog">Product</a>
-<a href="#how-it-works">Workflow</a>
-<a href="#feed">Illustrative example</a>
-<a href="#cta">Pilot approach</a>
-<a href="/docs/">Documentation</a>
-</div>
-<div class="footer-col">
-<h4>Availability</h4>
-<p>Private pilot preparation.</p>
-<p>Privacy, terms, support, and security documentation must be completed before customer onboarding.</p>
-</div>
-</div>
-<div class="footer-copy-row">
-<span>© 2026 · Sentinel</span>
-<span>Reviewable preview · not a production availability claim</span>
-</div>
-<div class="footer-wordmark" aria-hidden="true">Sentinel.</div>
-</div>
-</footer>
-<script src="main.js">
-</script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sentinel — Evidence for agent trust</title>
+    <meta
+      name="description"
+      content="Build agent trust from verified outcomes. Explain which work needs review, alongside your existing security infrastructure."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media = 'all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&family=Instrument+Serif:ital@0;1&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <link rel="preload" as="image" href="assets/hero-bg-selected.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <nav class="nav">
+      <div class="nav-edge">
+        <div class="nav-inner">
+          <a href="#hero" class="nav-logo">
+            <img src="assets/logo.png" alt="Sentinel mark" />[ SENTINEL ]</a
+          >
+          <div class="nav-links">
+            <a href="#catalog">Product</a>
+            <a href="#how-it-works">How it works</a>
+            <a href="#feed">Example</a>
+            <a href="#cta">Pilot plan</a>
+            <a href="/docs/">Docs</a>
+          </div>
+          <div class="nav-right">
+            <a href="#cta" class="btn btn--green btn--sm">Explore a pilot</a>
+          </div>
+        </div>
+      </div>
+    </nav>
+    <main class="edge" style="padding-top: var(--nav-h)">
+      <section class="hero" id="hero">
+        <canvas class="hero-dots" id="heroDots" aria-hidden="true"> </canvas>
+        <div class="hero-center">
+          <a class="hero-chip" href="#cta">
+            <span class="tag">PILOT</span>
+            <span class="txt">Evidence-backed agent reputation →</span>
+          </a>
+          <h1>Know when your agents<br />have earned <em>trust.</em></h1>
+          <p class="hero-sub">
+            Turn verified outcomes and human corrections into explainable review decisions for
+            agents and tools. Start by observing. Measure the difference before changing your
+            workflow.
+          </p>
+          <div class="hero-ctas">
+            <div class="hero-ctas-row">
+              <a href="#cta" class="btn btn--green">Explore a pilot</a>
+              <a href="#how-it-works" class="btn btn--outline">How it works</a>
+            </div>
+            <span class="hero-note">Verified history · clear reasons · your approval policy</span>
+          </div>
+        </div>
+        <div class="hero-ticker">
+          <p class="hero-ticker-label">Built around your workflow</p>
+          <div class="ticker-track">
+            <div class="ticker-inner" id="tickerInner">
+              <span>Agents</span>
+              <span>Tools</span>
+              <span>Verified outcomes</span>
+              <span>Human review</span>
+              <span>Existing infrastructure</span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="catalog">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>PRODUCT</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">Trust built on <em>what happened.</em></h2>
+          <p class="sec-sub reveal">
+            A focused reputation layer for teams operating agents and tools.
+          </p>
+          <div class="catalog reveal">
+            <div
+              class="catalog-list"
+              id="catalogList"
+              role="tablist"
+              aria-label="Product capabilities"
+            ></div>
+            <div class="catalog-detail" id="catalogDetail"></div>
+          </div>
+        </div>
+      </section>
+      <section id="what-we-do">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>YOUR INFRASTRUCTURE, MORE CONTEXT</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <div class="wwd">
+            <div class="lines reveal">
+              <div class="dim">Keep your security infrastructure.</div>
+              <div>Add verified operational history.</div>
+              <div class="green">Give reviewers <em>better evidence.</em></div>
+            </div>
+            <p class="tagline reveal">
+              Use Sentinel alongside gateways, firewalls, identity, and prompt guardrails. Its focus
+              is agent and tool outcomes over time. Cloudflare can remain your infrastructure
+              provider; a dedicated Cloudflare integration is not currently promised.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section id="how-it-works">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>HOW IT WORKS</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">From outcomes to <em>review.</em></h2>
+          <div class="hiw-grid">
+            <div class="hiw-steps">
+              <div class="hiw-step reveal">
+                <span class="step-tag"> <b>01</b> / IDENTIFY</span>
+                <h3>Keep the history attached to the right subject.</h3>
+                <p>
+                  Use stable agent and tool identities. A task title or prompt is not an identity.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"> <b>02</b> / VERIFY</span>
+                <h3>Learn from completed work.</h3>
+                <p>
+                  Tie outcomes to completion receipts and human corrections. Do not treat an agent’s
+                  self-reported success as proof.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"> <b>03</b> / EXPLAIN</span>
+                <h3>Show the evidence behind a recommendation.</h3>
+                <p>
+                  Read score, confidence, evidence maturity, and reason codes together. New subjects
+                  need review while their history develops.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"> <b>04</b> / OBSERVE</span>
+                <h3>Measure before enforcing.</h3>
+                <p>
+                  Compare proposed review routes with existing policy. Unavailable evidence stays
+                  visibly unavailable.
+                </p>
+              </div>
+              <div class="hiw-step reveal">
+                <span class="step-tag"> <b>05</b> / EVALUATE</span>
+                <h3>Earn a broader rollout.</h3>
+                <p>
+                  Agree on pilot goals and review measured failures, reviewer workload, and false
+                  alarms before enabling approval changes.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="feed">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>ILLUSTRATIVE EXAMPLE</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <div class="feed-grid">
+            <div class="reveal">
+              <h2 class="sec-title">A recommendation you can <em>question.</em></h2>
+              <p class="sec-sub">
+                Illustrative data, not a live service feed. A strong-looking score with little
+                evidence still deserves review.
+              </p>
+            </div>
+            <div class="terminal reveal">
+              <div class="terminal-bar">
+                <span class="terminal-title">Example observations · simulated</span>
+              </div>
+              <div class="terminal-body" id="termBody"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="use-cases">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>WHO IT HELPS</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">For teams responsible for <em>agent results.</em></h2>
+          <div class="uc-grid reveal">
+            <div class="uc-card">
+              <p class="kicker">Agent operators</p>
+              <h3>Find work that needs attention.</h3>
+              <p>Evaluate whether outcome history helps reviewers prioritize risky work.</p>
+            </div>
+            <div class="uc-card">
+              <p class="kicker">Tool platform teams</p>
+              <h3>Review tools with context.</h3>
+              <p>
+                Track version-specific outcomes rather than treating every tool call as equally
+                proven.
+              </p>
+            </div>
+            <div class="uc-card">
+              <p class="kicker">Quality teams</p>
+              <h3>Learn from corrections.</h3>
+              <p>Connect human review to a durable evidence trail for later decisions.</p>
+            </div>
+            <div class="uc-card">
+              <p class="kicker">Security teams</p>
+              <h3>Add operational history.</h3>
+              <p>
+                Keep perimeter and request inspection controls while evaluating a separate source of
+                evidence.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="integration">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>INTEGRATION</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">Start with an <em>observed workflow.</em></h2>
+          <p class="sec-sub reveal">
+            The current Company OS adapter reads an authenticated reputation endpoint and records an
+            advisory route. The pilot will validate the server contract, delivery receipts,
+            isolation, and operational behavior before broader availability.
+          </p>
+          <ul class="check-list reveal">
+            <li>Stable identities for agents and tools</li>
+            <li>Verified completion and correction evidence</li>
+            <li>Explicit confidence and evidence maturity</li>
+            <li>Observation first; approvals require a deliberate policy choice</li>
+          </ul>
+          <p class="sec-sub reveal">
+            No public service URL, SDK availability, webhook delivery, or performance guarantee is
+            promised by this preview.
+          </p>
+        </div>
+      </section>
+      <section id="tiers">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>DECISION CONTEXT</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">A score needs <em>context.</em></h2>
+          <div class="tiers reveal">
+            <div class="tier">
+              <div class="tier-name">New history</div>
+              <p class="tier-desc">
+                Cold-start and thin-file subjects remain candidates for review.
+              </p>
+            </div>
+            <div class="tier">
+              <div class="tier-name">Developing history</div>
+              <p class="tier-desc">
+                Look at verified outcomes and human corrections while confidence develops.
+              </p>
+            </div>
+            <div class="tier">
+              <div class="tier-name">Established history</div>
+              <p class="tier-desc">
+                Use mature evidence with your policy to consider normal, approval, or block routes.
+              </p>
+            </div>
+          </div>
+          <p class="tiers-note reveal">
+            Reputation is advisory by default. It does not override your authorization rules.
+          </p>
+        </div>
+      </section>
+      <section id="faq">
+        <div class="sh">
+          <div class="sh-inner">
+            <span> <span class="chev">〉</span>QUESTIONS</span>
+            <span class="fill"> </span>
+          </div>
+        </div>
+        <div class="section-body">
+          <h2 class="sec-title reveal">Clear expectations for a <em>pilot.</em></h2>
+          <div class="faq-list reveal">
+            <div class="faq-item">
+              <button class="faq-q" aria-expanded="false">
+                Does Sentinel replace Cloudflare?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                Sentinel is designed to add agent and tool outcome history alongside existing
+                infrastructure. Continue using your gateway, firewall, identity, and request
+                guardrails. A Cloudflare integration still needs to be designed and tested.
+              </div>
+            </div>
+            <div class="faq-item">
+              <button class="faq-q" aria-expanded="false">
+                Can a score automatically approve work?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                Observation is the starting point. Enforcing approval changes requires an explicit
+                policy decision and pilot validation. Missing evidence is not a positive trust
+                verdict.
+              </div>
+            </div>
+            <div class="faq-item">
+              <button class="faq-q" aria-expanded="false">
+                What will the pilot measure?<span class="qs">+</span>
+              </button>
+              <div class="faq-a">
+                Prevented failures, review workload, false alarms, coverage, delivery reliability,
+                and measured latency. Success thresholds and pilot pricing should be agreed before
+                the trial.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wordmark-cta" id="cta">
+        <div class="wm-card">
+          <div class="rot-line">Put agent trust<br />to the <em>test.</em></div>
+          <p class="sec-sub">
+            Pilot preparation is underway. Choose one recurring agent workflow, a current review
+            baseline, and a measurable success criterion.
+          </p>
+          <a href="#how-it-works" class="btn btn--green">Review the pilot approach</a>
+          <p class="wm-contact">
+            Preview material · contact and enrollment details are not yet published.
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="footer">
+      <div class="footer-edge">
+        <div class="footer-top">
+          <div class="footer-editorial">
+            <p class="statement">
+              Evidence for agent trust.<br />Alongside your <em>infrastructure.</em>
+            </p>
+            <p class="craft">Verified outcomes. Explainable review.</p>
+          </div>
+          <div class="footer-col">
+            <h4>Explore</h4>
+            <a href="#catalog">Product</a>
+            <a href="#how-it-works">Workflow</a>
+            <a href="#feed">Illustrative example</a>
+            <a href="#cta">Pilot approach</a>
+            <a href="/docs/">Documentation</a>
+          </div>
+          <div class="footer-col">
+            <h4>Availability</h4>
+            <p>Private pilot preparation.</p>
+            <p>
+              Privacy, terms, support, and security documentation must be completed before customer
+              onboarding.
+            </p>
+          </div>
+        </div>
+        <div class="footer-copy-row">
+          <span>© 2026 · Sentinel</span>
+          <span>Reviewable preview · not a production availability claim</span>
+        </div>
+        <div class="footer-wordmark" aria-hidden="true">Sentinel.</div>
+      </div>
+    </footer>
+    <script src="main.js"></script>
+  </body>
 </html>

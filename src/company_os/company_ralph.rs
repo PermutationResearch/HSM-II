@@ -97,7 +97,7 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
     let prompt = build_reviewer_prompt(&ctx);
 
     let _init_permit = ctx.worker_init_sem.acquire().await.ok();
-    let init_result = EnhancedPersonalAgent::initialize(ctx.home).await;
+    let init_result = EnhancedPersonalAgent::initialize_for_company(ctx.home).await;
     drop(_init_permit);
 
     let mut agent = match init_result {

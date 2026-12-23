@@ -501,7 +501,11 @@ pub enum ControlCommand {
     ProposeWorkGraph {
         proposal_ref: String,
     },
-    ClaimWork,
+    ClaimWork {
+        /// Advisory provenance for a guided claim. The server rechecks the offer and eligibility.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection_decision_id: Option<Uuid>,
+    },
     UpdateWork {
         transition: String,
         justification: String,

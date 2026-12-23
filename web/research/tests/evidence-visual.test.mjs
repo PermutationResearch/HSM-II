@@ -10,7 +10,7 @@ test('agent renders an exact validated visual from a current-turn evidence refer
  const payload={schema:'research-sensitivity/v1',product:'fixture',axes:[{id:'spread',op:'<=',thresholds:[1,2]}],cells:[[{samples:3,mean:.2},{samples:0,mean:null}]],outcome:{unit:'pct'},provenance:{source:'fixture'}};
  const tool={name:'research_workspace',description:'Fixture research',inputSchema:{type:'object',properties:{}},handler:()=>payload},events=[];let turn=0,reference;
  await runAgentTurn({toolMap:false,question:'Show the research evidence',tools:[tool],emit:event=>events.push(event),modelCall:async({messages,tools})=>{
-  if(turn++===0){assert.ok(tools.some(item=>item.function.name==='present_evidence_visual'));assert.match(messages[0].content,/avoid duplicating views marked already_displayed unless the user explicitly requests them/i);return {tool_calls:[{function:{name:'research_workspace',arguments:{}}}]}}
+  if(turn++===0){assert.ok(tools.some(item=>item.function.name==='present_evidence_visual'));assert.match(tools.find(item=>item.function.name==='present_evidence_visual').function.description,/avoid duplicating views marked already_displayed unless the user explicitly requests them/i,'the rule rides on its tool (tool notes, 2026-11-10)');return {tool_calls:[{function:{name:'research_workspace',arguments:{}}}]}}
   if(turn===2){const data=JSON.parse(messages.at(-1).content);reference=data.presentation_hints.evidence_id;assert.ok(reference);return {tool_calls:[{function:{name:'present_evidence_visual',arguments:{evidence_id:reference,visual_index:0}}}]}}
   return {content:'Here is the recorded evidence.'};
  }});

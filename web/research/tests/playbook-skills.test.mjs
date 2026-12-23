@@ -26,9 +26,9 @@ test('every playbook is a SKILL.md with routing in its frontmatter and behavior 
 });
 
 test('selection is exactly what it was when the playbooks were code (frozen 2026-11-08)', () => {
-  const table = [['What does THELMA say about NVDA?', 'thelma'], ['compare backpack vs hyperliquid btc', 'venue_compare'], ['top longs and shorts today', 'forecast'], ['what are the odds of a fed cut', 'polymarket_odds'], ['what if CPI comes in hot', 'scenario'], ['borrow rate against cbBTC on morpho', 'lending'], ['put BTC on my dashboard', 'cards'], ['remind me what we found about SOL', 'recall'], ['is there enough history to test this rule', 'data_check'], ['my saved watches since frozen', 'saved_rules'], ['compare ETH and SOL over 30 days', 'crypto_compare'], ['hello', null], ['Is BTC funding rich right now?', null]];
+  const table = [['What does THELMA say about NVDA?', 'thelma'], ['compare backpack vs hyperliquid btc', 'venue_compare'], ['top longs and shorts today', 'forecast'], ['what are the odds of a fed cut', 'polymarket_odds'], ['what if CPI comes in hot', 'scenario'], ['borrow rate against cbBTC on morpho', 'lending'], ['put BTC on my dashboard', 'cards'], ['remind me what we found about SOL', 'recall'], ['is there enough history to test this rule', 'data_check'], ['my saved watches since frozen', 'saved_rules'], ['compare ETH and SOL over 30 days', 'crypto_compare'], ['hello', null], ['Is BTC funding rich right now?', 'funding']]; // was null until the owner-approved funding route (2026-11-09)
   for (const [q, id] of table) assert.equal(selectPlaybook(q)?.id ?? null, id, q);
-  assert.deepEqual(PLAYBOOKS.map(p => p.id), ['data_check', 'recall', 'saved_rules', 'venue_compare', 'forecast', 'polymarket_odds', 'scenario', 'crypto_compare', 'lending', 'cards', 'thelma'], 'declared order breaks ties');
+  assert.deepEqual(PLAYBOOKS.map(p => p.id), ['data_check', 'recall', 'saved_rules', 'venue_compare', 'forecast', 'polymarket_odds', 'scenario', 'crypto_compare', 'lending', 'cards', 'thelma', 'funding'], 'declared order breaks ties');
 });
 
 test('the turn carries the whole playbook: guard first, state, steps, evaluation, answer, completion, commands', () => {

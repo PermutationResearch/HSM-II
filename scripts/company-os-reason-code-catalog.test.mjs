@@ -13,9 +13,16 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 test("the repository's named emitters are fully cataloged", () => {
   const report = audit({ catalog, repositoryRoot });
   assert.equal(report.ok, true, report.errors.join("\n"));
-  assert.equal(report.catalog.codeCount, 42);
-  assert.equal(report.observed.uniqueCodeCount, 42);
+  assert.equal(report.catalog.codeCount, 45);
+  assert.equal(report.observed.uniqueCodeCount, 45);
   assert.ok(report.observed.occurrenceCount >= report.observed.uniqueCodeCount);
+  assert.deepEqual(
+    report.occurrences
+      .filter(({ code }) => code === "extension_application_refused")
+      .map(({ source }) => source)
+      .sort(),
+    ["src/company_os/application_kernel.rs", "src/company_os/extension_transport.rs"],
+  );
 });
 
 test("an unknown value at a named emitter fails closed", () => {

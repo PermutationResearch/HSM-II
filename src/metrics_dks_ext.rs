@@ -74,7 +74,7 @@ impl AdaptiveCoupling {
         }
 
         // Update coupling every 10 observations
-        if self.history.len() >= 10 && self.history.len() % 10 == 0 {
+        if self.history.len() >= 10 && self.history.len().is_multiple_of(10) {
             self.update_coupling();
         }
     }

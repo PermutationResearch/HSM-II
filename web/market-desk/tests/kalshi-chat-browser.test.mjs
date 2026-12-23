@@ -64,6 +64,8 @@ try{
   assert.match(await page.locator('.strike-centre').innerText(),/crosses 50¢ near \$74,000/);
   assert.match(await page.locator('.strike-ladder').innerText(),/3 more strikes outside this window/);
   const top=page.locator('.card').filter({has:page.getByRole('heading',{name:'Most traded prediction markets'})});
+  assert.match(await top.innerText(),/Displayed contract is selected by trading volume, not necessarily the event favorite/);
+  assert.equal(await top.locator('.top-market').first().getAttribute('title'),'Most-traded contract: Gen.G wins?');
   assert.match(await top.innerText(),/Polymarket\s+USD traded in 24 h[\s\S]*1\s+LoL: Invictus Gaming vs Gen\.G\s+Yes 72\.5¢\s+\$17\.77M/);
   assert.match(await top.innerText(),/Kalshi\s+contracts traded in 24 h · ranked from 187\.9K open markets, 10 min old[\s\S]*College Football National Championship Winner\s+Wake Forest 2¢\s+3\.55M/);
   const lending=page.locator('.card').filter({has:page.getByRole('heading',{name:'Morpho lending · Robinhood Chain'})});

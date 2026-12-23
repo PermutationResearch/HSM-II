@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROUTING_CASES } from '../eval/routing-eval.mjs';
 
-export const CRITIC_FILES = Object.freeze(['eval/routing-eval.mjs', 'eval/golden-questions.mjs', 'eval/golden-tasks.mjs', 'core/grounded-numbers.mjs', 'core/numeric-grounding.mjs']);
+export const CRITIC_FILES = Object.freeze(['eval/routing-eval.mjs', 'eval/golden-questions.mjs', 'eval/golden-tasks.mjs', 'eval/product-cases.mjs', 'core/grounded-numbers.mjs', 'core/numeric-grounding.mjs']);
 const PKG = fileURLToPath(new URL('../', import.meta.url));
 
 /** The fingerprint of the critic as it is on disk: each file's hash, and one hash over them. */

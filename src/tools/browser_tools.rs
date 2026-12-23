@@ -428,7 +428,7 @@ impl KitesurfClient {
         let request = serde_json::json!({ "id": id, "method": method, "params": params });
         tokio::time::timeout(
             Duration::from_secs(15),
-            socket.send(Message::Text(request.to_string().into())),
+            socket.send(Message::Text(request.to_string())),
         )
         .await
         .map_err(|_| anyhow!("Kitesurf CDP send timed out"))?
@@ -2547,6 +2547,11 @@ mod tests {
 
     #[tokio::test]
     async fn browser_artifact_projection_is_run_scoped_and_close_failures_are_visible() {
+        // Browser provider settings are process-wide: hold the lock every
+        // Browserbase-fixture test holds, or a concurrent test's worker opens
+        // its session against this fixture (and ours against theirs).
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
         let state = FakeBrowserState::default();
         let app = Router::new()
             .route("/v1/sessions", post(fake_browser_http))

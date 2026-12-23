@@ -6,13 +6,17 @@ The strict envelope contains `language: "graphql"`, `document`, an optional `var
 
 ```graphql
 query PropertyCase($input: PropertyEvidenceInput!) {
-  propertyEvidence(input: $input) { answer }
+  propertyEvidence(input: $input) {
+    answer
+  }
 }
 ```
 
 ```graphql
 query OrdersCase($input: RecordedOrdersInput!) {
-  recordedOrders(input: $input) { measurements }
+  recordedOrders(input: $input) {
+    measurements
+  }
 }
 ```
 

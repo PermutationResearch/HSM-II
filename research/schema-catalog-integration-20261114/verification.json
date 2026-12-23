@@ -1,9 +1,7 @@
 {
   "schema": "hsm.integration_verification.v1",
   "base": "e8577eb0c75e5405f3fc5833ab5e5379f82a52e3",
-  "picks": [
-    "881af389732a2953e5133e65704ee020df02c2f5"
-  ],
+  "picks": ["881af389732a2953e5133e65704ee020df02c2f5"],
   "tree": "f2d7e4edf21442d8a2efd10f45c9c96277f8d5f9",
   "started_at": "2026-11-14T07:00:19.832Z",
   "status": "integration_verified",

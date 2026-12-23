@@ -1,0 +1,1 @@
+python3 -m unittest tests.test_ai_history_vault.WithVaultTests.test_the_command_exit_status_is_returned_and_the_vault_still_detached

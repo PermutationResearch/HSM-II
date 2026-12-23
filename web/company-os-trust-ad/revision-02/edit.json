@@ -3,15 +3,65 @@
   "explanation_source": "/Users/cno/Library/Messages/Attachments/11/01/EDC711C1-B2C1-4112-9C6A-096E7659FB60/att.T1QMqmDIub4G-Tm_x1X3Nrk36XZClcy0sLaDa0hlv_w.mov",
   "duration": 45,
   "scenes": [
-    {"start":0,"end":3.666667,"visual":"Original counters and particle field","text":"AI can do the work now."},
-    {"start":3.666667,"end":6.866667,"visual":"Original email, message, invoice and call montage","text":"Emails. Messages. Invoices. Calls."},
-    {"start":6.866667,"end":12.066667,"visual":"Original floating tools and conversation choreography","text":"Company OS brings it together."},
-    {"start":12.066667,"end":18.266667,"visual":"Original typed brand reveal and company profile","text":"It knows your goals, your people, and who should decide."},
-    {"start":18.266667,"end":23.3,"visual":"Original desktop monitor and task workflow","text":"Every task has a human owner, a history, and evidence."},
-    {"start":23.3,"end":29.233333,"visual":"Original agent execution, permissions and approval","text":"Agents work inside your limits. Anything important waits for your approval."},
-    {"start":29.233333,"end":34.133333,"visual":"Original receipt and company memory cards","text":"Every step leaves a receipt. Learning is reviewed before it's used."},
-    {"start":34.133333,"end":38.2,"visual":"Original nine-tile connectors grid","text":"New models must pass your tests."},
-    {"start":38.2,"end":42,"visual":"Original COS lockup and settle","text":"Your servers. Your data. Your rules."},
-    {"start":42,"end":45,"visual":"Original COS ending","text":"Company OS. Work you can trust."}
+    {
+      "start": 0,
+      "end": 3.666667,
+      "visual": "Original counters and particle field",
+      "text": "AI can do the work now."
+    },
+    {
+      "start": 3.666667,
+      "end": 6.866667,
+      "visual": "Original email, message, invoice and call montage",
+      "text": "Emails. Messages. Invoices. Calls."
+    },
+    {
+      "start": 6.866667,
+      "end": 12.066667,
+      "visual": "Original floating tools and conversation choreography",
+      "text": "Company OS brings it together."
+    },
+    {
+      "start": 12.066667,
+      "end": 18.266667,
+      "visual": "Original typed brand reveal and company profile",
+      "text": "It knows your goals, your people, and who should decide."
+    },
+    {
+      "start": 18.266667,
+      "end": 23.3,
+      "visual": "Original desktop monitor and task workflow",
+      "text": "Every task has a human owner, a history, and evidence."
+    },
+    {
+      "start": 23.3,
+      "end": 29.233333,
+      "visual": "Original agent execution, permissions and approval",
+      "text": "Agents work inside your limits. Anything important waits for your approval."
+    },
+    {
+      "start": 29.233333,
+      "end": 34.133333,
+      "visual": "Original receipt and company memory cards",
+      "text": "Every step leaves a receipt. Learning is reviewed before it's used."
+    },
+    {
+      "start": 34.133333,
+      "end": 38.2,
+      "visual": "Original nine-tile connectors grid",
+      "text": "New models must pass your tests."
+    },
+    {
+      "start": 38.2,
+      "end": 42,
+      "visual": "Original COS lockup and settle",
+      "text": "Your servers. Your data. Your rules."
+    },
+    {
+      "start": 42,
+      "end": 45,
+      "visual": "Original COS ending",
+      "text": "Company OS. Work you can trust."
+    }
   ]
 }

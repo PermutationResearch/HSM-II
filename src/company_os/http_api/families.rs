@@ -146,6 +146,8 @@ pub(super) fn self_improvement_routes() -> Router<ConsoleState> {
         .merge(os::dsh_adaptation_catalog::router())
         .merge(os::improvement_episodes_http::router())
         .merge(os::decision_curation::router())
+        .merge(os::training_datasets::router())
+        .merge(os::model_releases::router())
         .merge(os::quality_ratchet::router())
         .merge(os::self_improvement::router())
         .merge(os::store_promotion::router())

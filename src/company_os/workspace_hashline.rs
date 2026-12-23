@@ -35,7 +35,7 @@
 //! The executor worker's default kernel profile is workspace-read-only, so its
 //! only sanctioned publication path is this governed tool bridge. Residual
 //! migration work remains outside this lane: other in-process `ToolRegistry`
-//! consumers and the optional `claude-harness` Claude-CLI driver's builtin
+//! consumers and vendor Claude-CLI drivers' builtin
 //! Edit/Write must still converge on the same workspace-effect boundary.
 
 use std::path::{Path, PathBuf};

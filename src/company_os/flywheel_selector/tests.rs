@@ -328,8 +328,19 @@ async fn selector_excludes_blocked_human_and_capability_mismatched_work(pool: Pg
     sqlx::query("INSERT INTO company_agents(company_id,name,capabilities) VALUES($1,'rust-agent','rust,sql')")
             .bind(company_id).execute(&pool).await.unwrap();
     let ready: Uuid = sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,priority,display_number,capability_refs) VALUES($1,'Ready','open',10,1,'[{\"kind\":\"skill\",\"ref\":\"rust\"}]') RETURNING id",
-        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        "INSERT INTO tasks(company_id,title,state,priority,display_number,capability_refs) \
+         VALUES($1,'Ready','open',10,1,$2) RETURNING id",
+    )
+    .bind(company_id)
+    .bind(SqlxJson(json!([
+        {"ref":" Rust "},
+        {"kind":"skill","ref":"python","role":"optional"},
+        {"kind":"skill","ref":"go","role":" Advisory "},
+        {"kind":"skill","ref":"ruby","role":"related"}
+    ])))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let blocked: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,priority,display_number) VALUES($1,'Blocked','open',99,2) RETURNING id",
         ).bind(company_id).fetch_one(&pool).await.unwrap();
@@ -353,9 +364,10 @@ async fn selector_excludes_blocked_human_and_capability_mismatched_work(pool: Pg
     let ranked = rank_ready_tasks(&pool, company_id, Some("rust-agent"), 20)
         .await
         .unwrap();
-    assert_eq!(ranked.len(), 1);
+    assert_eq!(ranked.len(), 1, "optional skills must not hide ready work");
     assert_eq!(ranked[0].task_id, ready);
     assert_eq!(ranked[0].capability_fit, "exact");
+    assert_eq!(ranked[0].required_skills, vec!["rust"]);
     assert!(ranked[0].advisory_only);
     assert!(
         rank_ready_tasks(&pool, company_id, Some("missing-agent"), 20)

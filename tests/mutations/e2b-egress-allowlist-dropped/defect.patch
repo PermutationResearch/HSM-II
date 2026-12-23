@@ -1,0 +1,14 @@
+diff --git a/crates/company-os-remote-exec/src/e2b.rs b/crates/company-os-remote-exec/src/e2b.rs
+index eca079bbf..c3c0630b7 100644
+--- a/crates/company-os-remote-exec/src/e2b.rs
++++ b/crates/company-os-remote-exec/src/e2b.rs
+@@ -302,9 +302,6 @@ fn egress_policy(entries: &[String]) -> Result<EgressPolicy> {
+         if !well_formed {
+             bail!("egress entry {raw:?} is not a domain, wildcard domain, IP, or CIDR");
+         }
+-        if !allow.contains(&entry) {
+-            allow.push(entry);
+-        }
+     }
+     Ok(if allow.is_empty() {
+         EgressPolicy {

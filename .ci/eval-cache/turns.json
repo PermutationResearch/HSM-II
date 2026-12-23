@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "turns": [
+    {
+      "slot": 1,
+      "count": 18,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_start", "call": 1, "finalizer": false },
+        { "kind": "tool_error", "call": 1, "finalizer": false },
+        { "kind": "tool_start", "call": 2, "finalizer": true },
+        { "kind": "tool_error", "call": 2, "finalizer": true },
+        { "kind": "tool_start", "call": 3, "finalizer": true },
+        { "kind": "tool_error", "call": 3, "finalizer": true },
+        { "kind": "tool_start", "call": 4, "finalizer": true },
+        { "kind": "tool_error", "call": 4, "finalizer": true },
+        { "kind": "tool_start", "call": 5, "finalizer": true },
+        { "kind": "tool_error", "call": 5, "finalizer": true },
+        { "kind": "tool_start", "call": 6, "finalizer": true },
+        { "kind": "tool_error", "call": 6, "finalizer": true },
+        { "kind": "tool_start", "call": 7, "finalizer": true },
+        { "kind": "tool_error", "call": 7, "finalizer": true },
+        {
+          "kind": "done",
+          "chars": 1310,
+          "ok": false,
+          "worker_evidence": false,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        },
+        { "kind": "error", "worker_evidence": false, "telemetry_timeout": false },
+        {
+          "kind": "done",
+          "chars": 0,
+          "ok": false,
+          "worker_evidence": false,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 2,
+      "count": 6,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_start", "call": 1, "finalizer": false },
+        { "kind": "tool_complete", "call": 1, "finalizer": false },
+        { "kind": "tool_start", "call": 2, "finalizer": false },
+        { "kind": "tool_complete", "call": 2, "finalizer": false },
+        {
+          "kind": "done",
+          "chars": 1056,
+          "ok": true,
+          "worker_evidence": true,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 3,
+      "count": 10,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_start", "call": 1, "finalizer": true },
+        { "kind": "tool_error", "call": 1, "finalizer": true },
+        { "kind": "tool_start", "call": 2, "finalizer": true },
+        { "kind": "tool_error", "call": 2, "finalizer": true },
+        { "kind": "tool_start", "call": 3, "finalizer": false },
+        { "kind": "tool_complete", "call": 3, "finalizer": false },
+        { "kind": "tool_start", "call": 4, "finalizer": false },
+        { "kind": "tool_complete", "call": 4, "finalizer": false },
+        {
+          "kind": "done",
+          "chars": 182,
+          "ok": true,
+          "worker_evidence": true,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 4,
+      "count": 12,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_start", "call": 1, "finalizer": false },
+        { "kind": "tool_complete", "call": 1, "finalizer": false },
+        { "kind": "tool_start", "call": 2, "finalizer": false },
+        { "kind": "tool_complete", "call": 2, "finalizer": false },
+        { "kind": "tool_start", "call": 3, "finalizer": true },
+        { "kind": "tool_error", "call": 3, "finalizer": true },
+        { "kind": "tool_start", "call": 4, "finalizer": false },
+        { "kind": "tool_complete", "call": 4, "finalizer": false },
+        { "kind": "tool_start", "call": 5, "finalizer": true },
+        { "kind": "tool_error", "call": 5, "finalizer": true },
+        {
+          "kind": "done",
+          "chars": 2000,
+          "ok": true,
+          "worker_evidence": true,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 5,
+      "count": 2,
+      "events": [
+        { "kind": "phase" },
+        {
+          "kind": "done",
+          "chars": 396,
+          "ok": false,
+          "worker_evidence": false,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 6,
+      "count": 12,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_start", "call": 1, "finalizer": true },
+        { "kind": "tool_error", "call": 1, "finalizer": true },
+        { "kind": "tool_start", "call": 2, "finalizer": true },
+        { "kind": "tool_error", "call": 2, "finalizer": true },
+        { "kind": "tool_start", "call": 3, "finalizer": true },
+        { "kind": "tool_error", "call": 3, "finalizer": true },
+        { "kind": "tool_start", "call": 4, "finalizer": true },
+        { "kind": "tool_error", "call": 4, "finalizer": true },
+        { "kind": "tool_start", "call": 5, "finalizer": true },
+        { "kind": "tool_error", "call": 5, "finalizer": true },
+        {
+          "kind": "done",
+          "chars": 139,
+          "ok": false,
+          "worker_evidence": false,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 7,
+      "count": 12,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_start", "call": 1, "finalizer": false },
+        { "kind": "tool_complete", "call": 1, "finalizer": false },
+        { "kind": "tool_start", "call": 2, "finalizer": false },
+        { "kind": "tool_complete", "call": 2, "finalizer": false },
+        { "kind": "tool_start", "call": 3, "finalizer": false },
+        { "kind": "tool_complete", "call": 3, "finalizer": false },
+        { "kind": "tool_start", "call": 4, "finalizer": false },
+        { "kind": "tool_complete", "call": 4, "finalizer": false },
+        { "kind": "tool_start", "call": 5, "finalizer": false },
+        { "kind": "tool_complete", "call": 5, "finalizer": false },
+        {
+          "kind": "done",
+          "chars": 2000,
+          "ok": true,
+          "worker_evidence": true,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    },
+    {
+      "slot": 8,
+      "count": 5,
+      "events": [
+        { "kind": "phase" },
+        { "kind": "tool_error", "call": 1, "finalizer": false },
+        { "kind": "tool_start", "call": 2, "finalizer": true },
+        { "kind": "tool_error", "call": 2, "finalizer": true },
+        {
+          "kind": "done",
+          "chars": 1536,
+          "ok": false,
+          "worker_evidence": false,
+          "execution_verified": false,
+          "finalized": false,
+          "pending": false,
+          "running": false
+        }
+      ]
+    }
+  ]
+}

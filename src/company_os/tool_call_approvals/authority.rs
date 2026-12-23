@@ -252,10 +252,7 @@ pub(crate) fn declared_authority_refusal(
     role: &str,
     request_payload: &Value,
 ) -> Option<(StatusCode, Json<Value>)> {
-    let Some(declared) = request_payload.get(super::super::agent_oversight::REQUIRED_AUTHORITY_KEY)
-    else {
-        return None;
-    };
+    let declared = request_payload.get(super::super::agent_oversight::REQUIRED_AUTHORITY_KEY)?;
     match declared.as_str().map(str::trim) {
         Some(authority) if authority.eq_ignore_ascii_case("owner") => {
             if role.eq_ignore_ascii_case("owner") {

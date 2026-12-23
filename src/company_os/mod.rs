@@ -20,6 +20,7 @@ pub mod agent_chat_queue;
 mod agent_chat_skill_routing;
 pub mod agent_file_leases;
 mod agent_hooks;
+mod agent_instance;
 mod agent_oversight;
 mod agent_runs;
 mod agent_runtime;
@@ -33,7 +34,9 @@ pub mod attended_session;
 pub mod chat_history;
 pub mod chat_memory;
 pub mod chat_memory_store;
+mod coaching_context;
 mod human_preferences;
+mod provider_conversation;
 mod run_capability_actions;
 mod run_capability_evidence;
 pub(crate) mod run_capability_grant;
@@ -102,6 +105,7 @@ pub(crate) mod run_cancellation;
 pub mod run_fork;
 pub mod run_fork_execution;
 mod run_story;
+pub mod session_gateway;
 pub mod session_kernel;
 mod session_projection;
 pub(crate) mod setup_readiness;
@@ -159,6 +163,7 @@ pub mod dead_star;
 mod decision_action_bindings_http;
 #[cfg(feature = "decision-calibration")]
 pub(crate) mod decision_calibration;
+#[cfg(feature = "self-improvement")]
 mod decision_curation;
 mod decision_episodes_http;
 pub(crate) mod decision_evidence;
@@ -185,6 +190,10 @@ mod eval_packs;
 mod event_provenance;
 pub mod fleet_telemetry;
 mod improvement_episodes_http;
+#[cfg(feature = "self-improvement")]
+mod model_releases;
+#[cfg(feature = "self-improvement")]
+mod training_datasets;
 
 // One test per escalation-emitting site, calling the same named seams the
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).

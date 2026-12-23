@@ -12,6 +12,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::host_model_binding::HostModelBinding;
+use super::model_governance::transport;
 pub use super::spend_projection::ProjectedUsage;
 use super::spend_projection::{
     self, ModelPrice, PriceSource, PricedRung, SpendDecision, SpendHeadroom,
@@ -33,6 +34,8 @@ pub struct ActiveLlmGateway {
     /// Provider endpoints captured with the same gateway authority snapshot.
     pub openrouter_base_url: String,
     pub ollama_base_url: Option<String>,
+    pub(crate) vllm: Option<transport::LocalServer>,
+    pub(crate) sglang: Option<transport::LocalServer>,
     pub tokens_this_run: std::sync::Arc<AtomicUsize>,
     /// Provider calls logged so far in this run; the 1-based sequence number
     /// is the call's turn index in the gateway usage log.
@@ -80,6 +83,8 @@ impl ActiveLlmGateway {
             openrouter_api_key: None,
             openrouter_base_url: "https://openrouter.ai/api/v1".into(),
             ollama_base_url: None,
+            vllm: None,
+            sglang: None,
             tokens_this_run: Arc::new(AtomicUsize::new(0)),
             calls_this_run: Arc::new(AtomicUsize::new(0)),
             api_token_sha256: None,
@@ -158,22 +163,19 @@ pub async fn active_or_adopted_binding_for_model(model: &str) -> Result<HostMode
     let gateway = peek_active().ok_or_else(|| {
         "auxiliary model execution requires a Company gateway or host model binding".to_string()
     })?;
-    let adopted: Option<String> =
-        sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
-            .bind(gateway.company_id)
-            .fetch_optional(&gateway.pool)
-            .await
-            .map_err(|error| format!("adopted Company model lookup failed: {error}"))?;
+    let adopted = transport::load(&gateway.pool, gateway.company_id)
+        .await
+        .map_err(|error| format!("adopted Company model lookup failed: {error}"))?;
     let Some(adopted) = adopted else {
         return Err("no adopted Company model is available for auxiliary execution".into());
     };
-    if adopted != model {
+    if adopted.model_id != model {
         return Err(format!(
             "auxiliary model {:?} is not the adopted Company model {:?}",
-            model, adopted
+            model, adopted.model_id
         ));
     }
-    HostModelBinding::company_adopted_fallback(&adopted)
+    adopted.binding()
 }
 
 pub fn peek_active() -> Option<ActiveLlmGateway> {
@@ -1453,17 +1455,11 @@ pub async fn enter_company_llm_scope(
     let openrouter_base_url = if credential_boundary.is_enforced() {
         company_os_core::credential_boundary::OPENROUTER_GATEWAY_URL.to_owned()
     } else {
-        std::env::var("OPENROUTER_BASE_URL")
-            .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned())
+        crate::llm::client::openrouter_endpoint()?
     };
-    let ollama_base_url = if credential_boundary.is_enforced() {
-        None
-    } else {
-        std::env::var("OLLAMA_URL")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| format!("{}/v1", value.trim_end_matches('/')))
-    };
+    let local_allowed = !credential_boundary.is_enforced();
+    let ollama_base_url = local_allowed.then(transport::ollama_endpoint);
+    transport::verify_run(pool, company_id, run_id).await?;
     credential_boundary
         .validate_provider(
             "openrouter",
@@ -1558,6 +1554,12 @@ pub async fn enter_company_llm_scope(
         openrouter_api_key,
         openrouter_base_url,
         ollama_base_url,
+        vllm: local_allowed
+            .then(|| transport::local_server("vllm"))
+            .flatten(),
+        sglang: local_allowed
+            .then(|| transport::local_server("sglang"))
+            .flatten(),
         tokens_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         calls_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         api_token_sha256: bearer_sha256,

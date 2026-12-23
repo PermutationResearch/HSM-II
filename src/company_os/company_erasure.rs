@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 pub(crate) const ROOT_APPLIANCE_WORKSPACES: &str = "appliance_workspaces";
 pub(crate) const ROOT_TRACE_EXPORTS: &str = "trace_exports";
+const ROOT_MODEL_TENANTS: &str = "model_release_tenants";
 const DRAIN_BATCH: i64 = 500;
 
 /// One server-managed directory root, resolved from configuration.
@@ -49,7 +50,7 @@ pub(crate) struct ManagedRoot {
 
 /// The managed roots this process writes company data under.
 pub(crate) fn configured_managed_roots() -> Vec<ManagedRoot> {
-    vec![
+    let mut roots = vec![
         ManagedRoot {
             kind: ROOT_APPLIANCE_WORKSPACES,
             path: crate::harness::appliance_home().join("workspaces"),
@@ -58,7 +59,17 @@ pub(crate) fn configured_managed_roots() -> Vec<ManagedRoot> {
             kind: ROOT_TRACE_EXPORTS,
             path: super::trace_router::export_root(),
         },
-    ]
+    ];
+    if let Some(path) = std::env::var_os("HSM_COMPANY_MODEL_RELEASE_ROOT")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        roots.push(ManagedRoot {
+            kind: ROOT_MODEL_TENANTS,
+            path: path.join("tenants"),
+        });
+    }
+    roots
 }
 
 /// True when `entry` under a root of `kind` holds data of `company_id` only.
@@ -76,7 +87,7 @@ pub(crate) fn entry_belongs_to_company(kind: &str, entry: &str, company_id: Uuid
             entry.starts_with(&format!("agent-chat-{company_id}-"))
                 || entry.starts_with(&format!("worker-{}-", company_id.simple()))
         }
-        ROOT_TRACE_EXPORTS => entry == company_id.to_string(),
+        ROOT_TRACE_EXPORTS | ROOT_MODEL_TENANTS => entry == company_id.to_string(),
         _ => false,
     }
 }
@@ -136,7 +147,25 @@ pub(crate) async fn enqueue_company_erasure_tx(
 
     let mut queued_directories = 0;
     for root in roots {
-        for entry in company_entries(root, company_id).await {
+        let entries = match company_entries(root, company_id).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                sqlx::query(
+                    "INSERT INTO company_erasure_outbox
+                    (company_id,deletion_receipt_id,target_kind,root_kind,last_error)
+                    VALUES ($1,$2,'managed_root_scan',$3,left($4,1000))",
+                )
+                .bind(company_id)
+                .bind(deletion_receipt_id)
+                .bind(root.kind)
+                .bind(error.to_string())
+                .execute(&mut **tx)
+                .await?;
+                queued_directories += 1;
+                continue;
+            }
+        };
+        for entry in entries {
             sqlx::query(
                 r#"INSERT INTO company_erasure_outbox
                        (company_id, deletion_receipt_id, target_kind, root_kind, entry)
@@ -157,28 +186,36 @@ pub(crate) async fn enqueue_company_erasure_tx(
     })
 }
 
-/// Directory entries under `root` that belong to `company_id`. A missing or
-/// unreadable root has none.
-async fn company_entries(root: &ManagedRoot, company_id: Uuid) -> Vec<String> {
-    let Ok(mut reader) = tokio::fs::read_dir(&root.path).await else {
-        return Vec::new();
+async fn company_entries(root: &ManagedRoot, company_id: Uuid) -> std::io::Result<Vec<String>> {
+    let mut reader = match tokio::fs::read_dir(&root.path).await {
+        Ok(reader) => reader,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
     let mut entries = Vec::new();
-    while let Ok(Some(entry)) = reader.next_entry().await {
+    while let Some(entry) = reader.next_entry().await? {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         if !entry_belongs_to_company(root.kind, &name, company_id) {
             continue;
         }
-        if let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await {
-            if meta.is_dir() {
-                entries.push(name);
-            }
+        if tokio::fs::symlink_metadata(entry.path()).await?.is_dir() {
+            entries.push(name);
         }
     }
     entries.sort();
-    entries
+    Ok(entries)
+}
+
+async fn erase_after_scan(root: &ManagedRoot, company: Uuid) -> Result<(), String> {
+    for entry in company_entries(root, company)
+        .await
+        .map_err(|e| format!("scan managed root: {e}"))?
+    {
+        erase_managed_directory(&root.path, &entry).await?;
+    }
+    Ok(())
 }
 
 /// Remove one managed directory, refusing anything that is not a real
@@ -261,6 +298,13 @@ where
                     delete_object(bucket, key).await
                 }
             }
+            "managed_root_scan" => {
+                let kind: String = row.get("root_kind");
+                match roots.iter().find(|root| root.kind == kind) {
+                    Some(root) => erase_after_scan(root, row_company).await,
+                    None => Err(format!("managed root {kind} is not configured")),
+                }
+            }
             "managed_directory" => {
                 let kind: String = row.get("root_kind");
                 let entry: String = row.get("entry");
@@ -325,6 +369,59 @@ pub(crate) async fn drain_configured_erasure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn unreadable_root_is_retried_without_erasing_siblings(pool: PgPool) {
+        let temp = tempfile::tempdir().unwrap();
+        let company = Uuid::new_v4();
+        let path = temp.path().join("tenants");
+        tokio::fs::write(&path, b"not a directory").await.unwrap();
+        let roots = [ManagedRoot {
+            kind: "model_release_tenants",
+            path: path.clone(),
+        }];
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,'Training')")
+            .bind(company)
+            .bind(company.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO company_world_events(company_id,kind,name,actor,actor_kind) VALUES ($1,'requested','example','owner','human'),($1,'call_failed','example','owner','human')")
+            .bind(company).execute(&mut *tx).await.unwrap();
+        let receipt = Uuid::new_v4();
+        sqlx::query("INSERT INTO company_deletion_receipts(id,company_id,actor,action,subject_id,payload) VALUES($1,$2,'owner','company_deleted',$2,'{}'::jsonb)")
+            .bind(receipt).bind(company).execute(&mut *tx).await.unwrap();
+        enqueue_company_erasure_tx(&mut tx, company, receipt, &roots)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM companies WHERE id=$1")
+            .bind(company)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let drain = || {
+            drain_erasure_outbox(&pool, Some(company), &roots, false, |_, _| async {
+                unreachable!()
+            })
+        };
+        let failed = drain().await.unwrap();
+        assert_eq!(failed.still_pending, 1);
+        assert!(!failed.errors.is_empty());
+        tokio::fs::remove_file(&path).await.unwrap();
+        let adapter = path.join(company.to_string()).join("checkpoints");
+        let sibling = path.join(Uuid::new_v4().to_string());
+        tokio::fs::create_dir_all(&adapter).await.unwrap();
+        tokio::fs::write(adapter.join("weights"), b"private")
+            .await
+            .unwrap();
+        tokio::fs::create_dir(&sibling).await.unwrap();
+        assert_eq!(drain().await.unwrap().erased, 1);
+        assert!(!adapter.exists());
+        assert!(sibling.exists());
+        assert_eq!(drain().await.unwrap().erased, 0);
+    }
 
     #[test]
     fn only_the_companys_own_entries_and_keys_match() {

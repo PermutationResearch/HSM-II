@@ -61,7 +61,7 @@ impl RemoteExecutor {
         grant: &SignedGrant,
         expected_memory_digest: &str,
     ) -> Result<Self> {
-        let client = SandboxClient::new(sandbox.address(), grant);
+        let client = SandboxClient::new(sandbox.endpoint(), grant);
         let health = client.health().context("sandbox health check")?;
         if health.memory_projection_digest != expected_memory_digest {
             bail!(

@@ -101,7 +101,7 @@ impl StreamRuleIntervention {
 
     #[must_use]
     pub fn digest(&self) -> String {
-        let canonical = canonical_json(&serde_json::to_value(self).unwrap_or_else(|_| Value::Null));
+        let canonical = canonical_json(&serde_json::to_value(self).unwrap_or(Value::Null));
         format!(
             "sha256:{:x}",
             Sha256::digest(canonical.to_string().as_bytes())

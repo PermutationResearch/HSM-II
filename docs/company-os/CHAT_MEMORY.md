@@ -166,9 +166,12 @@ must make; nothing here changes the desktop by itself.
   caps it to 6 KB, and its model has no `chat_zoom`. It should call
   `/agent-chat` with `companion_agent_id`, which retires the `runtime/v1`
   private history.
-- **Governed Pi/OMP/Codex/Claude Code launches** still keep their providers'
-  own session files. The plan is for the broker to read this host memory, not
-  a second store.
+- **Governed Pi/OMP/Codex/Claude Code launches** keep their providers' own
+  session files as a working copy. The broker's ACP recorder writes each user
+  prompt and final reply into this host memory (a `chat_threads` row keyed
+  `acp-session:<id>` for the grant's principal) and rebuilds a lost provider
+  session from it; see `DURABLE_SESSION_HISTORY.md`. Tool calls inside those
+  sessions are still recorded as digests only.
 
 ## Verification
 

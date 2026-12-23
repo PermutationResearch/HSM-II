@@ -14,7 +14,7 @@
  * ## Where governance lives
  *
  * Tool calls go straight from the CLI to the executor's MCP server — the same
- * governed registry `services/claude-harness` has driven in production. The
+ * governed registry the retired Claude harness drove in production. The
  * shim is NOT in the tool path and deliberately owns no capability of its own:
  * it translates a stream and nothing else.
  *
@@ -238,7 +238,7 @@ export const MCP_SERVER_NAME = 'executor';
  * The executor's MCP tool surface.
  *
  * Mirrors `EXECUTOR_MODE_ALLOWED_TOOLS` in
- * `services/claude-harness/src/runner.ts`. The CLI calls `execute` with code
+ * the retired Claude harness runner. The CLI calls `execute` with code
  * that calls into the tool registry; the run's granted capabilities are
  * enforced there, not by this list.
  */

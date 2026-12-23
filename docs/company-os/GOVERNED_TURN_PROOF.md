@@ -71,7 +71,7 @@ satisfy `governed_tool`.
 
 | Symptom | Look at |
 |---|---|
-| `FAIL admission` with `error sending request for url (…/agent-runs)` | Host not listening or a handler panic. See the 2026-10-07 entry in `tasks/lessons.md`; check `companyos status` and the console log. |
+| `FAIL admission` with `error sending request for url (…/agent-runs)` | The host is not listening yet, or the desktop's 8 s client timeout expired. A handler panic now returns HTTP 500 `handler_panicked` (`CatchPanicLayer` in `compose_console`, test `console::handler_panic_tests`), not a dropped connection. Check `companyos status` and the console log. |
 | `governed_tool` fails, `model_turn` passes | The model answered without calling a tool, or only called `todo`. Rerun with a `--prompt` that requires a file read. If the tool ran but no event exists, check that the broker set `HSM_COMPANY_OS_TUI_EVIDENCE=1` (`scripts/provider-broker-implementation`). |
 | `model_turn` fails | The run-evidence extension did not load or could not post. Check the broker's `--extension` arguments and OMP's stderr. |
 | `run_finished` or `finish_receipt` fails, chat printed no receipt | Settlement failed. Chat stderr names the reason (`terminal_run_inactive`, `terminal_model_binding_mismatch`, an expired grant). |

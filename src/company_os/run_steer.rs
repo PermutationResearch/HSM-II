@@ -881,6 +881,7 @@ pub async fn send_nudge(
     if trimmed.is_empty() || trimmed.len() > MAX_STEER_BYTES {
         return Err(NudgeError::InvalidPayload);
     }
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let (authority_label, source_run_id) = match authority {
         NudgeAuthority::ParentRun { source_run_id } => {
             let is_ancestor: bool = sqlx::query_scalar(
@@ -892,7 +893,7 @@ pub async fn send_nudge(
             .bind(company_id)
             .bind(task_id)
             .bind(source_run_id)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
             if !is_ancestor {
                 return Err(NudgeError::NotAuthorized);
@@ -903,7 +904,6 @@ pub async fn send_nudge(
     };
     let body = super::work_package_governance::redact_text(trimmed);
 
-    let mut tx = pool.begin().await?;
     let pending: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM run_nudges WHERE company_id=$1 AND task_id=$2 AND delivered_at IS NULL",
     )
@@ -979,7 +979,7 @@ pub async fn claim_pending_nudges(
     task_id: Uuid,
     run_id: Uuid,
 ) -> Result<Vec<ClaimedNudge>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
         r#"UPDATE run_nudges SET delivered_at = clock_timestamp(), delivered_run_id = $3
            WHERE id IN (

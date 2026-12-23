@@ -1,0 +1,111 @@
+# Company Console test files that npm test does not run, as of 2026-10-17.
+# scripts/console-orphan-tests.mjs fails on any other file outside the chain,
+# and on an entry here that is now run or deleted, so this list only shrinks.
+# To shrink it: add the file to the test chain in web/company-console/package.json
+# (after seeing it pass), or delete the test.
+
+# Run by a script outside the npm test chain (34).
+scripts/admission-surface-browser.test.mjs  # npm run test:admission:browser
+scripts/agent-chat-coordination-contract.test.mjs  # npm run test:agent-chat-coordination
+scripts/attention-inbox.test.mjs  # npm run test:workspace-control
+scripts/cli-auth-routes.test.mjs  # npm run test:cli-auth
+scripts/cli-auth-scopes.test.mjs  # npm run test:cli-auth
+scripts/cli-authorization-model.test.mjs  # npm run test:cli-auth
+scripts/cli-authorize-flow.test.mjs  # npm run test:cli-auth
+scripts/company-os-quality-context.test.mjs  # npm run test:quality-context
+scripts/company-wedge-finder-surface.test.mjs  # npm run test:company-wedge
+scripts/company-wedge-recommendation.test.mjs  # npm run test:company-wedge
+scripts/coordination-surface-browser.test.mjs  # npm run test:coordination:browser
+scripts/coordination-surface-contract.test.mjs  # npm run test:coordination
+scripts/delegated-child-log.test.mjs  # npm run test:delegated-child-log
+scripts/openui-browser.test.mjs  # npm run test:openui:browser
+scripts/openui-markdown.test.mjs  # npm run test:openui
+scripts/openui-route.test.mjs  # npm run test:openui:host
+scripts/openui-server.test.mjs  # npm run test:openui:host
+scripts/openui-surface-storage.test.mjs  # npm run test:openui:host
+scripts/operator-login-rendered.test.mjs  # npm run test:operator-login
+scripts/recovery-control-fixture-matrix.test.mjs  # npm run test:recovery-control
+scripts/recovery-control-runtime-fixture.test.mjs  # npm run test:recovery-control
+scripts/scenario-economics-browser.test.mjs  # npm run test:workflow-economics:browser
+scripts/visual-html-sandbox-browser.test.mjs  # npm run test:visual-blocks:browser
+scripts/visual-html-stream-browser.test.mjs  # npm run test:visual-blocks:browser
+scripts/web-clone-model.test.mjs  # npm run test:web-clone
+scripts/web-clone-surface-contract.test.mjs  # npm run test:web-clone
+scripts/workspace-diff-review-browser.test.mjs  # npm run test:workspace-diff-review:browser
+scripts/workspace-diff-review-bundle-budget.test.mjs  # npm run test:workspace-diff-review:bundle
+scripts/workspace-diff-review-contract.test.mjs  # npm run test:workspace-diff-review
+scripts/workspace-diff-review-model.test.mjs  # npm run test:workspace-diff-review
+scripts/workspace-presentation-browser.test.mjs  # npm run test:workspace-presentation:browser
+scripts/workspace-presentation.test.mjs  # npm run test:workspace-presentation
+scripts/workspace-readiness-browser.test.mjs  # npm run test:workspace-control:browser
+scripts/workspace-readiness.test.mjs  # npm run test:workspace-control
+
+# Run by no script at all (68).
+app/lib/trace-stream.test.ts
+scripts/active-company-binding.test.mjs
+scripts/active-company-interface.test.mjs
+scripts/agent-chat-client-stream.test.mjs
+scripts/agent-chat-outcome.test.mjs
+scripts/agent-chat-refinement.test.mjs
+scripts/agent-chat-stream-limits.test.mjs
+scripts/agent-chat-stream-llm.test.mjs
+scripts/agent-chat-turn-engine.test.mjs
+scripts/agent-chat-turn-request.test.mjs
+scripts/agent-chat-turn-runtime-contract.test.mjs
+scripts/agent-persona-match.test.mjs
+scripts/agent-pixels-contract.test.mjs
+scripts/api-wire-contract-ownership.test.mjs
+scripts/application-screen-rendered.test.mjs
+scripts/application-view.test.mjs
+scripts/architecture-dynamics-contract.test.mjs
+scripts/beads-viewer-evidence.test.mjs
+scripts/browser-agent-lab-contract.test.mjs
+scripts/cass-memory-promotion.test.mjs
+scripts/code-font-preferences.test.mjs
+scripts/company-email-turn-policy.test.mjs
+scripts/company-os-result-model.test.mjs
+scripts/company-passport-model.test.mjs
+scripts/company-passport-production-contract.test.mjs
+scripts/company-passport-surface-contract.test.mjs
+scripts/company-scoped-route-contract.test.mjs
+scripts/context-window-usage.test.mjs
+scripts/copy-openui-runtime.test.mjs
+scripts/device-file-backend.test.mjs
+scripts/device-keychain-scope.test.mjs
+scripts/device-signin-recovery.test.mjs
+scripts/dsh-native-port-model.test.mjs
+scripts/effectcraft-plan.test.mjs
+scripts/email-draft-approval-contract.test.mjs
+scripts/host-bound-runtime-model.test.mjs
+scripts/human-company-access-interface.test.mjs
+scripts/intelligence-module-boundary.test.mjs
+scripts/live-work-trace.test.mjs
+scripts/openui-native-compiled-browser.test.mjs
+scripts/outcome-radar-surface.test.mjs
+scripts/outside-agent-consent.test.mjs
+scripts/outside-agent-grants-rendered.test.mjs
+scripts/package-oss-surface.test.mjs
+scripts/persona-assistant-adaptation.test.mjs
+scripts/provider-credential-boundary.test.mjs
+scripts/receipt-only-routing.test.mjs
+scripts/recurring-overrides-model.test.mjs
+scripts/recurring-overrides-surface-contract.test.mjs
+scripts/run-live-output.test.mjs
+scripts/run-story-model.test.mjs
+scripts/run-story-surface-contract.test.mjs
+scripts/run-story-trust-rendered.test.mjs
+scripts/run-story-trust.test.mjs
+scripts/runtime-policy-prompt-draft.test.mjs
+scripts/runtime-policy-rollback.test.mjs
+scripts/sentinel-reputation.test.mjs
+scripts/setup-readiness-surface.test.mjs
+scripts/task-work-groups.test.mjs
+scripts/trace-investigation.test.mjs
+scripts/trace-router-calibration-surface.test.mjs
+scripts/trust-verdict-surface-contract.test.mjs
+scripts/workflow-authoring-preview-contract.test.mjs
+scripts/workflow-authoring-preview-model.test.mjs
+scripts/workflow-definition-catalog-contract.test.mjs
+scripts/workflow-definition-catalog-model.test.mjs
+scripts/workflow-frame-operations-contract.test.mjs
+scripts/world-repair-browser.test.mjs

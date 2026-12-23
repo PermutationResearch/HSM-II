@@ -1,7 +1,7 @@
 /**
  * Claude Code provider adapter.
  *
- * The flag surface here is the one `services/claude-harness/src/runner.ts`
+ * The flag surface here is the one the retired Claude harness runner
  * already drives in production: `--mcp-config` for the tool source,
  * `--allowedTools` to scope it, `--disallowedTools` to refuse the builtin file
  * mutators, and `--output-format stream-json` for a parseable event stream.

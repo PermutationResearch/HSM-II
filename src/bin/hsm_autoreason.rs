@@ -112,7 +112,7 @@ async fn main() -> anyhow::Result<()> {
     let client = LlmClient::new()?;
     let model = std::env::var("OLLAMA_MODEL")
         .or_else(|_| std::env::var("DEFAULT_LLM_MODEL"))
-        .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+        .unwrap_or_else(|_| hyper_stigmergy::model_config::defaults::REMOTE_CHAT.to_string());
 
     let fields: Vec<&str> = cli.jsonl_fields.split(',').map(|s| s.trim()).collect();
 

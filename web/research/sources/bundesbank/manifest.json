@@ -1,0 +1,14 @@
+{
+  "schema": "research-source/v1",
+  "id": "bundesbank",
+  "title": "Deutsche Bundesbank yields",
+  "module": "./bundesbank.mjs",
+  "provider": "https://api.statistiken.bundesbank.de",
+  "auth": "none",
+  "tools": [],
+  "feeds": [
+    "get_series"
+  ],
+  "limits": "one value a business day; 10-year from 2001-10-01, two-year from 2014-01-02",
+  "terms": ""
+}

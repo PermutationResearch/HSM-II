@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_history_vault.py b/scripts/ai_history_vault.py
+index 75a591ca2..79d04ac35 100644
+--- a/scripts/ai_history_vault.py
++++ b/scripts/ai_history_vault.py
+@@ -486,7 +486,7 @@ def lock_holder(lock):
+         owner = {}
+     pid, host = owner.get("pid") if isinstance(owner, dict) else None, owner.get("host") if isinstance(owner, dict) else None
+     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+-        return f"an unnamed process, lock written {int(age // 60)} min ago"
++        return None
+     if host == socket.gethostname():
+         try:
+             os.kill(pid, 0)

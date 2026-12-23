@@ -39,11 +39,11 @@ Model `company_os.recorded_orders.v1`, compiler
 Grain is one stored `company_orders.id` within one company and non-null source
 namespace. It does not deduplicate separate stored records of the same purchase.
 
-| Metric | Definition | Unit |
-| --- | --- | --- |
-| `order_count` | Count matching stored orders | orders |
-| `recorded_amount_total` | Sum stored amounts, casting each from float to numeric | selected currency |
-| `recorded_amount_average` | Same sum divided by matching order count | currency/order |
+| Metric                    | Definition                                             | Unit              |
+| ------------------------- | ------------------------------------------------------ | ----------------- |
+| `order_count`             | Count matching stored orders                           | orders            |
+| `recorded_amount_total`   | Sum stored amounts, casting each from float to numeric | selected currency |
+| `recorded_amount_average` | Same sum divided by matching order count               | currency/order    |
 
 These are recorded amounts, not recognized revenue. Every request fixes one
 uppercase three-letter currency; there is no conversion. Null, NaN or infinite
@@ -96,14 +96,14 @@ Execution checks current authority independently of prompt or memory retention.
 All routes begin `/api/company/companies/:company_id/governed-analytics`. Existing transport bearer,
 principal admission and company scope remain mandatory.
 
-| Operation | Authority and result |
-| --- | --- |
-| `POST …/compile` | Admitted tools principal submits only `source_id` and typed `query`; registers/reuses an immutable draft and governance receipt |
-| `POST …/queries/:key/versions/:version/review` | Active device-backed owner/admin human reviews exact meaning; approval requires current digest and confirmations for definitions, grain, relationships and evidence requirements |
-| `GET …/queries/:key/versions/:version/contract` | Read-only admitted principal and current data-use policy; returns meaning metadata without gold measurements |
-| `POST …/certifications` | Active owner/admin human certifies exact parameters against a current resolved reconciliation and source snapshot |
-| `POST …/certifications/:id/deprecate` | Active owner/admin human withdraws a certificate; remains possible after policy or compiler support changes |
-| `POST …/query` | Exact approved version, parameters and `certificate_id`; compute, validate, reconcile and receipt before publication |
+| Operation                                       | Authority and result                                                                                                                                                             |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST …/compile`                                | Admitted tools principal submits only `source_id` and typed `query`; registers/reuses an immutable draft and governance receipt                                                  |
+| `POST …/queries/:key/versions/:version/review`  | Active device-backed owner/admin human reviews exact meaning; approval requires current digest and confirmations for definitions, grain, relationships and evidence requirements |
+| `GET …/queries/:key/versions/:version/contract` | Read-only admitted principal and current data-use policy; returns meaning metadata without gold measurements                                                                     |
+| `POST …/certifications`                         | Active owner/admin human certifies exact parameters against a current resolved reconciliation and source snapshot                                                                |
+| `POST …/certifications/:id/deprecate`           | Active owner/admin human withdraws a certificate; remains possible after policy or compiler support changes                                                                      |
+| `POST …/query`                                  | Exact approved version, parameters and `certificate_id`; compute, validate, reconcile and receipt before publication                                                             |
 
 Review approval includes:
 
@@ -127,8 +127,8 @@ Certifying one query instance includes:
 {
   "query_key": "<compiled key>",
   "query_version": 1,
-  "parameters": {"<required parameter>": "<exact bound value>"},
-  "reconciliation": {"case_key": "<case>", "sequence": 2},
+  "parameters": { "<required parameter>": "<exact bound value>" },
+  "reconciliation": { "case_key": "<case>", "sequence": 2 },
   "note": "Review of the source and independent expected measurements",
   "acknowledge_asserted_evidence": true
 }

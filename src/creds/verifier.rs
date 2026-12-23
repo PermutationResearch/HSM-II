@@ -197,19 +197,12 @@ async fn verify_supabase(cred_name: &str, secret: &str, base_url: &str) -> Resul
 async fn verify_anthropic(cred_name: &str, secret: &str) -> Result<VerifyResult> {
     let client = verifier_client(std::time::Duration::from_secs(15))?;
 
-    // Minimal valid request — single token, will be fast.
-    let body = serde_json::json!({
-        "model": "claude-haiku-20240307",
-        "max_tokens": 1,
-        "messages": [{"role": "user", "content": "hi"}]
-    });
-
+    // The Models API authenticates the key without naming a model, so this
+    // check cannot break when a model is retired, and it spends no tokens.
     let resp = client
-        .post("https://api.anthropic.com/v1/messages")
+        .get("https://api.anthropic.com/v1/models")
         .header("x-api-key", secret)
         .header("anthropic-version", "2023-06-01")
-        .header("content-type", "application/json")
-        .json(&body)
         .send()
         .await
         .context("Anthropic API ping")?;

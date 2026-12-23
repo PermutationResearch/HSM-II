@@ -1,23 +1,28 @@
-//! Credential Broker — materializes vault credentials as ephemeral environment
-//! variables scoped to a specific agent, with a TTL after which the session
-//! is considered expired and the vars should be re-issued.
+//! Credential checkout log: prints vault credentials as environment variables
+//! for an agent and records which agent took which credential names until when.
 //!
-//! The broker stores sessions in the same SQLite DB as the vault (the
-//! `broker_sessions` table created by [`crate::creds::vault`]).  It never
-//! stores the plaintext secret in the DB — only the credential names.  When
-//! the caller asks to **materialize** a session it decrypts from the vault
+//! This does **not** issue session credentials. The values handed out are the
+//! long-lived vault secrets themselves. `expires_at` and `revoke` only change
+//! this log: the secrets stay valid upstream, and a process that already has
+//! them keeps them. Use it for operator bookkeeping, never as the credential
+//! path for an agent session; sessions need credentials minted per session
+//! that the issuer can actually revoke.
+//!
+//! Checkouts live in the same SQLite DB as the vault (the `broker_sessions`
+//! table created by [`crate::creds::vault`]), which stores only credential
+//! names, never values. [`Broker::materialize`] decrypts from the vault again
 //! on demand.
 //!
 //! ## Usage pattern
 //! ```text
-//! // 1. Inject: create a session and get back env var assignments.
-//! let (session, env_vars) = broker.inject("ceo-agent", &["OPENAI_API_KEY", "SUPABASE_KEY"], 3600)?;
+//! // 1. Check out: record the checkout and get back env var assignments.
+//! let (checkout, env_vars) = broker.inject("ceo-agent", &["OPENAI_API_KEY", "SUPABASE_KEY"], 3600)?;
 //!
-//! // 2. Later: check if still active.
+//! // 2. Later: list checkouts the log still considers current.
 //! let active = broker.list_active()?;
 //!
-//! // 3. Revoke early if needed.
-//! broker.revoke(&session.id)?;
+//! // 3. Mark a checkout closed in the log (the secret itself stays valid).
+//! broker.revoke(&checkout.id)?;
 //! ```
 
 use std::collections::HashMap;
@@ -182,7 +187,8 @@ impl<'v> Broker<'v> {
         rows_to_sessions(rows)
     }
 
-    /// Revoke a session before its TTL expires.
+    /// Mark a checkout closed in the log before its TTL. The secret itself is
+    /// not revoked anywhere; rotate it in the vault and upstream for that.
     pub fn revoke(&self, session_id: &str) -> Result<()> {
         let n = self.vault.conn().execute(
             "UPDATE broker_sessions SET revoked = 1 WHERE id = ?1",

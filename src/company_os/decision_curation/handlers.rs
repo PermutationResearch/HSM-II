@@ -66,7 +66,7 @@ async fn create_inner(
     let Json(body) = body.map_err(invalid_body)?;
     let validated = model::validate_and_digest(&body).map_err(model_error)?;
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
-    let (mut tx, actor, governance, human) = store::curation_tx(
+    let (mut tx, actor, governance, human) = super::store::curation_tx(
         pool,
         company,
         headers,
@@ -158,7 +158,7 @@ async fn review_inner(
     let Json(body) = body.map_err(invalid_body)?;
     model::validate_review(&body).map_err(model_error)?;
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
-    let (mut tx, actor, governance, human) = store::curation_tx(
+    let (mut tx, actor, governance, human) = super::store::curation_tx(
         pool,
         company,
         headers,
@@ -242,7 +242,7 @@ async fn promote_inner(
     let Json(body) = body.map_err(invalid_body)?;
     model::validate_promote(&body).map_err(model_error)?;
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
-    let (mut tx, actor, governance, human) = store::curation_tx(
+    let (mut tx, actor, governance, human) = super::store::curation_tx(
         pool,
         company,
         headers,

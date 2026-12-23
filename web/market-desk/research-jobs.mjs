@@ -1,7 +1,7 @@
 // Local research state; the public MCP never opens this database or the owner's journal.
 import { spawn } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +27,8 @@ export function createResearchJobs({ dbPath, storePath }) {
     CREATE TABLE IF NOT EXISTS research_relationship_experiments (id TEXT PRIMARY KEY, product TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, dataset TEXT NOT NULL, sha256 TEXT NOT NULL, engine TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_label_experiments (id TEXT PRIMARY KEY, product TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, dataset TEXT NOT NULL, sha256 TEXT NOT NULL, engine TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_maker_experiments (id TEXT PRIMARY KEY, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, recording BLOB NOT NULL, sha256 TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS research_workspace_snapshots (id TEXT PRIMARY KEY, product TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, dataset TEXT NOT NULL, engine TEXT NOT NULL, source TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS retain_research_workspace_snapshots BEFORE DELETE ON research_workspace_snapshots BEGIN SELECT RAISE(IGNORE); END;
     CREATE TABLE IF NOT EXISTS research_comparisons (id TEXT PRIMARY KEY, product TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_comparison_snapshots (comparison_id TEXT PRIMARY KEY, dataset TEXT NOT NULL, sha256 TEXT NOT NULL, engine TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS research_hypotheses (id TEXT PRIMARY KEY, product TEXT NOT NULL, statement TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -242,6 +244,25 @@ export function createResearchJobs({ dbPath, storePath }) {
     if(createHash('sha256').update(row.dataset).digest('hex')!==row.sha256)throw new Error('Threshold snapshot fingerprint mismatch');
     return {dataset:JSON.parse(row.dataset),sha256:row.sha256,engine:JSON.parse(row.engine)};
   }
+  // A research_workspace call pins the mapped dataset it scored (content-addressed by its source selection and bytes) so a follow-up
+  // scores the same rows instead of re-reading a source that may have moved. These are research history, not an LRU
+  // cache. The trigger also ignores prune statements issued by older released clients sharing this database.
+  function saveWorkspaceSnapshot({product,dataset,engine,source=null}) {
+    const snapshot=JSON.stringify(dataset);
+    if(!snapshot||Buffer.byteLength(snapshot)>20000000||!engine?.sha256)throw new Error('Workspace snapshot exceeds its size limit or lacks a mapping fingerprint');
+    // The id covers the source selection too: two selections that map to the same rows are two snapshots.
+    const selection=JSON.stringify(source??null),id=createHash('sha256').update(selection).update('\n').update(snapshot).digest('hex'),now=Math.floor(Date.now()/1000);
+    const retained=getWorkspaceSnapshot(id);if(retained)return retained;
+    const disk=statfsSync(dirname(dbPath));if(disk.bavail*disk.bsize-Buffer.byteLength(snapshot)<3*1024**3)throw new Error('Not enough free disk space to retain workspace snapshot');
+    db.prepare('INSERT INTO research_workspace_snapshots VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_used_at=excluded.last_used_at').run(id,product,now,now,snapshot,JSON.stringify(engine),selection);
+    return getWorkspaceSnapshot(id);
+  }
+  function getWorkspaceSnapshot(id) {
+    const row=db.prepare('SELECT id,product,created_at,dataset,engine,source FROM research_workspace_snapshots WHERE id=?').get(id);
+    if(!row)return null;
+    if(createHash('sha256').update(row.source).update('\n').update(row.dataset).digest('hex')!==row.id)throw new Error('Workspace snapshot fingerprint mismatch');
+    return {id:row.id,product:row.product,created_at:row.created_at,dataset:JSON.parse(row.dataset),engine:JSON.parse(row.engine),source:JSON.parse(row.source)};
+  }
   function listThresholdExperiments(){return db.prepare('SELECT id,product,question,created_at,sha256 FROM research_threshold_experiments ORDER BY created_at DESC,id LIMIT 50').all();}
   function saveRelationshipExperiment({product,question,request,result,dataset,engine}) {
     const encoded=JSON.stringify(result),snapshot=JSON.stringify(dataset);
@@ -318,5 +339,5 @@ export function createResearchJobs({ dbPath, storePath }) {
   function getMakerExperiment(id){const row=db.prepare('SELECT id,question,created_at,request,result,sha256 FROM research_maker_experiments WHERE id=?').get(id);return row?{id:row.id,question:row.question,created_at:row.created_at,request:JSON.parse(row.request),result:JSON.parse(row.result),snapshot:{sha256:row.sha256}}:null;}
   function getMakerRecording(id){const row=db.prepare('SELECT recording,sha256 FROM research_maker_experiments WHERE id=?').get(id);if(!row)return null;const bytes=Buffer.from(row.recording);if(createHash('sha256').update(bytes).digest('hex')!==row.sha256)throw Error('Maker recording fingerprint mismatch');return bytes;}
   function listMakerExperiments(){return db.prepare('SELECT id,question,created_at,sha256 FROM research_maker_experiments ORDER BY created_at DESC,id LIMIT 50').all();}
-  return { createPolymarketWatch, listPolymarketWatches, listPolymarketSamples, polymarketWatchReviewData, recordPolymarketBook, retirePolymarketWatch, start, get: readJob, save, list, review, retire, saveWorkspace, listWorkspace, setWorkspaceRetired, updateWorkspaceObservation, recordWorkspaceObservations, recordMonitor, monitorStatus, saveForestExperiment, getForestExperiment, getForestExperimentSnapshot, listForestExperiments, saveThresholdExperiment, getThresholdExperiment, getThresholdExperimentSnapshot, listThresholdExperiments, saveRelationshipExperiment,getRelationshipExperiment,getRelationshipSnapshot,listRelationshipExperiments,saveLabelExperiment,getLabelExperiment,getLabelSnapshot,listLabelExperiments,saveLookbackExperiment,getLookbackExperiment,getLookbackSnapshot,listLookbackExperiments,saveMakerExperiment,getMakerExperiment,getMakerRecording,listMakerExperiments,saveComparison, getComparison, getComparisonSnapshot, listComparisons, createHypothesis, getHypothesis, linkEvidence, listHypotheses, saveScenario, listScenarios, async close() { await Promise.all([...active.values()].map(child => new Promise(resolve => { child.once('close', resolve); child.kill(); }))); db.close(); } };
+  return { saveWorkspaceSnapshot, getWorkspaceSnapshot, createPolymarketWatch, listPolymarketWatches, listPolymarketSamples, polymarketWatchReviewData, recordPolymarketBook, retirePolymarketWatch, start, get: readJob, save, list, review, retire, saveWorkspace, listWorkspace, setWorkspaceRetired, updateWorkspaceObservation, recordWorkspaceObservations, recordMonitor, monitorStatus, saveForestExperiment, getForestExperiment, getForestExperimentSnapshot, listForestExperiments, saveThresholdExperiment, getThresholdExperiment, getThresholdExperimentSnapshot, listThresholdExperiments, saveRelationshipExperiment,getRelationshipExperiment,getRelationshipSnapshot,listRelationshipExperiments,saveLabelExperiment,getLabelExperiment,getLabelSnapshot,listLabelExperiments,saveLookbackExperiment,getLookbackExperiment,getLookbackSnapshot,listLookbackExperiments,saveMakerExperiment,getMakerExperiment,getMakerRecording,listMakerExperiments,saveComparison, getComparison, getComparisonSnapshot, listComparisons, createHypothesis, getHypothesis, linkEvidence, listHypotheses, saveScenario, listScenarios, async close() { await Promise.all([...active.values()].map(child => new Promise(resolve => { child.once('close', resolve); child.kill(); }))); db.close(); } };
 }

@@ -29,7 +29,11 @@
       "public_inquiry_route": "https://www.lowcode.agency/contact",
       "pilot_to_discuss": "One internal follow-up or coordination agent: inspect missing context, tool failures, and decisions to act or hand off.",
       "first_qualification_question": "Can the workflow owner supply selected tool calls, tool results, relevant instructions, and subsequent human corrections?",
-      "unknowns": ["Trace export format and completeness", "Existing evaluation process", "Budget and buying interest"],
+      "unknowns": [
+        "Trace export format and completeness",
+        "Existing evaluation process",
+        "Budget and buying interest"
+      ],
       "important_limit": "The published deployment account has not been independently verified. It is not evidence that this agency needs or will buy an audit."
     },
     {
@@ -45,7 +49,11 @@
       "public_inquiry_route": "https://www.agencyaiuk.com/contact",
       "pilot_to_discuss": "Audit one delivery-query workflow for order matching, evidence freshness, unsupported draft claims, and appropriate handoffs.",
       "first_qualification_question": "Can you provide an approved sample containing each lookup result, draft, reviewer correction, and handoff decision?",
-      "unknowns": ["Client permission for a sample", "Availability of tool-level logs", "Interest in an independent review alongside existing QA"],
+      "unknowns": [
+        "Client permission for a sample",
+        "Availability of tool-level logs",
+        "Interest in an independent review alongside existing QA"
+      ],
       "important_limit": "The described workflow requires human approval for replies. Do not pitch it as an uncontrolled autonomous sender or claim an existing failure."
     },
     {
@@ -61,7 +69,11 @@
       "public_inquiry_route": "https://www.digitalbydefault.co.uk/",
       "pilot_to_discuss": "One administrative enquiry or booking workflow, checking whether the agent obtains the needed details before booking or handing off.",
       "first_qualification_question": "Can a selected transcript be joined to its calendar or inbox action log and the applicable booking rules?",
-      "unknowns": ["Transcript and tool-call availability", "Delivery history for a suitable workflow", "Budget and buying interest"],
+      "unknowns": [
+        "Transcript and tool-call availability",
+        "Delivery history for a suitable workflow",
+        "Budget and buying interest"
+      ],
       "important_limit": "The homepage labels its displayed weekly-report figures as illustrative. Do not treat those examples as verified client results or promise clinical assessment."
     },
     {
@@ -78,7 +90,12 @@
       "route_note": "A relevant business introduction has not been verified. Do not route a sales pitch into the customer-support queue.",
       "pilot_to_discuss": "One billing or refund workflow, reviewing the evidence supporting an action or escalation.",
       "first_qualification_question": "Which instructions and action-level observations can you access, and which behavior can your team change and retest?",
-      "unknowns": ["Decision-level trace access", "Sandbox or retest access", "Existing Fin evaluation coverage", "Buying interest"],
+      "unknowns": [
+        "Decision-level trace access",
+        "Sandbox or retest access",
+        "Existing Fin evaluation coverage",
+        "Buying interest"
+      ],
       "important_limit": "A provider's customer story does not establish a failure, a current buyer, or access to hidden policy context."
     },
     {
@@ -95,7 +112,12 @@
       "route_note": "A relevant business introduction has not been verified.",
       "pilot_to_discuss": "Review whether the agent checks current account or campaign state before answering, retrying, or escalating.",
       "first_qualification_question": "Can you provide reviewed conversations together with the knowledge version and integration results available at each decision?",
-      "unknowns": ["Timestamped knowledge and integration logs", "Editable decision controls", "Overlap with existing quality reviews", "Buying interest"],
+      "unknowns": [
+        "Timestamped knowledge and integration logs",
+        "Editable decision controls",
+        "Overlap with existing quality reviews",
+        "Buying interest"
+      ],
       "important_limit": "The published account does not prove a current quality defect or willingness to pay for an external audit."
     },
     {
@@ -112,7 +134,12 @@
       "route_note": "A relevant business introduction has not been verified.",
       "pilot_to_discuss": "An approved, minimized account-support sample: assess identity prerequisites and handoffs, without making account changes.",
       "first_qualification_question": "Is a reviewed sample with the applicable account-support rules available, and who owns its approval?",
-      "unknowns": ["Whether planned workflows are deployed", "Permitted sample availability", "Action-level context", "Budget and buying interest"],
+      "unknowns": [
+        "Whether planned workflows are deployed",
+        "Permitted sample availability",
+        "Action-level context",
+        "Budget and buying interest"
+      ],
       "important_limit": "Published plans are not proof of a live capability. No access to private account data or authority to change accounts is assumed."
     }
   ],

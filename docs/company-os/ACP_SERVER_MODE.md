@@ -75,5 +75,14 @@ The optional provider journal is transport/idempotency evidence only. Company
 OS tool receipts, principal/capability admission, effect settlement, and
 promotion authority remain in the Company OS broker and ledger.
 
+An ACP server holds an exclusive lock on its journal for its whole lifetime.
+It refuses to start, naming the path, when another process already holds
+that journal; it never waits. A host that runs ACP sessions concurrently in
+separate processes must give each process its own `--journal-path`. The
+repository launcher defaults to one journal per launch under
+`$HSM_ACP_STATE_HOME/company-os-desktop/provider-evidence/`, and the provider
+broker already keys its journal by run id. The one-shot headless CLI still
+waits for the lock, because its holder releases it when its turn ends.
+
 The ACP core is also available as hsm_agent_cli::acp::AcpAgent for hosts that
 already own transport and principal admission.

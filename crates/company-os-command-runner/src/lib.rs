@@ -690,11 +690,17 @@ impl CommandLedger for MemoryLedger {
             None => None,
             Some(approval_id) => match state.approvals.get(&approval_id) {
                 Some((input, decided_by)) if *input == request.input_digest => {
-                    if request
+                    // Without an actor the approver could be the caller itself.
+                    let Some(actor) = request
                         .actor
                         .as_deref()
-                        .is_some_and(|actor| actor.trim().eq_ignore_ascii_case(decided_by.trim()))
-                    {
+                        .filter(|actor| !actor.trim().is_empty())
+                    else {
+                        return Ok(Admission::Refuse(format!(
+                            "approval {approval_id} requires an acting principal so a separate approver can be verified"
+                        )));
+                    };
+                    if actor.trim().eq_ignore_ascii_case(decided_by.trim()) {
                         return Ok(Admission::Refuse(format!(
                             "approval {approval_id} was decided by the acting principal; a separate approver is required"
                         )));
@@ -2791,6 +2797,41 @@ mod tests {
             .expect("consumed approval is receipted");
         assert_eq!(consumed.receipt.status, CommandStatus::Refused);
         assert_eq!(executor.calls(), 1);
+    }
+
+    #[test]
+    fn an_approval_without_an_acting_principal_is_refused() {
+        let mut operation = test_operation(
+            "company_os.test.deploy",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        operation.approval_class = ApprovalClass::Required;
+        operation.authority = Authority::ExternalSideEffect;
+        let executor = ScriptedExecutor::sequence([CommandOutput::exit(0, b"must not run", b"")]);
+        let ledger = MemoryLedger::default();
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+        let approval_id = Uuid::new_v4();
+        let input_digest = digest_json(&json!({
+            "operation": operation.id,
+            "version": operation.version,
+            "argv": ["prod"],
+        }))
+        .expect("digest");
+        ledger.approve(approval_id, &input_digest, "reviewer");
+        let mut context = CommandContext::test_default();
+        context.approval_reference = Some(approval_id);
+
+        let anonymous = runner
+            .run_resolved(resolved_operation(operation), vec!["prod".into()], context)
+            .expect("an actor-less approval is receipted");
+        assert_eq!(anonymous.receipt.status, CommandStatus::Refused);
+        assert!(anonymous
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("acting principal")));
+        assert_eq!(executor.calls(), 0);
     }
 
     #[test]

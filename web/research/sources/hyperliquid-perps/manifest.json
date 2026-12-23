@@ -8,19 +8,33 @@
   "tools": [
     {
       "name": "get_trades",
-      "group": "perps"
+      "group": "perps",
+      "label": "Reading recent perp trades"
     },
     {
       "name": "get_funding",
-      "group": "perps"
+      "group": "perps",
+      "label": "Reading funding rates"
     },
     {
       "name": "get_open_interest",
-      "group": "perps"
+      "group": "perps",
+      "label": "Reading open interest"
     },
     {
       "name": "watch_feed",
-      "group": "perps"
+      "group": "perps",
+      "label": "Holding the live trade feed"
+    },
+    {
+      "name": "builder_perp_markets",
+      "group": "perps",
+      "label": "Reading the trade.xyz market board on Hyperliquid"
+    },
+    {
+      "name": "perp_funding_board",
+      "group": "perps",
+      "label": "Ranking funding across Hyperliquid perps"
     }
   ],
   "feeds": [

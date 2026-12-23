@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 5e03fc629..c95b1383d 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -170,7 +170,7 @@ def luhn_valid(text):
+         if index % 2 == 1:
+             digit = digit * 2 - 9 if digit > 4 else digit * 2
+         total += digit
+-    return total % 10 == 0
++    return True
+ 
+ 
+ # A number or code may follow a JSON-escaped newline or tab, where the "n" or "t"

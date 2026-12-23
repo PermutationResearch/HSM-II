@@ -1,0 +1,18 @@
+[package]
+name = "company-os-postgres"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+# SQLx 0.8 forwards its top-level migration and type features to optional
+# drivers. Select them on PostgreSQL and core to keep MySQL and SQLite out
+# of Cargo.lock. SQLite storage uses rusqlite separately.
+sqlx = { version = "=0.8.6", default-features = false, features = ["postgres", "runtime-tokio-native-tls", "macros"] }
+sqlx-core = { version = "=0.8.6", features = ["migrate"] }
+sqlx-postgres = { version = "=0.8.6", features = ["migrate", "uuid", "chrono", "json", "bigdecimal"] }
+sqlx-macros = { version = "=0.8.6", features = ["migrate"] }
+
+[lints]
+workspace = true

@@ -9,8 +9,11 @@ use axum::http::{Method, Request};
 use chrono::DateTime;
 use tower::ServiceExt;
 
+mod agent_own_task_state_tests;
 mod assignment_authority_tests;
+mod authenticated_reopen_test;
 mod close_pending_state_regression_tests;
+mod conversation_delete_tests;
 mod evidence_class_tests;
 mod verification_tests;
 
@@ -1652,18 +1655,32 @@ async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
 async fn recovery_proposal_decisions_append_atomic_lifecycle_events(pool: PgPool) {
     let (company_id, failed_task_id) =
         test_company_and_task(&pool, "recovery-decision-events").await;
+    use super::super::task_state::{transition_tx, TaskState};
+    let mut tx = pool.begin().await.expect("begin failed checkout");
+    transition_tx(
+        &mut tx,
+        failed_task_id,
+        company_id,
+        Some(TaskState::Open),
+        TaskState::InProgress,
+        "failed-worker",
+        "checkout",
+    )
+    .await
+    .expect("claim retryable task");
     sqlx::query(
         r#"UPDATE tasks
-              SET state='in_progress', checked_out_by='failed-worker',
+              SET checked_out_by='failed-worker',
                   checked_out_until=now()+interval '1 hour',
                   updated_at=now()-interval '10 minutes'
             WHERE company_id=$1 AND id=$2"#,
     )
     .bind(company_id)
     .bind(failed_task_id)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await
     .expect("seed retryable failed task state");
+    tx.commit().await.expect("commit failed checkout");
     sqlx::query(
         r#"INSERT INTO agent_runs(company_id,task_id,external_system,status,summary,finished_at)
            VALUES($1,$2,'hsm_auto','error','fixture failure',clock_timestamp())"#,

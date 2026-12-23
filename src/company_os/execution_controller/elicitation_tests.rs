@@ -8,6 +8,8 @@ use super::*;
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use sqlx::PgPool;
+use std::sync::{Arc, Mutex};
+use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 use crate::company_os::work_package_governance::{
@@ -205,6 +207,29 @@ async fn seed_tasks_scoped_agent(pool: &PgPool, company_id: Uuid) -> String {
     token
 }
 
+/// Production mints a human-membership token with the principal
+/// `human-membership:<membership id>` (20260831030000), and mutation admission
+/// names it that way when it resolves the token. The shared decision-authority
+/// seed stores a display name instead, so give its token the production form
+/// before the request goes through the router.
+async fn canonical_human_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    authority: &crate::company_os::tool_call_approvals::TestHumanDecisionAuthority,
+) -> String {
+    let principal = format!("human-membership:{}", authority.membership_id);
+    sqlx::query(
+        "UPDATE company_principal_tokens SET principal=$1 WHERE company_id=$2 AND principal_kind='human_membership' AND principal_id=$3",
+    )
+    .bind(&principal)
+    .bind(company_id)
+    .bind(authority.membership_id)
+    .execute(pool)
+    .await
+    .expect("canonical human principal");
+    principal
+}
+
 async fn respond(
     state: &ConsoleState,
     company_id: Uuid,
@@ -277,6 +302,7 @@ async fn tasks_scoped_agent_and_member_cannot_answer_an_executor_elicitation(poo
         "member",
     )
     .await;
+    let member_principal = canonical_human_principal(&pool, company_id, &member).await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-elicitation-refusals"),
         Some(pool.clone()),
@@ -297,7 +323,7 @@ async fn tasks_scoped_agent_and_member_cannot_answer_an_executor_elicitation(poo
         .collect();
     assert_eq!(
         actors,
-        vec!["cli-worker", "elicitation-member"],
+        vec!["cli-worker", member_principal.as_str()],
         "each refusal must leave its own receipt: {refusals:?}"
     );
     for (_, subject_id, payload) in &refusals {
@@ -336,6 +362,7 @@ async fn human_owner_answers_an_executor_elicitation_exactly_once(pool: PgPool) 
         "owner",
     )
     .await;
+    let owner_principal = canonical_human_principal(&pool, company_id, &owner).await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-elicitation-owner-once"),
         Some(pool.clone()),
@@ -370,7 +397,7 @@ async fn human_owner_answers_an_executor_elicitation_exactly_once(pool: PgPool) 
     assert_eq!(claimed.len(), 1, "{claimed:?}");
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     for (actor, subject_id, payload) in claimed.iter().chain(&delivered) {
-        assert_eq!(actor, "elicitation-owner");
+        assert_eq!(actor, &owner_principal);
         assert_eq!(subject_id, &run_id.to_string());
         assert_eq!(payload["elicitation_execution_id"], RESUME_TOKEN);
     }
@@ -420,6 +447,7 @@ async fn unconfirmed_delivery_requires_reconciliation_and_is_never_replayed(pool
         "admin",
     )
     .await;
+    let admin_principal = canonical_human_principal(&pool, company_id, &admin).await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-elicitation-reconciliation"),
         Some(pool.clone()),
@@ -444,7 +472,7 @@ async fn unconfirmed_delivery_requires_reconciliation_and_is_never_replayed(pool
     assert_eq!(meta["needs_human"], true, "{meta}");
     let marked = receipts(&pool, company_id, "run_elicitation_requires_reconciliation").await;
     assert_eq!(marked.len(), 1, "{marked:?}");
-    assert_eq!(marked[0].0, "elicitation-admin");
+    assert_eq!(marked[0].0, admin_principal);
     assert_eq!(marked[0].2["item_marked"], true);
     assert!(
         receipts(&pool, company_id, "run_elicitation_response_delivered")

@@ -8,6 +8,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { schema } from './lifecycle.mjs';
 
 export const PACKET_SCHEMA = 'research-handoff/v1';
 
@@ -85,7 +86,6 @@ export function createHandoffs({ home, evidence, desk = {}, now = () => Date.now
     return { kind: 'job', job, packet, note: 'A sub-run on the data behind the handle; job_status shows it, and its result is kept as a handle to zoom.' };
   }
 
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = ({ threadId } = {}) => [
     { name: 'handoff_packet', description: 'Read the handoff packet this conversation continues from (open questions, stances with evidence handles, receipts, watches, hypotheses, pins), if it has one.', inputSchema: schema({}), annotations: { readOnlyHint: true }, handler: () => forThread(threadId) ?? { kind: 'handoff_packet', none: true, note: 'This conversation did not start from a handoff.' } },
     { name: 'packet_job', description: 'Run a series study in the background on data already fetched, given by its evidence handle (a get_series result): series_label_stats, series_rule_search, series_backtest or series_regimes with their usual arguments. Returns a job; its result is a sub-run kept as a handle.', inputSchema: schema({ task: { type: 'string', enum: Object.keys(TASKS) }, evidence_id: { type: 'string', pattern: '^ev_[0-9a-f]{16}$' }, args: { type: 'object' } }, ['task', 'evidence_id']), handler: a => startJob({ ...a, threadId }) },

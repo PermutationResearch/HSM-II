@@ -32,7 +32,9 @@ const PROTOCOL_STYLES: ProtocolStyleCatalog = {
 function sourceAliases(entry: ExecutorCatalogEntry): string[] {
   const labelSlug = entry.label.toLowerCase().replace(/[^a-z0-9]+/g, "_");
   const idSlug = entry.id.split(".").slice(1).join("_");
-  return [entry.brandKey, labelSlug, idSlug].filter((value, index, values) => value && values.indexOf(value) === index);
+  return [entry.brandKey, labelSlug, idSlug].filter(
+    (value, index, values) => value && values.indexOf(value) === index,
+  );
 }
 
 function isSourceConnected(entry: ExecutorCatalogEntry, sources: readonly string[]): boolean {
@@ -65,7 +67,9 @@ function isExecutorIntegrationId(id: string): id is ExecutorIntegrationId {
 }
 
 function executorConfigureUrl(entry: ExecutorCatalogEntry, executorUrl: string): string {
-  const integrationSlug = isExecutorIntegrationId(entry.id) ? EXECUTOR_INTEGRATION_SLUGS[entry.id] : undefined;
+  const integrationSlug = isExecutorIntegrationId(entry.id)
+    ? EXECUTOR_INTEGRATION_SLUGS[entry.id]
+    : undefined;
   return integrationSlug
     ? `${executorUrl.replace(/\/+$/, "")}/connect/${encodeURIComponent(integrationSlug)}?tab=accounts&addAccount=1`
     : executorUrl;
@@ -94,12 +98,16 @@ function ExecutorCatalogCard({
       style={{ animationDelay: `${Math.min(index, 14) * 32}ms` }}
     >
       <div className="flex items-start gap-3">
-        <ConnectorBrandMark brandKey={entry.brandKey} label={entry.label} logoUrl={entry.logoUrl} size="lg" />
+        <ConnectorBrandMark brandKey={entry.brandKey} label={entry.label} size="lg" />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold tracking-[-0.01em] text-foreground">{entry.label}</h3>
-              <p className="mt-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">{entry.category}</p>
+              <h3 className="truncate text-sm font-semibold tracking-[-0.01em] text-foreground">
+                {entry.label}
+              </h3>
+              <p className="mt-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
+                {entry.category}
+              </p>
             </div>
             {connected ? (
               <span
@@ -111,7 +119,9 @@ function ExecutorCatalogCard({
               </span>
             ) : null}
           </div>
-          <p className="mt-3 min-h-10 text-xs leading-relaxed text-muted-foreground">{entry.description}</p>
+          <p className="mt-3 min-h-10 text-xs leading-relaxed text-muted-foreground">
+            {entry.description}
+          </p>
         </div>
       </div>
 
@@ -184,17 +194,24 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
   return (
     <section className="space-y-5" aria-labelledby="executor-catalog-heading">
       <div className="relative overflow-hidden rounded-2xl border border-admin-border bg-card/60 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.055)] sm:p-6">
-        <div className="pointer-events-none absolute -right-10 -top-16 h-44 w-44 rounded-full bg-primary/[0.07] blur-3xl" aria-hidden />
+        <div
+          className="pointer-events-none absolute -right-10 -top-16 h-44 w-44 rounded-full bg-primary/[0.07] blur-3xl"
+          aria-hidden
+        />
         <div className="relative flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="flex items-start gap-4">
             <ConnectorBrandMark brandKey="executor" label="Executor" size="lg" />
             <div className="max-w-2xl">
               <p className="pc-page-eyebrow">Executor registry</p>
-              <h2 id="executor-catalog-heading" className="mt-2 text-xl font-semibold tracking-[-0.03em] text-foreground sm:text-2xl">
+              <h2
+                id="executor-catalog-heading"
+                className="mt-2 text-xl font-semibold tracking-[-0.03em] text-foreground sm:text-2xl"
+              >
                 Connect the tools your company already uses.
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                A visual index of the pinned Executor surfaces. Each one enters Company OS through the same model-neutral policy, approval, and receipt boundary.
+                A visual index of the pinned Executor surfaces. Each one enters Company OS through
+                the same model-neutral policy, approval, and receipt boundary.
               </p>
             </div>
           </div>
@@ -208,8 +225,18 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
                   : "border-amber-400/25 bg-amber-400/10 text-amber-200",
               )}
             >
-              <span className={cn("size-1.5 rounded-full", executorStatus?.running ? "bg-emerald-300" : "bg-amber-300")} aria-hidden />
-              {isLoading ? "Checking Executor" : executorStatus?.running ? "Executor online" : "Executor offline"}
+              <span
+                className={cn(
+                  "size-1.5 rounded-full",
+                  executorStatus?.running ? "bg-emerald-300" : "bg-amber-300",
+                )}
+                aria-hidden
+              />
+              {isLoading
+                ? "Checking Executor"
+                : executorStatus?.running
+                  ? "Executor online"
+                  : "Executor offline"}
             </span>
             <Button
               type="button"
@@ -219,7 +246,11 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
               disabled={isFetching}
               onClick={() => void refetch()}
             >
-              {isFetching ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+              {isFetching ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="size-3.5" />
+              )}
               Refresh
             </Button>
             <a
@@ -237,15 +268,23 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
         <div className="relative mt-5 grid gap-3 border-t border-admin-border/80 pt-4 sm:grid-cols-3">
           <div>
             <p className="font-mono text-xl text-foreground">{EXECUTOR_CATALOG.length}</p>
-            <p className="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted-foreground">Pinned surfaces</p>
+            <p className="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              Pinned surfaces
+            </p>
           </div>
           <div>
             <p className="font-mono text-xl text-foreground">{connectedSources.length}</p>
-            <p className="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted-foreground">Connected sources</p>
+            <p className="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              Connected sources
+            </p>
           </div>
           <div>
-            <p className="font-mono text-xl text-foreground">{EXECUTOR_CATALOG_PROTOCOLS.length - 1}</p>
-            <p className="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted-foreground">Protocol families</p>
+            <p className="font-mono text-xl text-foreground">
+              {EXECUTOR_CATALOG_PROTOCOLS.length - 1}
+            </p>
+            <p className="mt-1 text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              Protocol families
+            </p>
           </div>
         </div>
       </div>
@@ -253,7 +292,10 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
       <div className="space-y-3">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="relative min-w-0 flex-1 lg:max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -278,7 +320,11 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
           </button>
         </div>
 
-        <div className="flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Filter by protocol">
+        <div
+          className="flex gap-1.5 overflow-x-auto pb-1"
+          role="group"
+          aria-label="Filter by protocol"
+        >
           {EXECUTOR_CATALOG_PROTOCOLS.map((item) => {
             const active = protocol === item;
             const count = item === "All" ? EXECUTOR_CATALOG.length : protocolCounts[item];
@@ -317,13 +363,20 @@ export function ExecutorCatalogPanel({ apiBase }: Props) {
         </div>
       ) : (
         <div className="rounded-2xl border border-dashed border-admin-border bg-card/30 px-6 py-12 text-center">
-          <p className="text-sm font-medium text-foreground">No Executor surfaces match that filter.</p>
-          <p className="mt-1 text-xs text-muted-foreground">Try another service, protocol, or turn off Connected only.</p>
+          <p className="text-sm font-medium text-foreground">
+            No Executor surfaces match that filter.
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Try another service, protocol, or turn off Connected only.
+          </p>
         </div>
       )}
 
       <div className="flex flex-col gap-2 border-t border-admin-border/80 pt-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-        <p>Long-tail services remain available through the governed Discovery tab and integrations.sh catalog.</p>
+        <p>
+          Long-tail services remain available through the governed Discovery tab and integrations.sh
+          catalog.
+        </p>
         <a
           href="/workspace/credentials?tab=discovery"
           className="inline-flex items-center gap-1 font-medium text-primary transition-[color,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-px hover:text-foreground"

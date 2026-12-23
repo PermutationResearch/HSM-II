@@ -28,7 +28,9 @@ const LIVE_SOURCES = Object.freeze([
   { id: 'polymarket', title: 'Polymarket prediction markets', access: 'public', cadence: 'read on request; watches record books every few minutes', history: 'hourly outcome prices, the latest 1,000 points per outcome', provider_time: 'per history point; publication time and revisions not established', usage_rights: NOT_ESTABLISHED, tools: ['search_polymarket', 'get_polymarket_book', 'get_polymarket_price_history'],
     metrics: [['outcome_price', 'USDC per share, 0 to 1'], ['book_midpoint', 'USDC per share, 0 to 1']] },
   { id: 'coinmetrics', title: 'Coin Metrics Community', access: 'public', cadence: 'daily', history: 'up to 5,000 daily rows per call', provider_time: 'per row; publication time not established', usage_rights: 'Community license: non-commercial use', tools: ['list_free_crypto_metrics', 'get_free_crypto_metrics', 'research_free_crypto'],
-    metrics: [['asset_metric', 'per metric; list them with list_free_crypto_metrics']] },
+    metrics: [['asset_metric', 'per metric; list them with list_free_crypto_metrics'], ['CapMVRVCur', 'MVRV ratio, BTC daily from 2010']] },
+  { id: 'bitview', title: 'Bitcoin on-chain metrics (Bitview rebuild)', access: 'public', cadence: 'daily', history: 'daily from 2009', provider_time: 'per row', usage_rights: 'Bitview publishes no terms; Bitcoin Research Kit is MIT; not Glassnode data', tools: ['bitcoin_chain_metric', 'search_bitcoin_chain_metrics'],
+    metrics: [['mvrv', 'ratio'], ['mvrv_z', 'z'], ['sopr', 'ratio'], ['nupl', 'ratio'], ['realized_price', 'usd']] },
   { id: 'defillama', title: 'DefiLlama chain TVL', access: 'public', cadence: 'daily', history: 'up to 100 daily rows per call', provider_time: 'per row', usage_rights: NOT_ESTABLISHED, tools: ['get_free_chain_tvl'],
     metrics: [['chain_tvl', 'USD']] },
   { id: 'daily_forecast', title: 'Daily crypto forecast (third-party, via Robinhood Trenches)', access: 'local desk server', cadence: 'refreshed every 30 minutes; one list per UTC day', history: 'today\'s list only', provider_time: 'list day stated by the source; retrieval time by the desk', usage_rights: NOT_ESTABLISHED, tools: ['get_daily_crypto_forecast'],
@@ -37,6 +39,7 @@ const LIVE_SOURCES = Object.freeze([
     metrics: [['pool_price', 'quote per base'], ['pool_tvl', 'USD'], ['volume_24h', 'USD']] },
 ]);
 
+const ON_REQUEST = Object.freeze({ coinmetrics: 'research_free_crypto fetches the daily rows and runs threshold studies with a holdout; list ids with list_free_crypto_metrics.', bitview: 'bitcoin_chain_metric returns the daily history; for a threshold study with a holdout use the Coin Metrics id (CapMVRVCur is MVRV) with research_free_crypto.' });
 const PRODUCTS = Object.freeze([
   { id: 'trenches', title: 'Robinhood Chain stock tokens (recorded)', cadence: 'quotes and pools every minute, stock flow every 15 minutes', freshness_seconds: 900, needs_symbol: true },
   { id: 'pinechart', title: 'Pinechart HIP-4 recordings', cadence: 'per local recording', freshness_seconds: null },
@@ -79,9 +82,12 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
     return { source: { symbol: symbol ?? 'NVDA', from: Math.floor(from ?? end - 7 * 86400), to: end } };
   };
 
-  async function list({ symbol } = {}) {
-    const sources = LIVE_SOURCES.map(source => ({
-      id: source.id, title: source.title, kind: 'live_api', status: 'implemented', access: source.access, cadence: source.cadence,
+  // Compact by default (2026-11-10): the full catalog (10.5k characters) passed the 6,000 a tool result shows the model,
+  // so later sources such as THELMA were cut off. Each source is one line of what it is and its metric ids; naming a
+  // source (or detail: true) returns the full entries with cadence, rights, outcome and costs.
+  async function list({ symbol, source, detail = false } = {}) {
+    let sources = LIVE_SOURCES.map(source => ({
+      id: source.id, title: source.title, kind: ON_REQUEST[source.id] ? 'history_api' : 'live_api', history_tools: ON_REQUEST[source.id], status: 'implemented', access: source.access, cadence: source.cadence,
       history: source.history, provider_time: source.provider_time, usage_rights: source.usage_rights, tools: source.tools,
       metrics: source.metrics.map(([name, unit]) => ({ id: `${source.id}:${name}`, unit })),
     }));
@@ -99,7 +105,10 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
         sources.push({ ...entry, status: 'unavailable', error: String(error?.message ?? error).slice(0, 300), metrics: [] });
       }
     }
-    return { schema: CATALOG_SCHEMA, generated_at: Math.floor(now()), sources,
+    if (source !== undefined && !sources.some(s => s.id === source)) throw new Error(`No source named ${source}; sources: ${sources.map(s => s.id).join(', ')}`);
+    const brief = s => ({ id: s.id, title: s.title, kind: s.kind, status: s.status, tools: s.tools, ...(s.history_tools ? { history_tools: s.history_tools } : {}), metrics: (s.metrics || []).map(m => ({ id: m.id })) });
+    if (source !== undefined) sources = sources.filter(s => s.id === source); else if (!detail) sources = sources.map(brief);
+    return { schema: CATALOG_SCHEMA, generated_at: Math.floor(now()), sources, ...(source === undefined && !detail ? { detail: 'Each source in brief; name a source for its cadence, history, usage rights, outcome and costs.' } : {}),
       note: 'Implemented means a reader exists, not that the provider is reachable now. Usage rights are as far as this code establishes them.' };
   }
 
@@ -110,13 +119,17 @@ export function createDataCatalog({ workspace, configured = {}, now = () => Date
     for (const id of metrics) {
       const match = METRIC_ID.exec(String(id));
       if (!match) { results.push({ metric: id, status: 'unknown', reason: 'Not a catalog metric id (source:metric)' }); continue; }
-      const [, sourceId, name] = match;
+      // coin_metrics or Coin-Metrics names the coinmetrics source (2026-11-10: a demo stopped on "No source named coin_metrics").
+      const [, written, name] = match, flat = written.replace(/[_-]/g, ''), sourceId = [...LIVE_SOURCES, ...PRODUCTS].find(s => s.id === written || s.id.replace(/[_-]/g, '') === flat)?.id ?? written;
       const live = LIVE_SOURCES.find(s => s.id === sourceId);
+      // Sources that fetch years of daily history on request are not snapshots (2026-11-10: a demo gave up on an MVRV
+      // threshold study because check_data called Coin Metrics live-only).
+      if (live && ON_REQUEST[live.id]) { results.push({ metric: id, status: 'history_on_request', reason: `${live.title}: ${live.history}. ${ON_REQUEST[live.id]}`, history: live.history, provider_time: live.provider_time }); continue; }
       if (live) {
         results.push({ metric: id, status: 'live_only', reason: `${live.title}: ${live.history}. Research needs recorded observations; a live read is a snapshot, not history.`, history: live.history, provider_time: live.provider_time });
         continue;
       }
-      if (!PRODUCTS.some(p => p.id === sourceId)) { results.push({ metric: id, status: 'unknown', reason: `No source named ${sourceId}` }); continue; }
+      if (!PRODUCTS.some(p => p.id === sourceId)) { results.push({ metric: id, status: 'unknown', reason: `No source named ${sourceId}; sources: ${[...LIVE_SOURCES, ...PRODUCTS].map(s => s.id).join(', ')}` }); continue; }
       if (!byProduct.has(sourceId)) byProduct.set(sourceId, []);
       byProduct.get(sourceId).push({ id, name });
     }

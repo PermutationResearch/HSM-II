@@ -8,7 +8,9 @@ mkdir -p "$bin_dir" "$download_dir"
 
 fetch_verified() {
   local url="$1" expected="$2" output="$3"
-  curl -fsSL "$url" -o "$output"
+  # Release CDNs fail transiently (HTTP 618 on 2026-12-01); the checksum below
+  # still rejects anything but the pinned file.
+  curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "$url" -o "$output"
   printf '%s  %s\n' "$expected" "$output" | sha256sum -c -
 }
 

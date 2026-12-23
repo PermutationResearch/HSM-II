@@ -21,15 +21,15 @@ A vendor CLI cannot run there at all: it must reach its provider API, and it mus
 launch itself and its own subprocesses. So it gets a separate tier
 (`Containment::VendorCli`) rather than the hardened tier being loosened.
 
-| | `coding_worker` | `vendor_cli` |
-|---|---|---|
-| Network | denied | **allowed (coarse)** |
-| `process-exec` | one literal path | shim + vendor binary + MCP runner |
-| Filesystem writes | `/dev/null` only | `/dev/null` + a scratch tree outside the clone |
-| Workspace clone | n/a | **read-only to the CLI** |
-| Parent workspace | read-only | read-only |
-| Tool execution | governed re-entry | executor MCP (out of process) |
-| Provider credential | none (run token only) | one, from the company vault |
+|                     | `coding_worker`       | `vendor_cli`                                   |
+| ------------------- | --------------------- | ---------------------------------------------- |
+| Network             | denied                | **allowed (coarse)**                           |
+| `process-exec`      | one literal path      | shim + vendor binary + MCP runner              |
+| Filesystem writes   | `/dev/null` only      | `/dev/null` + a scratch tree outside the clone |
+| Workspace clone     | n/a                   | **read-only to the CLI**                       |
+| Parent workspace    | read-only             | read-only                                      |
+| Tool execution      | governed re-entry     | executor MCP (out of process)                  |
+| Provider credential | none (run token only) | one, from the company vault                    |
 
 The clone being read-only is what makes this tier work without trusting the
 vendor CLI: it can study the code but cannot modify it, so every mutation has to
@@ -39,7 +39,7 @@ travel the governed path.
 
 The vendor CLI never executes a Company OS tool itself. It is launched with the
 **executor's MCP server** as its only tool source — the same governed registry
-`services/claude-harness` has driven in production — and with its native file
+the retired Claude harness drove in production — and with its native file
 mutators refused.
 
 ```text
@@ -88,14 +88,14 @@ things verified against the real CLI: it accepts a custom MCP server as its tool
 source, **and** it can refuse its own native file mutators.
 
 The enablement requirement is **one thing**: the CLI must accept our MCP server
-as a tool source, so governed tools are reachable. It is deliberately *not*
+as a tool source, so governed tools are reachable. It is deliberately _not_
 "the CLI can disable its native mutators" — see below.
 
-| Provider | MCP source | Native-mutator deny | Steerable |
-|---|---|---|---|
-| `claude_code` | `--mcp-config` | `--disallowedTools` | yes |
-| `gemini` | `mcpServers` in `settings.json` | `excludeTools` | no |
-| `codex` | `mcp_servers` in `config.toml` | none exists | no |
+| Provider      | MCP source                      | Native-mutator deny | Steerable |
+| ------------- | ------------------------------- | ------------------- | --------- |
+| `claude_code` | `--mcp-config`                  | `--disallowedTools` | yes       |
+| `gemini`      | `mcpServers` in `settings.json` | `excludeTools`      | no        |
+| `codex`       | `mcp_servers` in `config.toml`  | none exists         | no        |
 
 Every registered provider is enabled; an unverifiable one is not added in the
 first place, so there is no disabled-but-present state to reason about.
@@ -163,22 +163,55 @@ bash scripts/company-os doctor --execution-path codex --offline
 Omit `--offline` when the executor is already running. The online doctor checks
 its health endpoint as well as the static command, auth, and MCP configuration.
 
-| Variable | Purpose |
-|---|---|
-| `HSM_VENDOR_CLI_SHIM_CMD` | Absolute Node.js executable used to launch the shim program. |
-| `HSM_VENDOR_CLI_EXEC_ALLOWLIST` | Colon-separated; must contain the shim. |
-| `HSM_VENDOR_CLI_ARGS` | Exactly one absolute shim program path on the supported Codex path. |
-| `HSM_VENDOR_CLI_ENV` | Extra env names to pass through (credential-shaped names still refused). |
-| `HSM_VENDOR_CLI_TTL_MS` | Run-authority TTL, clamped to the safe band. |
-| `HSM_VENDOR_CLI_VERSION` | Version dimension for kill switches. |
-| `HSM_VENDOR_CLI_CLAUDE_CODE_BIN` | Claude Code binary. No `PATH` search. |
-| `HSM_VENDOR_CLI_GEMINI_BIN` | Gemini binary. No `PATH` search. |
-| `HSM_VENDOR_CLI_CODEX_BIN` | Native Codex binary. The launcher resolves npm's JavaScript entry wrapper to this executable before sandboxing. |
-| `HSM_VENDOR_CLI_CODEX_AUTH_FILE` | Explicit private Codex subscription `auth.json`; copied into disposable run state. |
-| `HSM_EXECUTOR_MCP_COMMAND` | Runner for the executor MCP server (pinned `tsx`/`node`). |
-| `HSM_EXECUTOR_MCP_SCRIPT` | Executor MCP entry point. Its nearest package root is made readable for module resolution. |
-| `HSM_EXECUTOR_URL` | Executor HTTP service. |
-| `HSM_EXECUTOR_CONTROL_TOKEN` | Host-only bearer used to register and revoke a short-lived run capability; it is not injected into the vendor lane. |
+### Recommendations from task details
+
+Set `HSM_DECISION_CODEX_MODEL` in the launcher’s `.env` to enable
+**Recommend with Codex** for an open Decision Episode attached to a task. For
+example, use `HSM_DECISION_CODEX_MODEL=gpt-6.1-terra` when that model is
+available on the configured Codex subscription. A device-authorized company owner or admin submits it. The
+native Codex CLI sends the task title and specification, decision question,
+objective, alternatives, and expected outcomes to the configured Codex provider.
+It also searches current shared memory for the task title and decision question.
+Only tag an entry `codex-share` if its contents can be sent to Codex. Eligible
+entries apply company-wide or are bound to the exact task. The request receipt
+records the ID, version, and digest of each prepared excerpt. The inference
+receipt records the same references after Codex responds.
+
+The recommendation records the requested model, the model reported by Codex
+when available, the Codex thread, and the inference receipt. The receipt
+includes digests of the decision input and the exact assistant output. The
+checkpoint field is null when Codex does not attest the weight checkpoint.
+
+An owner or admin verifying downstream memory use must confirm the specific
+recommendation by including its `governance:<inference receipt ID>` in the
+decision intervention. Resolve the decision and settle the task through its
+normal path. When recording a mature, observed outcome, supply
+`memory_retrieval_use` with `inference_receipt_id`, `terminal_receipt_id`,
+`memory_id`, and `version`. The server checks the accepted recommendation,
+the original inference receipt, and the task's current terminal receipt.
+The Flywheel calibration report with `choice_class=memory_retrieval` counts
+these verified uses by memory version and task result.
+Before the next Codex call, current verified uses from the last 30 days break
+ties between equally relevant rules of the same scope. The signal applies to
+the exact memory ID, version, and content. A reopened source task drops its
+signal until a new outcome is verified against its current terminal receipt.
+
+| Variable                         | Purpose                                                                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `HSM_VENDOR_CLI_SHIM_CMD`        | Absolute Node.js executable used to launch the shim program.                                                        |
+| `HSM_VENDOR_CLI_EXEC_ALLOWLIST`  | Colon-separated; must contain the shim.                                                                             |
+| `HSM_VENDOR_CLI_ARGS`            | Exactly one absolute shim program path on the supported Codex path.                                                 |
+| `HSM_VENDOR_CLI_ENV`             | Extra env names to pass through (credential-shaped names still refused).                                            |
+| `HSM_VENDOR_CLI_TTL_MS`          | Run-authority TTL, clamped to the safe band.                                                                        |
+| `HSM_VENDOR_CLI_VERSION`         | Version dimension for kill switches.                                                                                |
+| `HSM_VENDOR_CLI_CLAUDE_CODE_BIN` | Claude Code binary. No `PATH` search.                                                                               |
+| `HSM_VENDOR_CLI_GEMINI_BIN`      | Gemini binary. No `PATH` search.                                                                                    |
+| `HSM_VENDOR_CLI_CODEX_BIN`       | Native Codex binary. The launcher resolves npm's JavaScript entry wrapper to this executable before sandboxing.     |
+| `HSM_VENDOR_CLI_CODEX_AUTH_FILE` | Explicit private Codex subscription `auth.json`; copied into disposable run state.                                  |
+| `HSM_EXECUTOR_MCP_COMMAND`       | Runner for the executor MCP server (pinned `tsx`/`node`).                                                           |
+| `HSM_EXECUTOR_MCP_SCRIPT`        | Executor MCP entry point. Its nearest package root is made readable for module resolution.                          |
+| `HSM_EXECUTOR_URL`               | Executor HTTP service.                                                                                              |
+| `HSM_EXECUTOR_CONTROL_TOKEN`     | Host-only bearer used to register and revoke a short-lived run capability; it is not injected into the vendor lane. |
 
 The host registers a capability bound to the run, company, and canonical clone
 root before launch. The vendor MCP config receives only that run capability.
@@ -257,13 +290,13 @@ The call succeeds only if a live run actually accepted the text. Each failure is
 distinct, because "your guidance was ignored" and "that run finished" call for
 different operator responses:
 
-| Response | Meaning |
-|---|---|
-| `404` | No such run for this company. |
-| `409` | The run is not `running`, or its session is shutting down. |
-| `501` | The run is live, but **this provider's CLI cannot take a mid-run turn**. |
-| `429` | The run has not drained its steer queue (bounded at 16). |
-| `400` | Empty, or over 16 KiB. |
+| Response | Meaning                                                                  |
+| -------- | ------------------------------------------------------------------------ |
+| `404`    | No such run for this company.                                            |
+| `409`    | The run is not `running`, or its session is shutting down.               |
+| `501`    | The run is live, but **this provider's CLI cannot take a mid-run turn**. |
+| `429`    | The run has not drained its steer queue (bounded at 16).                 |
+| `400`    | Empty, or over 16 KiB.                                                   |
 
 The `501` case is the one worth understanding. `claude_code` is launched with
 `--input-format stream-json`, which keeps stdin open for further user turns.

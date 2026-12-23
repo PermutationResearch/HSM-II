@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareModels } from '../core/model-comparison.mjs';
+import { compareModels } from '../comparison/model-comparison.mjs';
 
 test('compares the same question and context without exposing tools, and keeps each answer', async () => {
   const inputs = [], arrived = [];

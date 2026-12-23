@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
-import {codexStreamingModelCall} from '../../research/core/streaming-models.mjs';
+import {codexStreamingModelCall} from '../../research/models/streaming-models.mjs';
 
 test('evidence-selected visual streams into the research conversation',async()=>{
  const html=await readFile(new URL('../../research/ui/local-workspace.html',import.meta.url),'utf8'),js=await readFile(new URL('../../research/ui/chat-workspace.js',import.meta.url),'utf8'),registry=await readFile(new URL('../../research/core/json-runtime/research-registry.bundle.js',import.meta.url),'utf8');

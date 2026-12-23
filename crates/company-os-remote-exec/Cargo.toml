@@ -2,7 +2,7 @@
 name = "company-os-remote-exec"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.84"
+rust-version = "1.90"
 description = "Prototype remote execution backend: disposable sandbox exec server, provider seam, and a CommandExecutor for the typed command lane"
 license = "MIT"
 publish = false
@@ -18,13 +18,18 @@ path = "src/bin/company-os-remote-execd.rs"
 name = "typed_lane"
 required-features = ["host"]
 
+[[test]]
+name = "e2b_provider"
+required-features = ["host"]
+
 [features]
 default = ["host"]
-# The host side of the typed command lane. Off for the in-guest server build,
+# The host side: the typed command lane and HTTPS to remote providers. Off for the in-guest server build,
 # which must cross-compile to aarch64-unknown-linux-musl without a C toolchain.
 host = [
     "dep:company-os-command-runner",
     "dep:company-os-core",
+    "dep:reqwest",
     "company-os-run-capability/shell-effect",
 ]
 
@@ -35,6 +40,9 @@ company-os-command-runner = { path = "../company-os-command-runner", optional = 
 company-os-core = { path = "../company-os-core", optional = true }
 company-os-run-capability = { path = "../company-os-run-capability", default-features = false }
 libc = "0.2"
+# Blocking HTTPS to provider control planes and sandbox edges. rustls keeps
+# the TLS stack identical on macOS hosts and Linux musl builds.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

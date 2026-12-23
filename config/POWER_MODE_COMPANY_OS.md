@@ -73,7 +73,6 @@ bash scripts/company-os-harness.sh smoke
 # Optional lanes (explicit)
 export HSM_GEPA_SERVICE_URL=http://127.0.0.1:8765   # GEPA HTTP service
 export HSM_BROWSER_SHIM_URL=http://127.0.0.1:...    # browser snapshots
-export HSM_CLAUDE_HARNESS_URL=http://127.0.0.1:3848 # Ax gate
 # OpenRouter / Ollama — see config/OLLAMA_AGENT_CHAT.md
 ```
 

@@ -68,7 +68,6 @@ export HSM_TRACE2SKILL_AUTO_PROPOSE=1
 export HSM_TASK_MEMORY_AUTO_PROMOTE=1
 
 echo "=== Company OS sacred loops (Postgres integration) ==="
-echo "DATABASE: ${HSM_COMPANY_OS_DATABASE_URL%%@*}@…"
 
 bash scripts/cargo-reliable.sh test --test company_os_sacred_loops -- --nocapture
 

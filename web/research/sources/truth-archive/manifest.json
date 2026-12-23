@@ -1,0 +1,20 @@
+{
+  "schema": "research-source/v1",
+  "id": "truth-archive",
+  "title": "Trump's Truth archive",
+  "module": "./truth-archive.mjs",
+  "factory": "createTools",
+  "enabled": true,
+  "provider": "https://www.trumpstruth.org",
+  "auth": "none",
+  "tools": [
+    {
+      "name": "get_truth_social_posts",
+      "group": "news",
+      "label": "Reading Truth Social posts"
+    }
+  ],
+  "feeds": [],
+  "limits": "Third-party archive of one account's public posts; no published rate limit or terms for the feed. The feed holds its latest 100 posts. Adapter: one request per call, 12-second timeout, 2 MiB cap, at most 50 posts returned, text capped at 1,200 characters.",
+  "terms": ""
+}

@@ -421,7 +421,6 @@ provenPGmodule changes solelythegeneratedworkparent to anowned700UID501external
 APFSfolder,75byteUNIXsocketpath, allroles/URL/cleanup guardsunchanged. Synthetic
 private data only; nooperating data orcredentials copied. No Rootcompileractive.
 
-
 ## Reboot recovery and exact source restoration
 
 A Mac reboot at 18:37UTC removed all prior /private/tmp candidates, proposals,

@@ -94,7 +94,7 @@ impl ControlCommand {
     pub fn validate(&self) -> Result<(), ControlProtocolError> {
         match self {
             ControlCommand::ProposeWorkGraph { proposal_ref } => validate_reference(proposal_ref),
-            ControlCommand::ClaimWork | ControlCommand::RecoverOrReconcile { .. } => Ok(()),
+            ControlCommand::ClaimWork { .. } | ControlCommand::RecoverOrReconcile { .. } => Ok(()),
             ControlCommand::UpdateWork {
                 transition,
                 justification,

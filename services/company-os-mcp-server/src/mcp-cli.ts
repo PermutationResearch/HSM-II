@@ -297,6 +297,10 @@ export async function inspectCliBoundMcp(companyId: string): Promise<ToolSummary
     command: COMPANYOS_MCP_STDIO.command, args: [...COMPANYOS_MCP_STDIO.args], stderr: "pipe",
   });
   const client = new Client({ name: "companyos-mcp-doctor", version: "1.0.0" });
+  // The child explains its own exit on stderr (for example an HTTP 404 from a
+  // host that predates this CLI); keep it so a failure is not just "closed".
+  let childStderr = "";
+  transport.stderr?.on("data", (chunk: Buffer | string) => { childStderr = `${childStderr}${chunk.toString()}`.slice(-4_000); });
   try {
     await client.connect(transport);
     const listed = await client.listTools();
@@ -309,9 +313,19 @@ export async function inspectCliBoundMcp(companyId: string): Promise<ToolSummary
       if (result.isError) throw new Error(`${name} was refused by the Company OS host`);
     }
     return listed.tools.map((tool) => ({ name: tool.name, description: tool.description }));
+  } catch (error) {
+    throw withChildReason(error, childStderr);
   } finally {
     await client.close();
   }
+}
+
+/** Attach the MCP server's last stderr line to a handshake failure. */
+export function withChildReason(error: unknown, stderr: string): Error {
+  const reason = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1);
+  const message = detail(error);
+  if (!reason || message.includes(reason)) return error instanceof Error ? error : new Error(message);
+  return new Error(`${message} (server: ${reason})`);
 }
 
 function verifyCliReadOnlyTools(tools: ToolSummary[]): void {
@@ -449,7 +463,7 @@ async function status(command: Extract<McpCliCommand, {kind: "status" | "doctor"
   report.ok = checks.every((check) => check.ok);
   if (!report.ok) report.next_step = checks.some((check) => check.id === "omp_profile" && !check.ok)
     ? "Run companyos mcp connect omp after the CLI and host checks pass."
-    : "Run companyos mcp doctor and inspect the failed check.";
+    : "Fix the failed check shown above, then rerun companyos mcp doctor.";
   return report;
 }
 
@@ -546,7 +560,8 @@ export function renderMcpResult(command: McpCliCommand, value: unknown): string 
 }
 
 export function mcpExitCode(command: McpCliCommand, value: unknown): number {
-  if ((command.kind === "status" || command.kind === "doctor") && record(value).ok !== true) return 1;
+  // A failing check is the CLI-wide `check_failed` exit (10), not a crash.
+  if ((command.kind === "status" || command.kind === "doctor") && record(value).ok !== true) return 10;
   if (command.kind === "connector_lifecycle" && record(value).accepted !== true) return 1;
   return 0;
 }

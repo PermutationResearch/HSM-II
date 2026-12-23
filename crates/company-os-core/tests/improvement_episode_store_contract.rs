@@ -184,6 +184,7 @@ async fn improvement_episode_binds_only_canonical_successor_evidence(pool: sqlx:
                 confidence: 0.8,
                 evidence_refs: vec!["eval:capacity:v1".into()],
                 recommended_at: opened_at + Duration::minutes(1),
+                model_provenance: None,
             }),
         )
         .await
@@ -468,6 +469,7 @@ async fn improvement_episode_binds_only_canonical_successor_evidence(pool: sqlx:
                 confidence: 0.86,
                 evidence_refs: vec![format!("improvement_episode:{improvement_id}")],
                 recommended_at: consumer_opened_at + Duration::minutes(1),
+                model_provenance: None,
             }),
         )
         .await

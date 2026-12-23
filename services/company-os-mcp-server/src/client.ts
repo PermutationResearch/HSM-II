@@ -82,34 +82,83 @@ export class CompanyOsMcpApiError extends Error {
 export class ApprovalRequiredError extends Error {
   constructor(action: string) {
     super(
-      `Approval confirmation required before ${action}. In strict mode a human operator passes confirm=true; in bound mode pass approval_id referencing an approved, unconsumed workflow approval decided by a human, because confirm=true from a model-driven session is not an approval.`,
+      `Approval confirmation required before ${action}. In strict mode a human operator passes confirm=true; in bound mode pass confirm=true to ask a person to approve this exact request, then retry the same call once they have, because confirm=true from a model-driven session is not an approval.`,
     );
     this.name = "ApprovalRequiredError";
   }
 }
 
 /**
- * Why a workflow approval row cannot authorize a strict-mode mutation, or null
- * when it can. The row must be approved, decided by someone other than the
- * requester, unconsumed, and unexpired. `confirm=true` is deliberately not an
- * input: a model-settable boolean is not human intent (review finding AG-5).
+ * Bound mode: Company OS recorded a pending human approval for this exact
+ * request (or found one already pending). Nothing was sent.
  */
-export function approvalBindingProblem(
-  approval: Record<string, unknown> | undefined,
-  now: number = Date.now(),
-): string | null {
-  if (!approval) return "approval not found";
-  if (approval.status !== "approved") return `approval status is ${String(approval.status)}, not approved`;
-  const decidedBy = typeof approval.decided_by === "string" ? approval.decided_by.trim() : "";
-  if (!decidedBy) return "approval has no deciding principal";
-  const requestedBy = typeof approval.requested_by === "string" ? approval.requested_by.trim() : "";
-  if (requestedBy && requestedBy === decidedBy) return "approval was decided by its own requester";
-  if (approval.consumed_at !== null && approval.consumed_at !== undefined) return "approval was already consumed";
-  if (typeof approval.expires_at === "string") {
-    const expires = Date.parse(approval.expires_at);
-    if (Number.isFinite(expires) && expires <= now) return "approval has expired";
+export class RemoteApprovalPendingError extends ApprovalRequiredError {
+  readonly approvalRequestId: string;
+  readonly approvalKey: string;
+
+  constructor(action: string, approvalRequestId: string, approvalKey: string) {
+    super(action);
+    this.message =
+      `Approval required before ${action}: approval request ${approvalRequestId} is waiting for a person in Company OS (Approvals). ` +
+      "It covers exactly this request and works once; retry the same call with the same arguments after it is approved.";
+    this.name = "RemoteApprovalPendingError";
+    this.approvalRequestId = approvalRequestId;
+    this.approvalKey = approvalKey;
   }
-  return null;
+}
+
+/** Bound mode: a person rejected this exact request recently. Nothing was sent. */
+export class RemoteApprovalRejectedError extends Error {
+  constructor(action: string, approvalRequestId: string, decidedBy: string) {
+    super(`A person (${decidedBy || "unknown"}) rejected ${action} (approval request ${approvalRequestId}); it was not sent.`);
+    this.name = "RemoteApprovalRejectedError";
+  }
+}
+
+/** Per-attempt identifiers that do not change what a request does. */
+const VOLATILE_REQUEST_KEYS = new Set(["idempotency_key", "idempotencyKey", "invocationId"]);
+
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .sort()
+        .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+        .map((key) => [key, canonicalJson((value as Record<string, unknown>)[key])]),
+    );
+  }
+  return value;
+}
+
+/**
+ * The external-effect approval key for one exact planned request: company,
+ * method, path, query and body, with per-attempt identifiers left out so a
+ * retry after approval names the same request.
+ */
+export function remoteMcpApprovalKey(request: {
+  companyId: string;
+  method: string;
+  path: string;
+  query?: Record<string, unknown>;
+  body?: unknown;
+}): string {
+  const body =
+    request.body && typeof request.body === "object" && !Array.isArray(request.body)
+      ? Object.fromEntries(
+          Object.entries(request.body as Record<string, unknown>).filter(([key]) => !VOLATILE_REQUEST_KEYS.has(key)),
+        )
+      : request.body;
+  const canonical = JSON.stringify(
+    canonicalJson({
+      company_id: request.companyId.trim().toLowerCase(),
+      method: request.method.toUpperCase(),
+      path: request.path,
+      query: request.query ?? null,
+      body: body ?? null,
+    }),
+  );
+  return `approval:v1:${createHash("sha256").update(`hsm.company_os.remote_mcp_request.v1\n${canonical}`).digest("hex")}`;
 }
 
 export type PlannedMutation = {
@@ -245,7 +294,17 @@ export class CompanyOsMcpClient {
     this.governedRunAction = binding;
   }
   /** Bound-mode approval named by the current tool call; consumed by the next mutating request. */
-  private boundApproval?: { approvalId: string; companyId?: string };
+  /** Bound mode: the current tool call asked (confirm=true) for its write to be approved by a person. */
+  private boundIntent?: { action: string; tool?: string };
+  /**
+   * Bound mode only: tools whose own `confirm=true` may stand in for a cited
+   * human approval, for exactly one mutating request. The remote bridge sets
+   * this from its capped allowlist for its server-held principal (owner
+   * decision, 2026-10-15); everywhere else it stays empty.
+   */
+  remoteConfirmTools: ReadonlySet<string> = new Set();
+  private callingTool?: string;
+  private confirmedWrite?: string;
 
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
@@ -341,26 +400,76 @@ export class CompanyOsMcpClient {
     );
   }
 
-  /** Bound mode: remember which human-decided approval the current tool call cites. */
-  bindApproval(approvalId: string, companyId?: string): void {
-    this.boundApproval = { approvalId, companyId };
+  /**
+   * Run the synchronous start of one tool call with its name in view, so
+   * `requireConfirmation` (always the handler's first statement) knows which
+   * tool asked. Cleared before any await, so concurrent calls cannot borrow it.
+   */
+  withToolCall<T>(name: string, run: () => T): T {
+    const previous = this.callingTool;
+    this.callingTool = name;
+    try {
+      return run();
+    } finally {
+      this.callingTool = previous;
+    }
+  }
+
+  /** Bound mode: accept the calling tool's own confirm=true for one write, if it is allow-listed. */
+  confirmRemoteWrite(): boolean {
+    if (!this.callingTool || !this.remoteConfirmTools.has(this.callingTool)) return false;
+    this.confirmedWrite = this.callingTool;
+    this.boundIntent = undefined;
+    return true;
+  }
+
+  /** Bound mode: the current tool call's next write must be admitted by a person on the host. */
+  requestHostAdmission(action: string): void {
+    this.boundIntent = { action, tool: this.callingTool };
   }
 
   /**
-   * Bound mode: the next mutating request must cite an approval that is
-   * approved, decided by someone other than its requester, unconsumed, and
-   * unexpired, as read from the authoritative inbox. The binding is consumed
-   * whether or not it verifies, so one approval id cannot ride along on a
-   * second request.
+   * Bound mode: ask Company OS to admit this exact request before sending it.
+   * The host consumes a human-approved grant for exactly this request once
+   * (200), records a pending request for a person (428), or reports a recent
+   * rejection (403); its decider check and receipt live on the host. The
+   * intent is consumed whether or not admission succeeds, so one confirmation
+   * cannot ride along on a second request.
    */
-  private async verifyBoundApproval(action: string): Promise<void> {
-    const bound = this.boundApproval;
-    this.boundApproval = undefined;
-    if (!bound) throw new ApprovalRequiredError(action);
-    const companyId = this.requireCompanyId(bound.companyId);
-    const approval = await this.findApprovalRow(companyId, bound.approvalId);
-    const problem = approvalBindingProblem(approval);
-    if (problem) throw new Error(`approval ${bound.approvalId} cannot authorize ${action}: ${problem}`);
+  private async admitBoundWrite(method: string, path: string, options: RequestOptions): Promise<void> {
+    const intent = this.boundIntent;
+    this.boundIntent = undefined;
+    if (!intent) throw new ApprovalRequiredError(`${method} ${path}`);
+    const companyId = this.requireCompanyId(options.principalCompanyId ?? this.principalCompanyId);
+    const approvalKey = remoteMcpApprovalKey({ companyId, method, path, query: options.query, body: options.body });
+    const bodyPreview = options.body === undefined ? "" : ` ${JSON.stringify(canonicalJson(options.body))}`;
+    const summary = `${intent.tool ?? "remote MCP"} via ${this.actor}: ${method} ${path}${bodyPreview}`.slice(0, 1_900);
+    try {
+      await this.send(
+        "POST",
+        `/api/company/companies/${encodeURIComponent(companyId)}/external-effect-approvals`,
+        {
+          body: { approval_key: approvalKey, tool_name: `remote_mcp:${intent.tool ?? "write"}`.slice(0, 128), summary },
+          principalCompanyId: companyId,
+        },
+        false,
+      );
+    } catch (error) {
+      if (error instanceof CompanyOsMcpApiError) {
+        const body = (error.body ?? {}) as Record<string, unknown>;
+        if (error.status === 428 && typeof body.approval_request_id === "string") {
+          throw new RemoteApprovalPendingError(intent.action, body.approval_request_id, approvalKey);
+        }
+        if (error.status === 403 && body.status === "approval_rejected") {
+          throw new RemoteApprovalRejectedError(
+            intent.action,
+            String(body.approval_request_id ?? ""),
+            String(body.decided_by ?? ""),
+          );
+        }
+      }
+      throw error;
+    }
   }
 
   /** Read one workflow approval from the authoritative inbox, paging as the server directs. */
@@ -431,7 +540,12 @@ export class CompanyOsMcpClient {
       options.principalCompanyId === decodeURIComponent(worldCompany) &&
       this.isBrokeredWorldCall(decodeURIComponent(worldCompany));
     if (this.approvalMode === "bound" && method !== "GET" && !brokeredWorldCall) {
-      await this.verifyBoundApproval(`${method} ${path}`);
+      if (this.confirmedWrite) {
+        // One confirmed write per tool call; the host still enforces scope.
+        this.confirmedWrite = undefined;
+      } else {
+        await this.admitBoundWrite(method, path, options);
+      }
     }
     return await this.send<T>(method, path, options, false);
   }
@@ -571,9 +685,11 @@ type WithConfirm = { confirm?: boolean; approval_id?: string };
 
 /**
  * Synchronous confirmation gate. `permissive` passes; `strict` needs
- * `confirm=true`; `bound` needs an `approval_id`, which the client verifies
- * against the authoritative inbox inside the mutating request itself
- * (`CompanyOsMcpClient.request`) before anything leaves the process.
+ * `confirm=true`; `bound` needs `confirm=true` as intent and then either a
+ * capped confirm-gated tool (REMOTE_MCP_CONFIRMABLE_WRITE_TOOLS) or Company OS
+ * admitting the exact planned request on its external-effect approval route
+ * (`CompanyOsMcpClient.request`): a person decides it, it is consumed once,
+ * and the host writes the receipt.
  *
  * `confirm=true` is asserted by whoever calls the tool, which may be a model,
  * so `strict` is an intent check, not an authority boundary. Authority is
@@ -589,9 +705,11 @@ export function requireConfirmation(client: CompanyOsMcpClient, action: string, 
     if (params.confirm !== true) throw new ApprovalRequiredError(action);
     return;
   }
-  const approvalId = typeof params.approval_id === "string" ? params.approval_id.trim() : "";
-  if (!approvalId) throw new ApprovalRequiredError(action);
-  client.bindApproval(approvalId, params.company_id);
+  // Bound: confirm=true is intent, never authority. A capped confirm-gated
+  // write proceeds on it; any other write is admitted by a person on the host.
+  if (params.confirm !== true) throw new ApprovalRequiredError(action);
+  if (client.confirmRemoteWrite()) return;
+  client.requestHostAdmission(action);
 }
 
 function encode(value: string): string {
@@ -769,6 +887,30 @@ function runtimeControlNeedsConfirmation(operation: RuntimeControlOperation): bo
 
 type McpLifecycleAction = "enable" | "disable" | "reconnect" | "oauth_begin";
 type OperatorUtility = "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats";
+
+/**
+ * Appends the structured brief fields as the labelled lines the spawn
+ * boundary requires (`Scope:`, `Done when:`, `Do not:`). The server hashes the
+ * composed text into the spawn key, so retries with the same fields stay
+ * idempotent.
+ */
+export function composeDelegationDirective(params: {
+  directive: string;
+  scope?: string;
+  done_when?: string;
+  do_not?: string;
+}): string {
+  const sections: Array<[string, string | undefined]> = [
+    ["Scope", params.scope],
+    ["Done when", params.done_when],
+    ["Do not", params.do_not],
+  ];
+  return sections.reduce(
+    (directive, [label, value]) =>
+      value?.trim() ? `${directive}\n${label}: ${value.trim()}` : directive,
+    params.directive.trim(),
+  );
+}
 
 export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
   // These helpers are the one route implementation for the canonical read
@@ -1482,6 +1624,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           parent_run_id: string;
           role: "scout" | "researcher" | "reviewer" | "oracle" | "worker";
           directive: string;
+          scope?: string;
+          done_when?: string;
+          do_not?: string;
           spawn_key?: string;
           approval_event_id?: string;
           dispatch?: boolean;
@@ -1494,7 +1639,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           `/api/company/companies/${encode(companyId)}/runs/${encode(params.parent_run_id)}/subagents`,
           {
             role: params.role,
-            directive: params.directive,
+            directive: composeDelegationDirective(params),
             spawn_key: params.spawn_key,
             approval_event_id: params.approval_event_id,
             confirm: params.confirm === true,
@@ -2106,6 +2251,33 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/execution-events`, {
         query: { after_seq: params.after_seq, through_seq: params.through_seq, limit: params.limit },
+      });
+    },
+
+    company_os_instance_send: (
+      params: WithCompany & WithConfirm & { to: string; body: string; subject?: string; idempotency_key?: string },
+    ) => {
+      requireConfirmation(client, "sending a message to a Company OS address", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(`/api/company/companies/${encode(companyId)}/instance/send`, {
+        to: params.to,
+        body: params.body,
+        subject: params.subject ?? null,
+        idempotency_key: params.idempotency_key?.trim() || randomUUID(),
+      });
+    },
+
+    company_os_instance_events: (params: WithCompany & { agent: string; limit?: number; before?: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/events`, {
+        query: { limit: params.limit, before: params.before },
+      });
+    },
+
+    company_os_instance_journal: (params: WithCompany & { agent: string; limit?: number; before?: string }) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(`/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/journal`, {
+        query: { limit: params.limit, before: params.before },
       });
     },
   };

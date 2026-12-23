@@ -52,7 +52,6 @@ Company OS product path unless a task explicitly says otherwise.
 | Path | Role |
 |------|------|
 | `company-os-sdk/` | Tracked submodule for Python/TypeScript SDKs and OpenAPI contract. |
-| `services/agent-chat-harness/`, `services/claude-harness/`, `services/executor/` | Node services that support harness and executor lanes. |
 
 ## Artifact and generated-output zones
 

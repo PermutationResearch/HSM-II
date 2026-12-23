@@ -182,8 +182,36 @@ http_ok() {
   curl -sfS -m "$PROBE_TIMEOUT_SECS" "$1" >/dev/null 2>&1
 }
 
+# The Console's operator routes fail closed (scripts/company-os-operator-auth.sh):
+# the stack exports OPERATOR_SECRET to its own children only, after generating it
+# into a mode-0600 file under the auth home. Read the secret the same way so the
+# readiness probe is authorized like any operator request. It never goes on argv.
+operator_probe_secret() {
+  local secret="${OPERATOR_SECRET:-${HSM_OPERATOR_SECRET:-}}" file
+  secret="$(printf '%s' "$secret" | tr -d '[:space:]')"
+  if [[ -z "$secret" ]]; then
+    file="${HSM_OPERATOR_SECRET_FILE:-${LAUNCH_STATE_DIR}/company-os-operator.secret}"
+    if [[ -f "$file" && ! -L "$file" ]]; then
+      secret="$(tr -d '[:space:]' <"$file")"
+    fi
+  fi
+  printf '%s' "$secret"
+}
+
+web_ok() {
+  local secret
+  secret="$(operator_probe_secret)"
+  if [[ -z "$secret" ]]; then
+    # Open mode (HSM_OPERATOR_AUTH_OPEN=1) or a secret only the Console's .env holds.
+    http_ok "$1"
+    return
+  fi
+  printf 'Authorization: Bearer %s\n' "$secret" \
+    | curl -sfS -m "$PROBE_TIMEOUT_SECS" -H @- "$1" >/dev/null 2>&1
+}
+
 stack_healthy() {
-  http_ok "$API_HEALTH_URL" && http_ok "$WEB_HEALTH_URL"
+  http_ok "$API_HEALTH_URL" && web_ok "$WEB_HEALTH_URL"
 }
 
 listener_pids() {
@@ -236,7 +264,7 @@ stop_pid() {
 
 stop_repo_listeners() {
   local port label pid pids
-  for port in "$HSM_COMPANY_CONSOLE_PORT" "$HSM_CONSOLE_PORT" "${HSM_CLAUDE_HARNESS_PORT:-3848}" "${HSM_EXECUTOR_PORT:-3849}" "${HSM_AGENT_CHAT_HARNESS_PORT:-3850}"; do
+  for port in "$HSM_COMPANY_CONSOLE_PORT" "$HSM_CONSOLE_PORT" "${HSM_EXECUTOR_PORT:-3849}"; do
     pids="$(listener_pids "$port")"
     [[ -n "$pids" ]] || continue
     label="on port ${port}"

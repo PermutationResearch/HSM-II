@@ -392,9 +392,6 @@ impl ComponentRuntime {
             let (response,) = handle
                 .call(&mut store, (encoded,))
                 .map_err(|error| format!("component trapped: {error}"))?;
-            handle
-                .post_return(&mut store)
-                .map_err(|error| format!("component post-return failed: {error}"))?;
             Ok::<String, String>(response)
         })();
         let _ = completed_tx.send(());
@@ -429,7 +426,6 @@ impl AsyncComponentRuntime {
         }
         let mut config = Config::new();
         config.wasm_component_model(true);
-        config.async_support(true);
         config.consume_fuel(true);
         config.epoch_interruption(true);
         #[cfg(target_os = "macos")]
@@ -634,10 +630,6 @@ impl AsyncComponentRuntime {
                 .call_async(&mut store, (encoded,))
                 .await
                 .map_err(|error| format!("component trapped: {error}"))?;
-            handle
-                .post_return_async(&mut store)
-                .await
-                .map_err(|error| format!("component post-return failed: {error}"))?;
             Ok::<String, String>(response)
         };
         let response = tokio::time::timeout(self.limits.max_wall_time, invocation)
@@ -690,8 +682,8 @@ mod tests {
                 (core instance $instance (instantiate $module))
                 (func (export "handle") (type $handle-type)
                     (canon lift (core func $instance "handle")
-                        (memory $instance "memory")
-                        (realloc (func $instance "realloc")))))"#,
+                        (memory (core memory $instance "memory"))
+                        (realloc (core func $instance "realloc")))))"#,
             length = response.len(),
             pages = pages,
         ))
@@ -711,8 +703,8 @@ mod tests {
                 (core instance $instance (instantiate $module))
                 (func (export "handle") (type $handle-type)
                     (canon lift (core func $instance "handle")
-                        (memory $instance "memory")
-                        (realloc (func $instance "realloc")))))"#,
+                        (memory (core memory $instance "memory"))
+                        (realloc (core func $instance "realloc")))))"#,
         )
         .unwrap()
     }
@@ -751,8 +743,8 @@ mod tests {
                 (core instance $allocator-instance (instantiate $allocator))
                 (core func $invoke-lowered
                     (canon lower (func $invoke)
-                        (memory $allocator-instance "memory")
-                        (realloc (func $allocator-instance "realloc"))))
+                        (memory (core memory $allocator-instance "memory"))
+                        (realloc (core func $allocator-instance "realloc"))))
                 (core module $wrapper
                     (import "" "invoke" (func $invoke (param i32 i32 i32)))
                     (func (export "handle") (param i32 i32) (result i32)
@@ -767,8 +759,8 @@ mod tests {
                             (export "invoke" (func $invoke-lowered))))))
                 (func (export "handle") (type $handle-type)
                     (canon lift (core func $wrapper-instance "handle")
-                        (memory $allocator-instance "memory")
-                        (realloc (func $allocator-instance "realloc")))))"#,
+                        (memory (core memory $allocator-instance "memory"))
+                        (realloc (core func $allocator-instance "realloc")))))"#,
         ))
         .unwrap()
     }
@@ -812,8 +804,8 @@ mod tests {
                 (core instance $allocator-instance (instantiate $allocator))
                 (core func $invoke-lowered
                     (canon lower (func $invoke)
-                        (memory $allocator-instance "memory")
-                        (realloc (func $allocator-instance "realloc"))))
+                        (memory (core memory $allocator-instance "memory"))
+                        (realloc (core func $allocator-instance "realloc"))))
                 (core module $wrapper
                     (import "" "invoke" (func $invoke (param i32 i32 i32)))
                     (import "" "memory" (memory 8))
@@ -836,8 +828,8 @@ mod tests {
                             (export "memory" (memory $allocator-instance "memory"))))))
                 (func (export "handle") (type $handle-type)
                     (canon lift (core func $wrapper-instance "handle")
-                        (memory $allocator-instance "memory")
-                        (realloc (func $allocator-instance "realloc")))))"#,
+                        (memory (core memory $allocator-instance "memory"))
+                        (realloc (core func $allocator-instance "realloc")))))"#,
             host_request_length = host_request.len(),
             lifecycle_response_length = lifecycle_response.len(),
         ))

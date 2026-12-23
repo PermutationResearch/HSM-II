@@ -28,7 +28,7 @@ from urllib.request import Request, urlopen
 PACK_SCHEMA = "hsm.agent_me_memory_candidate_pack.v1"
 RECEIPT_SCHEMA = "hsm.agent_me_memory_import_receipt.v1"
 SOURCE_SCHEMA = "hsm.ai_conversation.v1"
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "3"
 PENDING_STATUS = "pending_owner_review"
 OWNER_ROLES = frozenset({"user", "human"})
 MAX_EVIDENCE = 5
@@ -44,6 +44,12 @@ _PROMPT_INJECTION = re.compile(
     r"\b(?:bypass|disable)\s+(?:the\s+)?(?:safety|guardrails?|policy)\b"
 )
 _REDACTION_MARKER = re.compile(r"\[redacted(?::[a-z_]+)?\]", re.IGNORECASE)
+# A pasted transcript quotes other speakers inside an owner message. A quoted
+# non-owner turn runs until the next quoted owner turn.
+_QUOTED_OTHER_SPEAKER = re.compile(
+    r"(?i)^\s*(?:\[\d+\]\s*)?(?:assistant|tool|system|claude|codex)\s*:"
+)
+_QUOTED_OWNER_SPEAKER = re.compile(r"(?i)^\s*(?:\[\d+\]\s*)?(?:user|human)\s*:")
 _SENSITIVITY_HIGH = re.compile(
     r"(?i)\b(?:address|bank|credit card|diagnosis|health|medical|passport|salary|ssn|"
     r"social security|tax id|token|password|secret|api key)\b"
@@ -220,6 +226,20 @@ def _content_text(value: Any) -> str:
     return ""
 
 
+def _owner_text(text: str, excluded: Counter) -> str:
+    kept, quoting = [], False
+    for line in text.splitlines():
+        if _QUOTED_OTHER_SPEAKER.match(line):
+            quoting = True
+        elif _QUOTED_OWNER_SPEAKER.match(line):
+            quoting = False
+        if quoting:
+            excluded["quoted_non_owner_line"] += 1
+        else:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def _sentences(text: str):
     for part in _SENTENCE_BREAK.split(text):
         cleaned = _LEADING_MARKUP.sub("", part).strip()
@@ -235,7 +255,7 @@ def _sensitivity(content: str) -> str:
     return "low"
 
 
-def _candidate_from_statement(statement: str):
+def _candidate_from_statement(statement: str, opens_message: bool = True):
     """Return a conservative typed memory candidate or an exclusion reason."""
     if _REDACTION_MARKER.search(statement):
         return None, "redacted_content"
@@ -353,6 +373,10 @@ def _candidate_from_statement(statement: str):
         match = pattern.fullmatch(statement.strip())
         if not match:
             continue
+        if rule == "explicit_memory" and not opens_message:
+            # Skill bodies and pasted prompts end with "Remember: ..." lines
+            # addressed to a model; an owner's request opens the message.
+            return None, "memory_request_not_opening_message"
         content = _clean_value(match.group(1))
         if len(content) < 2:
             return None, "empty_candidate"
@@ -476,9 +500,11 @@ def build_candidate_pack(input_paths, generated_at=None):
                     counters["non_owner_events_ignored"] += 1
                     continue
                 counters["messages_considered"] += 1
-                text = _content_text(event.get("content"))
-                for statement in _sentences(text):
-                    proposed, reason = _candidate_from_statement(statement)
+                text = _owner_text(_content_text(event.get("content")), excluded)
+                for index, statement in enumerate(_sentences(text)):
+                    proposed, reason = _candidate_from_statement(
+                        statement, opens_message=index == 0
+                    )
                     repeated = _repeated_signal_candidates(statement)
                     proposals = ([proposed] if proposed is not None else []) + repeated
                     if not proposals:

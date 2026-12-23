@@ -173,6 +173,11 @@ impl HostModelBinding {
     /// Construct the only binding permitted for unattended Company OS work:
     /// the model currently adopted through the parity-gated company ledger.
     pub fn company_adopted_fallback(model: &str) -> Result<Self, String> {
+        let order = std::env::var("HSM_LLM_PROVIDER_ORDER").unwrap_or_default();
+        Self::adopted_for_order(model, &order)
+    }
+
+    fn adopted_for_order(model: &str, order: &str) -> Result<Self, String> {
         let model = model.trim();
         validate_token("model", model)?;
         let lower_model = model.to_ascii_lowercase();
@@ -182,15 +187,26 @@ impl HostModelBinding {
         let prefix = model
             .split_once('/')
             .map(|(prefix, _)| prefix.to_ascii_lowercase());
-        let provider = if lower_model.contains(":cloud") || lower_model.contains("-cloud") {
+        // A dedicated local server serves the full configured model ID, including
+        // vendor namespaces. Never infer a hosted destination from that namespace.
+        let order = order
+            .trim_matches(|c: char| c == ',' || c.is_whitespace())
+            .to_ascii_lowercase();
+        let provider = if order == "ollama" {
+            "ollama"
+        } else if order == "vllm" {
+            "vllm"
+        } else if matches!(order.as_str(), "sglang" | "nemotron_sglang") {
+            "sglang"
+        } else if lower_model.contains(":cloud") || lower_model.contains("-cloud") {
             "ollama"
         } else if lower_model.ends_with(":free") {
             "openrouter"
         } else if let Some(prefix) = prefix.as_deref() {
-            if matches!(prefix, "ollama" | "local") {
-                prefix
-            } else {
-                "openrouter"
+            match prefix {
+                "ollama" | "local" => "ollama",
+                "vllm" | "sglang" => prefix,
+                _ => "openrouter",
             }
         } else if lower_model.starts_with("gpt-")
             || lower_model.starts_with("o1")
@@ -392,6 +408,15 @@ impl HostModelBinding {
                     if active != self.effective_model {
                         return Err("company fallback contradicts the adopted company model".into());
                     }
+                    let adopted = Self::company_adopted_fallback(active)?;
+                    if self.provider != adopted.provider {
+                        return Err("company fallback contradicts the adopted provider".into());
+                    }
+                    if self.attestation != adopted.attestation {
+                        return Err(
+                            "company fallback contradicts the adopted model reference".into()
+                        );
+                    }
                 }
                 if self
                     .fallback_reason
@@ -490,7 +515,9 @@ mod tests {
 
     #[test]
     fn company_fallback_requires_the_adopted_model_and_reason() {
-        let value = binding(SOURCE_COMPANY_ADOPTED_FALLBACK, "anthropic");
+        let mut value = binding(SOURCE_COMPANY_ADOPTED_FALLBACK, "openrouter");
+        assert!(HostModelBinding::parse(&value, Some("anthropic/claude-opus-5")).is_err());
+        value["attestation"]["reference"] = json!("company_active_model:anthropic/claude-opus-5");
         assert!(HostModelBinding::parse(&value, None).is_err());
         assert!(HostModelBinding::parse(&value, Some("other/model")).is_err());
         assert!(HostModelBinding::parse(&value, Some("anthropic/claude-opus-5")).is_ok());
@@ -498,7 +525,8 @@ mod tests {
 
     #[test]
     fn fallback_reason_is_bounded_human_text_not_a_model_token() {
-        let mut value = binding(SOURCE_COMPANY_ADOPTED_FALLBACK, "anthropic");
+        let mut value = binding(SOURCE_COMPANY_ADOPTED_FALLBACK, "openrouter");
+        value["attestation"]["reference"] = json!("company_active_model:anthropic/claude-opus-5");
         value["fallback_reason"] = json!("no attended host authority; use the adopted model");
         HostModelBinding::parse(&value, Some("anthropic/claude-opus-5"))
             .expect("spaces are valid in a bounded fallback explanation");
@@ -519,6 +547,7 @@ mod tests {
         value["model"] = json!("openrouter/requested");
         value["requested_model"] = json!("openrouter/requested");
         value["effective_model"] = json!("ollama/qwen2.5:1.5b");
+        value["attestation"]["reference"] = json!("company_active_model:ollama/qwen2.5:1.5b");
         let parsed = HostModelBinding::parse(&value, Some("ollama/qwen2.5:1.5b"))
             .expect("explicit fallback request is representable");
         assert_eq!(
@@ -589,6 +618,40 @@ mod tests {
     }
 
     #[test]
+    fn configured_transports_keep_the_adopted_identifier_intact() {
+        let qualified = "Qwen/Qwen2.5-7B-Instruct";
+        let gguf = format!("company/gguf-{}", "a".repeat(64));
+        for (model, order, provider) in [
+            (gguf.as_str(), "openrouter", "openrouter"),
+            (qualified, "ollama", "ollama"),
+            (qualified, " VLLM, ", "vllm"),
+            (qualified, "vllm", "vllm"),
+            (qualified, "sglang", "sglang"),
+            (qualified, "nemotron_sglang", "sglang"),
+            (qualified, "openrouter", "openrouter"),
+            ("openai/gpt-oss-120b:free", "openrouter", "openrouter"),
+            ("qwen2.5", "ollama", "ollama"),
+            ("gpt-4.1", "openrouter", "openrouter"),
+            ("vllm/Qwen2.5", "vllm,ollama", "vllm"),
+            ("qwen3:cloud", "ollama,openrouter", "ollama"),
+        ] {
+            let binding = HostModelBinding::adopted_for_order(model, order).unwrap();
+            assert_eq!(binding.provider, provider);
+            assert_eq!(binding.effective_model, model);
+        }
+    }
+
+    #[test]
+    fn fresh_admission_denies_a_provider_substitution_for_the_same_model() {
+        let model = "company/gguf-immutable";
+        let mut binding = HostModelBinding::company_adopted_fallback(model).unwrap();
+        binding.provider = "other".to_owned();
+        assert!(HostModelBinding::parse(&json!(binding), Some(model)).is_err());
+        // Historical events validate their own shape without consulting today's deployment.
+        binding.validate_for_event().unwrap();
+    }
+
+    #[test]
     fn adopted_hosted_models_bind_the_transport_provider_and_preserve_model_id() {
         for model in [
             "qwen/qwen3.8-27b:free",
@@ -606,7 +669,7 @@ mod tests {
         }
         for (model, provider) in [
             ("ollama/qwen2.5:1.5b", "ollama"),
-            ("local/qwen2.5:1.5b", "local"),
+            ("local/qwen2.5:1.5b", "ollama"),
             ("qwen2.5:1.5b", "ollama"),
         ] {
             let binding = HostModelBinding::company_adopted_fallback(model).unwrap();

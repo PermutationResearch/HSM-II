@@ -1,0 +1,1020 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+
+const workflowPath =
+  process.env.HSM_CI_FULL_SUITE_WORKFLOW ??
+  new URL("../.github/workflows/full-suite.yml", import.meta.url);
+const source = readFileSync(workflowPath, "utf8");
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) => !key.startsWith("GIT_") && key !== "NODE_TEST_CONTEXT" && key !== "NODE_OPTIONS",
+  ),
+);
+const parsed = spawnSync(
+  process.env.HSM_CI_BUN ?? "bun",
+  [
+    "-e",
+    'process.stdout.write(JSON.stringify(Bun.YAML.parse(require("node:fs").readFileSync(0,"utf8"))))',
+  ],
+  { input: source, env, encoding: "utf8" },
+);
+assert.ifError(parsed.error);
+assert.equal(parsed.status, 0, parsed.stderr);
+const workflow = JSON.parse(parsed.stdout);
+const { inventory, suites, gate } = workflow.jobs;
+const suiteSteps = suites.steps;
+const inventoryStep = inventory.steps.find((step) => step.id === "inventory");
+const runIndex = suiteSteps.findIndex((step) =>
+  /ci-suite-inventory\.mjs run\b/.test(step.run ?? ""),
+);
+const prepareIndex = suiteSteps.findIndex((step) => /ci-prepare-suite\.mjs/.test(step.run ?? ""));
+
+function evaluate(expression, context = {}) {
+  const body = expression
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+    .replace(/\.([A-Za-z_][\w-]*)/g, (original, key) =>
+      key.includes("-") ? `[${JSON.stringify(key)}]` : original,
+    );
+  return Function(...Object.keys(context), `return (${body});`)(...Object.values(context));
+}
+
+function template(value, context) {
+  return value.replace(/\$\{\{(.*?)\}\}/g, (_, expression) =>
+    String(evaluate(expression, context)),
+  );
+}
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "ci-full-suite-contract-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function shell(command, cwd, extra = {}) {
+  const child = spawnSync("bash", ["-e", "-o", "pipefail", "-c", command], {
+    cwd,
+    env: { ...env, ...extra },
+    encoding: "utf8",
+  });
+  assert.ifError(child.error);
+  return child;
+}
+
+function discover(t, payload) {
+  const root = fixture(t);
+  mkdirSync(join(root, "scripts"));
+  // Replace only the external inventory command's output. The workflow's
+  // actual shell and validation/output-producing JavaScript execute unchanged.
+  writeFileSync(
+    join(root, "scripts/ci-suite-inventory.mjs"),
+    `console.log(${JSON.stringify(JSON.stringify(payload))});\n`,
+  );
+  const output = join(root, "output");
+  writeFileSync(output, "");
+  const child = shell(inventoryStep.run, root, { GITHUB_OUTPUT: output });
+  return { ...child, output: readFileSync(output, "utf8") };
+}
+
+const payload = (entries, unassignedJavaScriptTests = []) => ({
+  suites: entries,
+  unassignedJavaScriptTests,
+  profiles: { scenario: [] },
+  gaps: [],
+});
+
+test("script tests get verified ripgrep before setup finishes", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "scripts_ripgrep");
+  assert.ok(index >= 0 && index < prepareIndex, "provision rg before preparing the scripts suite");
+  const step = suiteSteps[index];
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.match(step.run, /tar -xzf[\s\S]+rg" --version[\s\S]+GITHUB_PATH/);
+
+  const root = fixture(t);
+  const path = join(root, "path");
+  writeFileSync(path, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\necho corrupted\n", { mode: 0o755 });
+  const result = shell(step.run, root, {
+    PATH: `${root}:${env.PATH}`,
+    RUNNER_TEMP: root,
+    RUNNER_ARCH: "X64",
+    GITHUB_PATH: path,
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /FAILED|checksum did NOT match/i);
+  assert.equal(readFileSync(path, "utf8"), "");
+});
+
+test("desktop suites fetch public pinned inputs with the read-only job token", () => {
+  const index = suiteSteps.findIndex((step) => step.uses === "./.github/actions/desktop-source");
+  assert.ok(index >= 0 && index < prepareIndex);
+  const step = suiteSteps[index];
+  assert.equal(step.with.token, "${{ github.token }}");
+  assert.equal((suites.permissions ?? workflow.permissions).contents, "read");
+  const required = [
+    "node:console-orphans",
+    "node:scripts",
+    "package:web/company-console",
+    "package:integrations/company-os-openui",
+  ];
+  for (const id of [...required, "rust:workspace", "python:scripts"]) {
+    assert.equal(
+      evaluate(step.if, {
+        matrix: { suite: { id } },
+        contains: (items, value) => items.includes(value),
+        fromJSON: JSON.parse,
+      }),
+      required.includes(id),
+    );
+  }
+});
+
+test("main, merge queue and PR events reach the complete inventory without path selection", () => {
+  for (const event of ["pull_request", "push", "merge_group"]) {
+    assert.ok(Object.hasOwn(workflow.on, event), `${event} must start validation`);
+    const trigger = workflow.on[event] ?? {};
+    assert.equal(trigger.paths, undefined, `${event} cannot omit changed inputs`);
+    assert.equal(trigger["paths-ignore"], undefined);
+    if (event === "push") assert.ok(trigger.branches.includes("main"));
+  }
+  assert.equal(inventory.if, undefined, "inventory must run on every workflow event");
+  assert.equal(suites.if, undefined, "every inventory matrix entry must run");
+  for (const job of Object.values(workflow.jobs)) {
+    assert.ok(job["continue-on-error"] === undefined || job["continue-on-error"] === false);
+    for (const step of job.steps ?? []) {
+      assert.ok(step["continue-on-error"] === undefined || step["continue-on-error"] === false);
+      assert.doesNotMatch(
+        step.run ?? "",
+        /ci-select-tests|--changed\b|--affected\b|--test-name-pattern/,
+      );
+    }
+  }
+});
+
+test("the actual inventory shell includes every full profile entry and drives the matrix", (t) => {
+  const full = [
+    { id: "node:a", profile: "full" },
+    { id: "rust:b", profile: "full" },
+  ];
+  const discovered = discover(t, payload([...full, { id: "scenario:c", profile: "scenario" }]));
+  assert.equal(discovered.status, 0, discovered.stderr);
+  const emitted = JSON.parse(discovered.output.match(/^suites=(.+)$/m)?.[1] ?? "null");
+  assert.deepEqual(emitted, full);
+  assert.equal(suites.needs, "inventory");
+  const output = evaluate(inventory.outputs.suites, {
+    steps: { inventory: { outputs: { suites: JSON.stringify(emitted) } } },
+  });
+  assert.deepEqual(
+    evaluate(suites.strategy.matrix.suite, {
+      needs: { inventory: { outputs: { suites: output } } },
+      fromJSON: JSON.parse,
+    }),
+    full,
+  );
+  assert.equal(
+    suites.strategy["fail-fast"],
+    false,
+    "one failed suite must not cancel sibling evidence",
+  );
+});
+
+test("the actual inventory shell rejects empty full profiles and unassigned authored tests", (t) => {
+  for (const input of [
+    payload([]),
+    payload([{ id: "scenario:a", profile: "scenario" }]),
+    payload([{ id: "node:a", profile: "full" }], ["web/lost.test.mjs"]),
+  ]) {
+    const child = discover(t, input);
+    assert.notEqual(child.status, 0, child.stdout + child.stderr);
+    assert.equal(child.output, "", "invalid inventory cannot produce a successful matrix output");
+  }
+});
+
+test("the actual final gate shell accepts only successful inventory and suites", (t) => {
+  assert.deepEqual([...gate.needs].sort(), ["inventory", "suites"]);
+  for (const status of ["success", "failure", "cancelled"]) {
+    assert.equal(
+      evaluate(gate.if, {
+        always: () => true,
+        success: () => status === "success",
+        failure: () => status === "failure",
+        cancelled: () => status === "cancelled",
+      }),
+      true,
+      `gate must run after ${status}`,
+    );
+  }
+  const root = fixture(t);
+  for (const first of ["success", "failure", "cancelled", "skipped", ""]) {
+    for (const second of ["success", "failure", "cancelled", "skipped", ""]) {
+      const context = { needs: { inventory: { result: first }, suites: { result: second } } };
+      const values = Object.fromEntries(
+        Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, context)]),
+      );
+      const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
+      assert.equal(
+        child.status === 0,
+        first === "success" && second === "success",
+        `${first}/${second}`,
+      );
+    }
+  }
+});
+
+test("complete setup is under 60 seconds, tests have PR/full budgets and the job stays at four minutes", (t) => {
+  assert.equal(suites["timeout-minutes"], 4);
+  assert.ok(prepareIndex >= 0 && runIndex > prepareIndex);
+  assert.equal(suiteSteps[prepareIndex].if, undefined);
+  assert.match(suiteSteps[prepareIndex].run, /--phase setup\b/);
+  assert.match(suiteSteps[prepareIndex].run, /ci-budget\.mjs --seconds 30\b/);
+  const seconds = suiteSteps[runIndex].run.match(/ci-budget\.mjs --seconds (.*?) --label/)?.[1];
+  assert.ok(seconds, "the actual suite runner needs an explicit execution budget");
+  for (const [event_name, expected] of [
+    ["pull_request", 60],
+    ["push", 150],
+    ["merge_group", 150],
+  ]) {
+    assert.equal(
+      Number(evaluate(seconds.replace(/^(["'])(.*)\1$/, "$2"), { github: { event_name } })),
+      expected,
+      `${event_name}: wrong test execution budget`,
+    );
+  }
+  assert.equal(
+    suiteSteps[runIndex].if,
+    undefined,
+    "suite execution cannot be conditionally omitted",
+  );
+  const start = suiteSteps.findIndex((step) => /CI_SETUP_STARTED=/.test(step.run ?? ""));
+  const complete = suiteSteps.findIndex((step) => /Complete setup:/.test(step.run ?? ""));
+  const builds = suiteSteps
+    .map((step, index) => (/--phase build\b|\bbun run build\b/.test(step.run ?? "") ? index : -1))
+    .filter((index) => index >= 0);
+  const verify = suiteSteps.findIndex((step) =>
+    /ci-prepare-suite\.mjs.*--phase verify\b/.test(step.run ?? ""),
+  );
+  assert.equal(start, 0, "clock must include checkout and all setup actions");
+  assert.ok(complete > prepareIndex && complete < runIndex);
+  assert.ok(
+    builds.length &&
+      builds.every((index) => complete < index && index < verify) &&
+      verify < runIndex,
+    "setup ends before builds; artifact verification follows build and precedes tests",
+  );
+  assert.equal(suiteSteps[start].if, undefined);
+  assert.equal(suiteSteps[complete].if, undefined);
+  const root = fixture(t);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "date"), "#!/bin/sh\nprintf '1000\\n'\n");
+  chmodSync(join(bin, "date"), 0o755);
+  const fetchFixture = join(root, "github-jobs-fixture.mjs");
+  writeFileSync(
+    fetchFixture,
+    `
+import assert from "node:assert/strict";
+import { appendFileSync } from "node:fs";
+globalThis.fetch = async (url, options) => {
+  appendFileSync(process.env.CI_CLOCK_CALL_FILE, "fetch\\n");
+  assert.equal(String(url), "https://github-api-fixture.invalid/repos/fixture/repo/actions/runs/4294967301/attempts/1/jobs?per_page=100");
+  assert.equal(options.headers.Authorization, "Bearer fixture");
+  if (process.env.CI_CLOCK_BAD_RESPONSE) return { ok: false, status: 503 };
+  const matching = { name: "full / node:console-orphans", status: "in_progress", started_at: "1970-01-01T00:16:40.000Z" };
+  if (process.env.CI_CLOCK_INVALID_TIME) matching.started_at = "not a timestamp";
+  const jobs = [
+    { name: "full / node:other", status: "in_progress", started_at: "1970-01-01T00:00:01.000Z" },
+    { ...matching, status: "queued", started_at: "1970-01-01T00:00:02.000Z" },
+    matching
+  ];
+  if (process.env.CI_CLOCK_DUPLICATE) jobs.push(matching);
+  return { ok: true, json: async () => ({ jobs: process.env.CI_CLOCK_MISSING ? [] : jobs }) };
+};\n`,
+  );
+  const clockEnv = {
+    PATH: `${bin}:${env.PATH}`,
+    GITHUB_ENV: join(root, "environment"),
+    NODE_OPTIONS: `--import ${pathToFileURL(fetchFixture).href}`,
+    GH_TOKEN: "fixture",
+    GITHUB_API_URL: "https://github-api-fixture.invalid",
+    GITHUB_REPOSITORY: "fixture/repo",
+    GITHUB_RUN_ID: "4294967301",
+    GITHUB_RUN_ATTEMPT: "1",
+    CI_JOB_NAME: "full / node:console-orphans",
+    CI_CLOCK_CALL_FILE: join(root, "clock-calls"),
+  };
+  assert.equal(
+    workflow.permissions.actions,
+    "read",
+    "the job-start clock requires GitHub Jobs API read permission",
+  );
+  const setupClock = shell(suiteSteps[start].run, root, clockEnv);
+  assert.equal(setupClock.status, 0, setupClock.stderr);
+  assert.match(readFileSync(clockEnv.GITHUB_ENV, "utf8"), /^CI_SETUP_STARTED=1000$/m);
+  assert.match(readFileSync(clockEnv.GITHUB_ENV, "utf8"), /^CI_TEST_SEED=5$/m);
+  for (const failure of [
+    "CI_CLOCK_BAD_RESPONSE",
+    "CI_CLOCK_INVALID_TIME",
+    "CI_CLOCK_DUPLICATE",
+    "CI_CLOCK_MISSING",
+  ]) {
+    writeFileSync(clockEnv.CI_CLOCK_CALL_FILE, "");
+    const badClock = shell(suiteSteps[start].run, root, { ...clockEnv, [failure]: "1" });
+    assert.notEqual(badClock.status, 0, `${failure}: cannot fabricate a start timestamp`);
+    assert.equal(
+      readFileSync(clockEnv.CI_CLOCK_CALL_FILE, "utf8"),
+      "fetch\n",
+      `${failure}: job clock cannot retry`,
+    );
+  }
+  for (const elapsed of [59, 60, 61]) {
+    const child = shell(suiteSteps[complete].run, root, {
+      ...clockEnv,
+      CI_SETUP_STARTED: String(1000 - elapsed),
+    });
+    assert.equal(child.status === 0, elapsed < 60, `setup elapsed=${elapsed}`);
+  }
+  const runningStart = suiteSteps.findIndex((step) => /CI_RUNNING_STARTED=/.test(step.run ?? ""));
+  const runningEnd = suiteSteps.findIndex((step) => /Complete running:/.test(step.run ?? ""));
+  assert.ok(
+    complete < runningStart &&
+      builds.every((index) => runningStart < index) &&
+      runIndex < runningEnd,
+    "total running clock must cover build, artifact preparation and tests",
+  );
+  assert.equal(suiteSteps[runningStart].if, undefined);
+  assert.equal(suiteSteps[runningEnd].if, undefined);
+  const runningClock = shell(suiteSteps[runningStart].run, root, clockEnv);
+  assert.equal(runningClock.status, 0, runningClock.stderr);
+  assert.match(readFileSync(clockEnv.GITHUB_ENV, "utf8"), /^CI_RUNNING_STARTED=1000$/m);
+  for (const elapsed of [149, 150, 151]) {
+    const child = shell(suiteSteps[runningEnd].run, root, {
+      ...clockEnv,
+      CI_RUNNING_STARTED: String(1000 - elapsed),
+    });
+    assert.equal(child.status === 0, elapsed < 150, `total running elapsed=${elapsed}`);
+  }
+});
+
+test("dependency caches save complete prepared modules before tests and PRs only restore", () => {
+  const restoreIndex = suiteSteps.findIndex((step) =>
+    step.uses?.startsWith("actions/cache/restore@"),
+  );
+  const saveIndex = suiteSteps.findIndex((step) => step.uses?.startsWith("actions/cache/save@"));
+  assert.ok(
+    restoreIndex >= 0 &&
+      restoreIndex < prepareIndex &&
+      prepareIndex < saveIndex &&
+      saveIndex < runIndex,
+  );
+  const buildIndex = suiteSteps.findIndex((step) =>
+    /--phase build\b|\bbun run build\b/.test(step.run ?? ""),
+  );
+  assert.ok(
+    saveIndex < buildIndex,
+    "cache complete setup before build outputs can enter the payload",
+  );
+  const restore = suiteSteps[restoreIndex];
+  const save = suiteSteps[saveIndex];
+  assert.match(restore.with.path, /^\*\*\/node_modules$/m);
+  assert.equal(save.with.path, restore.with.path);
+  for (const [event_name, ref, hit, expected] of [
+    ["push", "refs/heads/main", "false", true],
+    ["push", "refs/heads/main", "", true],
+    ["push", "refs/heads/main", "true", false],
+    ["pull_request", "refs/pull/1/merge", "false", false],
+    ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "false", false],
+    ["push", "refs/heads/feature", "false", false],
+  ]) {
+    const steps = {
+      dependencies: { outputs: { "cache-hit": hit, "cache-primary-key": "restored-key" } },
+    };
+    for (const prepared of [true, false]) {
+      const explicitStatus = /\b(?:success|failure|cancelled|always)\(/.test(save.if);
+      const allowed =
+        evaluate(save.if, {
+          github: { event_name, ref },
+          steps,
+          success: () => prepared,
+          failure: () => !prepared,
+          cancelled: () => false,
+          always: () => true,
+        }) &&
+        (explicitStatus || prepared);
+      assert.equal(
+        allowed,
+        expected && prepared,
+        `${event_name} prepared=${prepared}: refuse partial payload saves`,
+      );
+    }
+    assert.equal(evaluate(save.with.key, { steps }), "restored-key");
+  }
+  const key = restore.with.key;
+  const configuredNode = suiteSteps.find((step) => step.uses?.startsWith("actions/setup-node@"));
+  const configuredBun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  assert.ok(configuredNode && configuredBun, "suite needs pinned Node and Bun setup");
+  assert.ok(key.includes(`node${configuredNode.with["node-version"]}`));
+  const bunVersion = readFileSync(
+    new URL(`../${configuredBun.with["bun-version-file"]}`, import.meta.url),
+    "utf8",
+  ).trim();
+  assert.ok(key.includes(`bun${bunVersion}`), "Bun upgrades must change dependency cache keys");
+  const keys = [];
+  const lockInputs = new Set();
+  for (const [os, arch, id, lock] of [
+    ["Linux", "X64", "node:a", "a"],
+    ["Linux", "ARM64", "node:a", "a"],
+    ["macOS", "X64", "node:a", "a"],
+    ["Linux", "X64", "node:b", "a"],
+    ["Linux", "X64", "node:a", "b"],
+  ]) {
+    keys.push(
+      template(key, {
+        runner: { os, arch },
+        matrix: { suite: { id } },
+        hashFiles: (...patterns) => {
+          for (const pattern of patterns) lockInputs.add(pattern);
+          return lock;
+        },
+      }),
+    );
+  }
+  assert.equal(
+    new Set(keys).size,
+    keys.length,
+    "platform, CPU, suite and lock payloads must not collide",
+  );
+  for (const lock of [
+    "**/package.json",
+    "**/package-lock.json",
+    "**/bun.lock",
+    "**/requirements*.txt",
+  ])
+    assert.ok(lockInputs.has(lock), lock);
+});
+
+test("Node suites report skips as failures and randomize order; each Rust matrix job owns its database", () => {
+  const nodeOptions = suiteSteps[runIndex].env.NODE_OPTIONS;
+  assert.match(nodeOptions, /--test-reporter=.*ci-no-skips-reporter\.mjs/);
+  assert.match(nodeOptions, /--test-randomize\b/);
+  const postgres = suites.services.postgres;
+  for (const kind of ["rust", "node", "python", "package"]) {
+    const image = evaluate(postgres.image, { matrix: { suite: { kind } } });
+    assert.equal(Boolean(image), kind === "rust", `${kind} service allocation`);
+    if (kind === "rust") assert.match(image, /^pgvector\/pgvector:/);
+  }
+  for (const key of ["DATABASE_URL", "HSM_COMPANY_OS_DATABASE_URL"]) {
+    assert.equal(
+      new URL(suites.env[key]).hostname,
+      "127.0.0.1",
+      "database must belong to this matrix job's service",
+    );
+  }
+  assert.equal(postgres.env.POSTGRES_DB, new URL(suites.env.DATABASE_URL).pathname.slice(1));
+});
+
+test("dependency-free Node jobs avoid Bun setup while the executor still gets Bun", () => {
+  const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  for (const [id, cacheDependencies] of [
+    ["node:web/research/sources/yahoo-chart", false],
+    ["node:services/executor/seatbelt", true],
+    ["node:scripts", true],
+  ]) {
+    const suite = { id, kind: "node", runner: "node", cacheDependencies };
+    assert.equal(evaluate(bun.if ?? "true", { matrix: { suite } }), cacheDependencies, id);
+  }
+});
+
+test("the compressed-rollout suite runs with stdlib zstd and no Python lane downloads Bun", () => {
+  const python = suiteSteps.find((step) => step.uses?.startsWith("actions/setup-python@"));
+  const bun = suiteSteps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  for (const [id, version] of [
+    ["python:tests:unittest", "3.14"],
+    ["python:scripts:unittest", "3.12"],
+  ]) {
+    const context = { matrix: { suite: { kind: "python", id } } };
+    assert.equal(evaluate(python.if, context), true);
+    assert.equal(template(python.with["python-version"], context), version);
+    assert.equal(evaluate(bun.if ?? "true", context), false);
+  }
+  assert.equal(
+    evaluate(bun.if ?? "true", { matrix: { suite: { kind: "package", runner: "bun" } } }),
+    true,
+  );
+});
+
+test("cache restore consumes the suite digest and never uploads an empty dependency tree", () => {
+  const restore = suiteSteps.find((step) => step.id === "dependencies");
+  const save = suiteSteps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  const matrix = {
+    suite: { id: "node:scripts", dependencyDigest: "scoped", cacheDependencies: true },
+  };
+  assert.equal(evaluate(restore.if ?? "true", { matrix }), true);
+  const key = template(restore.with.key, {
+    matrix,
+    runner: { os: "Linux", arch: "X64" },
+    hashFiles: () => "unrelated",
+  });
+  assert.ok(key.endsWith("-scoped"), key);
+  matrix.suite.cacheDependencies = false;
+  assert.equal(evaluate(restore.if ?? "true", { matrix }), false);
+  const github = { event_name: "push", ref: "refs/heads/main" };
+  const steps = { dependencies: { outputs: { "cache-primary-key": "", "cache-hit": "" } } };
+  assert.equal(evaluate(save.if, { github, steps }), false);
+});
+
+test("matrix checkout avoids ad audio while retaining tracked tests and all history", (t) => {
+  const root = fixture(t);
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:scripts" } },
+    env: suites.env,
+  });
+  assert.ok(paths);
+  assert.equal(checkout["sparse-checkout-cone-mode"], false);
+  const result = shell(
+    `
+   git init -q
+   mkdir -p web/remotion-company-console-ad/public/v3
+   touch web/remotion-company-console-ad/public/v3/voice.wav web/remotion-company-console-ad/public/v3/play.test.mjs fixture.wav
+   git add -- fixture.wav web/remotion-company-console-ad
+   git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+   printf '%s' "$PATTERNS" |git sparse-checkout set --no-cone --stdin
+   test ! -f web/remotion-company-console-ad/public/v3/voice.wav
+   test -f web/remotion-company-console-ad/public/v3/play.test.mjs
+   test -f fixture.wav
+   test "$(git ls-files |wc -l)" -eq 3
+ `,
+    root,
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("native checkout retains inventory inputs and executor code without unrelated binaries", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "node:services/executor/seatbelt" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+   git init -q
+   mkdir -p services/executor/src scripts web/other
+   touch .bun-version services/executor/src/index.ts scripts/ci-budget.mjs scripts/console-orphan-tests.mjs web/other/video.mp4
+   touch web/other/{test_sample.py,unit.spec.ts,unit.test.mjs,package.json,bun.lock,package-lock.json}
+   git add -f .
+   git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+   printf '%s' "$PATTERNS" |git sparse-checkout set --no-cone --stdin
+   test ! -f web/other/video.mp4
+   git ls-files --error-unmatch web/other/video.mp4
+   for file in $(git ls-files |grep -v video.mp4); do test -f "$file"; done
+ `,
+    fixture(t),
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("shared prepared modules require identical install directories and scoped digest", () => {
+  const run = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const suites = JSON.parse(run.stdout).suites;
+  const key = (suite) =>
+    template(suiteSteps.find((step) => step.id === "dependencies").with.key, {
+      runner: { os: "Linux", arch: "X64" },
+      matrix: { suite },
+    });
+  const select = (id) => suites.find((s) => s.id === id);
+  const app = select("package:web/company-console");
+  const other = select("node:skills/anatomy/scripts");
+  assert.deepEqual(other.installDirectories, app.installDirectories);
+  assert.ok(app.dependencyDigest);
+  assert.equal(key(app), key(other));
+  assert.notEqual(key(app), key({ ...other, dependencyDigest: "different" }));
+  assert.notEqual(key(app), key(select("node:console-orphans")));
+});
+
+for (const [app, suite] of [
+  ["market", "package:web/market-desk"],
+  ["console", "package:web/company-console"],
+]) {
+  test(`only a failed cold ${suite} setup on main seeds future runs under the exact missed keys`, (t) => {
+    const signal = suiteSteps.find((step) => step.id === `cold_${app}`);
+    assert.ok(signal, "cold failures need an independent cache producer");
+    const ctx = {
+      failure: () => true,
+      github: { event_name: "push", ref: "refs/heads/main" },
+      matrix: { suite: { id: suite } },
+      steps: {
+        prepare: { outcome: "failure" },
+        dependencies: { outputs: { "cache-hit": "" } },
+        chromium: { outputs: { "cache-hit": "true" } },
+      },
+    };
+    assert.equal(evaluate(signal.if, ctx), true);
+    for (const change of [
+      { github: { event_name: "pull_request", ref: "refs/heads/main" } },
+      { github: { event_name: "push", ref: "refs/heads/other" } },
+      { matrix: { suite: { id: "node:scripts" } } },
+      { steps: { ...ctx.steps, prepare: { outcome: "success" } } },
+      { steps: { ...ctx.steps, dependencies: ctx.steps.chromium } },
+    ])
+      assert.equal(evaluate(signal.if, { ...ctx, ...change }), false);
+    const root = fixture(t);
+    const output = join(root, "out");
+    ctx.steps.dependencies.outputs["cache-primary-key"] = "deps";
+    ctx.steps.chromium = { outputs: { "cache-primary-key": "pw" } };
+    const values = (fields) =>
+      Object.fromEntries(Object.entries(fields).map(([key, expr]) => [key, evaluate(expr, ctx)]));
+    const child = shell(signal.run, root, { GITHUB_OUTPUT: output, ...values(signal.env) });
+    assert.equal(child.status, 0, child.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    );
+    const seed = workflow.jobs[`seed-${app}`];
+    ctx.steps.cold_market = ctx.steps.cold_console = { outputs: { modules: "", browser: "" } };
+    ctx.steps[`cold_${app}`] = { outputs };
+    const needs = { suites: { outputs: values(suites.outputs) } };
+    assert.equal(evaluate(seed.if, { ...ctx, needs }), true);
+    assert.equal(
+      evaluate(seed.if, {
+        ...ctx,
+        needs: {
+          suites: {
+            outputs: Object.fromEntries(Object.keys(suites.outputs).map((key) => [key, ""])),
+          },
+        },
+      }),
+      false,
+    );
+    for (const [id, key] of [
+      ["dependencies", "deps"],
+      ["chromium", "pw"],
+    ]) {
+      const restore = suiteSteps.find((step) => step.id === id);
+      const producer = seed.steps.find((step) => step.id === id);
+      assert.equal(template(producer.with.key, { needs }), key);
+      assert.equal(producer.with.path, restore.with.path);
+      assert.match(producer.uses, /^actions\/cache@/);
+    }
+    assert.ok(
+      seed.steps.at(-1).run.includes(`ci-prepare-suite.mjs --suite ${suite} --phase setup`),
+    );
+    if (app === "console")
+      assert.ok(
+        seed.steps.some(
+          (step) =>
+            step.uses?.startsWith("oven-sh/setup-bun@") &&
+            step.with["bun-version-file"] === ".bun-version",
+        ),
+      );
+  });
+}
+
+test("the setup clock fetches only this job and validates its identity on every attempt", (t) => {
+  const root = fixture(t);
+  const step = suiteSteps[0];
+  const preload = join(root, "clock.mjs");
+  writeFileSync(
+    preload,
+    `
+import assert from "node:assert/strict";
+globalThis.fetch = async (url, options) => {
+  assert.equal(url, "https://api.github.test/repos/owner/repo/actions/jobs/98765");
+  assert.equal(options.headers.Authorization, "Bearer fixture");
+  const job = {
+    id: 98765, run_id: 55, run_attempt: 2, name: "full / node:scripts",
+    status: "in_progress", started_at: "2026-01-01T00:00:00Z"
+  };
+  return {ok: true, json: async () => ({...job, ...JSON.parse(process.env.CHANGE)})};
+};
+`,
+  );
+  const envFile = join(root, "env");
+  const execute = (change) =>
+    shell(step.run, root, {
+      NODE_OPTIONS: "--import " + pathToFileURL(preload).href,
+      CI_JOB_ID: "98765",
+      GITHUB_RUN_ID: "55",
+      GITHUB_RUN_ATTEMPT: "2",
+      CI_JOB_NAME: "full / node:scripts",
+      GH_TOKEN: "fixture",
+      GITHUB_API_URL: "https://api.github.test",
+      GITHUB_REPOSITORY: "owner/repo",
+      GITHUB_ENV: envFile,
+      CHANGE: JSON.stringify(change),
+    });
+  const valid = execute({});
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(readFileSync(envFile, "utf8"), /^CI_SETUP_STARTED=1767225600$/m);
+  assert.equal(step.env.CI_JOB_ID, "${{ job.check_run_id }}");
+  for (const change of [
+    { id: 43 },
+    { run_id: 88 },
+    { run_attempt: 1 },
+    { name: "other" },
+    { status: "queued" },
+    { started_at: "bad" },
+  ]) {
+    assert.notEqual(execute(change).status, 0, JSON.stringify(change));
+  }
+});
+
+test("Anatomy verifies the native browser on Linux before publishing its path", (t) => {
+  const index = suiteSteps.findIndex((step) => step.id === "native_chrome");
+  assert.ok(index > prepareIndex && index < runIndex);
+  const step = suiteSteps[index];
+  for (const id of ["node:skills/anatomy/scripts", "package:web/company-console"]) {
+    assert.equal(
+      evaluate(step.if, { matrix: { suite: { id } }, runner: { os: "Linux" } }),
+      id === "node:skills/anatomy/scripts",
+    );
+  }
+  const root = fixture(t);
+  const bin = join(root, "google-chrome");
+  const output = join(root, "env");
+  writeFileSync(output, "");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+case " $* " in
+  *" --no-sandbox "*) exit 11 ;;
+  *" --headless=new "*) exit "$NATIVE_STATUS" ;;
+  *) exit 12 ;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  const launch = (status) =>
+    shell(step.run, root, {
+      GITHUB_ENV: output,
+      RUNNER_TEMP: root,
+      PATH: root + ":" + env.PATH,
+      NATIVE_STATUS: String(status),
+    });
+  assert.notEqual(launch(1).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
+  assert.equal(launch(0).status, 0);
+  assert.equal(readFileSync(output, "utf8").trim(), "CHROME_PATH=" + bin);
+});
+
+test("the full matrix runs the executor package on Linux and its Seatbelt cases on macOS", () => {
+  const result = spawnSync(process.execPath, ["scripts/ci-suite-inventory.mjs", "list"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const inventory = JSON.parse(result.stdout);
+  const select = (id) => {
+    assert.ok(inventory.profiles.full.includes(id), id + " must be blocking");
+    return inventory.suites.find((suite) => suite.id === id);
+  };
+  const linux = select("package:services/executor");
+  const mac = select("node:services/executor/seatbelt");
+  const host = (suite, vars = {}) => evaluate(suites["runs-on"], { matrix: { suite }, vars });
+  assert.equal(host(linux), "ubuntu-24.04");
+  assert.equal(host(mac), "macos-15");
+  const configured = { CI_RUNNER_MACOS_ARM64: "mac", CI_RUNNER_LINUX_8_CORE: "linux" };
+  assert.equal(host(linux, configured), "linux");
+  assert.equal(host(mac, configured), "mac");
+  assert.deepEqual(linux.args, ["run", "test"]);
+  assert.deepEqual(mac.installDirectories, ["services/executor"]);
+  assert.equal(mac.dependencyDigest, linux.dependencyDigest);
+  assert.equal(mac.cwd, linux.cwd);
+  assert.equal(mac.runner, "node");
+  assert.deepEqual(mac.args, ["--import", "tsx", "--test", "src/seatbelt/kernel-sandbox.test.ts"]);
+  assert.deepEqual(mac.inputs, ["services/executor/src/seatbelt/kernel-sandbox.test.ts"]);
+});
+
+test("Python setup retains suite inputs and the full inventory without unrelated media", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  for (const id of [
+    "python:scripts/meta-harness:pytest",
+    "python:scripts/meta-harness:unittest",
+    "python:scripts/overeasy_experiment:unittest",
+    "python:tests:unittest",
+  ]) {
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id, kind: "python" } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+      git init -q
+      mkdir -p scripts/{lib,meta-harness,overeasy_experiment} tests schemas fixtures config migrations docs web/other
+      touch scripts/{ci-suite-inventory.mjs,lib/helper.py,meta-harness/requirements.txt,overeasy_experiment/scenarios.json}
+      mkdir -p eval-packs/golden .ci/eval-cache web/company-console/app/lib
+      mkdir -p web/company-console/{app/api/operator-dictation,scripts}
+      touch web/company-console/{app/api/operator-dictation/route.ts,next.config.mjs,scripts/parakeet-redux-stt.py,scripts/requirements-parakeet-redux.txt}
+      touch eval-packs/golden/case.ndjson .ci/eval-cache/{positive,turns}.json web/company-console/app/lib/operator-dictation-server.ts
+      touch tests/test_example.py schemas/check.json fixtures/case.json config/policy.json migrations/001.sql docs/EVAL_AND_META_HARNESS.md
+      touch web/other/{video.mp4,test_other.py,unit.spec.ts,unit.test.mjs,package.json,bun.lock,package-lock.json}
+      git add -f .
+      git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+      printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+      git ls-files --error-unmatch web/other/video.mp4
+      test ! -f web/other/video.mp4
+      for file in $(git ls-files | grep -v video.mp4); do test -f "$file"; done
+      `,
+      fixture(t),
+      { PATTERNS: paths },
+    );
+    assert.equal(result.status, 0, id + ": " + result.stderr);
+  }
+});
+
+test("MCP checkout includes cross-language contracts and omits unrelated media", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const paths = template(checkout["sparse-checkout"], {
+    matrix: { suite: { id: "package:services/company-os-mcp-server" } },
+    env: suites.env,
+  });
+  const result = shell(
+    `
+    git init -q
+    mkdir -p services/company-os-mcp-server/src scripts config schemas crates/{company-os-api,company-os-run-capability}/src web/company-console/app/lib/generated
+    touch services/company-os-mcp-server/{src/handler.ts,package.json,bun.lock}
+    touch install.sh docker-compose.company-os.yml config/quality-pack.json schemas/company_os_result.v1.json
+    touch scripts/{ci-prepare-suite.mjs,provider-broker-implementation,company-os,company-os-readiness.mjs}
+    touch crates/company-os-api/src/operator.rs crates/company-os-run-capability/src/lib.rs
+    touch web/company-console/app/lib/generated/company-os-action-system.ts web/{unit.test.ts,package.json,unrelated.mp4}
+    git add -f .
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+    git ls-files --error-unmatch web/unrelated.mp4
+    test ! -f web/unrelated.mp4
+    for file in $(git ls-files | grep -v unrelated.mp4); do test -f "$file"; done
+    `,
+    fixture(t),
+    { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("scripts shards run each tracked file once even when Node randomizes execution", (t) => {
+  const root = fixture(t);
+  const files = Array.from({ length: 11 }, (_, i) => `scripts/case-${i}.test.mjs`);
+  mkdirSync(join(root, "scripts"));
+  for (const file of files)
+    writeFileSync(
+      join(root, file),
+      `import test from "node:test";
+      import { appendFileSync } from "node:fs";
+      test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
+    );
+  assert.equal(shell("git init -q && git add scripts", root).status, 0);
+  const discovered = discover(t, payload([{ id: "node:scripts", profile: "full", inputs: files }]));
+  assert.equal(discovered.status, 0, discovered.stderr);
+  const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
+  assert.ok(jobs.length > 1);
+  const names = new Set();
+  for (const suite of jobs) {
+    const matrix = { suite };
+    const name = template(suites.name, { matrix });
+    assert.equal(template(suiteSteps[0].env.CI_JOB_NAME, { matrix }), name);
+    names.add(name);
+    const shard = template(suiteSteps[runIndex].env.CI_SCRIPT_SHARD, { matrix });
+    const result = spawnSync(
+      process.execPath,
+      [
+        new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
+        "run",
+        "--root",
+        root,
+        "--suite",
+        suite.id,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...env, CI_SCRIPT_SHARD: shard, NODE_OPTIONS: "--test-randomize" },
+      },
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  assert.equal(names.size, jobs.length);
+  assert.deepEqual(
+    readFileSync(join(root, "seen"), "utf8").trim().split("\n").sort(),
+    files.sort(),
+  );
+});
+
+test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
+  const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  for (const [id, files] of [
+    [
+      "node:skills/anatomy/scripts",
+      "skills/anatomy/scripts/drive.mjs web/company-console/bun.lock",
+    ],
+    [
+      "package:integrations/company-os-chatgpt",
+      "integrations/company-os-chatgpt/build.mjs services/company-os-mcp-server/src/client.ts",
+    ],
+    [
+      "package:services/companyos-pi-durable",
+      "services/companyos-pi-durable/src/index.ts docs/company-os/optchat.v1.conformance.json",
+    ],
+    [
+      "package:web/market-desk",
+      "web/market-desk/server.mjs web/research/core/desk-extensions.mjs docs/company-os/schema.json",
+    ],
+    [
+      "node:console-orphans",
+      ".github/actions/desktop-source/action.yml web/company-console/scripts/package-oss-surface.mjs src/lib.rs",
+    ],
+    [
+      "package:web/company-console",
+      ".github/actions/desktop-source/action.yml web/company-console/app/layout.tsx src/lib.rs",
+    ],
+  ]) {
+    const paths = template(checkout["sparse-checkout"], {
+      matrix: { suite: { id } },
+      env: suites.env,
+    });
+    const result = shell(
+      `
+      git init -q
+      for file in $FILES dogfood-output/video.mp4; do mkdir -p "$(dirname "$file")"; touch "$file"; done
+      git add -f .
+      git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+      printf '%s' "$PATTERNS" | git sparse-checkout set --no-cone --stdin
+      test ! -f dogfood-output/video.mp4
+      for file in $FILES; do test -f "$file" || { echo "missing $file"; exit 1; }; done
+    `,
+      fixture(t),
+      {
+        PATTERNS: paths,
+        FILES: files + " scripts/ci-suite-inventory.mjs other/sample.test.mjs other/package.json",
+      },
+    );
+    assert.equal(result.status, 0, id + result.stdout + result.stderr);
+  }
+});
+
+test("scripts setup requires local PostgreSQL tools before publishing their path", (t) => {
+  const step = suiteSteps.find((step) => step.id === "scripts_postgres");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  const root = fixture(t);
+  const output = join(root, "env");
+  const run = () => shell(step.run, root, { GITHUB_ENV: output, PATH: root + ":" + env.PATH });
+  writeFileSync(output, "");
+  writeFileSync(join(root, "pg_config"), '#!/bin/sh\ntest "$1" = --bindir && dirname "$0"\n', {
+    mode: 0o755,
+  });
+  for (const bin of ["psql", "pg_ctl", "createdb", "postgres"])
+    writeFileSync(join(root, bin), "#!/bin/sh\n", { mode: 0o755 });
+  assert.notEqual(run().status, 0, "missing initdb must fail setup");
+  assert.equal(readFileSync(output, "utf8"), "");
+  writeFileSync(join(root, "initdb"), "#!/bin/sh\n", { mode: 0o755 });
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(output, "utf8").trim(), "HSM_TEST_PG_BIN=" + root);
+});
+
+test("script runners verify Beads before executing or publishing it", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_br");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.match(step.env.BR_SHA256, /^[a-f0-9]{64}$/);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\ncat fixture.tgz\n", { mode: 0o755 });
+  writeFileSync(join(root, "br"), '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "br 0.7.6"\n', {
+    mode: 0o755,
+  });
+  const archive = shell("tar czf fixture.tgz br && shasum -a 256 fixture.tgz", root);
+  assert.equal(archive.status, 0, archive.stderr);
+  const run = (digest) =>
+    shell(step.run, root, {
+      ...step.env,
+      BR_SHA256: digest,
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: root,
+      GITHUB_PATH: output,
+      PATH: root + ":" + env.PATH,
+    });
+  assert.notEqual(run(step.env.BR_SHA256).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "", "unverified binary ran or entered PATH");
+  const verified = run(archive.stdout.split(" ")[0]);
+  assert.equal(verified.status, 0, verified.stderr);
+  const [invoked, directory] = readFileSync(output, "utf8").trim().split("\n");
+  assert.equal(invoked, "invoked");
+  assert.deepEqual(readFileSync(join(directory, "br")), readFileSync(join(root, "br")));
+});

@@ -12,9 +12,9 @@
 //!
 //!   hsm_creds scan [paths...] [--fix]           Scan for plaintext secrets / bad perms
 //!
-//!   hsm_creds broker inject <agent> <creds...>  Materialise ephemeral env vars
-//!   hsm_creds broker list                       List active broker sessions
-//!   hsm_creds broker revoke <session-id>        Revoke a session early
+//!   hsm_creds broker inject <agent> <creds...>  Print vault secrets as env vars; log the checkout
+//!   hsm_creds broker list                       List logged checkouts
+//!   hsm_creds broker revoke <session-id>        Close a checkout in the log (secret stays valid)
 //!
 //!   hsm_creds verify <name> [--adapter <spec>]  Check credential validity
 //!
@@ -76,7 +76,8 @@ enum Command {
     /// Scan paths for plaintext secrets, duplicates, and insecure permissions.
     Scan(ScanArgs),
 
-    /// Ephemeral credential broker (per-agent env var injection with TTL).
+    /// Credential checkout log: prints long-lived vault secrets as env vars and
+    /// records the checkout. It does not mint or revoke anything upstream.
     Broker {
         #[command(subcommand)]
         action: BrokerAction,
@@ -150,27 +151,28 @@ struct ScanArgs {
 
 #[derive(Subcommand)]
 enum BrokerAction {
-    /// Materialise credentials as `export KEY=VALUE` shell commands.
+    /// Print vault credentials as `export KEY=VALUE` and log the checkout.
+    /// The values are the long-lived secrets, not session credentials.
     Inject {
         /// Agent slug receiving the credentials.
         agent: String,
         /// One or more credential names to inject.
         #[arg(required = true)]
         creds: Vec<String>,
-        /// TTL in seconds (default: 3600).
+        /// How long the log treats the checkout as current, in seconds (default: 3600).
         #[arg(long, default_value = "3600")]
         ttl: u64,
         /// Print as `export KEY=VALUE` (default) or `json`.
         #[arg(long, default_value = "export")]
         format: String,
     },
-    /// List active broker sessions.
+    /// List logged checkouts.
     List {
         /// Show all sessions including expired and revoked.
         #[arg(long)]
         all: bool,
     },
-    /// Revoke a session before its TTL expires.
+    /// Close a checkout in the log. The secret stays valid upstream; rotate it to revoke.
     Revoke { session_id: String },
 }
 
@@ -447,7 +449,7 @@ fn run_broker(action: BrokerAction, vault_path: &std::path::Path) -> Result<()> 
             } else {
                 // Shell-eval-friendly output.
                 println!(
-                    "# Session: {} (expires in {}s)",
+                    "# Checkout: {} (logged as current for {}s; these are long-lived secrets)",
                     session.id,
                     session.ttl_remaining_secs()
                 );
@@ -496,7 +498,9 @@ fn run_broker(action: BrokerAction, vault_path: &std::path::Path) -> Result<()> 
             let vault = open_vault(vault_path)?;
             let broker = Broker::new(&vault);
             broker.revoke(&session_id)?;
-            println!("✓ Session '{session_id}' revoked.");
+            println!(
+                "✓ Checkout '{session_id}' closed in the log. The secret is still valid; rotate it to revoke."
+            );
         }
     }
     Ok(())

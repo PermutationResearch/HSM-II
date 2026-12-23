@@ -11,15 +11,35 @@ Company OS memory, training, skills, or an external model.
 - Claude official conversation export (`--source claude-export`)
 - Claude Code JSONL session directory (`--source claude-code`)
 - Current Codex rollout JSONL directory (`--source codex`)
+- OMP/pi session JSONL directory, including worker fallback transcripts, which
+  are attributed to the agent rather than the owner (`--source omp`)
 - Privacy-filtered `@0xsero/pi-brain` portable `sessions.jsonl`
   (`--source pi-brain`)
 
 ChatGPT branches are bounded to the export's active `current_node` ancestry.
 Claude attachments retain only names, sizes, media types, and timestamps; file
 content is omitted. Claude Code emits text, thinking, tool-call, tool-result,
-and attachment-marker events. Codex emits user/provider messages and modern
-`response_item` tool calls/results while recording omitted duplicate
-projections, reasoning records, and telemetry classes in provenance.
+and attachment-marker events. Since adapter version 2, text Claude Code stores
+as a `user` row without the owner typing it (skill bodies and caveats, compaction
+summaries, task notifications, system reminders, local command output, and
+interrupt markers) carries role `harness`, so owner-only consumers skip it.
+Re-normalize version 1 Claude Code artifacts before owner-only use. Codex reads
+`rollout-*.jsonl` and the `rollout-*.jsonl.zst` files Codex compresses older
+sessions into; the compressed ones need Python 3.14+ (`compression.zstd`), and
+their provenance digest is the compressed file's. Codex emits
+user/provider messages and modern `response_item` tool calls/results while
+recording omitted duplicate projections, reasoning records, and telemetry
+classes in provenance. Since adapter version 4, two kinds of Codex user text
+carry role `harness`: every user turn in a subagent thread
+(`session_meta.source.subagent`, which includes the approval reviewer), and
+every block Codex injects into a top-level user turn (`<environment_context>`,
+`# AGENTS.md instructions`, `# Files mentioned`, `<skill>`, and similar).
+Re-normalize earlier Codex artifacts before owner-only use. Since adapter version 5,
+every user message of a Claude Code session that ran in a system temp folder (`/tmp`,
+`/private/tmp`, `/var/folders`, by its first recorded `cwd` or else its project folder
+name) carries role `unverified_user`. Those are scripted `claude -p` runs, such as
+evaluations replaying the owner's prompts; started from inside the Claude desktop app
+they record the desktop's entrypoint, so the folder is the only sign.
 
 ## Normalize locally
 
@@ -67,7 +87,15 @@ The adapter streams the portable file, preserves messages and tool call/result
 roles, hashes session and call identifiers again, strips the project path, and
 fails atomically if the source changes while it is hashed or parsed. The output
 source identifies the embedded provider, such as `pi-brain-codex` or
-`pi-brain-claude`.
+`pi-brain-claude`. A pi-brain export includes Claude Code and Codex subagent
+threads as ordinary sessions and strips the file names, flags, and session
+metadata that mark them. The 2026-09-11 Claude export held 306 subagent
+transcripts among 4,010 sessions; the Codex history behind it had 774 subagent
+threads among 1,032 rollouts, and the export kept 1,033 sessions. Any user text
+may therefore be a prompt an agent wrote. Since adapter version 4, every
+pi-brain user message carries role `unverified_user` (version 3 did this for
+Claude only), and owner-only consumers skip it. For owner text, normalize the
+raw histories with `--source claude-code` or `--source codex`.
 
 The command exits nonzero if another production redaction pass would still
 change any string or if the output is not mode `0600`. Verify an existing
@@ -92,6 +120,18 @@ Each JSONL record uses `hsm.ai_conversation.v1` and contains:
 Raw provider identifiers and absolute home paths are not retained. Credential
 keys and common token/value shapes follow the Company OS redaction contract and
 are replaced before persistence. Symlink inputs are refused.
+
+The same pass replaces vendor token shapes (payment, model-provider, registry,
+chat-bot, and JWT forms), private-key blocks even when the output was cut
+before the END line, and any value stored under a name that ends in a
+credential word such as `token`, `secret`, `password`, `api_key`, or
+`private_key`. It also replaces email addresses, North American phone numbers,
+Canadian postal codes, and card and SIN numbers that carry a valid check digit.
+Machine and placeholder addresses such as `git@github.com` and
+`user@example.com` are kept.
+
+Names, street addresses, and free-text personal details are not detected. An
+artifact built before a rule was added fails `verify` until it is rebuilt.
 
 ## Read-only semantic index and quality mining
 

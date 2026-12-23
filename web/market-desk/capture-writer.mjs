@@ -85,6 +85,7 @@ export function createCaptureWriter({
   };
   let worker = null, timer = null, restartTimer = null, activeBarrier = false, closePromise = null, workerClosed = false;
   let inFlight = [], latestStats = null, restartDelay = restartBaseMs, unreportedFailure = null;
+  let termination = Promise.resolve();
   const pendingOrphans = new Map();
   let readyResolve;
   const ready = new Promise((resolve) => { readyResolve = resolve; });
@@ -147,14 +148,20 @@ export function createCaptureWriter({
     pendingOrphans.clear();
     state.queued = 0; state.queued_bytes = 0; state.in_flight = 0; state.in_flight_blocks = 0; state.in_flight_bytes = 0;
     const previous = worker; worker = null;
-    previous?.terminate().catch(() => {});
-    if (state.closed) { readyResolve(false); return; }
-    if (state.batches === 0 && state.restarts === 0 && !state.restarting) readyResolve(false);
-    state.restarting = true;
+    if (state.closed || (state.batches === 0 && state.restarts === 0 && !state.restarting)) readyResolve(false);
+    state.restarting = !state.closed;
     clearTimeout(restartTimer);
-    restartTimer = setTimeout(() => { state.restarts += 1; spawn(); }, restartDelay);
-    restartTimer.unref?.();
-    restartDelay = Math.min(restartMaxMs, restartDelay * 2);
+    // The previous worker can still own SQLite locks after terminate() returns.
+    if (previous) termination = previous.terminate();
+    termination.then(() => {
+      if (state.closed) return;
+      restartTimer = setTimeout(() => { state.restarts += 1; spawn(); }, restartDelay);
+      restartTimer.unref?.();
+      restartDelay = Math.min(restartMaxMs, restartDelay * 2);
+    }, error => {
+      state.restarting = false;
+      state.last_error = `capture worker termination failed: ${error.message}`;
+    });
   }
 
   function flush() {
@@ -241,7 +248,11 @@ export function createCaptureWriter({
           current.on("message", onMessage); current.once("exit", onExit);
           current.postMessage({ type: "close" });
         });
-      } finally { if (timer) clearTimeout(timer); await worker?.terminate(); }
+      } finally {
+        if (timer) clearTimeout(timer);
+        await worker?.terminate();
+        await termination;
+      }
     })();
     return closePromise;
   }

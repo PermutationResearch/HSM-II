@@ -1,0 +1,1 @@
+bash scripts/cargo-reliable.sh test -p company-os-remote-exec --test e2b_provider -- egress_allowlist_reaches_the_create_request_over_default_deny --exact

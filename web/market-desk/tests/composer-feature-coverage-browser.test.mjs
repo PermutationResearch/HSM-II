@@ -163,12 +163,13 @@ try {
     // Exercise the answer stream and generic fallback through the actual chat.
     await input.fill('Explain the retained research snapshot.'); await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page.getByText('Fixture research response.', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'future capability View evidence ↗', exact: true }).click();
-    const streamed = page.locator('.desk-evidence-content .research-data-view').last(); await streamed.waitFor();
+    // main's design shows a streamed result as a card in the conversation (no separate evidence pane).
+    const streamed = page.locator('#messages .card', { hasText: 'Future capability' }).last(); await streamed.waitFor();
     assert.ok((await streamed.innerText()).includes('Alpha')); assert.ok((await streamed.innerText()).includes('Beta'));
+    // main's shape view picks a chart for numeric rows and offers the table as a choice.
+    await streamed.getByRole('button', { name: 'Table', exact: true }).click();
     assert.ok(await streamed.getByRole('table').count() > 0, 'new answer capabilities get a readable table without a dedicated renderer');
     assert.equal(await streamed.locator('pre:visible').count(), 0);
-    if (width < 850) await page.getByRole('button', { name: 'Conversation', exact: true }).click();
 
     // Public answer renderers mount the same chart, with source units intact.
     for (const feature of AFTER_SEND_FIXTURES) {

@@ -21,14 +21,14 @@ pub mod ralph;
 pub mod simple;
 pub mod trace_summarizer;
 
-pub use debate::DebateCouncil;
+pub use debate::{Argument, DebateCouncil, DebateRound};
 pub use llm_deliberation::{
     DebatePhase, LLMArgument, LLMDebateCouncil, LLMDeliberationConfig, Stance,
 };
 pub use mode_switcher::{
     CouncilMode, ModeConfig, ModeScoreBreakdown, ModeSelectionReport, ModeSwitchEvent, ModeSwitcher,
 };
-pub use orchestrate::OrchestratorCouncil;
+pub use orchestrate::{Command, OrchestratorCouncil, SubTask};
 pub use ralph::{
     AgentConfig, RalphConfig, RalphCouncil, RalphIteration, RalphState, RalphVerdict,
     RalphVerdict as RalphDecision,
@@ -298,10 +298,10 @@ impl Council {
 
         match mode {
             CouncilMode::Debate => {
-                council.debate_instance = Some(DebateCouncil::new());
+                council.debate_instance = Some(DebateCouncil::new(id, members));
             }
             CouncilMode::Orchestrate => {
-                council.orchestrate_instance = Some(OrchestratorCouncil::new());
+                council.orchestrate_instance = Some(OrchestratorCouncil::new(id, members));
             }
             CouncilMode::Simple => {
                 council.simple_instance = Some(SimpleCouncil::new(id, members));
@@ -343,10 +343,10 @@ impl Council {
 
         match mode {
             CouncilMode::Debate => {
-                council.debate_instance = Some(DebateCouncil::new());
+                council.debate_instance = Some(DebateCouncil::new(id, members));
             }
             CouncilMode::Orchestrate => {
-                council.orchestrate_instance = Some(OrchestratorCouncil::new());
+                council.orchestrate_instance = Some(OrchestratorCouncil::new(id, members));
             }
             CouncilMode::Simple => {
                 council.simple_instance = Some(SimpleCouncil::new(id, members));
@@ -370,14 +370,14 @@ impl Council {
         match self.mode {
             CouncilMode::Debate => {
                 if let Some(debate) = &mut self.debate_instance {
-                    debate.evaluate().await
+                    debate.evaluate(&self.proposal, self.mode.clone()).await
                 } else {
                     anyhow::bail!("Debate council not initialized")
                 }
             }
             CouncilMode::Orchestrate => {
                 if let Some(orch) = &mut self.orchestrate_instance {
-                    orch.evaluate().await
+                    orch.evaluate(&self.proposal, self.mode.clone()).await
                 } else {
                     anyhow::bail!("Orchestrator council not initialized")
                 }

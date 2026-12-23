@@ -1,0 +1,1711 @@
+{
+  "schema": "financial-connectors-reference/v1",
+  "source": "Company Console discovery catalog; not evidence of a live connection",
+  "rows": [
+    {
+      "id": "arb-radar",
+      "name": "Arb Radar",
+      "category": "Agent gateways",
+      "kind": "MCP",
+      "availability": "Repo-backed",
+      "access": "API key",
+      "description": "One read-only agent surface for Solana venues, Robinhood Chain stock tokens, strategy signals and dry runs.",
+      "documentation": "https://github.com/PermutationResearch/HSM-II/blob/main/tools/perps-arb-scanner/README.md",
+      "repositoryPath": "tools/perps-arb-scanner/README.md",
+      "tags": [
+        "Solana",
+        "Meteora",
+        "Robinhood Chain",
+        "strategies",
+        "read-only"
+      ]
+    },
+    {
+      "id": "market-desk",
+      "name": "Market Desk",
+      "category": "Agent gateways",
+      "kind": "MCP",
+      "availability": "Repo-backed",
+      "access": "Wallet / account",
+      "description": "The owner's desk on one Mac: research and post-mortem agents, a private decision journal, and a Connect page that stages Robinhood orders for in-app approval.",
+      "documentation": "https://robinhood.com/us/en/support/articles/trading-with-your-agent/",
+      "repositoryPath": "web/market-desk/PRODUCT.md",
+      "tags": [
+        "Robinhood",
+        "journal",
+        "agents",
+        "approvals",
+        "local"
+      ]
+    },
+    {
+      "id": "robinhood-chain",
+      "name": "Robinhood Chain",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Repo-backed",
+      "access": "Public data",
+      "description": "Stock-token flow, pools, observed swaps and on-chain state through the repo's Robinhood Chain data gateway.",
+      "documentation": "https://docs.robinhood.com/chain/",
+      "repositoryPath": "tools/perps-arb-scanner/README.md",
+      "tags": [
+        "stock tokens",
+        "EVM",
+        "on-chain",
+        "gateway"
+      ]
+    },
+    {
+      "id": "robinhood-crypto",
+      "name": "Robinhood Crypto Trading API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Official crypto accounts, holdings, quotes, trading pairs and order lifecycle API, with v1 and v2 order pricing.",
+      "documentation": "https://docs.robinhood.com/crypto/trading/",
+      "tags": [
+        "Robinhood",
+        "crypto",
+        "brokerage",
+        "orders"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "meteora-dlmm",
+      "name": "Meteora DLMM",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Repo-backed",
+      "access": "Public data",
+      "description": "Concentrated liquidity pool state and exact-size local quotes from on-chain accounts.",
+      "documentation": "https://github.com/MeteoraAg/dlmm-sdk",
+      "repositoryPath": "tools/perps-arb-scanner/src/meteora.rs",
+      "tags": [
+        "DLMM",
+        "liquidity",
+        "quotes",
+        "Solana"
+      ]
+    },
+    {
+      "id": "meteora-damm-v2",
+      "name": "Meteora DAMM V2",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Researched",
+      "access": "Public data",
+      "description": "Meteora's TypeScript CP AMM SDK exposes pool state and exact quote math.",
+      "documentation": "https://github.com/MeteoraAg/damm-v2-sdk",
+      "repositoryPath": "docs/research/2026-09-30-backpack-meteora-quote-interfaces.md",
+      "tags": [
+        "DAMM",
+        "CP AMM",
+        "quotes",
+        "Solana"
+      ]
+    },
+    {
+      "id": "solana-rpc",
+      "name": "Solana RPC",
+      "category": "Solana",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Canonical account, transaction, block and program data for Solana agents.",
+      "documentation": "https://solana.com/docs/rpc",
+      "tags": [
+        "on-chain",
+        "accounts",
+        "simulation"
+      ]
+    },
+    {
+      "id": "solana-cli",
+      "name": "Solana CLI",
+      "category": "Solana",
+      "kind": "CLI",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Local command-line access to Solana accounts, programs and clusters.",
+      "documentation": "https://solana.com/docs/intro/installation",
+      "tags": [
+        "CLI",
+        "programs",
+        "local"
+      ]
+    },
+    {
+      "id": "solana-kit",
+      "name": "Solana JavaScript SDK",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "JavaScript client primitives for building typed Solana account and transaction integrations.",
+      "documentation": "https://solana.com/docs/clients/javascript",
+      "tags": [
+        "SDK",
+        "transactions",
+        "TypeScript"
+      ]
+    },
+    {
+      "id": "backpack",
+      "name": "Backpack Exchange",
+      "category": "Trading venues",
+      "kind": "WebSocket",
+      "availability": "Repo-backed",
+      "access": "Public data",
+      "description": "Spot and perp market depth via public REST snapshots and live order-book streams.",
+      "documentation": "https://docs.backpack.exchange/",
+      "repositoryPath": "tools/perps-arb-scanner/src/backpack.rs",
+      "tags": [
+        "order book",
+        "spot",
+        "perps",
+        "depth"
+      ]
+    },
+    {
+      "id": "hyperliquid-streams",
+      "name": "Hyperliquid Streams",
+      "category": "Trading venues",
+      "kind": "WebSocket",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Live market updates and order-book subscriptions for Hyperliquid markets.",
+      "documentation": "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket",
+      "tags": [
+        "perps",
+        "order book",
+        "live data"
+      ]
+    },
+    {
+      "id": "binance-spot-streams",
+      "name": "Binance Spot Streams",
+      "category": "Trading venues",
+      "kind": "WebSocket",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Live spot trades, tickers and order-book updates over WebSocket.",
+      "documentation": "https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams",
+      "tags": [
+        "spot",
+        "trades",
+        "order book",
+        "live data"
+      ]
+    },
+    {
+      "id": "kraken-websocket",
+      "name": "Kraken WebSocket v2",
+      "category": "Trading venues",
+      "kind": "WebSocket",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Live spot ticker, trades and book channels from Kraken's v2 feed.",
+      "documentation": "https://docs.kraken.com/api/docs/websocket-v2/",
+      "tags": [
+        "spot",
+        "ticker",
+        "order book",
+        "live data"
+      ]
+    },
+    {
+      "id": "hyperliquid",
+      "name": "Hyperliquid",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Repo-backed",
+      "access": "Public data",
+      "description": "Perpetual market data, HIP-3 markets and paper market-making inputs.",
+      "documentation": "https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api",
+      "repositoryPath": "tools/perps-arb-scanner/README.md",
+      "tags": [
+        "perps",
+        "HIP-3",
+        "order book"
+      ]
+    },
+    {
+      "id": "jupiter",
+      "name": "Jupiter",
+      "category": "Solana",
+      "kind": "REST API",
+      "availability": "Repo-backed",
+      "access": "API key",
+      "description": "Solana route discovery and swap quotes across liquidity venues.",
+      "documentation": "https://dev.jup.ag/",
+      "repositoryPath": "tools/perps-arb-scanner/src/solana_atomic.rs",
+      "tags": [
+        "routing",
+        "quotes",
+        "swaps"
+      ]
+    },
+    {
+      "id": "orca",
+      "name": "Orca Whirlpools",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Repo-backed",
+      "access": "Public data",
+      "description": "Concentrated liquidity pool state and quote paths for Solana.",
+      "documentation": "https://dev.orca.so/",
+      "repositoryPath": "tools/perps-arb-scanner/README.md",
+      "tags": [
+        "Whirlpools",
+        "liquidity",
+        "quotes"
+      ]
+    },
+    {
+      "id": "raydium",
+      "name": "Raydium",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Repo-backed",
+      "access": "Public data",
+      "description": "CPMM and CLMM pool state with venue-specific quote math.",
+      "documentation": "https://docs.raydium.io/",
+      "repositoryPath": "tools/perps-arb-scanner/README.md",
+      "tags": [
+        "CPMM",
+        "CLMM",
+        "liquidity"
+      ]
+    },
+    {
+      "id": "pyth",
+      "name": "Pyth Network",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Price feeds and confidence intervals for cross-venue reference data.",
+      "documentation": "https://docs.pyth.network/",
+      "tags": [
+        "oracles",
+        "prices",
+        "reference"
+      ]
+    },
+    {
+      "id": "helius",
+      "name": "Helius",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Solana RPC, indexed data and streaming infrastructure for agent data pipelines.",
+      "documentation": "https://www.helius.dev/docs",
+      "tags": [
+        "Solana",
+        "indexing",
+        "streams"
+      ]
+    },
+    {
+      "id": "coingecko",
+      "name": "CoinGecko",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Asset metadata, market snapshots and historical price data.",
+      "documentation": "https://docs.coingecko.com/",
+      "tags": [
+        "prices",
+        "assets",
+        "history"
+      ]
+    },
+    {
+      "id": "birdeye",
+      "name": "Birdeye",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Token, pool and trading activity data across supported chains.",
+      "documentation": "https://docs.birdeye.so/",
+      "tags": [
+        "tokens",
+        "pools",
+        "Solana",
+        "indexing"
+      ]
+    },
+    {
+      "id": "coinbase-advanced",
+      "name": "Coinbase Advanced Trade",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Coinbase's exchange market data, portfolio and order API.",
+      "documentation": "https://docs.cdp.coinbase.com/advanced-trade/docs/welcome",
+      "tags": [
+        "crypto",
+        "exchange",
+        "orders"
+      ]
+    },
+    {
+      "id": "alpaca",
+      "name": "Alpaca Markets",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Brokerage trading and market-data APIs for equities and crypto.",
+      "documentation": "https://docs.alpaca.markets/",
+      "tags": [
+        "stocks",
+        "crypto",
+        "brokerage",
+        "paper trading"
+      ]
+    },
+    {
+      "id": "foundry",
+      "name": "Foundry",
+      "category": "EVM tooling",
+      "kind": "CLI",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Forge, Cast and Anvil tooling for EVM contracts, RPC queries and simulation.",
+      "documentation": "https://getfoundry.sh/",
+      "repositoryPath": "tools/perps-arb-scanner/contracts/foundry.toml",
+      "tags": [
+        "EVM",
+        "forge",
+        "cast",
+        "simulation"
+      ]
+    },
+    {
+      "id": "robinhood-agents",
+      "name": "Robinhood Agents",
+      "category": "Agent gateways",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Official external-agent MCP for account, portfolio, watchlist, market data, equities, options and crypto tools, subject to eligibility.",
+      "documentation": "https://robinhood.com/us/en/support/articles/agentic-trading-overview/",
+      "tags": [
+        "Robinhood",
+        "agents",
+        "brokerage",
+        "MCP"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "alpha-vantage-mcp",
+      "name": "Alpha Vantage MCP Server",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Financial market data for stocks, ETFs, options, forex and crypto through an official MCP server.",
+      "documentation": "https://github.com/alphavantage/alpha_vantage_mcp",
+      "tags": [
+        "MCP",
+        "stocks",
+        "ETFs",
+        "options",
+        "forex",
+        "crypto"
+      ]
+    },
+    {
+      "id": "coinbase-agentkit",
+      "name": "Coinbase AgentKit",
+      "category": "Agent gateways",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Coinbase's toolkit for adding wallet and on-chain actions to agent applications.",
+      "documentation": "https://github.com/coinbase/agentkit",
+      "tags": [
+        "wallet",
+        "agents",
+        "Coinbase",
+        "on-chain"
+      ]
+    },
+    {
+      "id": "dune",
+      "name": "Dune API",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Query results and indexed blockchain datasets for on-chain research.",
+      "documentation": "https://docs.dune.com/api-reference/overview/introduction",
+      "tags": [
+        "analytics",
+        "on-chain",
+        "SQL"
+      ]
+    },
+    {
+      "id": "defillama",
+      "name": "DefiLlama API",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "DeFi protocol, chain, TVL, yield and stablecoin datasets.",
+      "documentation": "https://api-docs.defillama.com/",
+      "tags": [
+        "DeFi",
+        "TVL",
+        "yields",
+        "stablecoins"
+      ]
+    },
+    {
+      "id": "the-graph",
+      "name": "The Graph",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Indexed on-chain data through published subgraphs and GraphQL queries.",
+      "documentation": "https://thegraph.com/docs/en/querying/querying-the-graph/",
+      "tags": [
+        "GraphQL",
+        "subgraphs",
+        "on-chain"
+      ]
+    },
+    {
+      "id": "etherscan",
+      "name": "Etherscan API",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "EVM account, token, contract and transaction explorer data.",
+      "documentation": "https://docs.etherscan.io/",
+      "tags": [
+        "EVM",
+        "transactions",
+        "contracts"
+      ]
+    },
+    {
+      "id": "alchemy",
+      "name": "Alchemy",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "RPC and enhanced blockchain APIs for supported EVM and Solana networks.",
+      "documentation": "https://www.alchemy.com/docs",
+      "tags": [
+        "RPC",
+        "EVM",
+        "Solana",
+        "indexing"
+      ]
+    },
+    {
+      "id": "quicknode",
+      "name": "QuickNode",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Managed chain RPC, streams and add-on data APIs.",
+      "documentation": "https://www.quicknode.com/docs",
+      "tags": [
+        "RPC",
+        "streams",
+        "EVM",
+        "Solana"
+      ]
+    },
+    {
+      "id": "moralis",
+      "name": "Moralis",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Indexed wallet, token, NFT and DeFi data APIs across chains.",
+      "documentation": "https://docs.moralis.com/",
+      "tags": [
+        "wallets",
+        "tokens",
+        "NFT",
+        "DeFi"
+      ]
+    },
+    {
+      "id": "chainlink-feeds",
+      "name": "Chainlink Data Feeds",
+      "category": "Market data",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "On-chain reference price feeds with round and update metadata.",
+      "documentation": "https://docs.chain.link/data-feeds",
+      "tags": [
+        "oracle",
+        "prices",
+        "EVM"
+      ]
+    },
+    {
+      "id": "coinmarketcap",
+      "name": "CoinMarketCap API",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Crypto asset metadata, listings and market quote datasets.",
+      "documentation": "https://coinmarketcap.com/api/documentation/v1/",
+      "tags": [
+        "assets",
+        "prices",
+        "listings"
+      ]
+    },
+    {
+      "id": "massive",
+      "name": "Massive Market Data",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Stocks, options, forex and crypto market data APIs from Massive (formerly Polygon.io).",
+      "documentation": "https://massive.com/docs",
+      "tags": [
+        "equities",
+        "options",
+        "forex",
+        "crypto"
+      ]
+    },
+    {
+      "id": "finnhub",
+      "name": "Finnhub",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Equity, forex and crypto market and company data.",
+      "documentation": "https://finnhub.io/docs/api",
+      "tags": [
+        "equities",
+        "fundamentals",
+        "forex"
+      ]
+    },
+    {
+      "id": "fred",
+      "name": "FRED API",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Federal Reserve economic time series and release metadata.",
+      "documentation": "https://fred.stlouisfed.org/docs/api/fred/",
+      "tags": [
+        "macro",
+        "rates",
+        "economic data"
+      ]
+    },
+    {
+      "id": "sec-edgar",
+      "name": "SEC EDGAR APIs",
+      "category": "Market data",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Public company submissions, filings and XBRL financial data.",
+      "documentation": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
+      "tags": [
+        "filings",
+        "equities",
+        "XBRL"
+      ]
+    },
+    {
+      "id": "kraken",
+      "name": "Kraken API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Spot market data, accounts and order management through Kraken APIs.",
+      "documentation": "https://docs.kraken.com/api/",
+      "tags": [
+        "spot",
+        "exchange",
+        "orders"
+      ]
+    },
+    {
+      "id": "binance",
+      "name": "Binance Spot API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Spot exchange data, account endpoints and order methods.",
+      "documentation": "https://developers.binance.com/docs/binance-spot-api-docs/rest-api",
+      "tags": [
+        "spot",
+        "order book",
+        "orders"
+      ]
+    },
+    {
+      "id": "okx",
+      "name": "OKX API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Market, account and trading endpoints for OKX instruments.",
+      "documentation": "https://www.okx.com/docs-v5/en/",
+      "tags": [
+        "spot",
+        "derivatives",
+        "orders"
+      ]
+    },
+    {
+      "id": "bybit",
+      "name": "Bybit V5 API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Unified API for Bybit market data, account state and orders.",
+      "documentation": "https://bybit-exchange.github.io/docs/v5/intro",
+      "tags": [
+        "spot",
+        "perps",
+        "orders"
+      ]
+    },
+    {
+      "id": "ibkr",
+      "name": "Interactive Brokers API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Brokerage account, market data and order workflows through IBKR's APIs.",
+      "documentation": "https://www.interactivebrokers.com/campus/ibkr-api-page/",
+      "tags": [
+        "brokerage",
+        "equities",
+        "options"
+      ]
+    },
+    {
+      "id": "tradier",
+      "name": "Tradier API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Brokerage, options and market data API with a sandbox environment.",
+      "documentation": "https://docs.tradier.com/",
+      "tags": [
+        "brokerage",
+        "options",
+        "sandbox"
+      ]
+    },
+    {
+      "id": "oanda",
+      "name": "OANDA v20 API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "FX pricing, account state and order endpoints for eligible OANDA accounts.",
+      "documentation": "https://developer.oanda.com/rest-live-v20/introduction/",
+      "tags": [
+        "forex",
+        "pricing",
+        "orders"
+      ]
+    },
+    {
+      "id": "kalshi",
+      "name": "Kalshi API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Event-market listings, order books and trading APIs.",
+      "documentation": "https://docs.kalshi.com/",
+      "tags": [
+        "prediction markets",
+        "events",
+        "order book"
+      ]
+    },
+    {
+      "id": "polymarket",
+      "name": "Polymarket CLOB",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Prediction-market discovery, order books and CLOB trading interfaces.",
+      "documentation": "https://docs.polymarket.com/",
+      "tags": [
+        "prediction markets",
+        "CLOB",
+        "orders"
+      ]
+    },
+    {
+      "id": "drift",
+      "name": "Velocity (formerly Drift)",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Solana perp and spot markets with a documented TypeScript SDK.",
+      "documentation": "https://docs.velocity.exchange/developers",
+      "tags": [
+        "Drift",
+        "perps",
+        "Solana",
+        "SDK"
+      ]
+    },
+    {
+      "id": "meteora-dbc",
+      "name": "Meteora Dynamic Bonding Curve",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Meteora's token launch and liquidity migration program interface.",
+      "documentation": "https://github.com/MeteoraAg/dynamic-bonding-curve-sdk",
+      "tags": [
+        "Meteora",
+        "launch",
+        "liquidity"
+      ]
+    },
+    {
+      "id": "meteora-vault",
+      "name": "Meteora Dynamic Vault",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Meteora vault primitives for dynamic yield-bearing liquidity.",
+      "documentation": "https://github.com/MeteoraAg/vault-sdk",
+      "tags": [
+        "Meteora",
+        "vault",
+        "yield"
+      ]
+    },
+    {
+      "id": "kamino",
+      "name": "Kamino Finance",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Solana lending, liquidity and vault protocol interfaces.",
+      "documentation": "https://github.com/Kamino-Finance/klend-sdk",
+      "tags": [
+        "lending",
+        "vaults",
+        "Solana"
+      ]
+    },
+    {
+      "id": "jupiter-ultra",
+      "name": "Jupiter Ultra API",
+      "category": "Solana",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Jupiter's managed swap order and execution API.",
+      "documentation": "https://dev.jup.ag/docs/ultra",
+      "tags": [
+        "Jupiter",
+        "swap",
+        "routing"
+      ]
+    },
+    {
+      "id": "shyft",
+      "name": "SHYFT",
+      "category": "Solana",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Indexed Solana token, NFT, transaction and wallet APIs.",
+      "documentation": "https://docs.shyft.to/",
+      "tags": [
+        "Solana",
+        "indexing",
+        "tokens"
+      ]
+    },
+    {
+      "id": "anchor",
+      "name": "Anchor Framework",
+      "category": "Solana",
+      "kind": "CLI",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Solana program development, IDLs, clients and local testing.",
+      "documentation": "https://www.anchor-lang.com/docs",
+      "tags": [
+        "programs",
+        "IDL",
+        "CLI"
+      ]
+    },
+    {
+      "id": "metaplex-umi",
+      "name": "Metaplex Umi",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Composable Solana client framework for Metaplex asset programs.",
+      "documentation": "https://developers.metaplex.com/dev-tools/umi",
+      "tags": [
+        "NFT",
+        "assets",
+        "Solana"
+      ]
+    },
+    {
+      "id": "viem",
+      "name": "viem",
+      "category": "EVM tooling",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Typed Ethereum RPC client for contract reads, simulations and transactions.",
+      "documentation": "https://viem.sh/docs/getting-started",
+      "tags": [
+        "EVM",
+        "TypeScript",
+        "contracts"
+      ]
+    },
+    {
+      "id": "ethers",
+      "name": "ethers.js",
+      "category": "EVM tooling",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Ethereum provider, contract and wallet client library.",
+      "documentation": "https://docs.ethers.org/v6/",
+      "tags": [
+        "Ethereum",
+        "contracts",
+        "wallet"
+      ]
+    },
+    {
+      "id": "hardhat",
+      "name": "Hardhat",
+      "category": "EVM tooling",
+      "kind": "CLI",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Ethereum contract development, testing and network tooling.",
+      "documentation": "https://hardhat.org/docs",
+      "tags": [
+        "EVM",
+        "contracts",
+        "testing"
+      ]
+    },
+    {
+      "id": "tenderly",
+      "name": "Tenderly",
+      "category": "EVM tooling",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "EVM transaction simulation, tracing and virtual test networks.",
+      "documentation": "https://docs.tenderly.co/",
+      "tags": [
+        "simulation",
+        "traces",
+        "EVM"
+      ]
+    },
+    {
+      "id": "zero-x",
+      "name": "0x Swap API",
+      "category": "EVM tooling",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "EVM swap price and quote routes across supported liquidity sources.",
+      "documentation": "https://0x.org/docs/0x-swap-api/introduction",
+      "tags": [
+        "DEX",
+        "swap",
+        "quotes"
+      ]
+    },
+    {
+      "id": "uniswap",
+      "name": "Uniswap SDKs",
+      "category": "EVM tooling",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "SDKs and protocol interfaces for Uniswap pools, routing and swaps.",
+      "documentation": "https://docs.uniswap.org/sdk/v4/overview",
+      "tags": [
+        "DEX",
+        "liquidity",
+        "EVM"
+      ]
+    },
+    {
+      "id": "aave",
+      "name": "Aave Protocol",
+      "category": "EVM tooling",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Lending market contracts and developer tooling for reserve and position data.",
+      "documentation": "https://aave.com/docs/developers",
+      "tags": [
+        "lending",
+        "DeFi",
+        "EVM"
+      ]
+    },
+    {
+      "id": "alchemy-mcp",
+      "name": "Alchemy MCP Server",
+      "category": "EVM tooling",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Provider-published MCP tools for Alchemy blockchain APIs.",
+      "documentation": "https://github.com/alchemyplatform/alchemy-mcp-server",
+      "tags": [
+        "Alchemy",
+        "EVM",
+        "on-chain"
+      ]
+    },
+    {
+      "id": "bankless-onchain-mcp",
+      "name": "Bankless Onchain MCP",
+      "category": "EVM tooling",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Contract, transaction and token tools through the Bankless Onchain API.",
+      "documentation": "https://github.com/Bankless/onchain-mcp/",
+      "tags": [
+        "Bankless",
+        "contracts",
+        "tokens",
+        "EVM"
+      ]
+    },
+    {
+      "id": "bitcompare-mcp",
+      "name": "Bitcompare MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Crypto lending, borrowing and staking rates with asset and market metadata.",
+      "documentation": "https://github.com/bitcompare/mcp-server",
+      "tags": [
+        "lending",
+        "staking",
+        "yields",
+        "crypto"
+      ]
+    },
+    {
+      "id": "coinpaprika-mcp",
+      "name": "CoinPaprika MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Crypto prices, tickers, OHLCV, market caps and coin metadata via MCP.",
+      "documentation": "https://github.com/coinpaprika/coinpaprika-mcp",
+      "tags": [
+        "CoinPaprika",
+        "prices",
+        "OHLCV",
+        "crypto"
+      ]
+    },
+    {
+      "id": "dexpaprika-mcp",
+      "name": "DexPaprika MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "DEX token prices, pool liquidity and historical OHLCV across chains.",
+      "documentation": "https://github.com/coinpaprika/dexpaprika-mcp",
+      "tags": [
+        "DexPaprika",
+        "DEX",
+        "pools",
+        "OHLCV"
+      ]
+    },
+    {
+      "id": "debridge-mcp",
+      "name": "deBridge MCP",
+      "category": "Trading venues",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Cross-chain swap and bridge routing across EVM networks and Solana.",
+      "documentation": "https://github.com/debridge-finance/debridge-mcp",
+      "tags": [
+        "bridging",
+        "swaps",
+        "Solana",
+        "EVM"
+      ]
+    },
+    {
+      "id": "sqd-portal-mcp",
+      "name": "SQD Portal MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Historical and indexed on-chain queries across EVM, Solana, Bitcoin and Hyperliquid.",
+      "documentation": "https://github.com/subsquid-labs/portal-mcp-server",
+      "tags": [
+        "SQD",
+        "indexing",
+        "Solana",
+        "Hyperliquid"
+      ]
+    },
+    {
+      "id": "tatum-mcp",
+      "name": "Tatum Blockchain MCP",
+      "category": "EVM tooling",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Blockchain API and RPC gateway tools across networks through Tatum.",
+      "documentation": "https://github.com/tatumio/blockchain-mcp",
+      "tags": [
+        "Tatum",
+        "RPC",
+        "on-chain"
+      ]
+    },
+    {
+      "id": "twelve-data-mcp",
+      "name": "Twelve Data MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Real-time and historical market data from the Twelve Data APIs via MCP.",
+      "documentation": "https://github.com/twelvedata/mcp",
+      "tags": [
+        "stocks",
+        "forex",
+        "crypto",
+        "history"
+      ]
+    },
+    {
+      "id": "codex-data-mcp",
+      "name": "Codex Data MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Enriched real-time blockchain and market data across supported networks.",
+      "documentation": "https://github.com/Codex-Data/codex-mcp",
+      "tags": [
+        "Codex Data",
+        "tokens",
+        "pools",
+        "on-chain"
+      ]
+    },
+    {
+      "id": "siftingio-mcp",
+      "name": "SiftingIO MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Stocks, forex, crypto, commodities, DEXs, fundamentals and filings data.",
+      "documentation": "https://github.com/SiftingIO/siftingio-mcp",
+      "tags": [
+        "stocks",
+        "forex",
+        "commodities",
+        "filings"
+      ]
+    },
+    {
+      "id": "jupiter-community-mcp",
+      "name": "Jupiter MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Wallet / account",
+      "description": "Community server for Jupiter token search, balances, swaps and limit orders.",
+      "documentation": "https://github.com/araa47/jupiter-mcp",
+      "tags": [
+        "Jupiter",
+        "swaps",
+        "limit orders",
+        "Solana"
+      ]
+    },
+    {
+      "id": "hyperliquid-info-mcp",
+      "name": "Hyperliquid Info MCP",
+      "category": "Trading venues",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Public data",
+      "description": "Community tools for Hyperliquid perp market data and account context.",
+      "documentation": "https://github.com/kukapay/hyperliquid-info-mcp",
+      "tags": [
+        "Hyperliquid",
+        "perps",
+        "market data"
+      ]
+    },
+    {
+      "id": "polymarket-predictions-mcp",
+      "name": "Polymarket Predictions MCP",
+      "category": "Trading venues",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Public data",
+      "description": "Community server for live Polymarket prediction-market odds.",
+      "documentation": "https://github.com/kukapay/polymarket-predictions-mcp",
+      "tags": [
+        "Polymarket",
+        "prediction markets",
+        "odds"
+      ]
+    },
+    {
+      "id": "dune-community-mcp",
+      "name": "Dune Analytics MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "API key",
+      "description": "Community MCP bridge for Dune's indexed on-chain query data.",
+      "documentation": "https://github.com/kukapay/dune-analytics-mcp",
+      "tags": [
+        "Dune",
+        "analytics",
+        "on-chain"
+      ]
+    },
+    {
+      "id": "backtrader-mcp",
+      "name": "Backtrader MCP",
+      "category": "Research & risk",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Local install",
+      "description": "Local, reproducible Backtrader strategy backtests using CSV market data.",
+      "documentation": "https://github.com/cloudQuant/backtrader-mcp",
+      "tags": [
+        "backtesting",
+        "quant",
+        "offline"
+      ]
+    },
+    {
+      "id": "trade-router-mcp",
+      "name": "TradeRouter MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Wallet / account",
+      "description": "Solana swaps and advanced orders across Raydium, PumpSwap, Orca and Meteora.",
+      "documentation": "https://github.com/TradeRouter/trade-router-mcp",
+      "tags": [
+        "Meteora",
+        "Orca",
+        "Raydium",
+        "swaps",
+        "Solana"
+      ]
+    },
+    {
+      "id": "trade-agent-mcp",
+      "name": "Trade Agent MCP",
+      "category": "Trading venues",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Wallet / account",
+      "description": "Third-party brokerage bridge advertising stock and crypto trading across several providers.",
+      "documentation": "https://github.com/trade-it-inc/trade-it-mcp",
+      "tags": [
+        "Robinhood",
+        "Coinbase",
+        "Kraken",
+        "brokerage"
+      ]
+    },
+    {
+      "id": "solana-community-mcp",
+      "name": "Solana Market MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Public data",
+      "description": "Solana balances, token prices, Raydium and Orca yields, and token safety checks.",
+      "documentation": "https://github.com/AiAgentKarl/solana-mcp-server",
+      "tags": [
+        "Solana",
+        "Raydium",
+        "Orca",
+        "token risk"
+      ]
+    },
+    {
+      "id": "market-pulse-mcp",
+      "name": "Market Pulse MCP",
+      "category": "Market data",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "API key",
+      "description": "Crypto, stock, index and forex context assembled from public market providers.",
+      "documentation": "https://github.com/decksaga/market-pulse-mcp",
+      "tags": [
+        "crypto",
+        "stocks",
+        "forex",
+        "sentiment"
+      ]
+    },
+    {
+      "id": "finsec-mcp",
+      "name": "FinSec MCP",
+      "category": "Research & risk",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Public data",
+      "description": "SEC EDGAR fact retrieval with filing provenance and valuation calculations.",
+      "documentation": "https://github.com/Calera-Labs/finsec-mcp",
+      "tags": [
+        "SEC",
+        "filings",
+        "valuation",
+        "provenance"
+      ]
+    },
+    {
+      "id": "xero-mcp",
+      "name": "Xero MCP Server",
+      "category": "Payments & accounting",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Provider-published MCP access to Xero accounting and business features.",
+      "documentation": "https://github.com/XeroAPI/xero-mcp-server",
+      "tags": [
+        "accounting",
+        "invoices",
+        "business finance"
+      ]
+    },
+    {
+      "id": "hledger-mcp",
+      "name": "hledger MCP",
+      "category": "Payments & accounting",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Local install",
+      "description": "Local double-entry journal reads with optional write operations.",
+      "documentation": "https://github.com/iiAtlas/hledger-mcp",
+      "tags": [
+        "accounting",
+        "ledger",
+        "local"
+      ]
+    },
+    {
+      "id": "gnucash-mcp",
+      "name": "GnuCash MCP",
+      "category": "Payments & accounting",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Local install",
+      "description": "Local GnuCash books, transactions, invoices, budgets and reconciliation tools.",
+      "documentation": "https://github.com/ninetails-io/gnucash-mcp",
+      "tags": [
+        "accounting",
+        "ledger",
+        "invoices",
+        "local"
+      ]
+    },
+    {
+      "id": "botwallet-mcp",
+      "name": "Botwallet MCP",
+      "category": "Payments & accounting",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "USDC wallet and payment tools for agents on Solana with human-set spending limits.",
+      "documentation": "https://github.com/botwallet-co/mcp",
+      "tags": [
+        "USDC",
+        "Solana",
+        "agent payments",
+        "wallet"
+      ]
+    },
+    {
+      "id": "payfetch-mcp",
+      "name": "Payfetch MCP",
+      "category": "Payments & accounting",
+      "kind": "MCP",
+      "availability": "Community project",
+      "access": "Wallet / account",
+      "description": "x402 API payments with operator-set caps, approvals and receipts.",
+      "documentation": "https://github.com/forum-labs/payfetch",
+      "tags": [
+        "x402",
+        "USDC",
+        "Base",
+        "agent payments"
+      ]
+    },
+    {
+      "id": "solana-developer-mcp",
+      "name": "Solana Developer MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Current Solana documentation search and Anchor / Pinocchio program checks.",
+      "documentation": "https://mcp.solana.com/",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "solana-agent-kit",
+      "name": "Solana Agent Kit",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Agent toolkit with protocol plugins for Solana token, NFT and DeFi actions.",
+      "documentation": "https://github.com/sendaifun/solana-agent-kit",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "goat-sdk",
+      "name": "GOAT SDK (archived)",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Historical multichain agent toolkit with Solana integrations; upstream is archived.",
+      "documentation": "https://github.com/goat-sdk/goat",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "pyth-pro-mcp",
+      "name": "Pyth Pro MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Market-data MCP for prices, OHLC candles and historical snapshots.",
+      "documentation": "https://github.com/pyth-network/pyth-crosschain/tree/main/apps/mcp",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "dflow-docs-mcp",
+      "name": "DFlow Documentation MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Hosted documentation, API-reference and code-recipe search for DFlow.",
+      "documentation": "https://pond.dflow.net/ai/mcp",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "dflow-api",
+      "name": "DFlow Trading API",
+      "category": "Solana",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Solana spot and prediction-market routing interfaces.",
+      "documentation": "https://pond.dflow.net/",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "phantom-connect",
+      "name": "Phantom Connect",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Wallet-connected apps through Phantom React, React Native and browser SDKs.",
+      "documentation": "https://docs.phantom.com/",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "quicknode-mcp",
+      "name": "QuickNode MCP",
+      "category": "Solana",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Agent access to QuickNode infrastructure provisioning and management.",
+      "documentation": "https://www.npmjs.com/package/@quicknode/mcp",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "solana-microscope",
+      "name": "Solana Microscope",
+      "category": "Solana",
+      "kind": "Monitoring",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Self-hosted decoded program activity and Squads multisig monitoring.",
+      "documentation": "https://github.com/solana-foundation/solana-microscope",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "yellowstone-grpc",
+      "name": "Yellowstone gRPC",
+      "category": "Solana",
+      "kind": "gRPC",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Geyser streaming interface for Solana accounts, transactions and slots.",
+      "documentation": "https://github.com/rpcpool/yellowstone-grpc",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "solana-dev-skill",
+      "name": "Solana Development Skill",
+      "category": "Solana",
+      "kind": "Skill",
+      "availability": "Official interface",
+      "access": "Local install",
+      "description": "Foundation skill for modern Solana clients, wallets, programs, testing and security.",
+      "documentation": "https://github.com/solana-foundation/solana-dev-skill",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "awesome-solana-ai",
+      "name": "Awesome Solana AI",
+      "category": "Solana",
+      "kind": "Directory",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Foundation-maintained discovery index of skills, MCP servers and agent tooling.",
+      "documentation": "https://github.com/solana-foundation/awesome-solana-ai",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "harness-trade",
+      "name": "Harness Trade",
+      "category": "Solana",
+      "kind": "Application",
+      "availability": "Community project",
+      "access": "Local install",
+      "description": "Open-source Solana terminal combining Phoenix perps and Jupiter spot.",
+      "documentation": "https://github.com/GuiBibeau/harness-trade",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "phoenix",
+      "name": "Phoenix",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Solana Phoenix client tooling for market and order integrations.",
+      "documentation": "https://github.com/Ellipsis-Labs/phoenix-sdk",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "squads",
+      "name": "Squads Protocol",
+      "category": "Solana",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Multisig and smart-account interfaces for Solana treasury operations.",
+      "documentation": "https://docs.squads.so/",
+      "tags": [
+        "Solana"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "robinhood-chain-rpc",
+      "name": "Robinhood Chain RPC",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "Public data",
+      "description": "Direct EVM-compatible JSON-RPC and chain development access.",
+      "documentation": "https://docs.robinhood.com/chain/",
+      "tags": [
+        "Robinhood"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "robinhood-connect",
+      "name": "Robinhood Connect",
+      "category": "Trading venues",
+      "kind": "SDK",
+      "availability": "Official interface",
+      "access": "Wallet / account",
+      "description": "Robinhood funding and crypto purchase flow for supported wallet applications.",
+      "documentation": "https://robinhood.com/us/en/support/articles/robinhood-connect/",
+      "tags": [
+        "Robinhood"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "tesseralytics-mcp",
+      "name": "Tessera Analytics MCP",
+      "category": "Research & risk",
+      "kind": "MCP",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Hyperliquid market rankings, funding comparisons, history and current market data for agents.",
+      "documentation": "https://tesseralytics.dev/mcp-server",
+      "tags": [
+        "Tessera",
+        "Tesseralytics",
+        "Hyperliquid",
+        "Backpack",
+        "funding",
+        "research",
+        "read-only"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "tessera-v-jupiter",
+      "name": "Tessera V via Jupiter",
+      "category": "Solana",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Access Tessera V liquidity through Jupiter routing rather than a verified standalone Tessera MCP.",
+      "documentation": "https://github.com/jup-ag/metis-binary/releases",
+      "tags": [
+        "Tessera",
+        "Tessera V",
+        "Jupiter",
+        "Solana",
+        "Backpack",
+        "spot",
+        "routes"
+      ],
+      "reviewedAt": "2026-10-08"
+    },
+    {
+      "id": "backpack-trading-api",
+      "name": "Backpack Account & Trading API",
+      "category": "Trading venues",
+      "kind": "REST API",
+      "availability": "Official interface",
+      "access": "API key",
+      "description": "Backpack market, account and order interfaces, separate from the repo-backed public depth reader.",
+      "documentation": "https://docs.backpack.exchange/",
+      "tags": [
+        "Backpack",
+        "exchange",
+        "accounts",
+        "orders",
+        "spot",
+        "perps",
+        "Ed25519"
+      ],
+      "reviewedAt": "2026-10-08"
+    }
+  ]
+}

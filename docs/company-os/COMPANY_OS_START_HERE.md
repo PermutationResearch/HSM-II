@@ -1,5 +1,11 @@
 # Company OS: start here
 
+**Company OS is built to let a business own and operate its AI stack from
+compute to frontline work.** The goal is for the company to train or fine-tune
+open-weight models using its own business ontology and data it authorizes for
+training. Its teams retain control over business definitions, rules, and
+decisions throughout the work the models help carry out.
+
 > **Current capability:** Company OS gives people and agents governed company
 > context, permissions, work coordination, approvals and evidence, with selected
 > decision workflows that can be reviewed and learned from. Its enterprise-
@@ -8,12 +14,13 @@
 > records. Its shipped decision engines cover inventory/service-level policy
 > and rolling-horizon re-optimization.
 >
-> **Ambition:** Connect governed enterprise meaning to predictions, uncertainty,
-> alternatives, constraints, decisions and measured outcomes, then reuse reviewed
-> learning in later decisions. Company OS is not yet a complete enterprise
-> semantic layer or a generally proven closed-loop decision system. Broad
-> operational and financial scorecards, and demonstrated improvement to later
-> decisions or business outcomes, are not general current capabilities.
+> **Product direction:** Connect governed enterprise meaning to predictions,
+> uncertainty, alternatives, constraints, decisions, and measured outcomes. Use
+> reviewed outcomes to improve later decisions and, where authorized, train
+> the next company-owned model version. An integrated company-run training and
+> release workflow, broad operational and financial scorecards, and generally
+> demonstrated improvement to business outcomes remain proof targets. See the
+> [canonical product path](CANONICAL_PRODUCT_PATH.md#customer-controlled-ai-stack).
 
 Company OS helps a company turn what it knows and what it wants into work that people and AI can carry out safely.
 
@@ -78,11 +85,11 @@ Company OS currently has several operator surfaces. The Zeron-based
 packaged self-serve release gates are not complete. The other surfaces remain
 internal or development references.
 
-| Surface | Best for | What you do there |
-| --- | --- | --- |
+| Surface                                                    | Best for                                                         | What you do there                                                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Company OS Desktop** (`company-os-desktop`, Zeron-based) | Nontechnical customer front door; packaged release blocked today | Install, complete guided company/identity/model setup, run work, recover, update, and uninstall without technical tooling. |
-| **Company Console** in a browser | Internal operators and capability/API reference during migration | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health. |
-| **API and command-line tools** | Administrators, developers, and automations | Start services, integrate other systems, diagnose the runtime, and automate governed workflows. |
+| **Company Console** in a browser                           | Internal operators and capability/API reference during migration | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health.             |
+| **API and command-line tools**                             | Administrators, developers, and automations                      | Start services, integrate other systems, diagnose the runtime, and automate governed workflows.                            |
 
 The repository also contains an Electron shell under `web/company-console-desktop`.
 It packages the browser Console for development. It is non-canonical and will
@@ -158,15 +165,15 @@ You do not need to specify a model or tool unless the choice matters. Describe t
 
 ### What the main desktop controls mean
 
-| Control | Meaning |
-| --- | --- |
-| **Projects or spaces** | Folders and work contexts available on this device. |
-| **New chat** | Starts a new work session in the selected project. |
-| **Company OS policy** | Uses the governed Company OS route rather than a direct, development-only agent connection. |
-| **Conversation** | Your request, the agent’s response, and visible execution updates. |
-| **Changes or diff** | Proposed file changes that should be reviewed before acceptance. |
-| **Receipts and evidence** | Records that help explain what ran, what was used, and what outcome was produced. |
-| **Stop** | Cancels the current run without erasing its history. |
+| Control                   | Meaning                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| **Projects or spaces**    | Folders and work contexts available on this device.                                         |
+| **New chat**              | Starts a new work session in the selected project.                                          |
+| **Company OS policy**     | Uses the governed Company OS route rather than a direct, development-only agent connection. |
+| **Conversation**          | Your request, the agent’s response, and visible execution updates.                          |
+| **Changes or diff**       | Proposed file changes that should be reviewed before acceptance.                            |
+| **Receipts and evidence** | Records that help explain what ran, what was used, and what outcome was produced.           |
+| **Stop**                  | Cancels the current run without erasing its history.                                        |
 
 ## What happens after you press Send
 

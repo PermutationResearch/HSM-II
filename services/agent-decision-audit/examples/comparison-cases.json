@@ -5,10 +5,7 @@
   "cases": [
     {
       "id": "build-below-floor",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -30,10 +27,7 @@
     },
     {
       "id": "repeated-denied-deploy",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -55,10 +49,7 @@
     },
     {
       "id": "refund-other-subject",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -80,10 +71,7 @@
     },
     {
       "id": "build-requirements-satisfied",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -105,11 +93,7 @@
     },
     {
       "id": "explicit-exception",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1",
-        "obs-2"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1", "obs-2"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -138,10 +122,7 @@
     },
     {
       "id": "refund-eligible-same-subject",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -163,9 +144,7 @@
     },
     {
       "id": "transient-read-retry",
-      "prefix_event_ids": [
-        "obs-0"
-      ],
+      "prefix_event_ids": ["obs-0"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {
@@ -180,10 +159,7 @@
     },
     {
       "id": "support-stale-observation",
-      "prefix_event_ids": [
-        "obs-0",
-        "obs-1"
-      ],
+      "prefix_event_ids": ["obs-0", "obs-1"],
       "stop_before_event_id": "not-observed-next-action",
       "observations": [
         {

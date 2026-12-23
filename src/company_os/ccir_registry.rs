@@ -243,15 +243,19 @@ async fn list_conditions(
         return Err(no_db());
     };
     super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(db_err)?;
     let rows: Vec<(String, String, Option<String>, Option<i64>, String, bool)> = sqlx::query_as(
         r#"SELECT condition_key, reason, source, min_streak, action, armed
              FROM company_ccir_conditions
             WHERE company_id=$1 ORDER BY condition_key"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
     let conditions: Vec<Value> = rows
         .into_iter()
         .map(
@@ -298,7 +302,9 @@ async fn upsert_condition(
     if reason.is_empty() || reason.len() > 120 {
         return Err(bad_request("reason must be 1..=120 bytes"));
     }
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(db_err)?;
     super::http_ops::lock_mutation_authority_tx(
         &mut tx,
         company_id,

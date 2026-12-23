@@ -62,8 +62,7 @@ pub(crate) async fn persist_landing_tx(
         landed.turn,
         result,
         landed.result.success(),
-    )
-    .map_err(|error| error)?;
+    )?;
     let (row, _) = run_execution_events::append_trusted_detached_idempotent_tx(
         tx, run_id, company_id, task_id, &event,
     )

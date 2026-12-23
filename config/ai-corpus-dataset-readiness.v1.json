@@ -1,6 +1,6 @@
 {
   "schema": "hsm.ai_corpus_dataset_readiness.v1",
-  "asOf": "2026-08-23",
+  "asOf": "2026-11-19",
   "ready": false,
   "exportPerformed": false,
   "remoteUploadPerformed": false,
@@ -21,8 +21,8 @@
     {
       "id": "credential_redaction",
       "required": true,
-      "status": "pass",
-      "evidence": "The corpus/index suite passes 4 of 4 test methods, and both retained provider artifacts independently verify with no residual credential findings."
+      "status": "pending",
+      "evidence": "The redaction rules widened on 2026-11-19 to cover vendor tokens, JWTs, cut-off private-key blocks, credential-named keys, and personal contact details. Retained artifacts predate these rules: an independent scan of the 2026-10-17 Claude Code artifact found payment-provider key shapes and third-party contact details. Re-normalize every retained source and re-run verify before restoring pass."
     },
     {
       "id": "privacy_rights_review",

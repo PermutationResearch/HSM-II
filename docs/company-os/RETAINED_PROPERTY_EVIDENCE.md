@@ -86,9 +86,9 @@ Use the existing compile endpoint or `company_analytics_compile` tool:
     "building_key": "example-building",
     "question": {
       "kind": "invoice_payment_review",
-      "invoice": {"supplier_key": "example-supplier", "invoice_number": "EXAMPLE-1"}
+      "invoice": { "supplier_key": "example-supplier", "invoice_number": "EXAMPLE-1" }
     },
-    "freshness": {"mode": "historical_snapshot"}
+    "freshness": { "mode": "historical_snapshot" }
   }
 }
 ```
@@ -103,7 +103,9 @@ GraphQL uses the same pipeline:
 
 ```graphql
 query BoundQuestion($input: BoundPropertyEvidenceInput!) {
-  boundPropertyEvidence(input: $input) { answer }
+  boundPropertyEvidence(input: $input) {
+    answer
+  }
 }
 ```
 
@@ -113,10 +115,10 @@ answers remain mandatory, including citations and refusals.
 
 ## Freshness meaning
 
-| Mode | Rule |
-| --- | --- |
+| Mode                  | Rule                                                                                                           |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `historical_snapshot` | The exact pinned snapshot has no wall-clock age expiry; chronology and retained-byte requirements still apply. |
-| `recent_snapshot` | The stored capture timestamp must be within the reviewed `max_age_seconds`, from 1 to 604800 inclusive. |
+| `recent_snapshot`     | The stored capture timestamp must be within the reviewed `max_age_seconds`, from 1 to 604800 inclusive.        |
 
 Recent mode, for example, is
 `{"mode":"recent_snapshot","max_age_seconds":3600}`. Duration comparisons are

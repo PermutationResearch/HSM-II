@@ -301,9 +301,9 @@ impl McpDiscovery {
         for name in names.iter() {
             match &servers[name] {
                 ServerSnapshot::Connected { entries, .. } => {
-                    catalog.complete_server(&name, Ok(entries.clone()))
+                    catalog.complete_server(name, Ok(entries.clone()))
                 }
-                ServerSnapshot::Failed(error) => catalog.complete_server(&name, Err(error.clone())),
+                ServerSnapshot::Failed(error) => catalog.complete_server(name, Err(error.clone())),
             }
         }
         for name in old_active {

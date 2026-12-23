@@ -11,37 +11,18 @@ description: >-
 
 This skill encodes how **this repo's owner** drives Company OS work. Load it when the task is about **proving loops close**, not about feature lists.
 
-## What the user is optimizing for
+## What to prove
 
-| Signal | Implies |
-|--------|---------|
-| Names a loop as `A → B → C → …` | They want **each hop implemented and tested**, not routes alone |
-| "Wired but not complete" / "should not be partial" | **Reject** doc-only or API-only claims; ship behavior + evidence |
-| "ok do phase 1 to 6 now" | **Execute the full plan in one session**; don't stop at architecture |
-| "fix now" + bullet list | **No deferral**; those items are P0 for this turn |
-| "see if it truly works" + OpenRouter | **Live smoke** with real provider, not `cargo check` alone |
-| Business panel / moat question | **Honest positioning** (proto-moat vs defensible); lead with governed graph + eval→runtime |
-| Reflex / RLM / diagram | **Borrow patterns**, wire into existing `trace2skill_bridge`, `rlm_repl`, `automation_tick` |
-| Thermo-nuclear review attached | **Structural quality** after function works — extract modules, kill 500-line accretion |
-| "what does X have that we don't" | **Gap analysis** against a reference; map to existing modules before greenfield |
+- Implement and test every requested hop and phase. Prioritize explicit fixes, check migration versions and report failures with receipts.
+- For OpenRouter requests, smoke-test the actual provider and inspect telemetry if the Reflex queue stays empty.
+- For competitive questions, compare the governed graph, eval activation and mesh with the reference. Distinguish shipped evidence from potential advantages.
+- Reuse `trace2skill_bridge`, `rlm_repl` and `automation_tick`. Review module boundaries after behavior works.
 
-**Anti-patterns they will push back on:** "delivery still partial", "coming soon", plan-only replies, claiming moat without receipts, success when bash failed, duplicate migration versions breaking console startup.
+## Resuming the canonical session
 
-## Direct asks from the canonical session (chronology)
-
-Use as a checklist when resuming work:
-
-1. **Audit** five sacred loops (eval→runtime, trace→skill, memory arbitration, task→worker, DB→CXO) — what's wired vs what closes.
-2. **Implement phases 1–6** — integration harness, eval→policy, trace→skill auto-propose, memory arbitrator, CXO, automation tick.
-3. **Code quality** — thermo-nuclear review; decompose `http_api.rs`; route memory INSERTs through arbitrator.
-4. **Compounding fixes** — memory CI ban, mesh default dispatch, dreams single path, eval `best_config` → Postgres activation, extract `http_worker.rs`.
-5. **Product gaps** — runtime console panel, mesh pairing, operator dreams, sandbox doc pack, line budget.
-6. **Connectors** — full trigger delivery (webhook, manual, poll); no "partial" in operator copy.
-7. **Moat reality** — business panel on durable graph / closed loops / mesh / eval→runtime.
-8. **Reflex loop** — failure taxonomy, `skill_snapshot_at_run`, re-run before approve, Reflex queue UI.
-9. **OpenRouter smoke** — end-to-end Reflex with free model; fix telemetry if reflex queue empty.
-10. **RLM skill reflection** (concept) — background RLM on trace corpora in executor sandbox (slow path above Reflex).
-11. **Fil One** — when blob layer beats local JSONL (harness retention, multi-machine).
+Audit the loops below plus DB → CXO. Check the integration harness, trace proposals, memory arbitrator, CXO and automation tick.
+Check the runtime console, mesh pairing, operator dreams, sandbox docs and line budgets. Validate connector delivery and policy activation.
+For Reflex, verify the failure taxonomy, `skill_snapshot_at_run`, re-run before approval and queue UI. Check batch reflection and blob retention separately.
 
 ## Default workflow (every non-trivial turn)
 
@@ -124,14 +105,14 @@ Prefer:
 
 ### 4. Verify with evidence (required before "done")
 
-| Loop | Minimum proof |
-|------|----------------|
-| Sacred loops (batch) | `bash scripts/company-os-sacred-loops.sh` → 5/5 PASS |
-| Eval → runtime | `company_os_promote_runtime_policy.py` + active row in `runtime_policy_versions` + worker prefix cites policy |
-| Trace → skill / Reflex | Worker run → `agent_run_traces` + `trace_skill_promotions` + `GET .../reflex-queue` count ≥ 1 |
-| OpenRouter live | `bash scripts/company-os-reflex-openrouter-smoke.sh` with `HSM_REFLEX_SMOKE_RESTART=0` after console up |
-| Routes | `cargo test company_os_routes` (or project route test module) |
-| Lib compile | `bash scripts/cargo-reliable.sh check --lib` |
+| Loop                   | Minimum proof                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Sacred loops (batch)   | `bash scripts/company-os-sacred-loops.sh` → 5/5 PASS                                                          |
+| Eval → runtime         | `company_os_promote_runtime_policy.py` + active row in `runtime_policy_versions` + worker prefix cites policy |
+| Trace → skill / Reflex | Worker run → `agent_run_traces` + `trace_skill_promotions` + `GET .../reflex-queue` count ≥ 1                 |
+| OpenRouter live        | `bash scripts/company-os-reflex-openrouter-smoke.sh` with `HSM_REFLEX_SMOKE_RESTART=0` after console up       |
+| Routes                 | `cargo test company_os_routes` (or project route test module)                                                 |
+| Lib compile            | `bash scripts/cargo-reliable.sh check --lib`                                                                  |
 
 **Reflex smoke gotcha:** bash may exit non-zero while run `outcome=success`. Telemetry must propagate `exit_code` (`ToolOutput::completion_telemetry`) and Reflex must propose on **tool failures inside success runs**.
 
@@ -147,13 +128,9 @@ Prefer:
 
 ```
 eval failure → RuntimePolicyDelta → verify → approve → active version → measured next-run improvement
-
 task trace → trace2skill proposal → verifier → skill promotion → next worker retrieves skill
-
 memory write → arbitrator → company_memory (no raw INSERT except allowlisted paths)
-
 task → dispatch → governed execute-worker (hsm_native_worker / rlm_repl) → trace flush
-
 failure → Reflex proposal → re-run → approve → company_skills update
 ```
 
@@ -193,11 +170,11 @@ Success = `reflex_proposal=YES` and non-empty `error_taxonomy.tool_failures` wit
 
 ## Fil One — when to mention
 
-| Use Fil One | Skip Fil One |
-|-------------|--------------|
-| Continual/meta-harness across machines | Local solo Reflex smoke |
-| Durable turn artifacts (`HSM_OBJECT_STORE=s3`) | Postgres-only dev |
-| Future large trace bundles for RLM reflection | Hot ledger rows |
+| Use Fil One                                    | Skip Fil One            |
+| ---------------------------------------------- | ----------------------- |
+| Continual/meta-harness across machines         | Local solo Reflex smoke |
+| Durable turn artifacts (`HSM_OBJECT_STORE=s3`) | Postgres-only dev       |
+| Future large trace bundles for RLM reflection  | Hot ledger rows         |
 
 Postgres remains SoT; Fil One is cold blob evidence (`POST /api/company/blob-store`).
 

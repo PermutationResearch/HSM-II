@@ -45,10 +45,11 @@ Output hygiene:
 - Never prepend boilerplate.
 - If the transcript is empty or only filler, return exactly: EMPTY`;
 
-const OLLAMA_BASE = (process.env.OLLAMA_URL ?? process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434").replace(
-  /\/+$/,
-  "",
-);
+const OLLAMA_BASE = (
+  process.env.OLLAMA_URL ??
+  process.env.OLLAMA_HOST ??
+  "http://127.0.0.1:11434"
+).replace(/\/+$/, "");
 const DEFAULT_CLEANUP_MODEL =
   process.env.HSM_DICTATION_CLEANUP_MODEL?.trim() ||
   process.env.HSM_AGENT_CHAT_MODEL?.trim() ||
@@ -129,7 +130,9 @@ function buildUserPrompt(params: {
 }): string {
   const parts: string[] = [`RAW_TRANSCRIPTION:\n${params.transcript.trim()}`];
   if (params.context?.trim()) {
-    parts.push(`\nCONTEXT (spelling reference only — do not add unsaid names):\n${params.context.trim().slice(0, 4000)}`);
+    parts.push(
+      `\nCONTEXT (spelling reference only — do not add unsaid names):\n${params.context.trim().slice(0, 4000)}`,
+    );
   }
   if (params.destination?.trim()) {
     parts.push(`\nDESTINATION: ${params.destination.trim()}`);
@@ -148,9 +151,7 @@ export async function cleanupDictationTranscript(params: {
 
   if (!dictationCleanupEnabled()) return raw;
 
-  const system =
-    FREEFLOW_DICTATION_SYSTEM_PROMPT +
-    vocabularyBlock(params.vocabulary ?? []);
+  const system = FREEFLOW_DICTATION_SYSTEM_PROMPT + vocabularyBlock(params.vocabulary ?? []);
 
   const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
     method: "POST",
@@ -180,7 +181,10 @@ export async function cleanupDictationTranscript(params: {
 }
 
 function groqBaseUrl(): string {
-  return (process.env.HSM_DICTATION_GROQ_BASE_URL ?? "https://api.groq.com/openai/v1").replace(/\/+$/, "");
+  return (process.env.HSM_DICTATION_GROQ_BASE_URL ?? "https://api.groq.com/openai/v1").replace(
+    /\/+$/,
+    "",
+  );
 }
 
 function groqApiKey(): string | undefined {
@@ -195,7 +199,9 @@ export async function transcribeAudioWithGroq(params: {
 }): Promise<string> {
   const apiKey = groqApiKey();
   if (!apiKey) {
-    throw new Error("GROQ_API_KEY not set — use browser SpeechRecognition or configure Groq for server STT.");
+    throw new Error(
+      "GROQ_API_KEY not set — use browser SpeechRecognition or configure Groq for server STT.",
+    );
   }
 
   const model = (process.env.HSM_DICTATION_STT_MODEL ?? "whisper-large-v3").trim();
@@ -245,26 +251,45 @@ export async function transcribeAudioWithGroq(params: {
 }
 
 /** Run Moondream Photon locally; the model weights stay on this machine. */
-async function runParakeetRedux(params: {
-  audio: Buffer;
-}): Promise<string> {
-  const scriptPath = process.env.HSM_PARKEET_RUNNER_PATH?.trim() || [
-    resolve(process.cwd(), "scripts/parakeet-redux-stt.py"),
-    resolve(process.cwd(), "web/company-console/scripts/parakeet-redux-stt.py"),
-  ].find(existsSync);
-  if (!scriptPath) throw new Error("Parakeet Redux runner is missing from the Company Console deployment.");
+async function runParakeetRedux(params: { audio: Buffer }): Promise<string> {
+  const scriptPath =
+    process.env.HSM_PARKEET_RUNNER_PATH?.trim() ||
+    [
+      resolve(process.cwd(), "scripts/parakeet-redux-stt.py"),
+      resolve(process.cwd(), "web/company-console/scripts/parakeet-redux-stt.py"),
+    ].find(existsSync);
+  if (!scriptPath)
+    throw new Error("Parakeet Redux runner is missing from the Company Console deployment.");
   const workDir = await mkdtemp(join(tmpdir(), "company-os-parakeet-"));
   const sourcePath = join(workDir, "input-audio");
   const wavPath = join(workDir, "input.wav");
-  const python = process.env.HSM_PARKEET_PYTHON?.trim() || process.env.HSM_PYTHON?.trim() || "python3";
+  const python =
+    process.env.HSM_PARKEET_PYTHON?.trim() || process.env.HSM_PYTHON?.trim() || "python3";
   const timeout = Number(process.env.HSM_DICTATION_STT_TIMEOUT_MS ?? 120_000);
 
   try {
-    await writeFile(sourcePath, params.audio, { mode: 0o600, flag: "wx" });
-    await execFileAsync(process.env.HSM_FFMPEG_PATH?.trim() || "ffmpeg", [
-      "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", sourcePath,
-      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath,
-    ], { timeout, maxBuffer: 64 * 1024, windowsHide: true });
+    await writeFile(sourcePath, Uint8Array.from(params.audio), { mode: 0o600, flag: "wx" });
+    await execFileAsync(
+      process.env.HSM_FFMPEG_PATH?.trim() || "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        sourcePath,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+        wavPath,
+      ],
+      { timeout, maxBuffer: 64 * 1024, windowsHide: true },
+    );
     const { stdout } = await execFileAsync(python, [scriptPath, wavPath], {
       timeout,
       maxBuffer: 64 * 1024,
@@ -279,15 +304,20 @@ async function runParakeetRedux(params: {
     return transcript.trim();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const stderr = error instanceof Error && "stderr" in error
-      ? String(error.stderr ?? "")
-      : "";
+    const stderr = error instanceof Error && "stderr" in error ? String(error.stderr ?? "") : "";
     const diagnostic = `${detail}\n${stderr}`;
     if (diagnostic.includes("ENOENT") && diagnostic.includes("ffmpeg")) {
-      throw new Error("Parakeet Redux audio input needs ffmpeg. Install ffmpeg or select another HSM_DICTATION_STT_PROVIDER.");
+      throw new Error(
+        "Parakeet Redux audio input needs ffmpeg. Install ffmpeg or select another HSM_DICTATION_STT_PROVIDER.",
+      );
     }
-    if (diagnostic.includes("No module named 'moondream'") || diagnostic.includes("Install moondream")) {
-      throw new Error("Parakeet Redux needs moondream 2.4 or later in HSM_PARKEET_PYTHON (see config/FREEFLOW_COMPANY_OS.md).");
+    if (
+      diagnostic.includes("No module named 'moondream'") ||
+      diagnostic.includes("Install moondream")
+    ) {
+      throw new Error(
+        "Parakeet Redux needs moondream 2.4 or later in HSM_PARKEET_PYTHON (see config/FREEFLOW_COMPANY_OS.md).",
+      );
     }
     throw new Error(`Parakeet Redux transcription failed: ${diagnostic.slice(0, 500)}`);
   } finally {
@@ -299,7 +329,10 @@ let parakeetInferenceQueue = Promise.resolve();
 
 export function transcribeAudioWithParakeetRedux(params: { audio: Buffer }): Promise<string> {
   const result = parakeetInferenceQueue.then(() => runParakeetRedux(params));
-  parakeetInferenceQueue = result.then(() => undefined, () => undefined);
+  parakeetInferenceQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
   return result;
 }
 
@@ -314,7 +347,13 @@ export async function processOperatorDictation(params: {
   persona?: string;
   taskTitle?: string;
   skipCleanup?: boolean;
-}): Promise<{ transcript: string; rawTranscript: string; cleaned: boolean; sttProvider: string; sttModel: string }> {
+}): Promise<{
+  transcript: string;
+  rawTranscript: string;
+  cleaned: boolean;
+  sttProvider: string;
+  sttModel: string;
+}> {
   let raw = (params.transcript ?? "").trim();
   const configuredProvider = readDictationSttProvider();
   let sttProvider: DictationSttProvider = raw ? "browser" : configuredProvider;
@@ -322,9 +361,11 @@ export async function processOperatorDictation(params: {
 
   if (!raw && params.audio?.length) {
     if (configuredProvider === "none" || configuredProvider === "browser") {
-      throw new Error(configuredProvider === "none"
-        ? "Server speech-to-text is disabled by HSM_DICTATION_STT_PROVIDER=none."
-        : "Server audio transcription is disabled for browser-only STT; send a browser transcript or configure a server provider.");
+      throw new Error(
+        configuredProvider === "none"
+          ? "Server speech-to-text is disabled by HSM_DICTATION_STT_PROVIDER=none."
+          : "Server audio transcription is disabled for browser-only STT; send a browser transcript or configure a server provider.",
+      );
     }
     if (configuredProvider === "parakeet-redux") {
       sttProvider = "parakeet-redux";

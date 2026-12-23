@@ -16,8 +16,8 @@ if [[ ! -f "$bearer_file" || -L "$bearer_file" ]]; then
   exit 1
 fi
 
-binding_mode="$(stat -f '%Lp' "$binding_file" 2>/dev/null || stat -c '%a' "$binding_file")"
-bearer_mode="$(stat -f '%Lp' "$bearer_file" 2>/dev/null || stat -c '%a' "$bearer_file")"
+binding_mode="$(stat -c '%a' "$binding_file" 2>/dev/null || stat -f '%Lp' "$binding_file")"
+bearer_mode="$(stat -c '%a' "$bearer_file" 2>/dev/null || stat -f '%Lp' "$bearer_file")"
 if [[ "$binding_mode" != "600" || "$bearer_mode" != "600" ]]; then
   echo "error: Company OS credential files must have mode 600" >&2
   exit 1
@@ -40,7 +40,7 @@ if [[ -z "${HSM_AI_CORPUS_INDEX:-}" && -z "${HSM_AI_CORPUS_SHA256:-}" \
     echo "error: private corpus binding must be a regular non-symlink file" >&2
     exit 1
   fi
-  corpus_binding_mode="$(stat -f '%Lp' "$corpus_binding_file" 2>/dev/null || stat -c '%a' "$corpus_binding_file")"
+  corpus_binding_mode="$(stat -c '%a' "$corpus_binding_file" 2>/dev/null || stat -f '%Lp' "$corpus_binding_file")"
   if [[ "$corpus_binding_mode" != "600" ]]; then
     echo "error: private corpus binding must have mode 600" >&2
     exit 1

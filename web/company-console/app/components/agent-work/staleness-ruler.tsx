@@ -98,9 +98,15 @@ export function StalenessRuler({
                 className={cn(
                   "absolute -translate-x-1/2 rounded-[2px] outline-none transition-transform duration-150 ease-out hover:scale-150 focus-visible:scale-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                   PACE_FILL[mark.task.pace],
-                  selected && "scale-150 ring-2 ring-foreground ring-offset-1 ring-offset-background",
+                  selected &&
+                    "scale-150 ring-2 ring-foreground ring-offset-1 ring-offset-background",
                 )}
-                style={{ left: percent(mark.position), bottom: mark.level * (MARK + GAP), width: MARK, height: MARK }}
+                style={{
+                  left: percent(mark.position),
+                  bottom: mark.level * (MARK + GAP),
+                  width: MARK,
+                  height: MARK,
+                }}
               />
             );
           })}

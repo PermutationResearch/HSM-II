@@ -6,9 +6,9 @@
 // (with the price each is graded on), idea scanners, desk summaries, and tools that need the watch desk or the trigger
 // record; nothing here imports the host.
 import { createJobRunner } from './job-runner.mjs';
-import { createSeriesDesk } from './series-desk.mjs';
-import { createSeriesResearch } from './series-research.mjs';
-import { scoreRule } from './series-compute.mjs';
+import { createSeriesDesk } from '../series/series-desk.mjs';
+import { createSeriesResearch } from '../series/series-research.mjs';
+import { scoreRule } from '../series/series-compute.mjs';
 import { createWatchDesk } from './watch-desk.mjs';
 import { createIdeaDesk } from './idea-desk.mjs';
 import { createMemoryDesk } from './memory-desk.mjs';
@@ -18,7 +18,7 @@ import { createLauncher } from './launcher.mjs';
 import { createEvidenceStore } from './evidence-store.mjs';
 import { createHandoffs } from './handoff.mjs';
 import { createTriggerReputation } from './trigger-reputation.mjs';
-import { labelStats, ruleSearch, backtest, regimes } from './series-compute.mjs';
+import { labelStats, ruleSearch, backtest, regimes } from '../series/series-compute.mjs';
 import { PLAYBOOKS, playbookMessage } from './playbooks.mjs';
 import { GROUPS } from './tool-map.mjs';
 import { createCoinbase } from '../sources/coinbase/coinbase.mjs';
@@ -42,6 +42,15 @@ import { createDexscreener } from '../sources/dexscreener/dexscreener.mjs';
 import { createDefillamaProtocols } from '../sources/defillama-protocols/defillama-protocols.mjs';
 import { createNasdaqCalendar } from '../sources/nasdaq-calendar/nasdaq-calendar.mjs';
 import { createThelma } from '../sources/thelma/thelma.mjs';
+import { createCoinalyze } from '../sources/coinalyze/coinalyze.mjs';
+import { createBundesbank } from '../sources/bundesbank/bundesbank.mjs';
+import { createStoxx } from '../sources/stoxx/stoxx.mjs';
+import { createBitview } from '../sources/bitview/bitview.mjs';
+import { createThalex } from '../sources/thalex/thalex.mjs';
+import { createDeribit } from '../sources/deribit/deribit.mjs';
+import { createBgeometrics } from '../sources/bgeometrics/bgeometrics.mjs';
+import { createCexFunding } from '../sources/cex-funding/cex-funding.mjs';
+import { createTftcEtfFlows } from '../sources/tftc-etf-flows/tftc-etf-flows.mjs';
 
 // Desk tools that only read. Everything else here writes to the home or starts work, so schedules and run_code
 // cannot call it.
@@ -52,16 +61,19 @@ const DESK_READS = new Set(['get_series', 'series_status', 'quality_check', 'ser
 const BASE_INTERVALS = [[1440, '1d'], [240, '4h'], [60, '1h'], [15, '15m'], [5, '5m'], [1, '1m']];
 const binanceOf = asset => { try { return binanceSymbol(String(asset ?? '').replace(/-USDC?$/i, '')); } catch { return null; } };
 
-export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {}, hedgeRead = null }) {
+export function createDeskExtensions({ home, hostTools = () => [], cards = () => null, fetchImpl = fetch, now = () => Date.now(), extensions = {}, hedgeRead = null, yahoo = createYahooChart({fetchImpl,now}) }) {
   const r = { fetchImpl, now };
-  const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), yahoo = createYahooChart(r), hyperliquid = createHyperliquidCandles(r);
+  const coinbase = createCoinbase(r), binance = createBinance(r), ecb = createFrankfurter(r), fred = createFred(r), hyperliquid = createHyperliquidCandles(r);
   const hlPerps = createHyperliquidPerps(r), backpack = createBackpackPerps(r), okx = createOkxLiquidations(r), kalshi = createKalshi(r), marketData = createMarketData(), aave = createAave(r), morpho = createMorpho(r), gamma = createPolymarketGamma(r);
-  const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r);
+  const rhChain = createRobinhoodChain(r), desk = createDeskMcp({ fetchImpl }), solana = createSolanaToken(r), dex = createDexscreener(r), llama = createDefillamaProtocols(r), nasdaq = createNasdaqCalendar(r), thelma = createThelma(r), coinalyze = createCoinalyze(r), bundesbank = createBundesbank(r), stoxx = createStoxx(r), bitview = createBitview(r);
 
   const jobs = createJobRunner({ home, now });
   const evidence = createEvidenceStore({ home, now });
+  const deribit = createDeribit(r);   // one instance: it remembers each day's skew, so six deltas share one set of reads
+  const bgeometrics = createBgeometrics(r);   // one instance: it keeps each file for an hour (10 requests an hour, keyless)
   const series = createSeriesDesk({ home, jobs, now, hedgeRead, fredIds: Object.keys(FRED_NAMES),
-    readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a) } });
+    readers: { coinbase: a => coinbase.candles(a), binance: a => binance.klines(a), ecb: a => ecb.rates(a), fred: a => fred.series(a), yahoo: a => yahoo.chart(a), hyperliquid: a => hyperliquid(a),
+      bundesbank: a => bundesbank.series(a), stoxx: a => stoxx.series(a), bitview: (names, days) => bitview.daily(names, days), thalex: a => createThalex(r).skewHistory(a), funding: a => createCexFunding(r).funding(a), deribit: a => deribit.dailyCloses(a), deribit_skew: a => deribit.optionSkew(a), bybit: a => createCexFunding(r).openInterest(a), bgeometrics: a => bgeometrics.daily(a), tftc: a => createTftcEtfFlows(r).flows(a), coinmetrics: a => marketData.coinMetrics(a), coinalyze: a => coinalyze.liquidations(a) } });
   const research = createSeriesResearch({ load: a => series.load(a), db: series.db, now });
 
   let own = [];
@@ -114,14 +126,16 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
       return closes;
     } });
   const watches = createWatchDesk({ home, jobs, probes: allProbes, runTool, readOnlyTools, now, reputation, refOf });
-  const ideas = createIdeaDesk({ home, now, research, price,
+  // A decision is graded on the Binance minute close at its review date where the asset has one, else live in tolerance.
+  const priceAt = async ({ asset, series_kind }, at) => { const sym = ['crypto', 'perp'].includes(series_kind) ? binanceOf(asset) : null; return sym ? binance.priceAt({ symbol: sym, at }) : null; };
+  const ideas = createIdeaDesk({ home, now, research, price, priceAt,
     scanners: { ...(extensions.ideaScanners ?? {}), predictedFundings: () => hlPerps.predictedAll(), contexts: () => hlPerps.contexts(), lending: () => runTool('compare_lending', { asset: 'USDC', chains: ['ethereum', 'base', 'arbitrum'] }), divergence: () => runTool('divergence_scan', { limit: 25 }), topPrediction: () => runTool('top_prediction_markets', { venue: 'polymarket', limit: 3 }) },
     summaries: () => ({ ...watches.summary() }), reputation: name => reputation.lookup(name) });
   const summaries = () => {
     const c = cards()?.list?.({}) ?? null, running = jobs.list({ limit: 50 }).filter(j => j.status === 'running' || j.status === 'queued');
     return { series: series.status().series.length, jobs_running: running.length, jobs: running.slice(0, 5).map(j => j.label), ...watches.summary(), ...ideas.summary(), ...(extensions.summaries?.() ?? {}), hypotheses: research.list().hypotheses.length, cards: c ? c.cards.length : null, dashboards: c ? c.dashboards.length : null };
   };
-  const memory = createMemoryDesk({ home, now, summaries });
+  const memory = createMemoryDesk({ home, now, summaries, evidence });
   const code = createCodeRunner({ runTool, readOnlyTools, now, evidence });
   const NVDA = '0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec', USDC_SOL = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
   const health = createSourceHealth({ home, now, probes: {
@@ -138,6 +152,7 @@ export function createDeskExtensions({ home, hostTools = () => [], cards = () =>
       for (const c of p.commands) items.push({ type: 'command', id: `${p.id}:${c.name}`, title: `${p.title}: ${c.name}`, detail: c.description, action: { tool: 'load_playbook', args: { id: p.id } } });
     }
     if (c) { for (const d of c.dashboards) items.push({ type: 'dashboard', id: d.name, title: d.name, detail: `${d.cards} cards`, action: { tool: 'list_cards', args: { dashboard: d.name } } }); for (const k of c.cards) items.push({ type: 'card', id: k.id, title: k.title, detail: `${k.source} card${k.dashboard ? ` on ${k.dashboard}` : ''}`, action: { card_id: k.id } }); }
+    items.push(...series.catalogSearch());
     for (const s of series.status().series) items.push({ type: 'series', id: s.series_id, title: `${s.symbol} ${s.interval}`, detail: `${s.rows} stored rows from ${s.source}`, action: { tool: 'get_series', args: { series_id: s.series_id } } });
     for (const w of watches.listWatches().watches) items.push({ type: 'watch', id: w.id, title: w.name, detail: `${w.kind} watch, last ${w.last_value ?? '—'}`, action: { tool: 'watch_status', args: { id: w.id } } });
     for (const i of ideas.openIdeas()) items.push({ type: 'idea', id: i.id, title: i.title, detail: 'saved idea', action: { tool: 'decay_check', args: { id: i.id } } });

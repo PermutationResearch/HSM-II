@@ -174,7 +174,7 @@ fn mentions_nonzero_exit_code(text: &str) -> bool {
     let mut saw_digits = false;
     while let Some(rel) = text[idx..].find(marker) {
         let after = idx + rel + marker.len();
-        let tail = text[after..].trim_start_matches(|c: char| c == ':' || c == ' ');
+        let tail = text[after..].trim_start_matches([':', ' ']);
         let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
         if !digits.is_empty() {
             saw_digits = true;

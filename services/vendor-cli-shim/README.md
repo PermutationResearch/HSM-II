@@ -35,7 +35,7 @@ vendor CLI --MCP/stdio--> executor MCP --HTTP--> executor (governed registry)
 ```
 
 Tool calls go straight from the CLI to the executor — the same governed registry
-`services/claude-harness` drives. The shim translates a stream and owns no
+the retired Claude harness drove. The shim translates a stream and owns no
 capability of its own, which is why it stays this small.
 
 **stdout belongs to the frame protocol.** A stray `console.log` corrupts the

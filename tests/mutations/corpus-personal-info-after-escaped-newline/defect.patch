@@ -1,0 +1,13 @@
+diff --git a/scripts/ai_conversation_corpus.py b/scripts/ai_conversation_corpus.py
+index 5e03fc629..a79078608 100644
+--- a/scripts/ai_conversation_corpus.py
++++ b/scripts/ai_conversation_corpus.py
+@@ -175,7 +175,7 @@ def luhn_valid(text):
+ 
+ # A number or code may follow a JSON-escaped newline or tab, where the "n" or "t"
+ # would otherwise read as the preceding word character.
+-AFTER_ESCAPED_SPACE = r"(?<=\\[nrt])"
++AFTER_ESCAPED_SPACE = r"(?!)"
+ 
+ # (label, pattern, accept). A match is redacted only when accept is None or returns true.
+ # Card and SIN shapes need a valid check digit, so most plain numbers are left alone.

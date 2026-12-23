@@ -331,7 +331,7 @@ pub enum ForkBlocker {
 #[derive(Clone, Debug, Serialize)]
 pub enum ForkOutcome {
     Forked {
-        escalation: EscalationRow,
+        escalation: Box<EscalationRow>,
         fork_id: Uuid,
         incumbent_branch_id: Uuid,
         escalated_branch_id: Uuid,
@@ -471,7 +471,7 @@ pub async fn fork_pending_escalation(
     .rows_affected();
     tx.commit().await?;
     Ok(ForkOutcome::Forked {
-        escalation,
+        escalation: Box::new(escalation),
         fork_id,
         incumbent_branch_id,
         escalated_branch_id,

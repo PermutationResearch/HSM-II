@@ -341,9 +341,9 @@ fn available_bytes(path: &Path) -> Result<u64, String> {
     } else {
         statistics.f_frsize
     };
-    u64::from(statistics.f_bavail)
-        .checked_mul(u64::from(fragment_size))
-        .ok_or_else(|| "workspace clone benchmark available-byte count overflowed".to_string())
+    // statvfs field widths vary between Darwin and Linux.
+    u64::try_from(u128::from(statistics.f_bavail) * u128::from(fragment_size))
+        .map_err(|_| "workspace clone benchmark available-byte count overflowed".to_string())
 }
 
 fn signed_delta(after: u64, before: u64) -> i128 {

@@ -22,7 +22,8 @@ export function validateArguments(schema, args) {
   for (const name of schema.required || []) if (args[name] === undefined) return `missing required argument "${name}"`;
   for (const [name, value] of Object.entries(args)) {
     const rule = properties[name];
-    if (!rule) { if (schema.additionalProperties === false) return `unknown argument "${name}"`; continue; }
+    // Naming what is accepted lets a model correct its call on the next try (2026-11-21).
+    if (!rule) { if (schema.additionalProperties === false) return `unknown argument "${name}"; accepted: ${Object.keys(properties).join(', ') || 'none'}`; continue; }
     const problem = checkValue(rule, value);
     if (problem) return `argument "${name}" ${problem}`;
   }

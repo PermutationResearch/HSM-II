@@ -13,7 +13,7 @@ case "${1:-}" in
   prometheus)
     mkdir -p -m 700 "$home/prometheus"
     exec prometheus --config.file="$config/prometheus.yml" --storage.tsdb.path="$home/prometheus" \
-      --web.listen-address=127.0.0.1:9090
+      --web.listen-address=127.0.0.1:9090 --storage.tsdb.retention.time=30d --storage.tsdb.retention.size=1GB
     ;;
   grafana)
     mkdir -p -m 700 "$home/grafana/data" "$home/grafana/logs" "$home/grafana/plugins"

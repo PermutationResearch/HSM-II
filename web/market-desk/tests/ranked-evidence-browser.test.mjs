@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium} from '../../company-console/node_modules/playwright/index.mjs';
 import {runAgentTurn} from '../../research/core/local-research-agent.mjs';
-import {codexStreamingModelCall} from '../../research/core/streaming-models.mjs';
+import {codexStreamingModelCall} from '../../research/models/streaming-models.mjs';
 import {normalizeDataset,optimize} from '../research/common-engine.mjs';
 import {presentationHints} from '../../research/core/presentation-hints.mjs';
 

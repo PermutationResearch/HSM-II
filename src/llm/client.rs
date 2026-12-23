@@ -266,8 +266,9 @@ pub(crate) fn canonical_provider_composition() -> Vec<Value> {
         .ok()
         .flatten()
         .map(|policy| policy.provider);
-    let default_model = std::env::var("DEFAULT_LLM_MODEL")
-        .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini"));
+    let default_model = std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| {
+        crate::model_config::resolve_model_from_env(crate::model_config::defaults::REMOTE_CHAT)
+    });
 
     slots
         .into_iter()
@@ -384,6 +385,30 @@ pub enum LlmProvider {
     Ollama,
 }
 
+/// One endpoint for the worker, gateway, and credential probes. A disagreement
+/// must not send a local gateway token to a different upstream.
+pub(crate) fn openrouter_endpoint() -> Result<String, String> {
+    resolve_openrouter_endpoint(
+        std::env::var("OPENROUTER_API_BASE").ok().as_deref(),
+        std::env::var("OPENROUTER_BASE_URL").ok().as_deref(),
+    )
+}
+
+fn resolve_openrouter_endpoint(api: Option<&str>, base: Option<&str>) -> Result<String, String> {
+    fn normalize(url: &str) -> &str {
+        url.trim().trim_end_matches('/')
+    }
+    let api = api.map(normalize).filter(|s| !s.is_empty());
+    let base = base.map(normalize).filter(|s| !s.is_empty());
+    if matches!((api, base), (Some(a), Some(b)) if a != b) {
+        return Err("OPENROUTER_API_BASE and OPENROUTER_BASE_URL disagree".into());
+    }
+    Ok(api
+        .or(base)
+        .unwrap_or("https://openrouter.ai/api/v1")
+        .into())
+}
+
 impl LlmProvider {
     fn try_openai() -> Option<(Self, String, String)> {
         let api_key = std::env::var("OPENAI_API_KEY").ok()?;
@@ -401,8 +426,7 @@ impl LlmProvider {
 
     fn try_openrouter() -> Option<(Self, String, String)> {
         let api_key = std::env::var("OPENROUTER_API_KEY").ok()?;
-        let base_url = std::env::var("OPENROUTER_API_BASE")
-            .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
+        let base_url = openrouter_endpoint().ok()?;
         // OpenRouter uses OpenAI-compatible chat/completions paths.
         Some((LlmProvider::OpenAi, api_key, base_url))
     }
@@ -416,7 +440,7 @@ impl LlmProvider {
         }
     }
 
-    fn try_sglang() -> Option<(Self, String, String)> {
+    pub(crate) fn try_sglang() -> Option<(Self, String, String)> {
         let configured = std::env::var("HSM_LLM_PROVIDER_ORDER")
             .map(|s| {
                 s.split(',').any(|t| {
@@ -444,12 +468,10 @@ impl LlmProvider {
         if !configured {
             return None;
         }
-        let api_key = std::env::var("HSM_SGLANG_API_KEY")
-            .or_else(|_| std::env::var("OPENAI_API_KEY"))
-            .unwrap_or_else(|_| "local-sglang".to_string());
+        let api_key =
+            std::env::var("HSM_SGLANG_API_KEY").unwrap_or_else(|_| "local-sglang".to_string());
         let raw_base = std::env::var("HSM_SGLANG_BASE_URL")
             .or_else(|_| std::env::var("HSM_NEMOTRON_SGLANG_BASE_URL"))
-            .or_else(|_| std::env::var("OPENAI_BASE_URL"))
             .unwrap_or_else(|_| "http://127.0.0.1:30000/v1".to_string());
         Some((
             LlmProvider::OpenAi,
@@ -458,7 +480,7 @@ impl LlmProvider {
         ))
     }
 
-    fn try_vllm() -> Option<(Self, String, String)> {
+    pub(crate) fn try_vllm() -> Option<(Self, String, String)> {
         let configured = std::env::var("HSM_LLM_PROVIDER_ORDER")
             .map(|value| {
                 value
@@ -475,11 +497,9 @@ impl LlmProvider {
         if !configured {
             return None;
         }
-        let api_key = std::env::var("HSM_VLLM_API_KEY")
-            .or_else(|_| std::env::var("OPENAI_API_KEY"))
-            .unwrap_or_else(|_| "local-vllm".to_string());
+        let api_key =
+            std::env::var("HSM_VLLM_API_KEY").unwrap_or_else(|_| "local-vllm".to_string());
         let raw_base = std::env::var("HSM_VLLM_BASE_URL")
-            .or_else(|_| std::env::var("OPENAI_BASE_URL"))
             .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".to_string());
         Some((
             LlmProvider::OpenAi,
@@ -724,7 +744,9 @@ pub struct LlmRequest {
 impl Default for LlmRequest {
     fn default() -> Self {
         Self {
-            model: crate::model_config::resolve_model_from_env("gpt-4o-mini"),
+            model: crate::model_config::resolve_model_from_env(
+                crate::model_config::defaults::REMOTE_CHAT,
+            ),
             messages: Vec::new(),
             temperature: 0.7,
             max_tokens: Some(2000),
@@ -1234,6 +1256,7 @@ impl LlmClient {
 
     /// Create new LLM client from environment variables
     pub fn new() -> Result<Self> {
+        openrouter_endpoint().map_err(anyhow::Error::msg)?;
         let providers = LlmProvider::slots_from_env();
         let governed_model_policy = GovernedModelPolicy::from_environment()?;
 
@@ -1283,8 +1306,11 @@ impl LlmClient {
             provider_router,
             stream_watchdogs: provider_guardrails.stream,
             retry_config: crate::llm::policy::retry_config_from_env(),
-            default_model: std::env::var("DEFAULT_LLM_MODEL")
-                .unwrap_or_else(|_| crate::model_config::resolve_model_from_env("gpt-4o-mini")),
+            default_model: std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| {
+                crate::model_config::resolve_model_from_env(
+                    crate::model_config::defaults::REMOTE_CHAT,
+                )
+            }),
             governed_model_policy,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
@@ -1302,6 +1328,14 @@ impl LlmClient {
     #[instrument(skip(self, request))]
     pub async fn chat(&self, mut request: LlmRequest) -> Result<LlmResponse> {
         let host_binding = validate_host_model_request(&request.model)?;
+        // An adopted model may only use the gateway snapshot for this run.
+        // Resolve it before any provider observation, cache, or dispatch.
+        let admitted = match &host_binding {
+            Some(binding) if binding.source == crate::company_os::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK => {
+                Some(crate::company_os::agent_transport_adapter::ChatTransportConfig::from_active_company(&request.model)?)
+            }
+            _ => None,
+        };
         if let Some(policy) = self.governed_model_policy.as_ref() {
             policy
                 .selection()
@@ -1336,7 +1370,7 @@ impl LlmClient {
         // The pre-cap request is also retained as `eval_cache_req_key` and used
         // to *store* the response on success, so the next identical call hits
         // the cache regardless of whether HSM_LLM_MAX_OUTPUT_TOKENS changes.
-        let eval_cache = if self.governed_model_policy.is_some() {
+        let eval_cache = if host_binding.is_some() || self.governed_model_policy.is_some() {
             None
         } else {
             crate::llm::eval_cache::EvalCache::from_env()
@@ -1357,13 +1391,11 @@ impl LlmClient {
             }
         }
 
-        if self.providers.iter().any(|slot| {
-            slot.label != "ollama"
-                && self
-                    .governed_model_policy
-                    .as_ref()
-                    .is_none_or(|policy| slot.label == policy.provider)
-        }) {
+        let eligible = self.selected_provider_indices();
+        if eligible
+            .iter()
+            .any(|index| self.providers[*index].label != "ollama")
+        {
             observe_sensitive_external_model_request(&self.http, &request).await;
         }
 
@@ -1374,18 +1406,31 @@ impl LlmClient {
         // the configured primary; `Sticky` starts at the last successful
         // fallback. Governed selection can narrow the candidates but cannot
         // introduce or reorder providers on its own.
-        let eligible = self.selected_provider_indices();
         let route = self.provider_router.plan(&eligible).await?;
         for index in route {
             let slot = &self.providers[index];
+            let (api_key, base_url) = match &admitted {
+                Some(target) if slot.label == "ollama" => (
+                    "",
+                    target
+                        .base_url
+                        .strip_suffix("/v1")
+                        .unwrap_or(&target.base_url),
+                ),
+                Some(target) => (
+                    target.api_key.as_deref().unwrap_or_default(),
+                    target.base_url.as_str(),
+                ),
+                None => (slot.api_key.as_str(), slot.base_url.as_str()),
+            };
             match self
                 .try_provider(
                     request.clone(),
                     index,
                     &slot.transport,
                     slot.label,
-                    &slot.api_key,
-                    &slot.base_url,
+                    api_key,
+                    base_url,
                 )
                 .await
             {
@@ -2031,10 +2076,12 @@ impl LlmClient {
             || lowered.contains("openrouter/")
             || m.contains(":free");
         if looks_cloud {
-            let local = crate::model_config::resolve_model_from_env("qwen3.5:4b");
+            let local = crate::model_config::resolve_model_from_env(
+                crate::model_config::defaults::LOCAL_SMALL_CHAT,
+            );
             // OpenRouter-style ids in OLLAMA_MODEL are not valid Ollama tags.
             if local.contains(":free") || local.contains('/') {
-                return "qwen3.5:4b".to_string();
+                return crate::model_config::defaults::LOCAL_SMALL_CHAT.to_string();
             }
             local
         } else {
@@ -2643,6 +2690,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adopted_model_without_gateway_never_reaches_the_stored_endpoint() {
+        use crate::company_os::{host_model_binding::HostModelBinding, model_gateway};
+        let (url, server) =
+            parity_completion::tests::server(200, parity_completion::tests::answer());
+        let mut client = LlmClient::openai_compatible_for_test(url);
+        let mut binding = HostModelBinding::company_adopted_fallback("candidate").unwrap();
+        binding.provider = "ollama".into();
+        client.providers[0].label = "ollama";
+        let result = model_gateway::with_host_model_binding(
+            binding,
+            client.chat(LlmRequest {
+                model: "candidate".into(),
+                ..LlmRequest::default()
+            }),
+        )
+        .await;
+        assert_eq!(server.join().unwrap(), 0, "unadmitted provider call");
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("active Company gateway"));
+    }
+
+    #[tokio::test]
     async fn parity_completion_refuses_active_host_run_binding() {
         use crate::company_os::host_model_binding::{HostModelBinding, SOURCE_CODEX_HOST};
         let client = LlmClient::openai_compatible_for_test("http://127.0.0.1:1".into());
@@ -2805,6 +2876,19 @@ mod tests {
             vec!["openrouter", "ollama"]
         );
         assert_eq!(client.ollama_model_id("openai/gpt-5.2"), "qwen3.5:4b");
+    }
+
+    #[test]
+    fn company_endpoint_aliases_agree_or_refuse_before_dispatch() {
+        let local = "http://127.0.0.1:8123/v1";
+        for (api, base) in [
+            (Some(local), None),
+            (Some(""), Some(local)),
+            (Some(local), Some("http://127.0.0.1:8123/v1/")),
+        ] {
+            assert_eq!(resolve_openrouter_endpoint(api, base).unwrap(), local);
+        }
+        assert!(resolve_openrouter_endpoint(Some(local), Some("https://other.invalid")).is_err());
     }
 
     #[test]

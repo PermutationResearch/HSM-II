@@ -872,13 +872,13 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                     'execution_id',execution.id,
                     'tool_key',execution.tool_key,
                     'status',execution.status,
-                    'effect_class',execution.flow->'governed_effect'->>'effect_class',
-                    'input_digest',execution.flow->'governed_effect'->>'input_digest',
-                    'descriptor_digest',execution.flow->'governed_effect'->>'descriptor_digest',
-                    'settlement',execution.flow->'governed_effect'->>'state',
-                    'approval_request_id',execution.flow->'governed_effect'->'human_approval'->>'approval_request_id',
-                    'approved_by',execution.flow->'governed_effect'->'human_approval'->>'decided_by',
-                    'run_binding',COALESCE(execution.flow->'governed_effect'->>'run_binding','caller_claimed_legacy'),
+                    'effect_class',execution.effect_class,
+                    'input_digest',execution.input_digest,
+                    'descriptor_digest',execution.descriptor_digest,
+                    'settlement',execution.settlement,
+                    'approval_request_id',execution.approval_request_id,
+                    'approved_by',execution.approved_by,
+                    'run_binding',execution.run_binding,
                     'idempotency_key',execution.idempotency_key,
                     'created_at',execution.created_at,
                     'updated_at',execution.updated_at,
@@ -893,20 +893,14 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
                   ) AS value,
                   execution.created_at,
                   execution.id
-             FROM company_tool_executions execution
+             FROM company_run_story_effects execution
             WHERE execution.company_id=$1
-              AND execution.flow->'governed_effect' IS NOT NULL
-              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
-                       THEN execution.flow->'governed_effect'->>'run_id'
-                       ELSE execution.flow->>'run_id' END = $2::text
+              AND execution.run_id = $2::text
             ORDER BY execution.created_at, execution.id LIMIT $5
        ) bounded_effects),'[]'::jsonb) AS effects,
-       (SELECT count(*) FROM company_tool_executions execution
+       (SELECT count(*) FROM company_run_story_effects execution
           WHERE execution.company_id=$1
-              AND execution.flow->'governed_effect' IS NOT NULL
-              AND CASE WHEN execution.flow->'governed_effect'->'run_binding' IS NOT NULL
-                       THEN execution.flow->'governed_effect'->>'run_id'
-                       ELSE execution.flow->>'run_id' END = $2::text) AS effect_total,
+              AND execution.run_id = $2::text) AS effect_total,
        COALESCE((SELECT jsonb_agg(value ORDER BY seq) FROM (
            SELECT jsonb_build_object(
                     'id',event.id,

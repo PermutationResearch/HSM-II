@@ -347,17 +347,11 @@ async fn memory_feature(
 }
 
 fn task_required_skills(capability_refs: &Value) -> (Vec<String>, bool) {
-    let mut skills = capability_refs
-        .as_array()
+    let mut skills = super::capability_integrity::required_capability_refs(capability_refs)
         .into_iter()
-        .flatten()
-        .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("skill"))
-        .filter_map(|entry| entry.get("ref").and_then(Value::as_str))
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty())
+        .filter(|entry| entry.kind == "skill")
+        .map(|entry| entry.reference)
         .collect::<Vec<_>>();
-    skills.sort();
-    skills.dedup();
     let truncated = skills.len() > MAX_CONTEXT_ITEMS as usize;
     skills.truncate(MAX_CONTEXT_ITEMS as usize);
     (skills, truncated)

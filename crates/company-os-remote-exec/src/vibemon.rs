@@ -8,6 +8,7 @@
 //! mounted as the workspace. A loopback listener forwards the ordinary client
 //! protocol to that port.
 
+use crate::client::SandboxEndpoint;
 use crate::http;
 use crate::initramfs::Initramfs;
 use crate::protocol::PROJECTION_FILE;
@@ -340,8 +341,8 @@ impl Sandbox for VibemonSandbox {
     fn id(&self) -> &str {
         &self.id
     }
-    fn address(&self) -> SocketAddr {
-        self.forwarder.address
+    fn endpoint(&self) -> SandboxEndpoint {
+        SandboxEndpoint::Socket(self.forwarder.address)
     }
     fn workspace_root(&self) -> &Path {
         &self.workspace

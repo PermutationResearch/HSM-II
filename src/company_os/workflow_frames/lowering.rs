@@ -216,6 +216,7 @@ async fn lower_queued_frame(
                 json!({
                     "task_id": root_task_id,
                     "decision_kind": decision_kind,
+                    "approval_request_id": approval_id,
                 }),
                 deadline,
             )

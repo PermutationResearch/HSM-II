@@ -215,7 +215,7 @@ pub fn daemon_validate_content(content: &str, source: &str) -> Value {
     let check = yaml_json(yaml_key(&parsed.frontmatter, "check"));
     if !check.is_null() {
         if let Err(error) = company_os_core::trigger_check::TriggerCheckSpec::parse(&check) {
-            errors.push(issue("check", &error.to_string()));
+            errors.push(issue("check", error.to_string()));
         }
         if schedule.is_empty() {
             errors.push(issue(

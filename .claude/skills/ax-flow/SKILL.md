@@ -35,16 +35,16 @@ Use this skill to generate `AxFlow` workflow code. Prefer short, modern, copyabl
 ## Canonical Pattern
 
 ```typescript
-import { ai, flow } from '@ax-llm/ax';
+import { ai, flow } from "@ax-llm/ax";
 
-const llm = ai({ name: 'openai', apiKey: process.env.OPENAI_APIKEY! });
+const llm = ai({ name: "openai", apiKey: process.env.OPENAI_APIKEY! });
 
 const wf = flow<{ userInput: string }, { responseText: string }>()
-  .node('testNode', 'userInput:string -> responseText:string')
-  .execute('testNode', (state) => ({ userInput: state.userInput }))
+  .node("testNode", "userInput:string -> responseText:string")
+  .execute("testNode", (state) => ({ userInput: state.userInput }))
   .returns((state) => ({ responseText: state.testNodeResult.responseText }));
 
-const result = await wf.forward(llm, { userInput: 'Hello world' });
+const result = await wf.forward(llm, { userInput: "Hello world" });
 console.log(result.responseText);
 ```
 
@@ -70,10 +70,10 @@ State grows with each executed node. Results are stored as `${nodeName}Result`:
 
 ```typescript
 // Initial state: { userInput: 'Hello' }
-flow.execute('processor', (state) => ({ input: state.userInput }));
+flow.execute("processor", (state) => ({ input: state.userInput }));
 // State: { userInput: 'Hello', processorResult: { output: '...' } }
 
-flow.execute('analyzer', (state) => ({ text: state.processorResult.output }));
+flow.execute("analyzer", (state) => ({ text: state.processorResult.output }));
 // State: { ..., analyzerResult: { sentiment: '...', confidence: 0.8 } }
 ```
 
@@ -81,16 +81,16 @@ flow.execute('analyzer', (state) => ({ text: state.processorResult.output }));
 
 ```typescript
 // String signature (creates AxGen automatically)
-flow.node('processor', 'input:string -> output:string');
+flow.node("processor", "input:string -> output:string");
 
 // Multiple outputs
-flow.node('analyzer', 'text:string -> sentiment:string, confidence:number');
+flow.node("analyzer", "text:string -> sentiment:string, confidence:number");
 
 // Array outputs
-flow.node('extractor', 'documentText:string -> entities:string[]');
+flow.node("extractor", "documentText:string -> entities:string[]");
 
 // Short alias
-flow.n('processor', 'input:string -> output:string');
+flow.n("processor", "input:string -> output:string");
 ```
 
 ## Extended Nodes (nx)
@@ -98,23 +98,21 @@ flow.n('processor', 'input:string -> output:string');
 Add fields to a base signature without rewriting it:
 
 ```typescript
-import { f, flow } from '@ax-llm/ax';
+import { f, flow } from "@ax-llm/ax";
 
 // Chain-of-thought reasoning
-flow.nx('reasoner', 'question:string -> answer:string', {
-  prependOutputs: [
-    { name: 'reasoning', type: f.internal(f.string('Step-by-step reasoning')) },
-  ],
+flow.nx("reasoner", "question:string -> answer:string", {
+  prependOutputs: [{ name: "reasoning", type: f.internal(f.string("Step-by-step reasoning")) }],
 });
 
 // Add confidence scoring
-flow.nx('analyzer', 'input:string -> result:string', {
-  appendOutputs: [{ name: 'confidence', type: f.number('Confidence 0-1') }],
+flow.nx("analyzer", "input:string -> result:string", {
+  appendOutputs: [{ name: "confidence", type: f.number("Confidence 0-1") }],
 });
 
 // Add optional context input
-flow.nx('processor', 'query:string -> response:string', {
-  appendInputs: [{ name: 'context', type: f.optional(f.string('Extra context')) }],
+flow.nx("processor", "query:string -> response:string", {
+  appendInputs: [{ name: "context", type: f.optional(f.string("Extra context")) }],
 });
 ```
 
@@ -123,10 +121,10 @@ Extension options: `prependInputs`, `appendInputs`, `prependOutputs`, `appendOut
 ## Execute With Input Mapping
 
 ```typescript
-flow.execute('summarizer', (state) => ({ documentText: state.document }));
+flow.execute("summarizer", (state) => ({ documentText: state.document }));
 
 // With AI override (use a different model for this node)
-flow.execute('processor', (state) => ({ input: state.data }), { ai: alternativeAI });
+flow.execute("processor", (state) => ({ input: state.data }), { ai: alternativeAI });
 ```
 
 ## Map (State Transformation)
@@ -144,10 +142,13 @@ flow.map(async (state) => {
 });
 
 // Parallel async transforms
-flow.map([
-  async (state) => ({ ...state, result1: await api1(state.data) }),
-  async (state) => ({ ...state, result2: await api2(state.data) }),
-], { parallel: true });
+flow.map(
+  [
+    async (state) => ({ ...state, result1: await api1(state.data) }),
+    async (state) => ({ ...state, result2: await api2(state.data) }),
+  ],
+  { parallel: true },
+);
 ```
 
 ## Returns (Final Output)
@@ -158,17 +159,17 @@ const wf = flow<{ input: string }>()
   .returns((state) => ({ upper: state.upper, isLong: state.len > 20 }));
 
 // Result is typed as { upper: string; isLong: boolean }
-const result = await wf.forward(llm, { input: 'test' });
+const result = await wf.forward(llm, { input: "test" });
 ```
 
 ## Sequential Processing
 
 ```typescript
 const wf = flow<{ input: string }, { finalResult: string }>()
-  .node('step1', 'input:string -> intermediate:string')
-  .node('step2', 'intermediate:string -> output:string')
-  .execute('step1', (state) => ({ input: state.input }))
-  .execute('step2', (state) => ({ intermediate: state.step1Result.intermediate }))
+  .node("step1", "input:string -> intermediate:string")
+  .node("step2", "intermediate:string -> output:string")
+  .execute("step1", (state) => ({ input: state.input }))
+  .execute("step2", (state) => ({ intermediate: state.step1Result.intermediate }))
   .returns((state) => ({ finalResult: state.step2Result.output }));
 ```
 
@@ -178,13 +179,13 @@ Independent executes run in parallel automatically (`autoParallel: true` by defa
 
 ```typescript
 const wf = flow<{ text: string }, { combined: string }>()
-  .node('sentimentAnalyzer', 'text:string -> sentiment:string')
-  .node('topicExtractor', 'text:string -> topics:string[]')
-  .node('entityRecognizer', 'text:string -> entities:string[]')
+  .node("sentimentAnalyzer", "text:string -> sentiment:string")
+  .node("topicExtractor", "text:string -> topics:string[]")
+  .node("entityRecognizer", "text:string -> entities:string[]")
   // These three run in parallel (all depend only on state.text)
-  .execute('sentimentAnalyzer', (state) => ({ text: state.text }))
-  .execute('topicExtractor', (state) => ({ text: state.text }))
-  .execute('entityRecognizer', (state) => ({ text: state.text }))
+  .execute("sentimentAnalyzer", (state) => ({ text: state.text }))
+  .execute("topicExtractor", (state) => ({ text: state.text }))
+  .execute("entityRecognizer", (state) => ({ text: state.text }))
   // This waits for all three
   .returns((state) => ({
     combined: JSON.stringify({
@@ -211,13 +212,13 @@ await wf.forward(llm, input, { autoParallel: false });
 
 ```typescript
 const wf = flow<{ query: string; expertMode: boolean }, { response: string }>()
-  .node('simple', 'query:string -> response:string')
-  .node('expert', 'query:string -> response:string')
+  .node("simple", "query:string -> response:string")
+  .node("expert", "query:string -> response:string")
   .branch((state) => state.expertMode)
-    .when(true)
-      .execute('expert', (state) => ({ query: state.query }))
-    .when(false)
-      .execute('simple', (state) => ({ query: state.query }))
+  .when(true)
+  .execute("expert", (state) => ({ query: state.query }))
+  .when(false)
+  .execute("simple", (state) => ({ query: state.query }))
   .merge()
   .returns((state) => ({
     response: state.expertResult?.response ?? state.simpleResult?.response,
@@ -230,25 +231,26 @@ After `.merge()`, only the taken branch's result exists; use optional chaining (
 
 ```typescript
 const wf = flow<{ content: string }, { finalContent: string }>()
-  .node('processor', 'content:string -> processedContent:string')
-  .node('qualityChecker', 'content:string -> qualityScore:number')
+  .node("processor", "content:string -> processedContent:string")
+  .node("qualityChecker", "content:string -> qualityScore:number")
   .map((state) => ({ currentContent: state.content, iteration: 0, qualityScore: 0 }))
   .while((state) => state.iteration < 3 && state.qualityScore < 0.8)
-    .map((state) => ({ ...state, iteration: state.iteration + 1 }))
-    .execute('processor', (state) => ({ content: state.currentContent }))
-    .execute('qualityChecker', (state) => ({
-      content: state.processorResult.processedContent,
-    }))
-    .map((state) => ({
-      ...state,
-      currentContent: state.processorResult.processedContent,
-      qualityScore: state.qualityCheckerResult.qualityScore,
-    }))
+  .map((state) => ({ ...state, iteration: state.iteration + 1 }))
+  .execute("processor", (state) => ({ content: state.currentContent }))
+  .execute("qualityChecker", (state) => ({
+    content: state.processorResult.processedContent,
+  }))
+  .map((state) => ({
+    ...state,
+    currentContent: state.processorResult.processedContent,
+    qualityScore: state.qualityCheckerResult.qualityScore,
+  }))
   .endWhile()
   .returns((state) => ({ finalContent: state.currentContent }));
 ```
 
 Rules:
+
 - Every `.while()` needs a matching `.endWhile()`.
 - Ensure the loop condition can change to avoid infinite loops.
 
@@ -256,16 +258,17 @@ Rules:
 
 ```typescript
 const wf = flow<{ prompt: string }, { result: string }>()
-  .node('gen', 'prompt:string -> result:string, quality:number')
+  .node("gen", "prompt:string -> result:string, quality:number")
   .map((state) => ({ ...state, tries: 0 }))
-  .label('retry')
-    .map((state) => ({ ...state, tries: state.tries + 1 }))
-    .execute('gen', (state) => ({ prompt: state.prompt }))
-  .feedback((state) => state.genResult.quality < 0.9 && state.tries < 3, 'retry')
+  .label("retry")
+  .map((state) => ({ ...state, tries: state.tries + 1 }))
+  .execute("gen", (state) => ({ prompt: state.prompt }))
+  .feedback((state) => state.genResult.quality < 0.9 && state.tries < 3, "retry")
   .returns((state) => ({ result: state.genResult.result }));
 ```
 
 Rules:
+
 - Define the label before referencing it in `.feedback()`.
 - Always include a max-iteration guard to avoid infinite loops.
 
@@ -274,11 +277,11 @@ Rules:
 ```typescript
 flow
   .parallel([
-    (sub) => sub.execute('analyzer1', (state) => ({ text: state.input })),
-    (sub) => sub.execute('analyzer2', (state) => ({ text: state.input })),
-    (sub) => sub.execute('analyzer3', (state) => ({ text: state.input })),
+    (sub) => sub.execute("analyzer1", (state) => ({ text: state.input })),
+    (sub) => sub.execute("analyzer2", (state) => ({ text: state.input })),
+    (sub) => sub.execute("analyzer3", (state) => ({ text: state.input })),
   ])
-  .merge('combinedResults', (r1, r2, r3) => ({
+  .merge("combinedResults", (r1, r2, r3) => ({
     a1: r1.analyzer1Result.analysis,
     a2: r2.analyzer2Result.analysis,
     a3: r3.analyzer3Result.analysis,
@@ -288,10 +291,14 @@ flow
 ## Derive (Batch/Array Processing)
 
 ```typescript
-const wf = flow<{ items: string[] }, { processed: string[] }>({ batchSize: 3 })
-  .derive('processed', 'items', (item, index) => `processed-${item}-${index}`, {
+const wf = flow<{ items: string[] }, { processed: string[] }>({ batchSize: 3 }).derive(
+  "processed",
+  "items",
+  (item, index) => `processed-${item}-${index}`,
+  {
     batchSize: 2,
-  });
+  },
+);
 ```
 
 ## Dynamic AI Context (Multi-Model)
@@ -299,14 +306,14 @@ const wf = flow<{ items: string[] }, { processed: string[] }>({ batchSize: 3 })
 Route nodes to different AI providers:
 
 ```typescript
-const fast = ai({ name: 'groq', apiKey: '...' });
-const smart = ai({ name: 'anthropic', apiKey: '...' });
+const fast = ai({ name: "groq", apiKey: "..." });
+const smart = ai({ name: "anthropic", apiKey: "..." });
 
 const wf = flow<{ text: string }, { out: string }>()
-  .node('draft', 'text:string -> out:string')
-  .node('refine', 'text:string -> out:string')
-  .execute('draft', (state) => ({ text: state.text }), { ai: fast })
-  .execute('refine', (state) => ({ text: state.draftResult.out }), { ai: smart })
+  .node("draft", "text:string -> out:string")
+  .node("refine", "text:string -> out:string")
+  .execute("draft", (state) => ({ text: state.text }), { ai: fast })
+  .execute("refine", (state) => ({ text: state.draftResult.out }), { ai: smart })
   .returns((state) => ({ out: state.refineResult.out }));
 ```
 
@@ -314,10 +321,10 @@ const wf = flow<{ text: string }, { out: string }>()
 
 ```typescript
 const wf = flow<{ userQuestion: string }, { responseText: string }>()
-  .node('qa', 'userQuestion:string -> responseText:string')
-  .execute('qa', (state) => ({ userQuestion: state.userQuestion }))
+  .node("qa", "userQuestion:string -> responseText:string")
+  .execute("qa", (state) => ({ userQuestion: state.userQuestion }))
   .returns((state) => ({ responseText: state.qaResult.responseText }))
-  .description('Question Answerer', 'Answers user questions concisely.');
+  .description("Question Answerer", "Answers user questions concisely.");
 
 const fn = wf.toFunction();
 // fn.name, fn.parameters (JSON Schema), fn.func
@@ -326,36 +333,40 @@ const fn = wf.toFunction();
 ## Instrumentation (Tracing)
 
 ```typescript
-import { ai, flow } from '@ax-llm/ax';
-import { context, trace } from '@opentelemetry/api';
+import { ai, flow } from "@ax-llm/ax";
+import { context, trace } from "@opentelemetry/api";
 
-const tracer = trace.getTracer('axflow');
-const llm = ai({ name: 'openai', apiKey: '...' });
+const tracer = trace.getTracer("axflow");
+const llm = ai({ name: "openai", apiKey: "..." });
 
 const wf = flow<{ userQuestion: string }>()
-  .node('summarizer', 'documentText:string -> summaryText:string')
-  .execute('summarizer', (s) => ({ documentText: s.userQuestion }))
+  .node("summarizer", "documentText:string -> summaryText:string")
+  .execute("summarizer", (s) => ({ documentText: s.userQuestion }))
   .returns((s) => ({ answer: s.summarizerResult.summaryText }));
 
-const result = await wf.forward(llm, { userQuestion: 'hi' }, {
-  tracer,
-  traceContext: context.active(),
-});
+const result = await wf.forward(
+  llm,
+  { userQuestion: "hi" },
+  {
+    tracer,
+    traceContext: context.active(),
+  },
+);
 ```
 
 ## Program IDs and Demos
 
 ```typescript
 const wf = flow<{ input: string }>()
-  .node('summarizer', 'text:string -> summary:string')
-  .node('classifier', 'text:string -> category:string');
+  .node("summarizer", "text:string -> summary:string")
+  .node("classifier", "text:string -> category:string");
 
 // Discover program IDs
 console.log(wf.namedPrograms());
 // [{ id: 'root.summarizer', ... }, { id: 'root.classifier', ... }]
 
 // Set demos (TypeScript catches typos)
-wf.setDemos([{ programId: 'root.summarizer', traces: [] }]);
+wf.setDemos([{ programId: "root.summarizer", traces: [] }]);
 
 // Apply optimization
 wf.applyOptimization(optimizedProgram);
@@ -378,11 +389,12 @@ for (const entry of log) {
 try {
   const result = await wf.forward(llm, input);
 } catch (error) {
-  console.error('Flow execution failed:', error);
+  console.error("Flow execution failed:", error);
 }
 ```
 
 Common errors:
+
 - `"Node 'x' not found"` -- define `.node()` before `.execute()`.
 - `"endWhile() without matching while()"` -- every `.while()` needs `.endWhile()`.
 - `"when() without matching branch()"` -- `.when()` must be inside `.branch()`/`.merge()`.

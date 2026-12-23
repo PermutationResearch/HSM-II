@@ -3,60 +3,83 @@
  * and writes public/route-to-llm.json mapping every route → /llm/all.md for Copy (MD) / Open .md.
  */
 
-import fs   from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const root      = path.resolve(__dirname, "..");
-const llmDir    = path.join(root, "public", "llm");
+const root = path.resolve(__dirname, "..");
+const llmDir = path.join(root, "public", "llm");
 
 fs.mkdirSync(llmDir, { recursive: true });
 
 // Each entry: { src: relative path from root, slug: filename in /llm/, route: vitepress route }
 const pages = [
-  { src: "index.md",                        slug: "home.md",                   route: "/"                              },
-  { src: "guide/index.md",                  slug: "guide-index.md",            route: "/guide"                         },
-  { src: "guide/quickstart.md",             slug: "quickstart.md",             route: "/guide/quickstart"              },
-  { src: "guide/authentication.md",         slug: "authentication.md",         route: "/guide/authentication"          },
-  { src: "guide/reputation-api.md",         slug: "reputation-api.md",         route: "/guide/reputation-api"          },
-  { src: "guide/trust-scores.md",           slug: "trust-scores.md",           route: "/guide/trust-scores"            },
-  { src: "guide/dynamic-pricing.md",        slug: "dynamic-pricing.md",        route: "/guide/dynamic-pricing"         },
-  { src: "guide/entity-reputation.md",      slug: "entity-reputation.md",      route: "/guide/entity-reputation"       },
+  { src: "index.md", slug: "home.md", route: "/" },
+  { src: "guide/index.md", slug: "guide-index.md", route: "/guide" },
+  { src: "guide/quickstart.md", slug: "quickstart.md", route: "/guide/quickstart" },
+  { src: "guide/authentication.md", slug: "authentication.md", route: "/guide/authentication" },
+  { src: "guide/reputation-api.md", slug: "reputation-api.md", route: "/guide/reputation-api" },
+  { src: "guide/trust-scores.md", slug: "trust-scores.md", route: "/guide/trust-scores" },
+  { src: "guide/dynamic-pricing.md", slug: "dynamic-pricing.md", route: "/guide/dynamic-pricing" },
+  {
+    src: "guide/entity-reputation.md",
+    slug: "entity-reputation.md",
+    route: "/guide/entity-reputation",
+  },
   { src: "guide/benchmarks.md", slug: "benchmarks.md", route: "/guide/benchmarks" },
-  { src: "guide/reference/index.md",        slug: "reference-index.md",        route: "/guide/reference"               },
-  { src: "guide/reference/score.md",        slug: "reference-score.md",        route: "/guide/reference/score"         },
-  { src: "guide/reference/trust-tiers.md",  slug: "reference-trust-tiers.md",  route: "/guide/reference/trust-tiers"  },
-  { src: "guide/reference/webhooks.md",     slug: "reference-webhooks.md",     route: "/guide/reference/webhooks"      },
-  { src: "guide/reference/errors.md",       slug: "reference-errors.md",       route: "/guide/reference/errors"        },
+  { src: "guide/reference/index.md", slug: "reference-index.md", route: "/guide/reference" },
+  { src: "guide/reference/score.md", slug: "reference-score.md", route: "/guide/reference/score" },
+  {
+    src: "guide/reference/trust-tiers.md",
+    slug: "reference-trust-tiers.md",
+    route: "/guide/reference/trust-tiers",
+  },
+  {
+    src: "guide/reference/webhooks.md",
+    slug: "reference-webhooks.md",
+    route: "/guide/reference/webhooks",
+  },
+  {
+    src: "guide/reference/errors.md",
+    slug: "reference-errors.md",
+    route: "/guide/reference/errors",
+  },
 ];
 
 // Markdown exports live outside the source directory tree. Resolve their links
 // against the source page before flattening them, including bundle links.
 function exportedMarkdown(raw, src) {
   let fenced = false;
-  return raw.split("\n").map((line) => {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      return line;
-    }
-    if (fenced) return line;
-    return line.replace(/(!?\[[^\]]*\]\()([^\s)]+)([^)]*\))/g, (match, start, href, end) => {
-      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return match;
-      const splitAt = href.search(/[?#]/);
-      const target = splitAt < 0 ? href : href.slice(0, splitAt);
-      const suffix = splitAt < 0 ? "" : href.slice(splitAt);
-      // Fragment-only links in all.md must still point to their source page.
-      const resolved = target
-        ? (target.startsWith("/") ? target.slice(1) : path.posix.join(path.posix.dirname(src), target))
-        : src;
-      const page = pages.find(({ src: source, route }) =>
-        source === resolved || route === `/${resolved.replace(/\.md$/, "")}`);
-      if (!page) return match; // Leave assets and non-page destinations intact.
-      const route = page.route === "/" ? "/" : page.route;
-      return `${start}/docs${route}${suffix}${end}`;
-    });
-  }).join("\n");
+  return raw
+    .split("\n")
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        fenced = !fenced;
+        return line;
+      }
+      if (fenced) return line;
+      return line.replace(/(!?\[[^\]]*\]\()([^\s)]+)([^)]*\))/g, (match, start, href, end) => {
+        if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return match;
+        const splitAt = href.search(/[?#]/);
+        const target = splitAt < 0 ? href : href.slice(0, splitAt);
+        const suffix = splitAt < 0 ? "" : href.slice(splitAt);
+        // Fragment-only links in all.md must still point to their source page.
+        const resolved = target
+          ? target.startsWith("/")
+            ? target.slice(1)
+            : path.posix.join(path.posix.dirname(src), target)
+          : src;
+        const page = pages.find(
+          ({ src: source, route }) =>
+            source === resolved || route === `/${resolved.replace(/\.md$/, "")}`,
+        );
+        if (!page) return match; // Leave assets and non-page destinations intact.
+        const route = page.route === "/" ? "/" : page.route;
+        return `${start}/docs${route}${suffix}${end}`;
+      });
+    })
+    .join("\n");
 }
 
 const ALL_SLUG = "all.md";
@@ -90,10 +113,7 @@ for (const { route } of pages) {
   routeMap[route + ".html"] = ALL_HREF;
 }
 
-fs.writeFileSync(
-  path.join(root, "public", "route-to-llm.json"),
-  JSON.stringify(routeMap, null, 2),
-);
+fs.writeFileSync(path.join(root, "public", "route-to-llm.json"), JSON.stringify(routeMap, null, 2));
 
 /* Static hosts serve repo root (e.g. npx serve sentinel-website) — expose /llm/*.md at site root, not only under /docs/. */
 const websiteMirror = path.join(root, "..", "sentinel-website", "llm");

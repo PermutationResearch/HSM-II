@@ -7,6 +7,9 @@
 //! gateway (`company_os::web_search_gateway`) runs the same chain behind a
 //! per-company cache and an immutable evidence record.
 //!
+//! A configured `SEARXNG_URL` is exclusive: no query goes to another provider,
+//! even when that service fails. With `HSM_COMPANY_OS_OFFLINE=1` it is required.
+//!
 //! Providers, in the default order (`HSM_WEB_SEARCH_PROVIDERS` overrides it,
 //! e.g. `brave,duckduckgo`); a provider without its configuration is skipped:
 //! - `searxng` — `SEARXNG_URL` (self-hosted JSON API)
@@ -101,6 +104,22 @@ pub fn parse_provider_order(spec: Option<&str>) -> Result<Vec<ProviderKind>, Str
     Ok(order)
 }
 
+/// The providers a query may reach. The operator's own search service is
+/// exclusive, and offline mode never reaches a public one.
+fn permitted_providers(
+    order: Vec<ProviderKind>,
+    searxng_configured: bool,
+    offline: bool,
+) -> Result<Vec<ProviderKind>, String> {
+    if searxng_configured {
+        Ok(vec![ProviderKind::Searxng])
+    } else if offline {
+        Err("offline mode requires a configured SEARXNG_URL".to_string())
+    } else {
+        Ok(order)
+    }
+}
+
 #[async_trait::async_trait]
 pub trait SearchProvider: Send + Sync {
     fn name(&self) -> &'static str;
@@ -169,9 +188,14 @@ impl ProviderChain {
         let explicit = std::env::var(PROVIDER_ORDER_ENV)
             .ok()
             .is_some_and(|s| !s.trim().is_empty());
+        let order = permitted_providers(
+            order,
+            env_value("SEARXNG_URL").is_some(),
+            env_value("HSM_COMPANY_OS_OFFLINE").as_deref() == Some("1"),
+        )?;
         let mut providers: Vec<Arc<dyn SearchProvider>> = Vec::new();
         for kind in order {
-            match provider_from_env(kind) {
+            match provider_from_env(kind)? {
                 Some(provider) => providers.push(provider),
                 None if explicit => warn!(
                     provider = kind.as_str(),
@@ -255,30 +279,34 @@ fn env_value(name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn provider_from_env(kind: ProviderKind) -> Option<Arc<dyn SearchProvider>> {
-    match kind {
-        ProviderKind::Searxng => env_value("SEARXNG_URL").map(|base_url| {
-            Arc::new(SearxngProvider {
-                client: searxng_client(),
+fn provider_from_env(kind: ProviderKind) -> Result<Option<Arc<dyn SearchProvider>>, String> {
+    let provider: Option<Arc<dyn SearchProvider>> = match kind {
+        ProviderKind::Searxng => match env_value("SEARXNG_URL") {
+            Some(base_url) => Some(Arc::new(SearxngProvider {
+                client: searxng_client().map_err(|error| format!("SearXNG client: {error}"))?,
                 base_url,
-            }) as Arc<dyn SearchProvider>
-        }),
-        ProviderKind::Brave => env_value("BRAVE_API_KEY").map(|api_key| {
-            Arc::new(BraveProvider {
+            })),
+            None => None,
+        },
+        ProviderKind::Brave => match env_value("BRAVE_API_KEY") {
+            Some(api_key) => Some(Arc::new(BraveProvider {
                 client: shared_client(),
                 api_key,
-            }) as Arc<dyn SearchProvider>
-        }),
-        ProviderKind::Serper => env_value("SERPER_API_KEY").map(|api_key| {
-            Arc::new(SerperProvider {
+            })),
+            None => None,
+        },
+        ProviderKind::Serper => match env_value("SERPER_API_KEY") {
+            Some(api_key) => Some(Arc::new(SerperProvider {
                 client: shared_client(),
                 api_key,
-            }) as Arc<dyn SearchProvider>
-        }),
+            })),
+            None => None,
+        },
         ProviderKind::DuckDuckGo => Some(Arc::new(DuckDuckGoProvider {
             client: shared_client(),
         })),
-    }
+    };
+    Ok(provider)
 }
 
 /// Trim fields, default an empty title to the URL, cap `content`, and drop a
@@ -538,8 +566,8 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web. Tries the configured providers in order (SearXNG, Brave, Serper, \
-         DuckDuckGo) and returns titles, URLs and content snippets from the first that answers. \
+        "Search the web. Uses the operator's SearXNG service alone when one is configured, \
+         otherwise tries Brave, Serper and DuckDuckGo in order. Returns titles, URLs and content snippets from the first that answers. \
          Nothing is cached or recorded; for Company OS work use company_web_search."
     }
 
@@ -729,6 +757,21 @@ mod tests {
         );
         let error = parse_provider_order(Some("brave,bing")).unwrap_err();
         assert!(error.contains("unknown provider `bing`"), "{error}");
+    }
+
+    #[test]
+    fn a_configured_search_service_is_exclusive_and_offline_mode_requires_it() {
+        let order = || vec![ProviderKind::Brave, ProviderKind::DuckDuckGo];
+        for offline in [false, true] {
+            assert_eq!(
+                permitted_providers(order(), true, offline).unwrap(),
+                vec![ProviderKind::Searxng],
+                "no query may leave the operator's service (offline: {offline})"
+            );
+        }
+        let refusal = permitted_providers(order(), false, true).unwrap_err();
+        assert!(refusal.contains("SEARXNG_URL"), "{refusal}");
+        assert_eq!(permitted_providers(order(), false, false).unwrap(), order());
     }
 
     #[test]

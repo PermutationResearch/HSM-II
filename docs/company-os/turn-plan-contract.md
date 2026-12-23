@@ -32,10 +32,14 @@ isolated protocol/eval tooling and cannot finalize an operator run.
 
 | Lane | Tools | Budget |
 |------|--------|--------|
-| `worker_lite` | Read-only / inspect (`company_*` query, grep, read); no bash/write/edit | `HSM_WORKER_LITE_RLM_MAX_STEPS` (default 6), Hermes ≤4 turns |
-| `worker_full` | Mutating tools + bash when justified | `HSM_WORKER_FULL_RLM_MAX_STEPS` (default 12), Hermes ≤8 turns |
+| `worker_lite` | Read-only / inspect (`company_*` query, grep, read); no bash/write/edit | `HSM_WORKER_LITE_RLM_MAX_STEPS` (default 6), native loop 4 turns (ceiling 4) |
+| `worker_full` | Mutating tools + bash when justified | `HSM_WORKER_FULL_RLM_MAX_STEPS` (default 12), native loop 10 turns (ceiling 12) |
 
 Enforced in Rust: `worker_lane` on `execute-worker`, prompt policy, REPL lite guard on mutating `tools.call`.
+
+The native tool loop takes its turn cap from the lane (`worker_lane::native_loop_max_turns`).
+`HSM_HERMES_MAX_TURNS` can lower that cap or raise it up to the lane ceiling, never past it.
+Interactive sessions outside a worker lane still use `HSM_HERMES_MAX_TURNS`, default 10.
 
 ## Failure table
 

@@ -95,9 +95,7 @@ export default defineConfig({
         },
         {
           text: "Benchmarks",
-          items: [
-            { text: "Pilot measurements", link: "/guide/benchmarks" },
-          ],
+          items: [{ text: "Pilot measurements", link: "/guide/benchmarks" }],
         },
         {
           text: "API Reference",

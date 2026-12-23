@@ -8,7 +8,8 @@
   "tools": [
     {
       "name": "earnings_calendar",
-      "group": "equities"
+      "group": "equities",
+      "label": "Reading the earnings calendar"
     }
   ],
   "feeds": [],

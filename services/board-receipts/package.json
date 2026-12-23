@@ -1,11 +1,8 @@
 {
   "name": "board-receipts",
   "private": true,
-  "type": "module",
   "description": "receipt.v1 emitter for a Vercel Board: a watcher that turns a task's approval hold into a chained receipt.",
-  "engines": {
-    "node": ">=22.18"
-  },
+  "type": "module",
   "scripts": {
     "test": "node --test test/receipts.test.mjs",
     "test:e2e": "bash test/e2e/run.sh"
@@ -13,5 +10,8 @@
   "devDependencies": {
     "@vercel/board": "0.57.0",
     "pg": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

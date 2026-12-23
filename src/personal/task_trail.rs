@@ -81,6 +81,19 @@ impl TaskTrail {
         }
     }
 
+    /// A trail that records nothing: company turns are recorded per run in
+    /// Company OS, never in the agent home that every company shares.
+    pub fn disabled() -> Self {
+        Self {
+            path: PathBuf::new(),
+            enabled: false,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     async fn append_row<T: Serialize>(&self, row: &T) -> Result<()> {
         if !self.enabled {
             return Ok(());

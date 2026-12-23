@@ -343,6 +343,7 @@ async fn forged_human_source_and_agent_patch_remain_candidates(pool: PgPool) {
             artifact_type: None,
             entity_type: None,
             entity_id: None,
+            supersession: None,
         }),
     )
     .await

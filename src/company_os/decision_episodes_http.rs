@@ -1,6 +1,10 @@
 //! Authenticated HTTP adapter for first-class decision episodes.
 
-use axum::extract::{Extension, Path, State};
+mod codex;
+mod codex_memory;
+mod codex_recommendation;
+
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,7 +18,7 @@ use company_os_core::decision_episode_store::{
 use company_os_core::decision_learning_consumer::{
     DecisionLearningConsumerError, PostgresDecisionLearningConsumer,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -34,6 +38,10 @@ pub(crate) fn router() -> Router<ConsoleState> {
         .route(
             company_os_api::http::DECISION_EPISODE_COMMANDS_PATH,
             post(append_command),
+        )
+        .route(
+            company_os_api::http::DECISION_EPISODE_CODEX_RECOMMENDATION_PATH,
+            post(codex_recommendation::recommend_with_codex),
         )
         .route(
             company_os_api::http::QUALIFIED_DECISION_LEARNINGS_PATH,
@@ -84,6 +92,10 @@ pub(super) fn store_error(error: DecisionEpisodeStoreError) -> ApiError {
         DecisionEpisodeStoreError::IdempotencyConflict => (
             StatusCode::CONFLICT,
             Json(json!({"error":"decision_idempotency_conflict"})),
+        ),
+        DecisionEpisodeStoreError::HeadConflict => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"decision_episode_head_changed"})),
         ),
         DecisionEpisodeStoreError::NotFound => (
             StatusCode::NOT_FOUND,
@@ -306,6 +318,16 @@ fn command_actor_matches(command: &DecisionCommand, actor: &str) -> bool {
     }
 }
 
+fn command_requires_human(command: &DecisionCommand) -> bool {
+    match command {
+        DecisionCommand::RecordHumanIntervention(_) => true,
+        DecisionCommand::Resolve(resolution) => {
+            matches!(resolution.mode, DecisionMode::Human | DecisionMode::Hybrid)
+        }
+        _ => false,
+    }
+}
+
 async fn append_command(
     State(state): State<ConsoleState>,
     Path((company_id, episode_id)): Path<(Uuid, Uuid)>,
@@ -334,6 +356,28 @@ async fn append_command(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
+    if matches!(
+        &body.command,
+        DecisionCommand::RecordRecommendation(recommendation) if recommendation.model_provenance.is_some()
+    ) {
+        receipt(
+            &mut tx,
+            company_id,
+            &actor,
+            "decision_episode_command_refused",
+            episode_id,
+            json!({"code":"server_model_provenance_required","event_kind":kind}),
+            &governance,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|error| super::db_err("decision provenance refusal", error))?;
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":"server_model_provenance_required"})),
+        ));
+    }
     if !command_actor_matches(&body.command, &actor) {
         receipt(
             &mut tx,
@@ -353,6 +397,37 @@ async fn append_command(
             Json(json!({"error":"decision_actor_mismatch"})),
         ));
     }
+    let human_authority = if command_requires_human(&body.command) {
+        let authority = super::tool_call_approvals::active_human_decider_authority_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            &governance,
+        )
+        .await
+        .map_err(|error| super::db_err("decision human authority", error))?;
+        let Some(authority) = authority else {
+            let (status, body) = super::tool_call_approvals::human_membership_required();
+            let reason = json!({"code":body.0["code"],"event_kind":kind});
+            receipt(
+                &mut tx,
+                company_id,
+                &actor,
+                "decision_episode_command_refused",
+                episode_id,
+                reason,
+                &governance,
+            )
+            .await?;
+            tx.commit()
+                .await
+                .map_err(|error| super::db_err("decision refusal", error))?;
+            return Err((status, body));
+        };
+        Some(json!({"membership_id":authority.membership_id,"role":authority.role}))
+    } else {
+        None
+    };
     if matches!(
         &body.command,
         DecisionCommand::ObserveOutcome(outcome)
@@ -561,7 +636,25 @@ async fn append_command(
         .commit()
         .await
         .map_err(|error| super::db_err("decision recommendation savepoint", error))?;
-    receipt(&mut tx, company_id, &actor, "decision_episode_event_appended", episode_id, json!({"event_kind":kind,"sequence":stored.head.sequence,"event_hash":stored.head.event_hash,"learning_influence_episode_ids":body.learning_influence_episode_ids}), &governance).await?;
+    let mut evidence = json!({
+        "event_kind":kind,
+        "sequence":stored.head.sequence,
+        "event_hash":stored.head.event_hash,
+        "learning_influence_episode_ids":body.learning_influence_episode_ids,
+    });
+    if let Some(authority) = human_authority {
+        evidence["human_authority"] = authority;
+    }
+    receipt(
+        &mut tx,
+        company_id,
+        &actor,
+        "decision_episode_event_appended",
+        episode_id,
+        evidence,
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|error| super::db_err("decision command commit", error))?;
@@ -576,11 +669,11 @@ async fn get_episode(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| super::db_err("decision read", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    super::http_ops::require_company_decision_read_principal_tx(&mut tx, company_id, &headers)
+        .await?;
     let stored = PostgresDecisionEpisodeRepository::load_tx(&mut tx, company_id, episode_id)
         .await
         .map_err(store_error)?;
@@ -602,11 +695,11 @@ async fn list_qualified_learnings(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| super::db_err("qualified decision learning read", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    super::http_ops::require_company_decision_read_principal_tx(&mut tx, company_id, &headers)
+        .await?;
     let learnings = PostgresDecisionLearningConsumer::list_qualified_tx(&mut tx, company_id)
         .await
         .map_err(learning_error)?;
@@ -618,20 +711,30 @@ async fn list_qualified_learnings(
     ))
 }
 
+#[derive(Deserialize)]
+struct DecisionEpisodeQuery {
+    task_id: Option<Uuid>,
+}
+
 async fn list_episodes(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Query(query): Query<DecisionEpisodeQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.company_db.as_ref().ok_or_else(no_db)?;
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| super::db_err("decision list", error))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
-    let episodes = PostgresDecisionEpisodeRepository::list_tx(&mut tx, company_id)
-        .await
-        .map_err(store_error)?;
+    super::http_ops::require_company_decision_read_principal_tx(&mut tx, company_id, &headers)
+        .await?;
+    let episodes = match query.task_id {
+        Some(task_id) => {
+            PostgresDecisionEpisodeRepository::list_for_task_tx(&mut tx, company_id, task_id).await
+        }
+        None => PostgresDecisionEpisodeRepository::list_tx(&mut tx, company_id).await,
+    }
+    .map_err(store_error)?;
     tx.commit()
         .await
         .map_err(|error| super::db_err("decision list commit", error))?;
@@ -762,6 +865,59 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(refusal_receipts, 1);
+
+        for (key, command) in [
+            (
+                "intervention",
+                json!({"command":"record_human_intervention","body":{
+                    "kind":"confirm","selected_option_key":"reliability","actor_ref":"owner",
+                    "rationale":"Choose reliability.","reason_codes":["risk_judgment"],
+                    "missing_context":[],"evidence_refs":[],"intervened_at":opened_at,
+                }}),
+            ),
+            (
+                "hybrid-resolution",
+                json!({"command":"resolve","body":{
+                    "option_key":"reliability","mode":"hybrid","decided_by":"owner",
+                    "authority_ref":"claimed-human-authority","decided_at":opened_at,
+                }}),
+            ),
+        ] {
+            let refused = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!(
+                            "/api/company/companies/{company_id}/decision-episodes/{episode_id}/commands"
+                        ))
+                        .header(
+                            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                            token,
+                        )
+                        .header("Idempotency-Key", key)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(json!({"command":command}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{key}");
+        }
+        let human_refusal_kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT payload->>'event_kind' FROM governance_events WHERE company_id=$1 \
+             AND action='decision_episode_command_refused' AND subject_id=$2 \
+             AND payload->>'code'='approval_human_membership_required' ORDER BY 1",
+        )
+        .bind(company_id)
+        .bind(episode_id.to_string())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            human_refusal_kinds,
+            ["decision_resolved", "human_intervention_recorded"]
+        );
 
         let recommendation = json!({
             "command": {

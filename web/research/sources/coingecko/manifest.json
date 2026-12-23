@@ -1,0 +1,17 @@
+{
+  "schema":"research-source/v1",
+  "id":"coingecko",
+  "title":"CoinGecko",
+  "module":"./coingecko.mjs",
+  "factory":"createTools",
+  "provider":"https://api.coingecko.com",
+  "auth":"Optional COINGECKO_DEMO_API_KEY or COINGECKO_PRO_API_KEY, supplied in headers by the host",
+  "tools":[
+    {"name":"search_coingecko_coins","group":"markets","label":"Finding CoinGecko coin IDs"},
+    {"name":"get_coingecko_quotes","group":"markets","label":"Reading CoinGecko quotes"},
+    {"name":"get_coingecko_history","group":"series","label":"Reading CoinGecko history"}
+  ],
+  "feeds":[],
+  "limits":"100 IDs/quote request; 64 cached requests; identical reads coalesced. Local ceiling 10 requests/minute keyless, 30 with a key; provider limits still apply. 12 s timeout, 4 MiB response cap, Retry-After cooldown. No automatic retry or crawl.",
+  "terms":"https://www.coingecko.com/en/api_terms"
+}

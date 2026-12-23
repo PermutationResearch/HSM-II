@@ -1,18 +1,18 @@
 // Watches and schedules (2026-11-08). A watch measures one thing on a cadence (a price, funding, a prediction-market
 // price, a cross-venue gap, whether a rule fires), keeps every sample, and raises an alert when its condition turns
-// true. A schedule runs one read-only research tool on a cadence as a background job. State lives in
-// <home>/watches.sqlite. Checks run inside the workspace process: when it is not running, nothing is checked, and the
-// first check after it starts says how long the gap was. An alert reaches the owner as a macOS notification (title
-// and value passed as arguments, never through a shell) and in the desk header. With a reputation store, each alert is
+// true. Schedules run read-only research tools as background jobs. State lives in <home>/watches.sqlite.
+// Checks run inside the workspace and record downtime on restart. Alerts appear in the desk header and use
+// macOS notifications (title and value passed as arguments, never through a shell). With a reputation store, each alert is
 // also a hit of its trigger, graded later on what the price did next (trigger-reputation.mjs).
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { round } from './lifecycle.mjs';
+import { schema } from './lifecycle.mjs';
 
 export const WATCH_KINDS = Object.freeze({ price: 'a price: asset and kind (crypto, perp, equity, fx, rate)', funding: 'Hyperliquid funding annualized for a coin', kalshi: 'a Kalshi market midpoint (ticker)', polymarket: 'a Polymarket outcome midpoint (token_id)', divergence: 'Kalshi minus Polymarket midpoint in points (ticker, token_id)', rule: 'whether a series rule fires on the latest bar (1 or 0)' });
-const round = (v, d = 6) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 export function osNotify(title, message) {
   if (process.env.NODE_TEST_CONTEXT || process.env.RESEARCH_WATCH_NOTIFY === '0' || process.platform !== 'darwin') return Promise.resolve(false);
@@ -142,8 +142,10 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
       note: 'Every check is kept, with its error when the source failed; a gap means the workspace was not running.' };
   }
   function alertHistory({ id, limit = 30, mark_seen = true } = {}) {
-    const rows = db.prepare(`SELECT a.*, w.name FROM alerts a JOIN watches w ON w.id=a.watch_id ${id ? 'WHERE a.watch_id=?' : ''} ORDER BY a.at DESC LIMIT ?`).all(...(id ? [id, limit] : [limit]));
-    if (mark_seen) db.prepare(`UPDATE alerts SET seen=1 ${id ? 'WHERE watch_id=?' : ''}`).run(...(id ? [id] : []));
+    const rows = db.prepare('SELECT a.*, w.name FROM alerts a JOIN watches w ON w.id=a.watch_id WHERE (:id IS NULL OR a.watch_id=:id) ORDER BY a.at DESC LIMIT :limit')
+      .all({ id: id || null, limit });
+    if (mark_seen && rows.length) db.prepare('UPDATE alerts SET seen=1 WHERE id IN (SELECT value FROM json_each(?))')
+      .run(JSON.stringify(rows.map(a => a.id)));
     return { kind: 'alerts', alerts: rows.map(a => ({ id: a.id, watch_id: a.watch_id, watch: a.name, at: a.at, value: a.value, message: a.message, seen: !!a.seen, notified: false, notification_status: a.notification_status })), note: 'Submitted means the notification command succeeded; display or receipt is not verified. Earlier delivery status is unknown.' };
   }
   function stopWatch({ id } = {}) {
@@ -168,7 +170,6 @@ export function createWatchDesk({ home, jobs, probes, runTool, readOnlyTools = (
   const summary = () => ({ active_watches: db.prepare("SELECT COUNT(*) n FROM watches WHERE status='active'").get().n, unseen_alerts: db.prepare('SELECT COUNT(*) n FROM alerts WHERE seen=0').get().n, latest_alert: db.prepare('SELECT message, at FROM alerts ORDER BY at DESC LIMIT 1').get() ?? null, schedules: db.prepare("SELECT COUNT(*) n FROM schedules WHERE status='active'").get().n });
 
   const condition = { type: 'object', properties: { op: { type: 'string', enum: ['>', '<', 'crosses', 'moves_pct'] }, value: { type: 'number' } }, required: ['op', 'value'], additionalProperties: false };
-  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
   const tools = () => [
     { name: 'create_watch', description: `Watch one measurement on a cadence and alert when a condition turns true (op >, <, crosses, or moves_pct from the first value). Kinds: ${Object.entries(WATCH_KINDS).map(([k, v]) => `${k} (${v})`).join('; ')}. The first value is read before saving. Only when the person asks to watch or be alerted.`,
       inputSchema: schema({ name: { type: 'string', maxLength: 80 }, kind: { type: 'string', enum: Object.keys(WATCH_KINDS) }, condition, every_minutes: { type: 'integer', minimum: 5, maximum: 1440 }, asset: { type: 'string', maxLength: 32 }, series_kind: { type: 'string', enum: ['crypto', 'perp', 'equity', 'fx', 'rate'] }, coin: { type: 'string', maxLength: 32 }, ticker: { type: 'string', maxLength: 80 }, token_id: { type: 'string', pattern: '^[0-9]{10,100}$' }, rule: { type: 'array', maxItems: 2 } }, ['name', 'kind', 'condition']), handler: createWatch },

@@ -21,38 +21,39 @@ name: Committed tree compiles
 # green compile gate passed the entire time the system was unrunnable.
 
 on:
+  merge_group:
   push:
-    branches: [main, "feat/**", "fix/**", "chore/**"]
-    paths:
-      - "**/*.rs"
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - "migrations/**"
-      - "scripts/check-committed-tree-compiles.sh"
-      - "scripts/check-committed-tree-starts.sh"
-      - ".github/workflows/committed-tree-compiles.yml"
+    branches: [main, "feat/**", "chore/**"]
   pull_request:
     paths:
+      - ".github/workflows/committed-tree-compiles.yml"
+      - "scripts/check-committed-tree-*.sh"
+      - "scripts/ci-committed-console.test.mjs"
+      - "scripts/ci-committed-source.sh"
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
       - "migrations/**"
   workflow_dispatch:
 
+# Main, merge-group and scheduled revisions each keep their own run.
+# Branch feedback supersedes older commits on the same ref.
 concurrency:
-  group: committed-tree-${{ github.ref }}
-  cancel-in-progress: true
+  group: validation-${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'schedule') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 jobs:
   committed-tree-compiles:
-    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.console.outputs.digest }}
+      revision: ${{ steps.console.outputs.revision }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The check extracts the commit itself; history is only needed so the
-          # rev resolves.
-          fetch-depth: 1
+          filter: blob:none
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install stable
@@ -72,15 +73,26 @@ jobs:
 
       - name: Check the committed tree compiles
         env:
+          HSM_LINK_COMMITTED_CONSOLE: "1"
           HSM_COMMITTED_TREE_TARGET_DIR: ${{ runner.temp }}/committed-tree-target
         run: ./scripts/check-committed-tree-compiles.sh HEAD
 
+      - name: Record committed console identity
+        id: console
+        run: |
+          digest=$(sha256sum "$RUNNER_TEMP/committed-tree-target/debug/hsm_console")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: committed-console-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/committed-tree-target/debug/hsm_console
+          if-no-files-found: error
+          retention-days: 1
+
   committed-tree-starts:
-    # Gated on the compile job: this one pays for a full binary link, and every
-    # failure the cheap gate catches would surface here as the same error after
-    # several more minutes.
     needs: committed-tree-compiles
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 120
     services:
       postgres:
@@ -101,23 +113,27 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          filter: blob:none
+          fetch-depth: 0
 
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install stable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: committed-console-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/startup
+      - name: Verify committed console
+        working-directory: ${{ runner.temp }}/startup
+        env:
+          DIGEST: ${{ needs.committed-tree-compiles.outputs.digest }}
+          REVISION: ${{ needs.committed-tree-compiles.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$REVISION"
+          actual=$(shasum -a 256 hsm_console)
+          test "${actual%% *}" = "$DIGEST"
+          chmod +x hsm_console
 
       - name: Install psql client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
-
-      - name: Cache cargo artifacts
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/committed-starts-target
-          key: committed-starts-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: committed-starts-${{ runner.os }}-
 
       # The runner's cluster is fresh, so the gate provisions the whole role
       # graph itself — capability roles, per-run LOGIN principals, and the four
@@ -125,6 +141,6 @@ jobs:
       # on exit. Roles are cluster-global and survive DROP DATABASE.
       - name: Check the committed tree starts
         env:
-          HSM_STARTUP_GATE_TARGET_DIR: ${{ runner.temp }}/committed-starts-target
+          HSM_VERIFIED_CONSOLE: ${{ runner.temp }}/startup/hsm_console
           HSM_STARTUP_GATE_PG_BASE: postgres://hsm:hsm@127.0.0.1:5432
         run: ./scripts/check-committed-tree-starts.sh HEAD
