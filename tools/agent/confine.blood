@@ -85,6 +85,9 @@ priv fn rules(network: Network) -> str {
   (regex #"/\.env(\.[^/]*)?$"))
 (allow file-read* (regex #"/\.env\.(example|sample|template)$"))
 (allow file-read* file-write* (subpath (param "ROOT")) (subpath (param "SCRATCH")))
+;; Git runs what these say, later and without these rules.
+(deny file-write* (subpath (string-append (param "ROOT") "/.git/hooks")) (literal (string-append (param "ROOT") "/.git/config")))
+(deny file-write-unlink (literal (string-append (param "ROOT") "/.git")))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
 (deny process-exec
   (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/bin/launchctl")

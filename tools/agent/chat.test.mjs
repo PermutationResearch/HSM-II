@@ -168,6 +168,7 @@ test("a key is never sent in the open", async (t) => {
   const child = spawn(BIN, ["chat", l.src, "--url", "http://example.com/v1"], { env: { ...process.env, AGENT_STATE: join(l.root, "state"), AGENT_API_KEY: "k-1" }, stdio: ["ignore", "ignore", "pipe"] });
   const err = (await child.stderr.setEncoding("utf8").toArray()).join("");
   assert.match(err, /not https/);
+  assert.ok(!existsSync(join(l.root, "state")), "a chat that did not start leaves nothing");
 });
 
 const CLAUDE = `#!/bin/sh
@@ -225,4 +226,18 @@ test("the terminal is as it was afterwards, also when the chat cannot start", as
   const out = (await child.stdout.setEncoding("utf8").toArray()).join("");
   assert.match(out, /not https[^]*OVER/);
   assert.equal(readFileSync(join(l.root, "after"), "utf8"), readFileSync(join(l.root, "before"), "utf8"));
+});
+
+test("it cannot leave a Git hook that would run later without limits", async (t) => {
+  const tries = [
+    "echo x > .git/hooks/pre-commit",
+    "git config core.hooksPath /tmp/x",
+    "cp -R .git g && echo x > g/hooks/pre-commit && mv .git old && mv g .git",
+  ];
+  const l = await lab(t, [{ calls: tries.map((command) => ["bash", { command }]) }, { calls: [["bash", { command: "git add greet.txt && git -c user.name=t -c user.email=t@example.com commit -qm works && git log --format=%s" }]] }, { say: "ok" }]);
+  const before = readFileSync(join(l.src, ".git/config"), "utf8");
+  await l.pipe("go\n");
+  assert.ok(!existsSync(join(l.src, ".git/hooks/pre-commit")));
+  assert.equal(readFileSync(join(l.src, ".git/config"), "utf8"), before);
+  assert.equal(l.asked[2].body.messages.at(-1).content.trim(), "works", "committing still works");
 });

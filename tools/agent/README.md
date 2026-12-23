@@ -107,6 +107,8 @@ Every command, read and write runs under macOS `sandbox-exec`, so a link or `..`
 does not lead out:
 
 - Writes only in the checkout and a temporary folder of its own.
+- No changes to the folder's Git hooks and Git settings, which would run later
+  without these limits.
 - No network, unless you say `--network local` or `--network all`.
 - No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files.
 - None of your environment variables except `PATH`, `HOME`, the user name and

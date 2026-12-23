@@ -76,6 +76,10 @@ priv fn chat(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, given_vie
     } else {
         if kept.engine is .Local && kept.url.is_empty() { kept.url = DEEPSEEK.clone() }
         if kept.engine is .Local && kept.model.is_empty() { kept.model = "deepseek-flash" }
+    }
+    // Before anything is written, as this is what fails the first time.
+    let key = if kept.engine is .Local { key_for(kept.url)? } else { "" }
+    if !again {
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
@@ -90,8 +94,6 @@ priv fn chat(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, given_vie
         for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
         for l in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "asked.jsonl")) ?? "") { let t = std.json.decode<str>(l) ?? ""; if !t.is_empty() { past.push(t) } }
     }
-    let key = if kept.engine is .Local { key_for(kept.url)? } else { "" }
-
     let reach = match kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     v.say("$DIM${if kept.model.is_empty() { "the engine's own model" } else { plain(kept.model) }} in ${kept.root} · $reach · /help$OFF\n")?
     if again { v.recall(messages)? }
