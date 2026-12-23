@@ -33,11 +33,21 @@ async fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("usage: hsm_otel_ledger_backfill [--lookback-secs N] [--dry-run]");
+        println!(
+            "usage: hsm_otel_ledger_backfill [--lookback-secs N] [--dry-run] | --sentry-smoke"
+        );
+        println!("  --sentry-smoke      send one synthetic conversation to Sentry, without reading the database");
         println!(
             "  --lookback-secs N   project runs finished in the last N seconds (default 86400)"
         );
         println!("  --dry-run           plan spans and print counts; export nothing");
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--sentry-smoke") {
+        anyhow::ensure!(args.len() == 2, "--sentry-smoke must be used alone");
+        let exporter = otel_projection::sentry::SentryExporter::from_env()?;
+        let id = exporter.smoke().await?;
+        println!("Sentry accepted synthetic trace {}", id.simple());
         return Ok(());
     }
     let lookback_secs: i64 = arg_value(&args, "--lookback-secs")

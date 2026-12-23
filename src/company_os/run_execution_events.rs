@@ -398,7 +398,7 @@ pub struct RunExecutionEventRow {
 /// the additive columns are not present yet (or when reading a historical row
 /// written before those columns existed).  This keeps the public event shape
 /// stable without pretending the database migration has already run.
-fn apply_embedded_receipt_projection(row: &mut RunExecutionEventRow) {
+pub(super) fn apply_embedded_receipt_projection(row: &mut RunExecutionEventRow) {
     let Some(receipt) = row.payload.0.get("receipt").and_then(Value::as_object) else {
         return;
     };

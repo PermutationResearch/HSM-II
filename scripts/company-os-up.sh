@@ -33,6 +33,8 @@
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
 #   HSM_OTEL_LEDGER_PROJECTION=1   — build with `otlp-telemetry` and project finished runs to OpenSearch
 #                                    (docs/company-os/OPENSEARCH_AGENT_TRACES.md)
+#   HSM_SENTRY_AGENT_TRACING=1     — export new finishes for HSM_SENTRY_COMPANY_ID to HSM_SENTRY_DSN
+#                                    (docs/company-os/SENTRY_AGENT_TRACES.md)
 #   HSM_CONSOLE_STARTUP_RETRIES   — retry initial hsm_console startup (default 5)
 #   HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS — first retry delay, doubled up to 30s (default 2)
 #   HSM_COMPANY_API_BEARER_FILE    — private stable local API bearer material (default: <HSMII_HOME>/company-os-api.bearer)
@@ -1171,9 +1173,9 @@ prepare_hsm_console_binary() {
     # the configured store needs it, including the no-default-features lane.
     extra_features=(--features s3-object-storage)
   fi
-  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" ]]; then
-    # The ledger span projector is compiled behind this feature. Without it the
-    # flag only logs a warning and no spans reach OpenSearch.
+  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" || "${HSM_SENTRY_AGENT_TRACING:-0}" == "1" ]]; then
+    # Both independent ledger exporters are compiled behind this feature. Without
+    # it either flag only logs a warning and no spans are exported.
     extra_features+=(--features otlp-telemetry)
   fi
 
