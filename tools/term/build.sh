@@ -32,7 +32,7 @@ git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/te
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
 (cd "$work/term" && patch -s -p1 < "$here/desk.patch")
-cp "$here/desk_tests.blood" "$work/term/"
+cp "$here/desk_tests.blood" "$here/status.blood" "$here/status_tests.blood" "$work/term/"
 cp "$here"/../desk/*.blood "$work/desk/"
 # In a workspace the version is said once, here.
 grep -v '^ *toolchain:' "$here/../desk/package.blood" > "$work/desk/package.blood"

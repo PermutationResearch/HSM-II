@@ -367,7 +367,13 @@ pub fn Site.agent_page(s: Site, mut b: Board) needs { Desk } {
             open: .Run { words: [s.index.clone(), "--root", s.repo.clone(), "sync"] },
         }], note: "Open the row to bring it up to date. Every search does that too." },
     }
-    b.put(Page { name: "Agent", sections: [part] })
+    // Without a key stored for DeepSeek, the login of Claude Code is what works.
+    let chat: Vec<str> = [s.agent.clone(), "chat", s.repo.clone(), "--engine", "claude"]
+    let talk = Section { title: "Chat", rows: [
+        Row { text: "Start a chat", detail: "changes the files here directly", open: .Run { words: chat.clone() } },
+        Row { text: "Go on with the last chat", detail: "the newest one in this checkout", open: .Run { words: joined(chat, ["--resume", "last"]) } },
+    ] }
+    b.put(Page { name: "Agent", sections: [talk, part] })
 }
 
 @derive(std.Json)

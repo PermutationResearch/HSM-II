@@ -150,3 +150,10 @@ test("a search leaves its answer, or why there is none, for the window", (t) => 
   assert.deepEqual([hit.section.rows[0].text, hit.section.rows[0].detail, hit.section.rows[0].side], ["src/a.rs", "--limit $(id)", "4–9"]);
   assert.equal(find("broken").section.trouble, "code-index: no such index");
 });
+
+test("a chat works in this checkout, new or gone on with", (t) => {
+  const rows = site(t).board().section("Agent", "Chat").rows.map((r) => r.open.words ?? r.open.Run?.words ?? r.open);
+  assert.equal(rows.length, 2);
+  for (const r of rows) assert.match(JSON.stringify(r), /"chat","[^"]+","--engine","claude"/);
+  assert.match(JSON.stringify(rows[1]), /"--resume","last"/);
+});
