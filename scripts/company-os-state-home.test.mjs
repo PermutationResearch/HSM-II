@@ -29,6 +29,7 @@ async function launch({ state, fallback = false, reject = false }) {
   for (const name of [
     "company-os-up.sh",
     "company-os-local-auth.sh",
+    "company-os-operator-auth.sh",
     "company-os-cache-model-preset.sh",
   ]) {
     const source =

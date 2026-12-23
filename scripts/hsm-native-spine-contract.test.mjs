@@ -12,11 +12,16 @@ async function source(relativePath) {
 
 test("Company OS router exposes every HSM native-spine contract", async () => {
   const modules = await source("src/company_os/mod.rs");
-  const router = await source("src/company_os/http_api.rs");
+  const core = await source("src/company_os/http_api.rs");
+  const families = await source("src/company_os/http_api/families.rs");
 
-  for (const moduleName of ["adapter_protocol", "company_skills", "gateway"]) {
+  for (const [moduleName, router, merged] of [
+    ["adapter_protocol", families, "os::adapter_protocol"],
+    ["company_skills", core, "company_skills"],
+    ["gateway", families, "os::gateway"],
+  ]) {
     assert.match(modules, new RegExp(`pub mod ${moduleName};`));
-    assert.match(router, new RegExp(`\\.merge\\(${moduleName}::router\\(\\)\\)`));
+    assert.ok(router.includes(`.merge(${merged}::router())`), `${moduleName} is not mounted`);
   }
 });
 
@@ -111,6 +116,7 @@ test("gateway ingress and egress are tenant-governed, durable, and receipt-backe
 
 test("native worker v2 requires prompt and finalization receipts and rechecks human gates", async () => {
   const worker = await source("src/company_os/http_worker.rs");
+  const skillPrompt = await source("src/company_os/http_worker/worker_skill_prompt.rs");
 
   assert.match(
     worker,
@@ -119,8 +125,8 @@ test("native worker v2 requires prompt and finalization receipts and rechecks hu
   assert.match(worker, /native_terminal_after_governance_recheck\(terminal, requires_human\)/);
   assert.match(worker, /missing_successful_finalize_response_receipt/);
   assert.match(worker, /event\.tool_name\.as_deref\(\) == Some\("finalize_response"\)/);
-  assert.match(worker, /"tool_start" \| "tool_start_delta"/);
-  assert.match(worker, /Standard: promoted HSM Company Skill/);
-  assert.match(worker, /Compatibility input: lifecycle=/);
-  assert.match(worker, /governance_class,[\s\S]*required_tools,expected_artifacts/);
+  assert.match(worker, /"tool_start"\s*\| "tool_start_delta"/);
+  assert.match(skillPrompt, /Standard: promoted HSM Company Skill/);
+  assert.match(skillPrompt, /Compatibility input: lifecycle=/);
+  assert.match(skillPrompt, /governance_class,[\s\S]*required_tools,expected_artifacts/);
 });

@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import test from "node:test";
+import test, { after } from "node:test";
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -83,27 +91,46 @@ const FIXTURE_PATHS = [
   "src/company_os",
 ];
 
+// One copy of the tree serves every case, as copying it is most of what a case costs. Each case
+// undoes what it did; the last test proves that none left anything behind.
+let shared;
+function sharedFixture() {
+  if (shared) return shared;
+  shared = mkdtempSync(join(tmpdir(), "hsm-mutation-auth-gate-"));
+  for (const path of FIXTURE_PATHS) {
+    const target = join(shared, path);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(root, path), target, { recursive: true });
+  }
+  // The fixture must start green, otherwise a later failure proves nothing.
+  assert.equal(runInventory(shared).status, 0, "unmutated fixture should pass");
+  return shared;
+}
+after(() => shared && rmSync(shared, { recursive: true, force: true }));
+
+const ADDED_MIGRATION = "99999999999999__";
+
 function withFixture(run) {
-  const fixture = mkdtempSync(join(tmpdir(), "hsm-mutation-auth-gate-"));
+  const fixture = sharedFixture();
+  const undo = [];
+  const patch = (path, mutate) => {
+    const target = join(fixture, path);
+    const original = readFileSync(target, "utf8");
+    const mutated = mutate(original);
+    assert.notEqual(mutated, original, `adversarial mutation did not apply to ${path}`);
+    writeFileSync(target, mutated);
+    const restore = () => writeFileSync(target, original);
+    undo.push(restore);
+    return restore;
+  };
   try {
-    for (const path of FIXTURE_PATHS) {
-      const target = join(fixture, path);
-      mkdirSync(dirname(target), { recursive: true });
-      cpSync(join(root, path), target, { recursive: true });
-    }
-    const patch = (path, mutate) => {
-      const target = join(fixture, path);
-      const original = readFileSync(target, "utf8");
-      const mutated = mutate(original);
-      assert.notEqual(mutated, original, `adversarial mutation did not apply to ${path}`);
-      writeFileSync(target, mutated);
-      return () => writeFileSync(target, original);
-    };
-    // The fixture must start green, otherwise a later failure proves nothing.
-    assert.equal(runInventory(fixture).status, 0, "unmutated fixture should pass");
     run({ fixture, patch });
   } finally {
-    rmSync(fixture, { recursive: true, force: true });
+    while (undo.length) undo.pop()();
+    const migrations = join(fixture, "migrations");
+    for (const name of readdirSync(migrations)) {
+      if (name.startsWith(ADDED_MIGRATION)) rmSync(join(migrations, name));
+    }
   }
 }
 
@@ -116,6 +143,22 @@ function assertGateRejects(fixture, expected) {
     `expected an error mentioning ${JSON.stringify(expected)}, got ${JSON.stringify(errors)}`,
   );
 }
+
+test("a route that stops using the shared transaction guard is named and refused", () => {
+  withFixture(({ fixture, patch }) => {
+    // The certification routes reach the guard through a `use crate::` path.
+    patch("src/company_os/governed_analytics/certifications/handlers.rs", (source) =>
+      source.replaceAll("compiled::compiled_mutation_tx(", "compiled::plain_tx("),
+    );
+    const result = runInventory(fixture);
+    assert.equal(result.status, 1, "the central guard alone must not pass --check");
+    const base = "POST /api/company/companies/:company_id/governed-analytics/certifications";
+    assert.deepEqual(JSON.parse(result.stdout).central_lock_guard_only_routes, [
+      `${base} -> create_certificate`,
+      `${base}/:certificate_id/deprecate -> deprecate_certificate`,
+    ]);
+  });
+});
 
 test("outside-agent routes cannot borrow an unrelated same-named handler", () => {
   withFixture(({ fixture, patch }) => {
@@ -894,13 +937,7 @@ test("outbox worker refresh cannot rotate credentials without authority locks", 
 });
 
 test("human write authority cannot delegate to the standing-grant expiry policy", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "hsm-human-authority-gate-"));
-  try {
-    for (const path of FIXTURE_PATHS) {
-      const target = join(fixture, path);
-      mkdirSync(dirname(target), { recursive: true });
-      cpSync(join(root, path), target, { recursive: true });
-    }
+  withFixture(({ fixture }) => {
     const baseline = JSON.parse(runInventory(fixture).stdout).classification_errors;
     const authorityError = (error) =>
       /human-membership-approval|live, share-locked human membership/.test(error);
@@ -930,9 +967,7 @@ test("human write authority cannot delegate to the standing-grant expiry policy"
       baseline,
       "restoring the true wrapper must restore the exact baseline",
     );
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
+  });
 });
 
 test("world repair publication refuses a missing transaction-owned executor authentication", () => {
@@ -1088,4 +1123,18 @@ test("protected human authority cannot hide runtime ownership behind a quoted ro
     );
     assertGateRejects(fixture, "human-membership-approval");
   });
+});
+
+test("no case left a change in the shared copy", () => {
+  const fixture = sharedFixture();
+  const diff = spawnSync("diff", ["-rq", join(root, "migrations"), join(fixture, "migrations")], {
+    encoding: "utf8",
+  });
+  assert.equal(diff.stdout, "");
+  const source = spawnSync(
+    "diff",
+    ["-rq", join(root, "src/company_os"), join(fixture, "src/company_os")],
+    { encoding: "utf8" },
+  );
+  assert.equal(source.stdout, "");
 });
