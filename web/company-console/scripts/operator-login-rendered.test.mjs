@@ -8,6 +8,7 @@ test("configured operator sign-in offers the key instead of an unavailable local
   const html = renderToStaticMarkup(React.createElement(OperatorLoginForm, { localLoginAvailable: false, keyLoginAvailable: true }));
   assert.doesNotMatch(html, /Continue on this device/);
   assert.match(html, /type="password"/);
+  assert.match(html, /<code>company-os open<\/code> signs you in without it/);
 });
 
 test("closed operator configuration explains what must be configured", () => {

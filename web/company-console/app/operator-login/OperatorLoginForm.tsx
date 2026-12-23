@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -8,38 +8,38 @@ import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
+function destinationAfterSignIn(): string {
+  const candidate = new URLSearchParams(window.location.search).get("next") ?? "";
+  const allowed = candidate.startsWith("/workspace/")
+    || /^\/outside-agents(?:\/authorize)?(?:\?|$)/.test(candidate)
+    || /^\/cli\/(authorize|device)(\?|$)/.test(candidate);
+  return allowed && !candidate.startsWith("//")
+    ? candidate
+    : "/workspace/start";
+}
+
+async function establishHumanSession() {
+  const response = await fetch("/api/human-session", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    const reason = isRecordValue(body) && isStringValue(body.error) ? body.error : "";
+    throw new Error(reason
+      ? `This device could not be signed in: ${reason}`
+      : "This device could not be signed in. Ask your administrator to authorize it.");
+  }
+}
+
 export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailable }: { localLoginAvailable: boolean; keyLoginAvailable: boolean }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  function destinationAfterSignIn(): string {
-    const candidate = new URLSearchParams(window.location.search).get("next") ?? "";
-    const allowed = candidate.startsWith("/workspace/")
-      || /^\/outside-agents(?:\/authorize)?(?:\?|$)/.test(candidate)
-      || /^\/cli\/(authorize|device)(\?|$)/.test(candidate);
-    return allowed && !candidate.startsWith("//")
-      ? candidate
-      : "/workspace/start";
-  }
-
-  async function establishHumanSession() {
-    const response = await fetch("/api/human-session", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    if (!response.ok) {
-      const body: unknown = await response.json().catch(() => null);
-      const reason = isRecordValue(body) && isStringValue(body.error) ? body.error : "";
-      throw new Error(reason
-        ? `This device could not be signed in: ${reason}`
-        : "This device could not be signed in. Ask your administrator to authorize it.");
-    }
-  }
-
-  async function continueOnDevice() {
+  const openSession = useCallback(async (credentials: Record<string, string>, refused: (status: number) => string) => {
     setBusy(true);
     setError("");
     try {
@@ -47,10 +47,10 @@ export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailab
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "local_device" }),
+        body: JSON.stringify(credentials),
       });
       if (!response.ok) {
-        setError("Local sign-in is unavailable. Use the advanced operator-key option or ask your administrator.");
+        setError(refused(response.status));
         return;
       }
       await establishHumanSession();
@@ -60,30 +60,26 @@ export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailab
     } finally {
       setBusy(false);
     }
+  }, []);
+
+  // The local launcher opens this page with a one-time ticket. It works once, so
+  // it leaves the address before it is used: a reload cannot replay it.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const ticket = url.searchParams.get("ticket");
+    if (!ticket) return;
+    url.searchParams.delete("ticket");
+    window.history.replaceState(null, "", url);
+    void openSession({ ticket }, () => "That sign-in link has expired. Open the workspace again from Company OS, or use the operator key.");
+  }, [openSession]);
+
+  function continueOnDevice() {
+    void openSession({ mode: "local_device" }, () => "Local sign-in is unavailable. Use the advanced operator-key option or ask your administrator.");
   }
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
+  function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      const response = await fetch("/api/operator-session", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      if (!response.ok) {
-        setError(response.status === 401 ? "That operator key is not valid." : "Sign-in is temporarily unavailable.");
-        return;
-      }
-      await establishHumanSession();
-      window.location.assign(destinationAfterSignIn());
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "The Console could not be reached. Check that it is running and try again.");
-    } finally {
-      setBusy(false);
-    }
+    void openSession({ token }, (status) => status === 401 ? "That operator key is not valid." : "Sign-in is temporarily unavailable.");
   }
 
   return (
@@ -105,7 +101,7 @@ export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailab
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Continue without copying a key. Your sign-in stays on this device.
               </p>
-              <Button className="mt-4 w-full" type="button" onClick={() => void continueOnDevice()} disabled={busy}>
+              <Button className="mt-4 w-full" type="button" onClick={continueOnDevice} disabled={busy}>
                 {busy ? "Opening Company OS…" : "Continue on this device"}
               </Button>
             </div> : null}
@@ -135,6 +131,7 @@ export default function OperatorLoginForm({ localLoginAvailable, keyLoginAvailab
                 </Button>
                 <p className="text-xs text-muted-foreground text-pretty">
                   The key is stored in an HttpOnly session cookie and is not exposed to workspace scripts.
+                  {" "}On the computer that runs Company OS, <code>company-os open</code> signs you in without it.
                 </p>
               </form>
             ) : null}

@@ -8,6 +8,7 @@ import {
   sanitizeProxyRequestHeaders,
 } from "../app/lib/proxy-safety.ts";
 import { localDeviceLoginAvailable } from "../app/lib/operator-session-policy.ts";
+import { OPERATOR_TICKET_TTL_MS, createOperatorTicketStore } from "../app/lib/operator-session-ticket.ts";
 import { workspaceNavActive } from "../app/lib/workspace-nav.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -63,6 +64,42 @@ test("local-device sign-in never derives authority from request host headers", (
   assert.doesNotMatch(session, /isLoopbackRequest/);
   assert.doesNotMatch(session, /host === ["']localhost["']|host === ["']127\.0\.0\.1["']/);
   assert.match(session, /localDeviceLoginAvailable/);
+});
+
+test("a launcher sign-in ticket works once, expires, and never outnumbers its cap", () => {
+  let clock = 1_000;
+  const tickets = createOperatorTicketStore(() => clock);
+
+  const first = tickets.mint();
+  assert.match(first, /^[A-Za-z0-9_-]{43}$/, "256 random bits, URL-safe");
+  assert.equal(tickets.redeem("not-a-ticket"), false);
+  assert.equal(tickets.redeem(first), true);
+  assert.equal(tickets.redeem(first), false, "a second use is refused");
+
+  const stale = tickets.mint();
+  clock += OPERATOR_TICKET_TTL_MS;
+  assert.equal(tickets.redeem(stale), false, "refused at the moment it expires");
+
+  const oldest = tickets.mint();
+  const later = Array.from({ length: 8 }, () => tickets.mint());
+  assert.equal(tickets.redeem(oldest), false, "the oldest outstanding ticket is dropped at the cap");
+  assert.equal(tickets.redeem(later[0]), true);
+  assert.equal(tickets.redeem(later[7]), true);
+});
+
+test("a sign-in ticket is minted only for the secret in a header and redeemed only same-origin", () => {
+  const session = read("app/api/operator-session/route.ts");
+  const login = read("app/operator-login/OperatorLoginForm.tsx");
+
+  const post = session.slice(session.indexOf("export async function POST"), session.indexOf("export async function DELETE"));
+  const mint = post.slice(post.indexOf('body.mode === "ticket"'), post.indexOf("isStringValue(body.ticket)"));
+  assert.ok(post.indexOf("sameOrigin(req)") < post.indexOf('body.mode === "ticket"'), "the origin check runs before any ticket step");
+  assert.match(mint, /verifyOperatorCandidate\(bearerCandidate\(req\)\)/);
+  assert.doesNotMatch(mint, /verifyOperatorToken|cookie/i, "a browser session cannot mint tickets");
+  assert.match(mint, /no-store/);
+  assert.match(post, /operatorSessionTickets\.redeem\(body\.ticket\)/);
+  assert.doesNotMatch(session, /searchParams/, "no ticket or secret is ever read from a URL by the route");
+  assert.match(login, /searchParams\.delete\("ticket"\)[\s\S]*replaceState[\s\S]*openSession\(\{ ticket \}/, "the ticket leaves the address before it is used");
 });
 
 test("privileged company proxy keeps the destination inside its route prefix", () => {
