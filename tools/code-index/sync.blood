@@ -100,7 +100,7 @@ pub fn embed_missing(mut db: Db, checkout: i64, root: str, limit: i64, report: (
 }
 
 priv fn store_batch(mut db: Db, model: str, hashes: [str], texts: [str]) needs { Sqlite, Embedder } fails { Failed } {
-    let vectors = Embedder.embed(texts)?
+    let vectors = Embedder.embed(texts, false)?
     begin(mut db)?
     errdefer rollback(mut db)
     for i in 0..hashes.len() { put_vector(mut db, model, hashes[i], pack(vectors[i])?)? }
