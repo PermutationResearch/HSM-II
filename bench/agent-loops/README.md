@@ -42,9 +42,12 @@ with the table above, which used another model.
 | Claude Code alone | 25/36 | 11 | 29 s | $0.0089 | `results-claude-haiku` |
 | `tools/agent`, earlier rules | 17/36 | 19 | 15 s | $0.0028 | `results-claude-before`, `-before-2` |
 
+With Claude Sonnet, two runs of each task (`results-claude-sonnet`): both passed 12/12. `tools/agent`
+took 18 s and $0.0466 (medians), Claude Code alone 19 s and $0.0965.
+
 The earlier agent trusted a check that already passed. It is now told to reproduce the problem first
 and to try the neighbouring cases before it stops. `job-graph` (2/6) and `invoice-split` (3/6) remain
-its weak spots.
+its weak spots on Haiku.
 
 ```bash
 python3 bench/agent-loops/run.py --out DIR --agents code-agent,claude --model haiku
