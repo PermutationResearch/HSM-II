@@ -1,0 +1,178 @@
+// Runs the built program on throwaway ledgers. Build first:
+//   blood build -o flywheel && node --test cli.test.mjs
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+const BIN = process.env.FLYWHEEL_BIN ?? resolve(import.meta.dirname, "flywheel");
+
+function ledger(t) {
+  const dir = mkdtempSync(join(tmpdir(), "flywheel-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, BEADS_DIR: "", BR_ACTOR: "tester" };
+  const run = (...args) => spawnSync(BIN, args, { cwd: dir, encoding: "utf8", env });
+  const ok = (...args) => {
+    const r = run(...args);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  ok("init", "--prefix", "t");
+  const file = (name) => join(dir, ".beads", name);
+  return { dir, env, run, ok, file, add: (...a) => ok("create", ...a, "--silent"), json: (...a) => JSON.parse(ok(...a, "--json")) };
+}
+
+test("writers at the same time each keep their issue", async (t) => {
+  const l = ledger(t);
+  const n = 40;
+  const codes = await Promise.all(Array.from({ length: n }, (_, k) => new Promise((done) => {
+    spawn(BIN, ["create", `issue ${k}`], { cwd: l.dir, env: l.env }).on("close", done);
+  })));
+  assert.deepEqual([...new Set(codes)], [0]);
+  const titles = l.json("list").issues.map((i) => i.title);
+  assert.equal(new Set(titles).size, n);
+});
+
+test("an edit leaves every other line byte for byte, and refuses a line it would damage", (t) => {
+  const l = ledger(t);
+  const a = l.add("a");
+  const odd = '{"id":"t-odd","title":"from a newer version","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","novelty":[1, 2]}';
+  writeFileSync(l.file("issues.jsonl"), `${readFileSync(l.file("issues.jsonl"), "utf8")}${odd}\n`);
+  l.ok("update", a, "--title", "changed");
+  assert.ok(readFileSync(l.file("issues.jsonl"), "utf8").includes(`${odd}\n`));
+  const refused = l.run("update", "t-odd", "--title", "x");
+  assert.equal(refused.status, 4);
+  assert.match(refused.stderr, /fields this version does not know/);
+});
+
+test("a damaged ledger is refused, not repaired by dropping lines", (t) => {
+  const l = ledger(t);
+  l.add("a");
+  const text = `${readFileSync(l.file("issues.jsonl"), "utf8")}{"id":"t-x","ti\n`;
+  writeFileSync(l.file("issues.jsonl"), text);
+  assert.equal(l.run("create", "b").status, 1);
+  assert.equal(readFileSync(l.file("issues.jsonl"), "utf8"), text);
+});
+
+test("work waits for its blocker, its parent's blocker, and an epic for its children", (t) => {
+  const l = ledger(t);
+  const first = l.add("first");
+  const epic = l.add("epic", "--type", "epic");
+  const child = l.add("child", "--parent", epic);
+  l.ok("dep", "add", epic, first);
+  assert.deepEqual(l.json("ready").map((i) => i.id), [first]);
+  const triage = l.json("triage").triage;
+  assert.equal(triage.quick_ref.top_picks[0].id, first);
+  assert.deepEqual(triage.quick_ref.top_picks[0].unblocks_ids, [child], "the child can start; the epic still waits for it");
+  l.ok("close", first, "--reason", "done");
+  assert.deepEqual(l.json("ready").map((i) => i.id), [child]);
+  l.ok("close", child, "--reason", "done");
+  assert.deepEqual(l.json("ready").map((i) => i.id), [epic]);
+});
+
+test("a loop of blockers is refused", (t) => {
+  const l = ledger(t);
+  const [a, b, c] = ["a", "b", "c"].map((x) => l.add(x));
+  l.ok("dep", "add", a, b);
+  l.ok("dep", "add", b, c);
+  const r = l.run("dep", "add", c, a);
+  assert.equal(r.status, 5);
+  assert.match(r.stderr, /would create dependency cycle/);
+});
+
+const POLICY = 'workflow:\n  gates:\n    "open -> closed":\n      require_if:\n        - label: checked\n          gate: suite\n';
+
+test("a gate holds until it passes, and a pass does not outlive a status change", (t) => {
+  const l = ledger(t);
+  writeFileSync(l.file("policy.yaml"), POLICY);
+  const id = l.add("gated", "--labels", "checked");
+  assert.match(l.run("close", id, "--reason", "x").stderr, /requires gate 'suite'/);
+  const failed = l.run("verify", "record", id, "--gate", "suite", "--status", "fail", "--evidence", "log");
+  assert.equal(failed.status, 1, "a failed check is recorded and reported");
+  assert.notEqual(l.run("close", id, "--reason", "x").status, 0);
+  l.ok("verify", "record", id, "--gate", "suite", "--status", "pass", "--evidence", "log");
+  l.ok("update", id, "--status", "in_progress");
+  l.ok("update", id, "--status", "open");
+  assert.notEqual(l.run("close", id, "--reason", "x").status, 0, "the pass was for an earlier turn");
+  l.ok("verify", "record", id, "--gate", "suite", "--status", "pass", "--evidence", "log 2");
+  l.ok("close", id, "--reason", "x");
+});
+
+test("a policy that cannot be read stops everything", (t) => {
+  const l = ledger(t);
+  const id = l.add("a");
+  writeFileSync(l.file("policy.yaml"), POLICY.replace("require_if", "require_unless"));
+  assert.equal(l.run("close", id, "--reason", "x").status, 4);
+});
+
+test("a guarded change needs the revision it read", (t) => {
+  const l = ledger(t);
+  const id = l.add("a");
+  const { revision } = l.json("cite", id);
+  l.ok("comments", "add", id, "news");
+  const r = l.run("update", id, "--claim", "--if-revision", revision);
+  assert.equal(r.status, 5);
+  assert.match(r.stderr, /revision_conflict/);
+  l.ok("update", id, "--claim", "--if-revision", l.json("cite", id).revision);
+});
+
+test("citations go stale when the wording changes, not when a comment is added", (t) => {
+  const l = ledger(t);
+  const id = l.add("a", "--description", "one");
+  const note = join(l.dir, "lessons.md");
+  writeFileSync(note, `Learned in ${l.ok("cite", id)}, not x${l.ok("cite", id)}.\n`);
+  l.ok("comments", "add", id, "news");
+  assert.match(l.ok("citations", note), /1 citation\(s\), 0 stale/);
+  l.ok("update", id, "--description", "two");
+  const r = l.run("citations", note);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /lessons\.md:1: stale/);
+});
+
+test("a plan and its epic are compared both ways", (t) => {
+  const l = ledger(t);
+  const epic = l.add("epic", "--type", "epic");
+  writeFileSync(join(l.dir, "plan.md"), "# Plan\n## Build it\n```\n## Not a heading\n```\n## Ship it\n");
+  l.add("builds", "--parent", epic, "--description", "Plan: plan.md#build-it");
+  const stray = l.add("stray", "--parent", epic, "--description", "Plan: `plan.md#gone`.");
+  l.add("extra", "--parent", epic, "--notes", "Plan-addition: asked for later");
+  const r = l.run("verify", "transfer", epic, "--plan", "plan.md");
+  assert.equal(r.status, 1);
+  const a = JSON.parse(r.stdout);
+  assert.deepEqual(a.uncovered_items.map((i) => i.item), ["ship-it"]);
+  assert.deepEqual(a.unanchored_beads.map((b) => b.bead), [stray]);
+  assert.deepEqual(a.dangling_anchors, [{ bead: stray, anchor: "gone" }]);
+  assert.equal(a.additions[0].reason, "asked for later");
+});
+
+test("rewriting committed history fails the claim check", (t) => {
+  const l = ledger(t);
+  const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: l.dir, encoding: "utf8" }).trim();
+  git("init", "-q");
+  writeFileSync(l.file("policy.yaml"), POLICY.replace("gate: suite", "gate: bv_claim_integrity"));
+  const id = l.add("a", "--labels", "checked");
+  const commit = (m) => { git("add", "-A", "-f"); git("commit", "-q", "-m", m); return git("rev-parse", "HEAD"); };
+  const root = commit("add");
+  l.ok("update", id, "--status", "in_progress");
+  const claimed = commit("claim");
+  l.ok("update", id, "--status", "open");
+  commit("open");
+  assert.deepEqual(l.json("history", id).histories[id].events.map((e) => e.event_type), ["created", "claimed", "reopened"]);
+  assert.equal(l.run("verify", "claim-check", id, "--as-of", claimed).status, 0);
+  git("branch", "old", claimed);
+  git("reset", "-q", "--hard", root);
+  assert.equal(l.run("verify", "claim-check", id, "--as-of", "old").status, 1);
+});
+
+test("drift is measured from a baseline saved on purpose", (t) => {
+  const l = ledger(t);
+  l.add("a");
+  assert.equal(l.run("drift").status, 1);
+  assert.notEqual(l.run("baseline").status, 0);
+  l.ok("baseline", "--why", "start");
+  assert.equal(l.json("drift").has_drift, false);
+  l.add("b");
+  assert.equal(JSON.parse(l.run("drift", "--json").stdout).summary.critical, 0);
+});

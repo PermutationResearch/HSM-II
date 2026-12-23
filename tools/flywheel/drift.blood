@@ -1,0 +1,77 @@
+namespace flywheel
+
+/// A saved picture of the graph, `.bv/baseline.json`. The format is the one
+/// the older `bv` wrote, so its baselines still count.
+@derive(std.Json)
+pub struct Baseline {
+    pub version: u64 = 1
+    pub created_at: str
+    pub commit_sha: str = ""
+    pub description: str = ""
+    pub stats: GraphStats
+    pub top_metrics: TopMetrics
+}
+
+@derive(std.Json)
+pub struct TopMetrics { pub pagerank: Vec<Scored> = [] }
+
+priv fn baseline_path(l: Ledger) -> str { std.path.join(std.path.parent(l.dir) ?? ".", ".bv/baseline.json") }
+
+priv fn Ledger.top(l: Ledger) -> Vec<Scored> {
+    let ranks = l.page_rank()
+    if ranks.len() > 10 { ranks.truncate(10) }
+    ranks
+}
+
+pub fn Ledger.save_baseline(l: Ledger, by: By, why: str) -> str needs { Disk } fails { Refused } {
+    if why.is_empty() { fail against("say why with --why; a baseline is a deliberate decision") }
+    let path = baseline_path(l)
+    let commit_sha = try { head(l.dir)? } catch { Refused { .. } => "" }
+    let b = Baseline { created_at: by.now.clone(), commit_sha, description: why.clone(), stats: l.graph_stats(by.now), top_metrics: TopMetrics { pagerank: l.top() } }
+    let dir = std.path.parent(path) ?? "."
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail unreadable("create $dir", e) }
+    write_text(path, std.json.encode_pretty(b))?
+    "Saved $path"
+}
+
+pub struct Drift { pub alerts: Vec<Alert>, pub since: Baseline }
+
+/// What changed since the baseline. Only a new loop is critical: it is the
+/// one change that can never be right.
+pub fn Ledger.drift(l: Ledger, now: str) -> Drift needs { Disk } fails { Refused } {
+    let path = baseline_path(l)
+    let text = read_text(path)? ?? fail Refused { code: "NO_BASELINE", why: "No baseline found at $path; save one with `flywheel baseline --why ...`", exit: 1 }
+    let since = try { std.json.decode<Baseline>(text)? } catch { e => fail Refused { code: "BAD_BASELINE", why: "$path: ${e.format()}", exit: 3 } }
+    let was: view GraphStats = since.stats
+    let is = l.graph_stats(now)
+    let alerts: Vec<Alert> = []
+    if is.cycle_count > was.cycle_count {
+        alerts.push(Alert { kind: "new_cycle", severity: "critical", message: "Issues wait for each other in ${is.cycle_count} loop(s), was ${was.cycle_count}", details: [std.text.join(path, " -> ") for path in l.loops()] })
+    }
+    let old = [s.id.clone() for s in since.top_metrics.pagerank]
+    let new = [s.id.clone() for s in l.top()]
+    let moved = ["$id entered the top 10" for id in new if !old.contains(id)]
+    moved.append_move(["$id left the top 10" for id in old if !new.contains(id)])
+    if !moved.is_empty() { alerts.push(Alert { kind: "pagerank_change", severity: "warning", message: "What the most work rests on has changed", details: moved }) }
+    let counts: Vec<(str, u64, u64)> = [
+        ("Issues", was.node_count, is.node_count), ("Dependencies", was.edge_count, is.edge_count), ("Unfinished issues", was.open_count, is.open_count),
+        ("Blocked issues", was.blocked_count, is.blocked_count), ("Issues that can start", was.actionable_count, is.actionable_count),
+    ]
+    for c in counts { if c.1 != c.2 { alerts.push(Alert { kind: "count_change", severity: "info", message: "${c.0}: ${c.1}, now ${c.2}" }) } }
+    Drift { alerts, since }
+}
+
+pub fn Drift.count(d: Drift, severity: str) -> u64 {
+    let n: u64 = 0
+    for a in d.alerts { if a.severity == severity { n += 1 } }
+    n
+}
+
+/// 1 for critical drift, 2 for a warning, else 0.
+pub fn Drift.exit(d: Drift) -> u8 { if d.count("critical") > 0 { 1 } else if d.count("warning") > 0 { 2 } else { 0 } }
+
+/// The report as JSON members, without braces.
+pub fn Drift.members(d: Drift) -> str {
+    let since = "{\"created_at\":\"${d.since.created_at}\",\"commit_sha\":\"${d.since.commit_sha}\",\"description\":${std.json.encode(d.since.description)}}"
+    "\"has_drift\":${!d.alerts.is_empty()},\"exit_code\":${d.exit()},\"summary\":${alerts_summary(d.alerts)},\"alerts\":${std.json.encode(d.alerts)},\"baseline\":$since"
+}

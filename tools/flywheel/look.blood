@@ -1,0 +1,171 @@
+namespace flywheel
+
+@derive(std.Json)
+priv struct EdgeRow { issue_id: str, depends_on_id: str, @std.Json(rename: "type") kind: str, title: str, status: str, priority: u64 }
+
+/// Answers a command that changes nothing.
+pub fn look(l: Ledger, by: By, command: Command, json: bool) -> str needs { Disk } fails { Refused } {
+    match command {
+        .Show { ids } => {
+            if ids.is_empty() { fail against("`show` requires an issue ID") }
+            let issues: Vec<Issue> = []
+            for id in ids { issues.push(l.get(l.resolve(id)?)?) }
+            if json { return listed([l.full_json(i) for i in issues]) }
+            std.text.join([l.page(i) for i in issues], "\n")
+        },
+        .List { wanted } => {
+            let found = l.select(l.filter(wanted, true)?)
+            // Even --all leaves deleted issues out, unless asked for by status.
+            if wanted.status.is_empty() { found = [i.clone() for i in found if i.status != "tombstone"] }
+            l.show_page(found, wanted.limit, wanted.offset, json)
+        },
+        .Search { query, wanted } => {
+            let f = l.filter(wanted, true)?
+            f.text = query.clone()
+            l.show_page(l.select(f), wanted.limit, wanted.offset, json)
+        },
+        .Ready { wanted } => {
+            let f = l.filter(wanted, false)?
+            f.statuses = []
+            let found = l.ready(f, by.now)
+            if wanted.limit > 0 && found.len() > wanted.limit { found.truncate(wanted.limit) }
+            if json { return listed([l.row_json(i) for i in found]) }
+            if found.is_empty() { return "Nothing is ready." }
+            std.text.join([line_of(i) for i in found], "")
+        },
+        .Blocked { limit } => {
+            let held = l.blocked()
+            let total = held.len()
+            if limit > 0 && total > limit { held.truncate(limit) }
+            if json {
+                let rows = [plus(plus(l.row_json(h.issue), "blocked_by", std.json.encode(h.by)), "blocked_by_count", "${h.by.len()}") for h in held]
+                return page_json(rows, total, limit, 0)
+            }
+            if held.is_empty() { return "Nothing is blocked." }
+            std.text.join(["${line_of(h.issue)}    waits for ${std.text.join(h.by, ", ")}\n" for h in held], "")
+        },
+        .Stale { days } => {
+            let old = [row.issue.clone() for row in l.rows if row.issue.open() && (minutes_between(row.issue.updated_at, by.now) ?? 0) >= days * 1440]
+            old.sort_by { a, b => a.updated_at.cmp(b.updated_at) }
+            if json { listed([l.row_json(i) for i in old]) } else { l.show_page(old, 0, 0, false) }
+        },
+        .Count => {
+            let n: u64 = 0
+            for row in l.rows { if row.issue.open() { n += 1 } }
+            if json { "{\"count\":$n}" } else { "$n" }
+        },
+        .Stats => {
+            let summary = l.summary_json(by.now)
+            if json { "{\"summary\":$summary}" } else { std.json.format_pretty(summary) ?? summary }
+        },
+        .Comments { action: .List { id } } => {
+            let i = l.get(l.resolve(id)?)?
+            if json { return std.json.encode(i.comments) }
+            std.text.join(["[${c.created_at}] ${c.author}: ${c.text}\n" for c in i.comments], "")
+        },
+        .Label { action: .List { id } } => {
+            let labels: Vec<str> = []
+            if id is .Some(given) { labels = l.get(l.resolve(given)?)?.labels } else {
+                for row in l.rows {
+                    if row.issue.status == "tombstone" { continue }
+                    for label in row.issue.labels { if !labels.contains(label) { labels.push(label.clone()) } }
+                }
+                labels.sort()
+            }
+            if json { std.json.encode(labels) } else { std.text.join(labels, "\n") }
+        },
+        .Dep { action: .List { issue, direction } } => {
+            let id = l.resolve(issue)?
+            let rows: Vec<EdgeRow> = []
+            if direction == "down" || direction == "both" {
+                for e in l.get(id)?.dependencies { rows.push(l.edge_row(e, e.depends_on_id)) }
+            }
+            if direction == "up" || direction == "both" {
+                for d in l.dependents(id) { for e in d.dependencies { if e.depends_on_id == id { rows.push(l.edge_row(e, d.id)) } } }
+            }
+            if json { return std.json.encode(rows) }
+            std.text.join(["${r.issue_id} -> ${r.depends_on_id} (${r.kind}) ${r.title} [${r.status}]\n" for r in rows], "")
+        },
+        .Dep { action: .Tree { issue } } => {
+            let out: str = ""
+            let seen: Vec<str> = []
+            l.draw(l.resolve(issue)?, 0, mut seen, mut out)
+            out
+        },
+        .Dep { action: .Cycles } => {
+            let loops = l.loops()
+            if json { return "{\"cycles\":${std.json.encode(loops)},\"count\":${loops.len()}}" }
+            if loops.is_empty() { return "No cycles." }
+            std.text.join(["${std.text.join(path, " -> ")}\n" for path in loops], "")
+        },
+        .Epic { action: .Status } => {
+            let epics = l.epics()
+            if json { return listed([e.json() for e in epics]) }
+            std.text.join(["${line_of(e.issue)}    ${e.closed_children} of ${e.total_children} children done\n" for e in epics], "")
+        },
+        .Gate { action: .List { id } } => {
+            let list = l.gate_list(l.resolve(id)?)?
+            if json { std.json.encode(list) } else { std.json.encode_pretty(list) }
+        },
+        .Coordination { action: .Status } => {
+            let text = l.coordination_json(by.now)
+            if json { text } else { std.json.format_pretty(text) ?? text }
+        },
+        .Where | .Info => {
+            let size = try { std.sys.Fs.stat(l.path())?.len } catch { _ => 0 }
+            let text = "{\"path\":${std.json.encode(l.dir)},\"prefix\":${std.json.encode(l.prefix())},\"jsonl_path\":${std.json.encode(l.path())},\"beads_dir\":${std.json.encode(l.dir)},\"mode\":\"direct\",\"issue_count\":${l.rows.len()},\"jsonl_size\":$size,\"config\":{\"issue_prefix\":${std.json.encode(l.prefix())}}}"
+            if json { text } else { l.dir.clone() }
+        },
+        .Sync { .. } => {
+            let n = l.rows.len()
+            if !json { return "$n issues in ${l.path()}; it is the only copy, so there is nothing to sync" }
+            "{\"dirty_count\":0,\"jsonl_exists\":true,\"jsonl_newer\":false,\"db_newer\":false,\"workspace_health\":\"healthy\",\"exported_issues\":$n,\"coverage\":{\"db_exportable_issues\":$n,\"jsonl_unique_ids\":$n}}"
+        },
+        .Doctor { robot_triage: _ } => {
+            let findings = l.examine()
+            let word = if findings.is_empty() { "nothing wrong" } else { "${findings.len()} problem(s)" }
+            if !json { return if findings.is_empty() { "Nothing wrong in ${l.rows.len()} issues." } else { std.text.join(["${f.id}: ${f.message}\n" for f in findings], "") } }
+            "{\"schema_version\":\"br.doctor.triage.v1\",\"ok\":${findings.is_empty()},\"summary\":\"$word\",\"findings\":${std.json.encode(findings)}}"
+        },
+        _ => fail against("that command is not a question"),
+    }
+}
+
+priv fn Ledger.edge_row(l: Ledger, e: Edge, other: str) -> EdgeRow {
+    let base = EdgeRow { issue_id: e.issue_id.clone(), depends_on_id: e.depends_on_id.clone(), kind: e.kind.clone(), title: "", status: "unknown", priority: 4 }
+    if l.find(other) is .Some(i) { base.title = i.title.clone(); base.status = i.status.clone(); base.priority = i.priority }
+    base
+}
+
+priv fn Ledger.draw(l: Ledger, id: str, depth: u64, mut seen: Vec<str>, mut out: str) {
+    for _ in 0..depth { out.push("  ") }
+    let .Some(i) = l.find(id) else { out.push("$id (unknown)\n"); return }
+    if seen.contains(id) { out.push("${i.id} (shown above)\n"); return }
+    seen.push(id.clone())
+    out.push(line_of(i))
+    for e in i.dependencies { if e.kind != "parent-child" { l.draw(e.depends_on_id, depth + 1, mut seen, mut out) } }
+    for kid in l.kids(id) { l.draw(kid, depth + 1, mut seen, mut out) }
+}
+
+@derive(std.Json)
+pub struct Finding { pub id: str, pub severity: str, pub message: str }
+
+/// What is wrong with the ledger.
+pub fn Ledger.examine(l: Ledger) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for path in l.loops() { out.push(Finding { id: "dep.cycle", severity: "P0", message: "wait for each other: ${std.text.join(path, " -> ")}" }) }
+    for row in l.rows {
+        for e in row.issue.dependencies {
+            if l.find(e.depends_on_id) is .None && !e.depends_on_id.starts_with("external:") {
+                out.push(Finding { id: "dep.target_missing", severity: "P1", message: "${row.issue.id} -> ${e.depends_on_id}: no such issue" })
+            }
+        }
+        if (row.issue.status == "closed") == row.issue.closed_at.is_empty() && row.issue.status != "tombstone" {
+            out.push(Finding { id: "issue.closed_at", severity: "P1", message: "${row.issue.id} is ${row.issue.status} but closed_at says otherwise" })
+        }
+        if std.json.encode(row.issue) != row.line {
+            out.push(Finding { id: "issue.unknown_fields", severity: "P2", message: "${row.issue.id} holds fields this version does not know, so it cannot be edited" })
+        }
+    }
+    out
+}

@@ -1,0 +1,138 @@
+namespace flywheel
+
+/// One change of an issue's status, as git saw it.
+@derive(std.Json)
+pub struct Event {
+    pub bead_id: str
+    pub event_type: str
+    pub timestamp: str
+    pub commit_sha: str
+    pub commit_message: str
+}
+
+priv fn git(dir: str, args: [str]) -> str needs { Disk } fails { Refused } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.IoError { kind, .. } => fail Refused { code: "GIT_FAILED", why: "cannot run git: ${kind.message()}", exit: 2 },
+        std.sys.Nonzero { output } => fail Refused { code: "GIT_FAILED", why: "git ${args[0]}: ${std.text.trim(output.stderr)}", exit: 2 },
+    }
+}
+
+/// The commit the ledger's checkout is at.
+pub fn head(dir: str) -> str needs { Disk } fails { Refused } { std.text.trim(git(dir, ["rev-parse", "HEAD"])?) }
+
+@derive(std.Json)
+priv struct Mark { id: str, status: str = "open" }
+
+/// Status changes in the committed ledger, oldest first. `since` is a git
+/// date and `at` a git ref.
+pub fn events(dir: str, since: str, at: str) -> Vec<Event> needs { Disk } fails { Refused } {
+    let args: Vec<str> = ["log", "--reverse", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=%x01%H%x09%cI%x09%s"]
+    if !since.is_empty() { args.push("--since=$since") }
+    args.push(if at.is_empty() { "HEAD" } else { at.clone() })
+    args.push("--")
+    args.push("issues.jsonl")
+    if at.starts_with("-") { fail against("not a git ref: $at") }
+    let out: Vec<Event> = []
+    let commit: Vec<str> = ["", "", ""]
+    let before: Map<str, str> = Map.new()
+    let later: Vec<Mark> = []
+    for line in std.text.lines(git(dir, args)?) {
+        if line.starts_with("\x01") {
+            settle(mut out, commit, before, later)
+            before = Map.new()
+            later = []
+            commit = [part.clone() for part in std.text.split(line[1..line.len()].clone(), "\t")]
+        } else if line.starts_with("-{") || line.starts_with("+{") {
+            // An old commit may hold a line cut short.
+            let read = try std.json.decode<Mark>(line[1..line.len()])
+            if read is .Ok(mark) {
+                if line.starts_with("-") { before.insert(mark.id.clone(), mark.status.clone()) } else { later.push(mark.clone()) }
+            }
+        }
+    }
+    settle(mut out, commit, before, later)
+    out
+}
+
+priv fn settle(mut out: Vec<Event>, commit: [str], before: Map<str, str>, later: [Mark]) {
+    for m in later {
+        let was = before.lookup(m.id)
+        let kind = match was {
+            .None => "created",
+            .Some(old) => if old == m.status { "" } else {
+                match m.status { "closed" => "closed", "in_progress" => "claimed", "open" => "reopened", _ => m.status.clone() }
+            },
+        }
+        if kind.is_empty() { continue }
+        out.push(Event { bead_id: m.id.clone(), event_type: kind, timestamp: commit[1].clone(), commit_sha: commit[0].clone(), commit_message: commit[2].clone() })
+    }
+}
+
+/// `7d`, `2w` or `1m` as the date git wants; anything else as given.
+pub fn since_date(given: str, now: str) -> str {
+    let unit: i64 = if given.ends_with("d") { 1 } else if given.ends_with("w") { 7 } else if given.ends_with("m") { 30 } else { 0 }
+    if unit == 0 { return given.clone() }
+    let n = std.num.parse_i64(given[0..given.len() - 1]) ?? return given.clone()
+    days_before(now, n * unit)
+}
+
+pub fn Ledger.history_json(l: Ledger, only: str, since: str, at: str, now: str) -> str needs { Disk } fails { Refused } {
+    let by: Map<str, Vec<Event>> = Map.new()
+    let commits: Vec<str> = []
+    for e in events(l.dir, since_date(since, now), at)? {
+        if !only.is_empty() && e.bead_id != only { continue }
+        if !commits.contains(e.commit_sha) { commits.push(e.commit_sha.clone()) }
+        let own = by.lookup(e.bead_id) ?? []
+        own.push(e.clone())
+        by.insert(e.bead_id.clone(), own)
+    }
+    let out: Vec<str> = []
+    let linked: u64 = 0
+    for row in l.rows {
+        let i: view Issue = row.issue
+        if i.status == "tombstone" || !only.is_empty() && i.id != only { continue }
+        let own = by.lookup(i.id) ?? []
+        if !own.is_empty() { linked += 1 }
+        out.push("\"${i.id}\":{\"bead_id\":\"${i.id}\",\"title\":${std.json.encode(i.title)},\"status\":\"${i.status}\",\"events\":${std.json.encode(own)}}")
+    }
+    "${l.origin(now)},\"stats\":{\"total_beads\":${out.len()},\"beads_with_commits\":$linked,\"total_commits\":${commits.len()}},\"histories\":{${std.text.join(out, ",")}}}"
+}
+
+@derive(std.Json)
+priv struct Hotspot { file_path: str, total_beads: u64, open_beads: u64, closed_beads: u64 }
+
+/// Files most often committed together with a change of some issue's status.
+pub fn Ledger.hotspots_json(l: Ledger, limit: u64, now: str) -> str needs { Disk } fails { Refused } {
+    let beads: Map<str, Vec<str>> = Map.new()
+    for e in events(l.dir, "", "")? { note(mut beads, e.commit_sha, e.bead_id) }
+    let files: Map<str, Vec<str>> = Map.new()
+    let names: Vec<str> = []
+    let commit = ""
+    let top = std.text.trim(git(l.dir, ["rev-parse", "--show-toplevel"])?)
+    for line in std.text.lines(git(top, ["log", "--no-color", "--format=%x01%H", "--name-only"])?) {
+        if line.starts_with("\x01") { commit = line[1..line.len()].clone(); continue }
+        if line.is_empty() || line.starts_with(".beads/") { continue }
+        for id in beads.lookup(commit) ?? [] {
+            let own = files.lookup(line) ?? []
+            if own.is_empty() { names.push(line.clone()) }
+            if !own.contains(id) { own.push(id.clone()); files.insert(line.clone(), own) }
+        }
+    }
+    let out: Vec<Hotspot> = []
+    for name in names {
+        let own = files.lookup(name) ?? []
+        let open: u64 = 0
+        for id in own { if l.is_open(id) { open += 1 } }
+        out.push(Hotspot { file_path: name.clone(), total_beads: own.len(), open_beads: open, closed_beads: own.len() - open })
+    }
+    out.sort_by { a, b => if a.total_beads != b.total_beads { b.total_beads.cmp(a.total_beads) } else { a.file_path.cmp(b.file_path) } }
+    let total = out.len()
+    if limit > 0 && total > limit { out.truncate(limit) }
+    "${l.origin(now)},\"hotspots\":${std.json.encode(out)},\"stats\":{\"total_files\":$total}}"
+}

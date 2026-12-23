@@ -1,0 +1,431 @@
+namespace flywheel
+
+/// Who is making a change, and when.
+pub struct By {
+    pub actor: str
+    pub now: str
+}
+
+/// `--actor`, else `$BR_ACTOR`, else the user's login name.
+pub fn By.here(actor: Option<str>) -> By needs { Disk } {
+    let name = actor.clone() ?? std.sys.Env.var("BR_ACTOR") ?? std.sys.Env.var("USER") ?? "unknown"
+    By { actor: name, now: stamp(std.sys.Clock.wall()) }
+}
+
+priv fn padded(n: i64, width: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    for _ in digits.len()..std.num.max(width, digits.len()) { out.push("0") }
+    out.push(digits)
+    out
+}
+
+/// `2026-12-01T11:52:07.517272Z`, the form the ledger uses.
+pub fn stamp(t: std.time.Timestamp) -> str {
+    let second = std.time.Timestamp { ns: t.ns - t.ns % 1_000_000_000 }
+    let text = std.time.format_rfc3339(second)
+    let head: view str = text[0..19]
+    "$head.${padded(t.ns % 1_000_000_000 / 1000, 6)}Z"
+}
+
+/// `now` without the fraction, as comments have it.
+priv fn whole_second(now: str) -> str {
+    let head: view str = now[0..19]
+    "${head}Z"
+}
+
+/// Reads `2027-01-15` (nine in the morning here), a full timestamp, or `+3h`, `+2d`, `+1w`.
+pub fn moment(text: str) -> str needs { std.sys.Clock } fails { Refused } {
+    let bad = invalid("date", "'$text' is not a date like 2027-01-15, a timestamp, or +3h, +2d, +1w")
+    if text.starts_with("+") && text.len() > 2 {
+        let n = std.num.parse_u64(text[1..text.len() - 1].clone()) ?? fail bad
+        let unit: view str = text[text.len() - 1..text.len()]
+        let hours: i64 = match unit { "h" => 1, "d" => 24, "w" => 168, _ => fail bad }
+        if n > 100_000 { fail bad }
+        return stamp(std.time.Timestamp { ns: std.sys.Clock.wall().ns + n.to_i64() * hours * 3_600_000_000_000 })
+    }
+    let exact = try std.time.parse_rfc3339(text)
+    if exact is .Ok(t) { return whole_second(stamp(t)) }
+    let day = std.time.parse_date(text) ?? fail bad
+    let utc = std.time.Timestamp { ns: (std.time.days_from_civil(day) * 24 + 9) * 3_600_000_000_000 }
+    let here = try { std.time.local(utc)? } catch { _ => std.time.utc(utc) }
+    let ahead = (std.time.days_from_civil(here.date) - std.time.days_from_civil(day)) * 24 + here.time.hour.to_i64() - 9
+    whole_second(stamp(std.time.Timestamp { ns: utc.ns - (ahead * 60 + here.time.minute.to_i64()) * 60_000_000_000 }))
+}
+
+pub struct Draft {
+    pub title: str
+    pub issue_type: str = "task"
+    pub slug: str = ""
+    pub priority: u64 = 2
+    pub status: str = "open"
+    pub description: str = ""
+    pub design: str = ""
+    pub notes: str = ""
+    pub acceptance_criteria: str = ""
+    pub prerequisites: str = ""
+    pub assignee: str = ""
+    pub owner: str = ""
+    pub labels: Vec<str> = []
+    pub parent: Option<str> = .None
+    /// `ID` or `KIND:ID`.
+    pub deps: Vec<str> = []
+    pub estimated_minutes: Option<i64> = .None
+    pub due_at: str = ""
+    pub defer_until: str = ""
+    pub external_ref: str = ""
+}
+
+priv fn check_title(title: str) fails { Refused } {
+    if std.text.trim(title).is_empty() { fail invalid("title", "cannot be empty") }
+    if title.len() > 500 { fail invalid("title", "longer than 500 bytes") }
+}
+
+priv fn check_priority(p: u64) fails { Refused } {
+    if p > 4 { fail Refused { code: "INVALID_PRIORITY", why: "Priority must be 0-4, got: $p", exit: 4 } }
+}
+
+pub fn check_label(label: str) fails { Refused } {
+    let bytes: [u8] = label
+    let ok = bytes.len() > 0
+    for b in bytes {
+        ok = ok && (b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == ':' || b == '.')
+    }
+    if !ok { fail invalid("label", "'$label' may hold only letters, digits, hyphen, underscore, colon and dot") }
+}
+
+pub fn Ledger.check_status(l: Ledger, status: str) fails { Refused } {
+    let allowed = l.policy.statuses.clone()
+    if allowed.is_empty() { allowed = std.text.split("open,in_progress,blocked,deferred,draft,closed,tombstone,pinned", ",") }
+    if !allowed.contains(status) {
+        fail invalid("status", "status '$status' is not permitted. Allowed statuses: ${std.text.join(allowed, ", ")}")
+    }
+}
+
+priv fn Ledger.check_external(l: Ledger, own: str, external: str) fails { Refused } {
+    if external.is_empty() { return }
+    for row in l.rows {
+        if row.issue.external_ref == external && row.issue.id != own {
+            fail Refused { code: "CONFIG_ERROR", why: "External reference '$external' already exists on issue ${row.issue.id}", exit: 7 }
+        }
+    }
+}
+
+/// A short random-looking ending no other id has.
+priv fn Ledger.new_id(l: Ledger, by: By, draft: Draft) -> str {
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    // Long enough that a clash between two branches is unlikely.
+    let length: u64 = 3
+    let room: u64 = 46656
+    while l.rows.len() * l.rows.len() * 4 > room && length < 8 { length += 1; room *= 36 }
+    let stem = if draft.slug.is_empty() { l.prefix() } else { "${l.prefix()}-${draft.slug}" }
+    let turn: u64 = 0
+    while true {
+        let digest = std.crypto.sha256("${by.now}\n${by.actor}\n${draft.title}\n${draft.description}\n$turn")
+        let tail: str = ""
+        for i in 0..length {
+            let k = (digest[i] % 36).to_u64()
+            tail.push(digits[k..k + 1])
+        }
+        let id = "$stem-$tail"
+        if l.find(id) is .None { return id }
+        turn += 1
+    }
+    stem
+}
+
+priv fn Ledger.new_child_id(l: Ledger, parent: str) -> str {
+    let last: u64 = 0
+    let head = "$parent."
+    for row in l.rows {
+        if row.issue.id.starts_with(head) {
+            last = std.num.max(last, std.num.parse_u64(row.issue.id[head.len()..row.issue.id.len()].clone()) ?? 0)
+        }
+    }
+    "$head${last + 1}"
+}
+
+priv fn edge(by: By, from: str, to: str, kind: str) -> Edge {
+    Edge { issue_id: from.clone(), depends_on_id: to.clone(), kind: kind.clone(), created_at: by.now.clone(), created_by: by.actor.clone() }
+}
+
+pub fn Ledger.create(mut l: Ledger, by: By, draft: Draft) -> Issue fails { Refused } {
+    check_title(draft.title)?
+    check_priority(draft.priority)?
+    l.check_status(draft.status)?
+    for label in draft.labels { check_label(label)? }
+    l.check_external("", draft.external_ref)?
+    let id: str = ""
+    let dependencies: Vec<Edge> = []
+    if draft.parent is .Some(given) {
+        let parent = l.resolve(given)?
+        id = l.new_child_id(parent)
+        dependencies.push(edge(by, id, parent, "parent-child"))
+    } else {
+        for b in std.text.split(draft.slug, "-") {
+            if !draft.slug.is_empty() { check_label(b)? }
+        }
+        id = l.new_id(by, draft)
+    }
+    let labels: Vec<str> = []
+    for label in draft.labels { if !labels.contains(label) { labels.push(label.clone()) } }
+    let repo = std.path.parent(l.dir) ?? "."
+    let issue = Issue {
+        id: id.clone(), title: draft.title.clone(), description: draft.description.clone(), design: draft.design.clone(),
+        notes: draft.notes.clone(), acceptance_criteria: draft.acceptance_criteria.clone(), prerequisites: draft.prerequisites.clone(),
+        status: draft.status.clone(), priority: draft.priority, issue_type: draft.issue_type.clone(),
+        assignee: draft.assignee.clone(), owner: draft.owner.clone(), estimated_minutes: draft.estimated_minutes,
+        created_at: by.now.clone(), created_by: by.actor.clone(), updated_at: by.now.clone(),
+        closed_at: if is_over(draft.status) { by.now.clone() } else { "" },
+        due_at: draft.due_at.clone(), defer_until: draft.defer_until.clone(), external_ref: draft.external_ref.clone(),
+        source_repo: std.path.file_name(repo) ?? "", labels, dependencies,
+    }
+    l.put(move issue)?
+    for dep in draft.deps {
+        let kind = "blocks"
+        let to = dep.clone()
+        for known in EDGE_KINDS {
+            if dep.starts_with("$known:") { kind = known.clone(); to = dep[known.len() + 1..dep.len()].clone() }
+        }
+        let _ = l.connect(by, id, to, kind)?
+    }
+    l.get(id)?
+}
+
+/// Adds an edge. Returns false when it is already there.
+pub fn Ledger.connect(mut l: Ledger, by: By, from: str, to: str, kind: str) -> bool fails { Refused } {
+    let known = false
+    for k in EDGE_KINDS { known = known || k == kind }
+    if !known { fail invalid("type", "Unknown dependency type: '$kind'") }
+    let issue = l.get(l.resolve(from)?)?
+    let target = if to.starts_with("external:") { to.clone() } else { l.resolve(to)? }
+    if target == issue.id { fail Refused { code: "SELF_DEPENDENCY", why: "Issue cannot depend on itself: ${issue.id}", exit: 5 } }
+    for e in issue.dependencies { if e.depends_on_id == target && e.kind == kind { return false } }
+    if kind == "blocks" && !target.starts_with("external:") && !l.is_open(target) {
+        fail against("refused closed blocking target $target; use a non-blocking relation for historical context")
+    }
+    if kind == "parent-child" && issue.parent() is .Some(old) {
+        fail invalid("type", "${issue.id} is already part of $old; use `update --parent` to move it")
+    }
+    issue.dependencies.push(edge(by, issue.id, target, kind))
+    issue.updated_at = by.now.clone()
+    let id = issue.id.clone()
+    l.put(move issue)?
+    l.check_loops(id, target, kind)?
+    true
+}
+
+/// Refuses a new edge that makes work wait for itself. What is part of `from`
+/// waits for whatever `from` waits for, so it is checked too.
+priv fn Ledger.check_loops(l: Ledger, from: str, to: str, kind: str) fails { Refused } {
+    if !holds(kind) && kind != "parent-child" { return }
+    let todo: Vec<str> = [from.clone()]
+    let seen: Vec<str> = []
+    while true {
+        let id = todo.pop() ?? break
+        if seen.contains(id) { continue }
+        if l.loop_through(id) is .Some(path) {
+            fail Refused {
+                code: "CYCLE_DETECTED", exit: 5,
+                why: "refused $from -> $to: would create dependency cycle ${std.text.join(path, " -> ")}",
+                context: "{\"cycle_path\":${std.json.encode(path)}}",
+            }
+        }
+        todo.append_move(l.kids(id))
+        seen.push(id)
+    }
+}
+
+/// Removes an edge, of `kind` or any. Returns the kind removed.
+pub fn Ledger.disconnect(mut l: Ledger, by: By, from: str, to: str, kind: Option<str>) -> Option<str> fails { Refused } {
+    let issue = l.get(l.resolve(from)?)?
+    let target = l.resolve(to) ?? to.clone()
+    let gone: Option<str> = .None
+    let kept: Vec<Edge> = []
+    for e in issue.dependencies {
+        if e.depends_on_id == target && (kind is .None || kind is .Some(k) && k == e.kind) { gone = .Some(e.kind.clone()) } else { kept.push(e.clone()) }
+    }
+    if gone is .None { return .None }
+    issue.dependencies = kept
+    issue.updated_at = by.now.clone()
+    l.put(move issue)?
+    gone
+}
+
+pub struct Edits {
+    pub title: Option<str> = .None
+    pub description: Option<str> = .None
+    pub design: Option<str> = .None
+    pub acceptance_criteria: Option<str> = .None
+    pub prerequisites: Option<str> = .None
+    pub notes: Option<str> = .None
+    pub append_notes: Option<str> = .None
+    pub comment: Option<str> = .None
+    pub status: Option<str> = .None
+    pub priority: Option<u64> = .None
+    pub issue_type: Option<str> = .None
+    pub assignee: Option<str> = .None
+    pub owner: Option<str> = .None
+    pub claim: bool = false
+    pub if_unchanged: Option<str> = .None
+    pub force: bool = false
+    pub due_at: Option<str> = .None
+    pub defer_until: Option<str> = .None
+    pub estimated_minutes: Option<i64> = .None
+    pub add_labels: Vec<str> = []
+    pub remove_labels: Vec<str> = []
+    pub set_labels: Option<Vec<str>> = .None
+    pub parent: Option<str> = .None
+    pub external_ref: Option<str> = .None
+}
+
+priv fn Ledger.check_free(l: Ledger, id: str) fails { Refused } {
+    let holding = l.blockers(id)
+    if !holding.is_empty() { fail invalid("claim", "cannot claim blocked issue: ${std.text.join(holding, ", ")}") }
+}
+
+pub fn Ledger.update(mut l: Ledger, by: By, given: str, e: Edits) -> Issue fails { Refused } {
+    let issue = l.get(l.resolve(given)?)?
+    let id = issue.id.clone()
+    let before = std.json.encode(issue)
+    let was = issue.status.clone()
+    if e.if_unchanged is .Some(expected) && expected != issue.updated_at {
+        fail Refused {
+            code: "UPDATE_PRECONDITION_FAILED", exit: 6,
+            why: "$id changed since you read it: expected updated_at $expected, found ${issue.updated_at}. Nothing was written.",
+            context: "{\"issue_id\":${std.json.encode(id)},\"expected_updated_at\":${std.json.encode(expected)},\"actual_updated_at\":${std.json.encode(issue.updated_at)}}",
+        }
+    }
+    if e.title is .Some(v) { check_title(v)?; issue.title = v.clone() }
+    if e.description is .Some(v) { issue.description = v.clone() }
+    if e.design is .Some(v) { issue.design = v.clone() }
+    if e.acceptance_criteria is .Some(v) { issue.acceptance_criteria = v.clone() }
+    if e.prerequisites is .Some(v) { issue.prerequisites = v.clone() }
+    if e.notes is .Some(v) { issue.notes = v.clone() }
+    if e.append_notes is .Some(v) { issue.notes = if issue.notes.is_empty() { v.clone() } else { "${issue.notes}\n$v" } }
+    if e.priority is .Some(v) { check_priority(v)?; issue.priority = v }
+    if e.issue_type is .Some(v) { issue.issue_type = v.clone() }
+    if e.assignee is .Some(v) { issue.assignee = v.clone() }
+    if e.owner is .Some(v) { issue.owner = v.clone() }
+    if e.due_at is .Some(v) { issue.due_at = v.clone() }
+    if e.defer_until is .Some(v) { issue.defer_until = v.clone() }
+    if e.estimated_minutes is .Some(v) { issue.estimated_minutes = .Some(v) }
+    if e.external_ref is .Some(v) { l.check_external(id, v)?; issue.external_ref = v.clone() }
+    if e.status is .Some(v) {
+        l.check_status(v)?
+        if is_over(v) && v != was { fail invalid("status", "refusing to close with `update`; use `close $id --reason \"...\"`, which checks the gates") }
+        if v == "in_progress" && was != v && !e.force { l.check_free(id)? }
+        issue.status = v.clone()
+        if !is_over(v) { issue.closed_at = ""; issue.close_reason = "" }
+    }
+    if e.claim {
+        if is_over(was) { fail invalid("claim", "$id is $was") }
+        if !issue.assignee.is_empty() && issue.assignee != by.actor && !e.force {
+            fail invalid("claim", "issue $id already assigned to ${issue.assignee}")
+        }
+        if was != "in_progress" && !e.force { l.check_free(id)? }
+        issue.assignee = by.actor.clone()
+        issue.status = "in_progress"
+    }
+    if e.set_labels is .Some(labels) { issue.labels = labels.clone() }
+    for label in e.add_labels { issue.labels.push(label.clone()) }
+    let labels: Vec<str> = []
+    for label in issue.labels {
+        if labels.contains(label) || e.remove_labels.contains(label) { continue }
+        check_label(label)?
+        labels.push(label.clone())
+    }
+    issue.labels = labels
+    if e.parent is .Some(parent) {
+        issue.dependencies = [d.clone() for d in issue.dependencies if d.kind != "parent-child"]
+        if !parent.is_empty() { issue.dependencies.push(edge(by, id, l.resolve(parent)?, "parent-child")) }
+    }
+    let now = issue.status.clone()
+    if now != was { l.enforce(l.get(id)?, now)? }
+    if std.json.encode(issue) != before { issue.updated_at = by.now.clone() }
+    l.put(move issue)?
+    if e.parent is .Some(parent) && !parent.is_empty() { l.check_loops(id, parent, "parent-child")? }
+    l.moved(by, id, was, now)
+    if e.comment is .Some(text) { let _ = l.comment(by, id, text)? }
+    l.get(id)?
+}
+
+pub fn Ledger.comment(mut l: Ledger, by: By, given: str, text: str) -> Comment fails { Refused } {
+    if std.text.trim(text).is_empty() { fail invalid("text", "comment text cannot be empty") }
+    let issue = l.get(l.resolve(given)?)?
+    let last: u64 = 0
+    for row in l.rows { for c in row.issue.comments { last = std.num.max(last, c.id) } }
+    let comment = Comment { id: last + 1, issue_id: issue.id.clone(), author: by.actor.clone(), text: text.clone(), created_at: whole_second(by.now) }
+    issue.comments.push(comment.clone())
+    issue.updated_at = by.now.clone()
+    l.put(move issue)?
+    comment
+}
+
+/// Closes `given`, or says why it stays open.
+pub fn Ledger.close(mut l: Ledger, by: By, given: str, reason: str, session: str, force: bool) -> Option<str> fails { Refused } {
+    let issue = l.get(l.resolve(given)?)?
+    let id = issue.id.clone()
+    if !issue.open() { return .Some("already ${issue.status}") }
+    if !force {
+        let holding = l.blockers(id)
+        if !holding.is_empty() { return .Some("blocked by: ${std.text.join(holding, ", ")} — close the open blocker(s) first, or use --force to close anyway") }
+        let kids = l.open_kids(id)
+        if !kids.is_empty() { return .Some("${issue.issue_type} has ${kids.len()}/${l.kids(id).len()} open children (use --force to close anyway)") }
+    }
+    l.enforce(issue, "closed")?
+    let was = issue.status.clone()
+    issue.status = "closed"
+    issue.closed_at = by.now.clone()
+    issue.updated_at = by.now.clone()
+    issue.close_reason = reason.clone()
+    issue.closed_by_session = session.clone()
+    issue.defer_until = ""
+    l.put(move issue)?
+    l.moved(by, id, was, "closed")
+    .None
+}
+
+/// Sets `given` to `status`, for `reopen`, `defer` and `undefer`. Returns the status before.
+pub fn Ledger.move_to(mut l: Ledger, by: By, given: str, status: str, defer_until: str) -> str fails { Refused } {
+    let issue = l.get(l.resolve(given)?)?
+    let was = issue.status.clone()
+    if was == "tombstone" { fail invalid("status", "${issue.id} is deleted") }
+    let id = issue.id.clone()
+    l.enforce(issue, status)?
+    issue.status = status.clone()
+    issue.defer_until = defer_until.clone()
+    issue.closed_at = ""
+    issue.close_reason = ""
+    issue.closed_by_session = ""
+    issue.updated_at = by.now.clone()
+    l.put(move issue)?
+    l.moved(by, id, was, status)
+    was
+}
+
+/// Open or closed issues with an edge to `id`.
+pub fn Ledger.dependents(l: Ledger, id: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    for row in l.rows {
+        for e in row.issue.dependencies { if e.depends_on_id == id { out.push(row.issue.clone()); break } }
+    }
+    out
+}
+
+/// Leaves a tombstone, so merging an old branch cannot bring the issue back.
+pub fn Ledger.delete(mut l: Ledger, by: By, id: str, reason: str) fails { Refused } {
+    for other in l.dependents(id) { let _ = l.disconnect(by, other.id, id, .None)? }
+    let issue = l.get(id)?
+    if issue.status == "tombstone" { return }
+    issue.original_type = issue.issue_type.clone()
+    issue.status = "tombstone"
+    issue.dependencies = []
+    issue.closed_at = ""
+    issue.close_reason = ""
+    issue.deleted_at = by.now.clone()
+    issue.deleted_by = by.actor.clone()
+    issue.delete_reason = reason.clone()
+    issue.updated_at = by.now.clone()
+    l.put(move issue)?
+}
