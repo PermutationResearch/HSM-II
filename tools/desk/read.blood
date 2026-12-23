@@ -1,0 +1,500 @@
+namespace desk
+
+pub bundle Desk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+
+pub struct Failed { pub why: str }
+
+/// The programs and addresses of this Company OS.
+pub struct Site {
+    pub repo: str
+    pub node: str
+    pub beads: str
+    pub console: str
+    /// Empty when Tern is not installed.
+    pub tern: str
+    pub index: str
+    pub agent: str
+}
+
+pub fn setting(name: str, other: str) -> str needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { other.clone() } else { value }
+}
+
+pub fn first_of(paths: [str], other: str) -> str needs { std.sys.Fs } {
+    for p in paths { if std.sys.Fs.exists(p) ?? false { return p.clone() } }
+    other.clone()
+}
+
+/// An app started from the Finder has a short PATH, so programs are looked for
+/// where they are usually installed.
+pub fn site() -> Site needs { Desk } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let bin = std.path.join(home, ".local/bin")
+    let port = std.num.parse_u64(setting("HSM_COMPANY_CONSOLE_PORT", "3050")) ?? 3050
+    Site {
+        repo: setting("HSM_COMPANY_OS_REPO", std.path.join(home, "hyper-stigmergic-morphogenesisII")),
+        node: setting("HSM_COMPANY_OS_NODE", first_of(["/opt/homebrew/bin/node", "/usr/local/bin/node"], "node")),
+        beads: setting("HSM_COMPANY_OS_BR", first_of([std.path.join(bin, "flywheel"), std.path.join(bin, "br")], "flywheel")),
+        console: "http://127.0.0.1:$port",
+        tern: setting("HSM_TERN_BIN", first_of(["/Applications/Tern.app/Contents/MacOS/tern", std.path.join(bin, "tern")], "")),
+        index: setting("CODE_INDEX_BIN", std.path.join(bin, "code-index")),
+        agent: setting("CODE_AGENT_BIN", std.path.join(bin, "code-agent")),
+    }
+}
+
+/// What a command printed. Fails with one line that says why it did not work.
+pub fn Site.ask(s: Site, words: [str], seconds: u64) -> std.sys.Output needs { Desk } fails { Failed } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for a in ["PATH=${std.path.parent(s.node) ?? "/usr/bin"}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "NO_COLOR=1", "RUST_LOG=error"] { std.sys.arg(mut cmd, a) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, s.repo)
+    cmd.timeout_ns = seconds * 1_000_000_000
+    try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } if kind is .TimedOut => fail Failed { why: "${std.path.file_name(words[0]) ?? words[0]} did not answer in $seconds seconds" },
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" },
+    }
+}
+
+priv fn one_line(text: str, most: u64) -> str {
+    let line: str = ""
+    for l in std.text.lines(std.text.trim(text)) { if !l.is_empty() { line = l.clone(); break } }
+    if line.len() <= most { return line }
+    let end = most
+    while !std.text.is_char_boundary(line, end) { end -= 1 }
+    "${line[0..end]}…"
+}
+
+pub fn worked(out: std.sys.Output, what: str) -> str fails { Failed } {
+    if out.status is .Code { code: 0 } { return out.stdout.clone() }
+    let said = one_line(if std.text.trim(out.stderr).is_empty() { out.stdout } else { out.stderr }, 200)
+    fail Failed { why: if said.is_empty() { "$what failed" } else { said } }
+}
+
+priv fn decoded<T: std.Json>(text: str, what: str) -> T fails { Failed } {
+    try { std.json.decode<T>(std.text.trim(text))? } catch { e => fail Failed { why: "$what gave an answer that is not understood: ${e.format()}" } }
+}
+
+/// How long since `text`, a time as the database or the API writes it.
+priv fn since(text: Option<str>) -> str needs { std.sys.Clock } {
+    let ns = when(text) ?? return ""
+    let s = std.num.max((std.sys.Clock.wall().ns - ns) / 1_000_000_000, 0)
+    span(s)
+}
+
+priv fn span(s: i64) -> str {
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86_400 { "${s / 3600}h" } else { "${s / 86_400}d" }
+}
+
+pub fn when(text: Option<str>) -> Option<i64> {
+    let .Some(given) = text else { return .None }
+    let t = std.text.trim(given).replace(" ", "T")
+    if t.ends_with("+00") { t = "${t[0..t.len() - 3]}Z" }
+    let read = try std.time.parse_rfc3339(t)
+    if read is .Ok(at) { .Some(at.ns) } else { .None }
+}
+
+// Today ---------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct TodayOpen { tool: str = "", args: Vec<str> = [] }
+@derive(std.Json)
+priv struct TodayRow { text: str = "", age: Option<str> = .None, next: Option<str> = .None, open: Option<TodayOpen> = .None }
+@derive(std.Json)
+priv struct Health { ok: bool = false, message: str = "" }
+@derive(std.Json)
+priv struct Today { health: Health = Health {}, needs: Vec<TodayRow> = [], backlog: Vec<TodayRow> = [], running: Vec<TodayRow> = [], next_up: Vec<TodayRow> = [], blocked: Option<u64> = .None }
+
+priv fn Site.today_rows(s: Site, rows: [TodayRow], tone: Tone) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for r in rows {
+        let open: Open = match r.open {
+            .Some(o) => match o.tool {
+                "br" => .Run { words: joined([s.beads.clone()], o.args) },
+                _ => .Run { words: s.os(o.args) },
+            },
+            .None => .Nothing,
+        }
+        out.push(Row { text: r.text.clone(), detail: r.next.clone() ?? "", side: r.age.clone() ?? "", tone: tone, open })
+    }
+    out
+}
+
+/// `scripts/company-os-today.mjs` decides what belongs here and in what order,
+/// and names only commands that read.
+pub fn Site.today(s: Site, mut b: Board) needs { Desk } {
+    let went = try { decoded<Today>(worked(s.ask([s.node.clone(), "${s.repo}/scripts/company-os-today.mjs", "--json"], 60)?, "The Today report")?, "The Today report")? }
+    match went {
+        .Err(e) => {
+            b.headline = "The Today report could not be read"
+            b.put(Page { name: "Today", sections: [Section { title: "Needs you", trouble: e.why.clone() }] })
+        },
+        .Ok(t) => {
+            b.ready = t.health.ok
+            b.needs = t.needs.len()
+            b.headline = if t.health.ok { "Company OS is ready" } else { one_line(t.health.message, 160) }
+            let blocked = match t.blocked { .Some(n) => "$n issues are blocked.", .None => "" }
+            b.put(Page { name: "Today", count: t.needs.len(), sections: [
+                Section { title: "Needs you", rows: s.today_rows(t.needs, .Warn), note: if t.needs.is_empty() { "Nothing is waiting on you." } else { "" } },
+                Section { title: "Agents running", rows: s.today_rows(t.running, .Good), note: if t.running.is_empty() { "None right now." } else { "" } },
+                Section { title: "Next up", rows: s.today_rows(t.next_up, .Plain), note: blocked },
+                Section { title: "Urgent backlog", rows: s.today_rows(t.backlog, .Plain) },
+            ] })
+        },
+    }
+}
+
+// Issues --------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct Issue { id: str, title: str, priority: u64 = 4, assignee: Option<str> = .None }
+@derive(std.Json)
+priv struct IssueList { issues: Vec<Issue> = [] }
+
+priv const MOST_ROWS: u64 = 60
+
+priv fn Site.issues(s: Site, title: str, empty: str, words: [str]) -> Section needs { Desk } {
+    let out = Section { title: title.clone() }
+    let went = try {
+        let all: Vec<str> = [s.beads.clone()]
+        for w in words { all.push(w.clone()) }
+        all.push("--json")
+        let text = worked(s.ask(all, 20)?, "The issue list")?
+        // `list` wraps its array.
+        if std.text.trim(text).starts_with("\u{7B}") { decoded<IssueList>(text, "The issue list")?.issues } else { decoded<Vec<Issue>>(text, "The issue list")? }
+    }
+    match went {
+        .Err(e) => out.trouble = e.why.clone(),
+        .Ok(issues) => {
+            for i in issues {
+                if out.rows.len() == MOST_ROWS { break }
+                let who = match i.assignee { .Some(a) => "${i.id} · $a", .None => i.id.clone() }
+                out.rows.push(Row { text: i.title.clone(), detail: who, side: "P${i.priority}", tone: if i.priority == 0 { .Bad } else if i.priority == 1 { .Warn } else { .Plain }, open: .Issue { id: i.id.clone(), title: i.title.clone() } })
+            }
+            out.title = "$title (${issues.len()})"
+            if issues.is_empty() { out.note = empty.clone() } else if issues.len() > MOST_ROWS { out.note = "${issues.len() - MOST_ROWS} more." }
+        },
+    }
+    out
+}
+
+pub fn Site.work(s: Site, mut b: Board) needs { Desk } {
+    let sections: Vec<Section> = [
+        s.issues("In progress", "Nobody has claimed anything.", ["list", "--status", "in_progress"]),
+        s.issues("Ready to pick up", "Nothing unblocked is ready.", ["ready", "--limit", "0"]),
+        s.issues("Blocked", "Nothing is blocked.", ["blocked"]),
+    ]
+    b.put(Page { name: "Work", count: sections[0].rows.len(), sections })
+}
+
+// Company -------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct Reply<T> { payload: Option<T> = .None, error: Option<str> = .None, message: Option<str> = .None }
+
+/// One read through the operator CLI. These run one after another: the CLI's
+/// saved login is good for one use, and two at once would sign it out.
+priv fn Site.company<T: std.Json + std.Clone>(s: Site, words: [str]) -> T needs { Desk } fails { Failed } {
+    let cli = "${s.repo}/services/company-os-mcp-server/dist/company-os-cli.js"
+    if !(std.sys.Fs.exists(cli) ?? false) { fail Failed { why: "The operator CLI is not built: npm --prefix services/company-os-mcp-server run build" } }
+    let all: Vec<str> = [s.node.clone(), cli]
+    for w in words { all.push(w.clone()) }
+    let out = s.ask(all, 20)?
+    for text in [out.stdout.clone(), out.stderr.clone()] {
+        let read = try std.json.decode<Reply<T>>(std.text.trim(text))
+        let .Ok(r) = read else { continue }
+        if r.error is .Some(e) { fail Failed { why: one_line(r.message.clone() ?? e, 200) } }
+        if r.payload is .Some(p) { return p.clone() }
+        // Some commands answer without the wrapper.
+        let bare = try std.json.decode<T>(std.text.trim(text))
+        if bare is .Ok(p) { return p.clone() }
+    }
+    let _ = worked(out, "company-os ${words[0]}")?
+    fail Failed { why: "company-os ${words[0]} gave an answer that is not understood" }
+}
+
+@derive(std.Json)
+priv struct Approval { id: str, policy_reason: Option<str> = .None, action_type: Option<str> = .None, risk_level: Option<str> = .None, created_at: Option<str> = .None, expires_at: Option<str> = .None }
+@derive(std.Json)
+priv struct Approvals { approvals: Vec<Approval> = [] }
+@derive(std.Json)
+priv struct Task { title: str, display_number: Option<u64> = .None, owner_persona: Option<str> = .None, created_at: Option<str> = .None }
+@derive(std.Json)
+priv struct Tasks { tasks: Vec<Task> = [] }
+@derive(std.Json)
+priv struct Run { id: str, summary: Option<str> = .None, external_system: Option<str> = .None, started_at: Option<str> = .None, finished_at: Option<str> = .None }
+@derive(std.Json)
+priv struct Runs { runs: Vec<Run> = [] }
+@derive(std.Json)
+priv struct Check { id: str = "", ok: bool = false }
+@derive(std.Json, Copy)
+priv struct Services { enabled: u64 = 0 }
+@derive(std.Json)
+priv struct Setup { checks: Vec<Check> = [], company_name: Option<str> = .None, connectors: Option<Services> = .None }
+
+priv fn Site.approvals(s: Site) -> Section needs { Desk } {
+    let out = Section { title: "Approvals" }
+    let went = try s.company<Approvals>(["approvals", "--status", "pending", "--limit", "50"])
+    let .Ok(a) = went else { if went is .Err(e) { out.trouble = e.why.clone() }; return out }
+    let now = std.sys.Clock.wall().ns
+    let expired: u64 = 0
+    for x in a.approvals {
+        let ends = when(x.expires_at)
+        if ends is .Some(at) && at <= now { expired += 1; continue }
+        let risk = x.risk_level.clone() ?? "unknown"
+        let left = match ends { .Some(at) => " · expires in ${span((at - now) / 1_000_000_000)}", .None => "" }
+        let what = x.policy_reason.clone() ?? ""
+        if what.is_empty() { what = (x.action_type.clone() ?? "approval request").replace("_", " ") }
+        out.rows.push(Row { text: what, detail: "$risk risk$left", side: since(x.created_at), tone: if risk == "high" || risk == "critical" { .Bad } else { .Warn }, open: .Link { url: "${s.console}/workspace/approvals" } })
+    }
+    let late = if expired == 0 { "" } else { "$expired more expired without a decision." }
+    out.note = if out.rows.is_empty() { std.text.trim("No approval needs your decision. $late") } else { late }
+    out
+}
+
+priv fn Site.waiting(s: Site) -> Section needs { Desk } {
+    let out = Section { title: "Tasks waiting on an admin" }
+    let went = try s.company<Tasks>(["task", "list", "--state", "waiting_admin", "--limit", "20"])
+    let .Ok(t) = went else { if went is .Err(e) { out.trouble = e.why.clone() }; return out }
+    for x in t.tasks {
+        let number = match x.display_number { .Some(n) => "#$n · ", .None => "" }
+        out.rows.push(Row { text: x.title.clone(), detail: "$number${(x.owner_persona.clone() ?? "no owner").replace("_", " ")}", side: since(x.created_at), open: .Link { url: "${s.console}/workspace/tasks" } })
+    }
+    if out.rows.is_empty() { out.note = "None." }
+    out
+}
+
+priv fn Site.runs(s: Site, title: str, status: str, most: str, tone: Tone) -> Section needs { Desk } {
+    let out = Section { title: title.clone() }
+    let went = try s.company<Runs>(["ps", "--status", status.clone(), "--limit", most.clone()])
+    let .Ok(r) = went else { if went is .Err(e) { out.trouble = e.why.clone() }; return out }
+    for x in r.runs {
+        let what = one_line(x.summary.clone() ?? "", 200)
+        out.rows.push(Row { text: if what.is_empty() { "Agent run" } else { what }, detail: x.external_system.clone() ?? "", side: since(if x.finished_at is .Some(_) { x.finished_at.clone() } else { x.started_at.clone() }), tone: tone, open: .Link { url: "${s.console}/workspace/runs/${x.id}" } })
+    }
+    if out.rows.is_empty() { out.note = "None." }
+    out
+}
+
+priv fn step(done: bool, yes: str, no: str, open: Open) -> Row {
+    if done { Row { text: yes.clone(), side: "done", tone: .Good } } else { Row { text: no.clone(), side: "to do", tone: .Warn, open: open.clone() } }
+}
+
+priv fn Site.setup(s: Site, mut b: Board) -> Section needs { Desk } {
+    let out = Section { title: "Setup" }
+    let went = try s.company<Setup>(["mcp", "status", "--json"])
+    let found = match went { .Ok(x) => x.clone(), .Err(e) => { out.trouble = e.why.clone(); Setup {} } }
+    b.logged_in = false
+    for c in found.checks { if c.id == "cli_grant" && c.ok { b.logged_in = true } }
+    let services = match found.connectors { .Some(c) => c.enabled, .None => 0 }
+    out.rows.push(step(b.logged_in, "This computer is logged in", "Log this computer in", .Run { words: s.os(["login"]) }))
+    out.rows.push(step(found.company_name is .Some(_), "Company: ${found.company_name.clone() ?? ""}", "Choose a company with: companyos company use NAME", .Nothing))
+    out.rows.push(step(services > 0, "$services services connected", "Connect a service (email, CRM)", .Link { url: "${s.console}/workspace/credentials" }))
+    out
+}
+
+pub fn Site.company_page(s: Site, mut b: Board) needs { Desk } {
+    let setup = s.setup(mut b)
+    let sections: Vec<Section> = []
+    if b.logged_in {
+        sections.push(s.approvals())
+        sections.push(s.waiting())
+        sections.push(s.runs("Agents running", "running", "20", .Good))
+        sections.push(s.runs("Recent failures", "error", "5", .Bad))
+    }
+    let waiting: u64 = 0
+    for i in 0..std.num.min(sections.len(), 2) { waiting += sections[i].rows.len() }
+    // Until this computer is logged in the other reads can only fail.
+    sections.push(setup)
+    b.put(Page { name: "Company", count: waiting, sections })
+}
+
+// Code ----------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct Hot { path: str, lines: u64, edits: u64 }
+@derive(std.Json)
+priv struct Area { name: str, edits: u64 }
+@derive(std.Json, Copy)
+priv struct Totals { files: u64 = 0, lines: u64 = 0, testLines: u64 = 0, edits: u64 = 0 }
+@derive(std.Json)
+priv struct Heat { days: u64 = 60, totals: Totals = Totals {}, hottest: Vec<Hot> = [], areas: Vec<Area> = [] }
+
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn Site.code(s: Site, mut b: Board) needs { Desk } {
+    let went = try { decoded<Heat>(worked(s.ask([s.node.clone(), "${s.repo}/scripts/company-os-map.mjs", "--summary", "--top", "12"], 90)?, "The code map")?, "The code map")? }
+    match went {
+        .Err(e) => b.put(Page { name: "Code", sections: [Section { title: "Code map", trouble: e.why.clone() }] }),
+        .Ok(h) => {
+            let t: view Totals = h.totals
+            let tests = if t.lines == 0 { 0 } else { t.testLines * 100 / t.lines }
+            let hot: Vec<Row> = []
+            for f in h.hottest { hot.push(Row { text: f.path.clone(), detail: "${grouped(f.lines)} lines", side: "${f.edits}", open: .Run { words: ["/usr/bin/open", "-t", "${s.repo}/${f.path}"] } }) }
+            let areas: Vec<Row> = []
+            for a in h.areas { if a.edits > 0 && areas.len() < 8 { areas.push(Row { text: a.name.clone(), side: "${a.edits}" }) } }
+            b.put(Page { name: "Code", sections: [
+                Section { title: "This checkout", rows: [
+                    Row { text: "${grouped(t.lines)} lines in ${grouped(t.files)} files", detail: "$tests% of them tests", side: "${grouped(t.edits)} edits", open: .Link { url: "${s.console}/workspace/map" } },
+                ] },
+                Section { title: "Most edited in ${h.days} days", rows: hot },
+                Section { title: "Edits by area", rows: areas },
+            ] })
+        },
+    }
+}
+
+// Agent ---------------------------------------------------------------------
+
+@derive(std.Json, Copy)
+priv struct Indexed { files: u64, chunks: u64, chunks_with_vectors: u64, synced_at_unix: i64 }
+
+pub fn Site.agent_page(s: Site, mut b: Board) needs { Desk } {
+    let went = try { decoded<Indexed>(worked(s.ask([s.index.clone(), "status"], 30)?, "code-index")?, "code-index")? }
+    let part = match went {
+        .Err(e) => Section { title: "Code index", trouble: e.why.clone() },
+        .Ok(i) => Section { title: "Code index", rows: [Row {
+            text: "${grouped(i.files)} files in ${grouped(i.chunks)} pieces", detail: "${grouped(i.chunks_with_vectors)} can be found by meaning, all by words",
+            side: "last change ${span(std.num.max(std.sys.Clock.wall().ns / 1_000_000_000 - i.synced_at_unix, 0))}",
+            open: .Run { words: [s.index.clone(), "--root", s.repo.clone(), "sync"] },
+        }], note: "Open the row to bring it up to date. Every search does that too." },
+    }
+    // Without a key stored for DeepSeek, the login of Claude Code is what works.
+    let chat: Vec<str> = [s.agent.clone(), "chat", s.repo.clone(), "--engine", "claude"]
+    let talk = Section { title: "Chat", rows: [
+        Row { text: "Start a chat", detail: "changes the files here directly", open: .Run { words: chat.clone() } },
+        Row { text: "Go on with the last chat", detail: "the newest one in this checkout", open: .Run { words: joined(chat, ["--resume", "last"]) } },
+    ] }
+    b.put(Page { name: "Agent", sections: [talk, part] })
+}
+
+@derive(std.Json)
+priv struct Hit { path: str, start_line: u64, end_line: u64, text: str }
+
+@derive(std.Json)
+priv struct Hits { hits: Vec<Hit>, note: Option<str> = .None }
+
+/// What a search found, kept in a file for the window.
+@derive(std.Json)
+pub struct Found { pub words: str = "", pub section: Section }
+
+pub fn found_path() -> str needs { std.sys.Env } { std.path.join(std.path.parent(board_path()) ?? ".", "found.json") }
+
+pub fn load_found() -> Option<Found> needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(found_path()) ?? return .None
+    let read = try std.json.decode<Found>(text)
+    if read is .Ok(f) { .Some(f.clone()) } else { .None }
+}
+
+pub fn Site.find(s: Site, words: str) -> Found needs { Desk } {
+    let went = try { decoded<Hits>(worked(s.ask([s.index.clone(), "search", "--json", "--limit", "20", "--", words.clone()], 120)?, "The search")?, "The search")? }
+    let section = match went {
+        .Err(e) => Section { title: "Found", trouble: e.why.clone() },
+        .Ok(h) => {
+            let rows: Vec<Row> = []
+            for hit in h.hits { rows.push(Row { text: hit.path.clone(), detail: one_line(hit.text, 110), side: "${hit.start_line}–${hit.end_line}", open: .Run { words: ["/usr/bin/open", "-t", "${s.repo}/${hit.path}"] } }) }
+            Section { title: "Found", note: if rows.is_empty() { "Nothing matches." } else { h.note ?? "" }, rows }
+        },
+    }
+    Found { words: words.clone(), section }
+}
+
+pub fn save_found(f: Found) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(found_path()) ?? ".")?
+    std.sys.Fs.write_atomic(found_path(), std.json.encode(f))?
+}
+
+// Actions -------------------------------------------------------------------
+
+priv fn joined(first: [str], rest: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in first { out.push(w.clone()) }
+    for w in rest { out.push(w.clone()) }
+    out
+}
+
+pub fn Site.os(s: Site, words: [str]) -> Vec<str> { joined(["/bin/bash", "${s.repo}/scripts/company-os"], words) }
+
+priv fn Site.run(s: Site, text: str, detail: str, words: [str]) -> Row { Row { text: text.clone(), detail: detail.clone(), open: .Run { words: s.os(words) } } }
+
+/// The commands that Tern's palette offered.
+pub fn Site.actions(s: Site, mut b: Board) {
+    b.put(Page { name: "Actions", sections: [
+        Section { title: "Work", rows: [
+            s.run("Start a governed chat", "companyos chat", ["chat"]),
+            Row { text: "Open the Console", detail: "signs the browser in", open: .Workspace },
+            Row { text: "Open the code map", detail: "every file, by size and recent edits", open: .Link { url: "${s.console}/workspace/map" } },
+        ] },
+        Section { title: "Look", rows: [
+            s.run("Approvals", "companyos approvals", ["approvals", "--status", "pending", "--table"]),
+            s.run("Tasks", "companyos task list", ["task", "list", "--table"]),
+            s.run("Recent agent runs", "companyos ps", ["ps", "--table"]),
+            s.run("Receipts", "companyos receipt list", ["receipt", "list", "--table"]),
+            s.run("Usage and cost", "companyos cost", ["cost"]),
+            s.run("Doctor", "companyos doctor", ["doctor"]),
+        ] },
+        Section { title: "Set up", rows: [
+            s.run("Start Company OS", "companyos up", ["up"]),
+            s.run("Check readiness", "companyos status", ["status"]),
+            s.run("Log this computer in", "companyos login", ["login"]),
+            s.run("Connect Claude Code", "companyos mcp connect claude", ["mcp", "connect", "claude"]),
+            s.run("Connect Codex", "companyos mcp connect codex", ["mcp", "connect", "codex"]),
+            s.run("Connect OMP, read-only", "companyos mcp connect omp", ["mcp", "connect", "omp"]),
+        ] },
+    ] })
+}
+
+// The whole -----------------------------------------------------------------
+
+pub fn board_path() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.sys.Env.var("DESK_BOARD") ?? std.path.join(state, "desk/board.json")
+}
+
+pub fn load_board() -> Board needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(board_path()) ?? return Board {}
+    let read = try std.json.decode<Board>(text)
+    if read is .Ok(b) && b.version == 1 { b.clone() } else { Board {} }
+}
+
+pub fn save_board(b: Board) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let path = board_path()
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.write_atomic(path, std.json.encode(b))?
+}
+
+/// Reads everything, saving after each page when `save` is set so that the
+/// window can show it as it comes.
+pub fn read_all(save: bool) -> Board needs { Desk } fails { std.sys.IoError } {
+    let s = site()
+    let b = load_board()
+    b.reading = true
+    b.read_at = std.time.format_rfc3339(std.sys.Clock.wall())
+    s.actions(mut b)
+    if save { save_board(b)? }
+    s.today(mut b)
+    if save { save_board(b)? }
+    s.work(mut b)
+    if save { save_board(b)? }
+    s.company_page(mut b)
+    if save { save_board(b)? }
+    s.code(mut b)
+    if save { save_board(b)? }
+    s.agent_page(mut b)
+    let order = ["Today", "Work", "Company", "Code", "Actions", "Agent"]
+    let pages: Vec<Page> = []
+    for name in order { for p in b.pages { if p.name == name { pages.push(p.clone()) } } }
+    b.pages = pages
+    b.reading = false
+    b.read_at = std.time.format_rfc3339(std.sys.Clock.wall())
+    if save { save_board(b)? }
+    b
+}

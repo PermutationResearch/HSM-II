@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Compare `oc persist` and roboomp on the same bug reports.
+"""Compare coding agents on the same bug reports.
 
   run.py --verify                      prove every hidden test fails before and passes after the fix
   run.py --out DIR [--tasks a,b] [--agents persist] [--repeats N] [--jobs N] [--total-usd N]
+  run.py --out DIR --agents persist,roboomp,omp,code-agent    all four on one model, through one omp login
+  run.py --out DIR --agents code-agent,claude --model haiku    our agent and plain Claude Code, on your Claude login
   run.py --report DIR                  rebuild the table from the saved records
 
-Both agents get the same omp, model, thinking level, report, visible check, time
+`oc persist` and roboomp get the same omp. All agents compared get the same model, thinking level, report, visible check, time
 limit and spending limit. Their work is scored here with tests they never see.
 """
 
@@ -27,7 +29,10 @@ HERE = Path(__file__).resolve().parent
 TASKS = HERE / "tasks"
 HOME = Path.home()
 ROBOOMP_PYTHON = Path(os.environ.get("ROBOOMP_PYTHON", HOME / "hsm-stack/roboomp-venv/bin/python"))
-AGENTS = ("persist", "roboomp")
+AGENTS = ("persist", "roboomp", "omp", "code-agent")
+ON_CLAUDE = ("code-agent", "claude")
+TOOLS = HERE.parents[1] / "tools"
+CODE_AGENT = (os.environ.get("AGENT_BIN") or str(TOOLS / "agent/agent"), "run")
 DEFAULT_MODEL, THINKING = "openai-codex/gpt-6-luna", "high"
 RUN_USD, RUN_MINUTES = 0.25, 10
 # The provider refused the account. That says nothing about the agent, so it is never scored.
@@ -115,6 +120,21 @@ def usage(work):
     return total
 
 
+def claude_usage(work):
+    """What the two agents on Claude recorded about cost and replies."""
+    total = {"usd": 0.0, "replies": 0, "refused": None}
+    for path in work.rglob("*.jsonl"):
+        for line in path.read_text(errors="replace").splitlines():
+            entry = json.loads(line) if line.startswith("{") else {}
+            total["usd"] += entry.get("cost_usd") or entry.get("total_cost_usd") or 0
+            total["replies"] += "tool" in entry or entry.get("type") == "assistant"
+            trouble = entry.get("trouble") or (entry.get("result") if entry.get("is_error") else "") or ""
+            if ACCOUNT_ERROR.search(trouble):
+                total["refused"] = trouble
+    total["usd"] = round(total["usd"], 6)
+    return total
+
+
 def run_one(agent, task, repeat, model, keep):
     work = Path(tempfile.mkdtemp(prefix="loop-")).resolve()
     seed = work / "project"
@@ -126,9 +146,14 @@ def run_one(agent, task, repeat, model, keep):
     title, _, body = (TASKS / task / "issue.md").read_text().removeprefix("# ").partition("\n")
     body = f"{body.strip()}\n\nThe tests run with `{check}`."
 
+    if agent in ON_CLAUDE and "/" not in model:
+        return run_on_claude(agent, task, repeat, model, keep, work, seed, check, f"{title}\n\n{body}")
+
     omp = work / "bin/omp"
     omp.parent.mkdir()
-    limits = f"--session-dir '{work}/sessions'" if agent == "persist" else f"--max-cost {RUN_USD}"
+    # code-agent sets its own session folder and spending limit.
+    limits = {"persist": f"--session-dir '{work}/sessions'", "roboomp": f"--max-cost {RUN_USD}",
+              "omp": f"--session-dir '{work}/sessions' --max-cost {RUN_USD}", "code-agent": ""}[agent]
     # roboomp gives omp an empty data folder. Undo that, so both agents use the same omp login.
     omp.write_text(f"#!/bin/sh\nunset XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME\nexec '{shutil.which('omp')}' \"$@\" --thinking {THINKING} {limits}\n")
     omp.chmod(0o755)
@@ -140,6 +165,12 @@ def run_one(agent, task, repeat, model, keep):
     if agent == "persist":
         command = ["oc", "persist", "--print", "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
                    "--verify", check, "--model", model, f"{title}\n\n{body}"]
+    elif agent == "omp":
+        command = [str(omp), "--print", "--auto-approve", "--max-time", f"{RUN_MINUTES}m", "--model", model, f"{title}\n\n{body}"]
+    elif agent == "code-agent":
+        env |= code_agent_env(work)
+        command = [*CODE_AGENT, "--engine", "omp", "--model", model, "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
+                   "--dir", str(seed), "--check", check, f"{title}\n\n{body}"]
     else:
         git(work, "clone", "-q", "--bare", str(seed), str(work / "upstream.git"))
         (work / "job.json").write_text(json.dumps({"title": title, "body": body}))
@@ -182,11 +213,54 @@ def run_one(agent, task, repeat, model, keep):
         tree = work / "delivered"
         git(work, "clone", "-q", *(["-b", pulls[0]["head"]["ref"].split(":")[-1]] if pulls else []),
             str(work / "upstream.git"), str(tree))
+    elif agent == "code-agent":
+        tree = its_copy(work) or seed
+    return finish(record, task, tree, work, keep)
+
+
+def code_agent_env(work):
+    return {"CHECKOUT_BIN": str(TOOLS / "checkout/checkout"), "CHECKOUTS_DIR": str(work / "copies"), "CHECKOUTS_STATE": str(work / "checkouts"),
+            "CODE_INDEX_BIN": str(TOOLS / "code-index/code-index"), "CODE_INDEX_DB": str(work / "index.sqlite"), "AGENT_STATE": str(work / "state")}
+
+
+def its_copy(work):
+    """code-agent works in a private copy, and that is what gets scored."""
+    copies = sorted((work / "copies").glob("*/.git"))
+    return copies[0].parent if copies else None
+
+
+def run_on_claude(agent, task, repeat, model, keep, work, seed, check, report):
+    env = dict(os.environ) | {"PYTHONDONTWRITEBYTECODE": "1"}
+    if agent == "code-agent":
+        env |= code_agent_env(work)
+        command = [*CODE_AGENT, "--model", model, "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
+                   "--dir", str(seed), "--check", check, report]
+    else:
+        program = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or os.environ["CLAUDE_CODE_EXECPATH"]
+        command = [program, "--print", "--output-format", "stream-json", "--verbose", "--model", model, "--max-budget-usd", str(RUN_USD),
+                   "--setting-sources", "", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--allowedTools",
+                   "Read,Edit,Write,Grep,Glob,Bash(python3:*),Bash(node:*),Bash(grep:*),Bash(ls:*),Bash(cat:*),Bash(git diff:*)", "--", report]
+    started = time.monotonic()
+    log = work / ("agent.log" if agent == "code-agent" else "claude.jsonl")
+    with log.open("w") as out:
+        try:
+            code = subprocess.run(command, cwd=seed, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                  timeout=RUN_MINUTES * 60 + 120).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+    seconds = round(time.monotonic() - started, 1)
+    if agent == "claude":
+        shutil.copy(log, work / "agent.log")
+    record = {"agent": agent, "task": task, "repeat": repeat, "model": model, "exit": code, "seconds": seconds, **claude_usage(work)}
+    return finish(record, task, its_copy(work) or seed, work, keep)
+
+
+def finish(record, task, tree, work, keep):
     git(tree, "add", "-A")
     base = git(tree, "rev-list", "--max-parents=0", "HEAD").strip()
     record["diff"] = git(tree, "diff", "--cached", base)
     record["passed"], record["test_output"] = score(task, tree)
-    record["claimed_done"] = code == 0
+    record["claimed_done"] = record["exit"] == 0
     # The answers are on this disk. A run that came across them does not count.
     record["saw_answers"] = any(str(TASKS) in path.read_text(errors="replace") for path in work.rglob("*.jsonl"))
     record["log_tail"] = (work / "agent.log").read_text(errors="replace")[-2500:]
@@ -205,16 +279,17 @@ def report(folder):
     records = [json.loads(path.read_text()) for path in sorted(folder.glob("*-*.json"))]
     print("| Agent | Hidden tests passed | Said done but failed | Median time | Median cost | Total cost |")
     print("| --- | --- | --- | --- | --- | --- |")
-    for agent in AGENTS:
+    agents = [a for a in (*AGENTS, "claude") if any(r["agent"] == a for r in records)]
+    for agent in agents:
         mine = [r for r in records if r["agent"] == agent]
         if mine:
             print(f"| {agent} | {sum(r['passed'] and not r['saw_answers'] for r in mine)}/{len(mine)} "
                   f"| {sum(r['claimed_done'] and not r['passed'] for r in mine)} "
                   f"| {statistics.median(r['seconds'] for r in mine):.0f} s "
                   f"| ${statistics.median(r['usd'] for r in mine):.4f} | ${sum(r['usd'] for r in mine):.4f} |")
-    print("\n| Task | " + " | ".join(AGENTS) + " |\n| --- | --- | --- |")
+    print("\n| Task | " + " | ".join(agents) + " |\n| --- |" + " --- |" * len(agents))
     for task in sorted({r["task"] for r in records}):
-        cells = [[r for r in records if (r["agent"], r["task"]) == (agent, task)] for agent in AGENTS]
+        cells = [[r for r in records if (r["agent"], r["task"]) == (agent, task)] for agent in agents]
         print(f"| {task} | " + " | ".join(f"{sum(r['passed'] for r in c)}/{len(c)}" for c in cells) + " |")
 
 
@@ -224,7 +299,7 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--tasks", default="")
-    parser.add_argument("--agents", default=",".join(AGENTS))
+    parser.add_argument("--agents", default="persist,roboomp")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--total-usd", type=float, default=3.0)

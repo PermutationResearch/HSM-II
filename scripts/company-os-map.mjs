@@ -85,7 +85,8 @@ export function isTestPath(path) {
 export function countLines(buffer) {
   if (buffer.length === 0) return 0;
   let lines = 0;
-  for (const byte of buffer) if (byte === 10) lines += 1;
+  // indexOf runs natively; a loop over every byte took most of the time of a map.
+  for (let at = buffer.indexOf(10); at !== -1; at = buffer.indexOf(10, at + 1)) lines += 1;
   return buffer[buffer.length - 1] === 10 ? lines : lines + 1;
 }
 

@@ -1,0 +1,299 @@
+namespace agent
+
+@derive(Copy, Eq, std.Json)
+pub enum Engine { Claude, Codex, Omp, Local }
+
+/// How to reach a model, and what it was told.
+pub struct Mind {
+    pub engine: Engine
+    pub model: str
+    /// For `Local`: where an OpenAI-style server listens.
+    pub url: str
+    pub rules: str
+    /// Our own folder for this run, out of the agent's reach.
+    pub desk: str
+    /// This program, which the engines start again to serve the tools.
+    pub me: str
+}
+
+/// One turn: from a prompt until the model stops by itself.
+pub struct Turn {
+    pub said: str
+    /// Names the conversation, to go on with it.
+    pub talk: str
+    /// Dollars, where the engine says.
+    pub cost: f64
+    /// Why it stopped early, if it did.
+    pub trouble: str = ""
+}
+
+@derive(std.Json)
+priv struct ClaudeReply { is_error: bool = false, subtype: str = "", result: str = "", session_id: str = "", total_cost_usd: f64 = 0.0 }
+
+/// The Claude program from the PATH, `$CLAUDE_BIN`, or the desktop app.
+pub fn claude_program() -> Option<str> needs { Machine } {
+    if std.sys.Env.var("CLAUDE_BIN") is .Some(given) && !given.is_empty() { return .Some(given) }
+    if std.sys.which("claude", .BinaryOnly) is .Some(found) { return .Some(found) }
+    if std.sys.Env.var("CLAUDE_CODE_EXECPATH") is .Some(given) && !given.is_empty() { return .Some(given) }
+    // The app has kept its versions in one folder and then in the other.
+    let app = std.path.join(std.sys.Env.var("HOME") ?? "", "Library/Application Support/Claude")
+    let newest: Option<str> = .None
+    let at: i64 = 0
+    for folder in ["claude-code-fixed", "claude-code"] {
+        for e in std.sys.Fs.list(std.path.join(app, folder)) ?? [] {
+            let program = std.path.join(app, "$folder/${e.name}/claude.app/Contents/MacOS/claude")
+            let .Ok(found) = try std.sys.Fs.stat(program) else { continue }
+            if newest is .None || found.modified.ns > at { newest = .Some(program); at = found.modified.ns }
+        }
+    }
+    newest
+}
+
+priv fn Shop.server_words(s: Shop) -> Vec<str> {
+    ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
+}
+
+/// Runs a program and gives back its output even if it fails.
+priv fn listen(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machine } fails { Failed } {
+    let c = cmd.clone()
+    c.timeout_ns = seconds * 1_000_000_000
+    try { std.sys.Process.run_status(c)? } catch {
+        std.sys.IoError { kind, .. } if kind is .TimedOut => fail Failed { why: "out of time" },
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${cmd.program}: ${kind.message()}" },
+    }
+}
+
+pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    match m.engine {
+        .Claude => m.claude(s, prompt, talk, budget, seconds)?,
+        .Codex => m.codex(s, prompt, talk, seconds)?,
+        .Omp => m.omp(s, prompt, talk, budget, seconds)?,
+        .Local => m.local(s, prompt, talk, seconds)?,
+    }
+}
+
+/// Claude runs its own loop, with no tools but ours.
+priv fn Mind.claude(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let program = claude_program() ?? fail Failed { why: "the Claude program is not installed; set CLAUDE_BIN" }
+    let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())}}}}"
+    let cmd = std.sys.command("/usr/bin/env")
+    // Our few tools are always needed, so they should not have to be looked up.
+    for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
+    if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !talk.is_empty() { std.sys.arg(mut cmd, "--resume"); std.sys.arg(mut cmd, talk) }
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, prompt)
+    std.sys.in_dir(mut cmd, s.root)
+    let out = listen(cmd, seconds)?
+    let read = try std.json.decode<ClaudeReply>(std.text.trim(out.stdout))
+    let .Ok(r) = read else { fail Failed { why: "claude: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
+    let trouble = if r.is_error || r.subtype.starts_with("error") { if r.result.is_empty() { r.subtype.clone() } else { r.result.clone() } } else { "" }
+    Turn { said: r.result.clone(), talk: r.session_id.clone(), cost: r.total_cost_usd, trouble }
+}
+
+@derive(std.Json)
+priv struct CodexItem { type: str = "", text: str = "" }
+@derive(std.Json)
+priv struct CodexError { message: str = "" }
+@derive(std.Json)
+priv struct CodexEvent { type: str = "", thread_id: str = "", item: CodexItem = CodexItem {}, message: str = "", error: CodexError = CodexError {} }
+
+/// Codex runs its own loop. Its shell is turned off, and its own sandbox
+/// allows no writes, so changes go through our tools.
+priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed" }
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "exec")
+    if !talk.is_empty() { std.sys.arg(mut cmd, "resume") }
+    for a in ["--json", "--ignore-user-config", "--skip-git-repo-check", "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
+        "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
+        "-c", "mcp_servers.agent.command=${std.json.encode(m.me)}", "-c", "mcp_servers.agent.args=${std.json.encode(s.server_words())}",
+        "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
+        "-c", "developer_instructions=${std.json.encode(m.rules)}"] { std.sys.arg(mut cmd, a) }
+    if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    std.sys.arg(mut cmd, "--")
+    if !talk.is_empty() { std.sys.arg(mut cmd, talk) }
+    std.sys.arg(mut cmd, prompt)
+    std.sys.in_dir(mut cmd, s.root)
+    let out = listen(cmd, seconds)?
+    let turn = Turn { said: "", talk: talk.clone(), cost: 0.0 }
+    for line in std.text.lines(out.stdout) {
+        let read = try std.json.decode<CodexEvent>(line)
+        let .Ok(e) = read else { continue }
+        match e.type {
+            "thread.started" => turn.talk = e.thread_id.clone(),
+            "item.completed" => if e.item.type == "agent_message" { turn.said = e.item.text.clone() },
+            "error" => turn.trouble = e.message.clone(),
+            "turn.failed" => turn.trouble = e.error.message.clone(),
+            "turn.completed" => turn.trouble = "",
+            _ => {},
+        }
+    }
+    if turn.talk.is_empty() { fail Failed { why: "codex: ${clip(std.text.trim(out.stderr), 600)}" } }
+    turn
+}
+
+@derive(std.Json)
+priv struct OmpPart { type: str = "", text: str = "" }
+@derive(Copy, std.Json)
+priv struct OmpCost { total: f64 = 0.0 }
+@derive(Copy, std.Json)
+priv struct OmpUsage { cost: OmpCost = OmpCost {} }
+@derive(std.Json)
+priv struct OmpMessage { role: str = "", content: Vec<OmpPart> = [], usage: OmpUsage = OmpUsage {}, errorMessage: str = "" }
+@derive(std.Json)
+priv struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {} }
+
+/// omp runs its own loop, with any model it is logged in to and no tools but
+/// ours. It works in our folder, where it finds them and keeps its session.
+priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let named = std.sys.Env.var("OMP_BIN") ?? ""
+    let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
+    let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000}}}"
+    let home = std.path.join(m.desk, "omp")
+    let settings = std.path.join(home, ".omp")
+    try {
+        if !std.sys.Fs.exists(home)? { std.sys.Fs.create_dir_mode(home, 448)? }
+        if !std.sys.Fs.exists(settings)? { std.sys.Fs.create_dir_mode(settings, 448)? }
+        std.sys.Fs.write_atomic(std.path.join(settings, "mcp.json"), servers)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $home: ${kind.message()}" } }
+    let cmd = std.sys.command(program)
+    for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
+        "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
+    if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
+    std.sys.arg(mut cmd, prompt)
+    std.sys.in_dir(mut cmd, home)
+    let out = listen(cmd, seconds)?
+    let turn = Turn { said: "", talk: "", cost: 0.0 }
+    for line in std.text.lines(out.stdout) {
+        let read = try std.json.decode<OmpEvent>(line)
+        let .Ok(e) = read else { continue }
+        if e.type != "message_end" || e.message.role != "assistant" { continue }
+        turn.talk = "omp"
+        turn.cost += e.message.usage.cost.total
+        // An answer after an error means that trying again worked.
+        turn.trouble = e.message.errorMessage.clone()
+        for part in e.message.content { if part.type == "text" { turn.said = part.text.clone() } }
+    }
+    if turn.talk.is_empty() { fail Failed { why: "omp: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
+    turn
+}
+
+@derive(std.Json)
+priv struct Called { name: str = "", arguments: str = "{}" }
+@derive(std.Json)
+priv struct ToolCall { id: str = "", function: Called = Called {} }
+@derive(std.Json)
+priv struct Message { content: Option<str> = .None, tool_calls: Option<Vec<ToolCall>> = .None }
+@derive(std.Json)
+priv struct Choice { message: Message = Message {} }
+@derive(std.Json)
+priv struct Completion { choices: Vec<Choice> = [] }
+@derive(std.Json)
+priv struct Offered { name: str, description: str, inputSchema: std.json.Value }
+
+priv const MOST_CALLS: u64 = 200
+/// About 100,000 tokens. Beyond it the oldest tool answers are dropped.
+priv const MOST_TALK: u64 = 400_000
+
+/// The loop itself, for a model that only answers: ask, do what it asks, and
+/// tell it how that went, until it asks for nothing more.
+priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    if m.model.is_empty() { fail Failed { why: "--engine local needs --model" } }
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    let kept = std.path.join(m.desk, "talk.json")
+    let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(m.rules)}}"]
+    if !talk.is_empty() {
+        let text = std.sys.Fs.read_text(kept) ?? fail Failed { why: "the conversation so far is gone" }
+        messages = std.text.lines(text)
+    }
+    messages.push("{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}")
+    let tools: Vec<str> = []
+    for t in std.json.decode<Vec<Offered>>(TOOLS) ?? [] {
+        tools.push("{\"type\":\"function\",\"function\":{\"name\":\"${t.name}\",\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
+    }
+    let said: str = ""
+    let trouble = "it made $MOST_CALLS requests without finishing"
+    for round in 0..MOST_CALLS {
+        let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+        if left <= 0 { trouble = "out of time"; break }
+        shorten(mut messages)
+        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[${std.text.join(tools, ",")}]}"
+        let reply = m.post(body, left.to_u64())?
+        let read = try std.json.decode<Completion>(reply)
+        let .Ok(done) = read else { fail Failed { why: "the model server gave an answer that is not understood: ${clip(reply, 400)}" } }
+        if done.choices.is_empty() { fail Failed { why: "the model server gave no answer: ${clip(reply, 400)}" } }
+        let answer: view Message = done.choices[0].message
+        let content: str = match answer.content { .Some(t) => t.clone(), .None => "" }
+        let calls: Vec<ToolCall> = answer.tool_calls ?? []
+        if calls.is_empty() {
+            messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)}}")
+            said = content.clone()
+            trouble = ""
+            break
+        }
+        let named: Vec<str> = []
+        let answers: Vec<str> = []
+        let n: u64 = 0
+        for c in calls {
+            // Some servers give no id.
+            let id = if c.id.is_empty() { "call-$round-$n" } else { c.id.clone() }
+            n += 1
+            named.push("{\"id\":${std.json.encode(id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
+            let sound = try std.json.Value.parse(c.function.arguments)
+            let text: str = "Failed: the arguments are not JSON"
+            if sound is .Ok(_) {
+                let went = try s.act(id, c.function.name, c.function.arguments)
+                text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
+            }
+            answers.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(text)}}")
+        }
+        messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]}")
+        for a in answers { messages.push(a.clone()) }
+    }
+    try { std.sys.Fs.write_atomic(kept, std.text.join(messages, "\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $kept: ${kind.message()}" } }
+    Turn { said, talk: kept, cost: 0.0, trouble }
+}
+
+priv fn shorten(mut messages: Vec<str>) {
+    let total: u64 = 0
+    for m in messages { total += m.len() }
+    let k: u64 = 0
+    while total > MOST_TALK && k + 10 < messages.len() {
+        let end = std.text.find(messages[k], "\",\"content\":") ?? messages[k].len()
+        if messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {
+            let short = "${messages[k][0..end]}\",\"content\":\"[dropped to save room; ask again if you need it]\"}"
+            total = total - messages[k].len() + short.len()
+            messages[k] = short
+        }
+        k += 1
+    }
+}
+
+/// Sends a request with curl, which has a tested TLS and tries again when the
+/// server is busy. The key goes in a file
+/// only we can read, not on the command line.
+priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    let data = std.path.join(m.desk, "request.json")
+    let config = std.path.join(m.desk, "curl")
+    let answer = std.path.join(m.desk, "answer.json")
+    let key = std.sys.Env.var("AGENT_API_KEY") ?? ""
+    if key.contains("\n") || key.contains("\"") { fail Failed { why: "AGENT_API_KEY has characters no key has" } }
+    let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
+    try {
+        std.sys.Fs.write_atomic(data, body)?
+        std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n$sign")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
+    let went = try listen(cmd, seconds + 5)
+    // It may hold the server's key.
+    try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }
+    let out = went?
+    // curl makes no file when it cannot connect.
+    let text = std.sys.Fs.read_text(answer) ?? ""
+    let _ = try std.sys.Fs.remove(answer)
+    if !(out.status is .Code { code: 0 }) { fail Failed { why: "the model server: ${clip(std.text.trim("${out.stderr}\n$text"), 600)}" } }
+    text
+}

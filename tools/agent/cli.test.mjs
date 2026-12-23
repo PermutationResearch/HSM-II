@@ -1,0 +1,334 @@
+// Runs the built program with a stand-in model. Build this and ../checkout first:
+//   blood build -o agent && node --test cli.test.mjs
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+
+const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
+const CHECKOUT = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "../checkout/checkout");
+
+/** A folder with a project in it, and places of our own for everything else. */
+function lab(t) {
+  const root = realpathSync(mkdtempSync(join(homedir(), ".agent-test-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const d of ["src", "tmp"]) mkdirSync(join(root, d));
+  writeFileSync(join(root, "src/greet.txt"), "hello\n");
+  const env = {
+    ...process.env,
+    AGENT_STATE: join(root, "state"),
+    CHECKOUT_BIN: CHECKOUT,
+    CHECKOUTS_DIR: join(root, "work"),
+    CHECKOUTS_STATE: join(root, "checkouts"),
+    CODE_INDEX_DB: join(root, "index.sqlite"),
+    HSM_COMPANY_OS_NATIVE_GUARD_HOOK: "",
+    HSM_PAPERCUT_FILE: join(root, "papercuts.md"),
+    SECRET_KEY: "leaked",
+  };
+  return { root, src: join(root, "src"), env };
+}
+
+/** Calls tools through the server, one after the other. */
+function tools(l, calls, env = {}) {
+  const lines = calls.map(([name, args], id) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }));
+  const r = spawnSync(BIN, ["tools", "--root", l.src, "--scratch", join(l.root, "tmp"), "--log", join(l.root, "log")], {
+    input: `${lines.join("\n")}\n`, encoding: "utf8", env: { ...l.env, ...env }, timeout: 60_000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim().split("\n").map((line) => {
+    const { result } = JSON.parse(line);
+    return { bad: result.isError, text: result.content[0].text };
+  });
+}
+const sh = (command, more = {}) => ["bash", { command, ...more }];
+
+test("files can be read, edited and written", (t) => {
+  const l = lab(t);
+  const r = tools(l, [
+    ["edit", { path: "greet.txt", old: "hello", new: "goodbye" }],
+    ["read", { path: "greet.txt" }],
+    ["write", { path: "new dir/b", content: "x\nx\n" }],
+    ["edit", { path: "new dir/b", old: "x", new: "y" }],
+    ["edit", { path: "new dir/b", old: "x", new: "y", all: true }],
+    ["edit", { path: "greet.txt", old: "  goodbye", new: "z" }],
+    ["read", { path: "missing" }],
+    ["nonsense", {}],
+    ["edit", { path: "greet.txt" }],
+  ]);
+  assert.deepEqual(r.map((x) => x.bad), [false, false, false, true, false, true, true, true, true]);
+  assert.equal(r[1].text, "1\tgoodbye\n");
+  assert.match(r[3].text, /occurs 2 times/);
+  assert.match(r[5].text, /Line 1 has its first line with other spaces/);
+  assert.equal(readFileSync(join(l.src, "new dir/b"), "utf8"), "y\ny\n");
+});
+
+test("no tool reaches outside the checkout", async (t) => {
+  const l = lab(t);
+  const out = join(l.root, "outside");
+  writeFileSync(out, "mine\n");
+  writeFileSync(join(l.root, ".env"), "KEY=1\n");
+  symlinkSync(out, join(l.src, "link"));
+  symlinkSync(join(l.root, ".env"), join(l.src, "settings"));
+  const server = spawn(process.execPath, ["-e", "require('http').createServer((q,s)=>s.end('reached')).listen(0,'127.0.0.1',function(){console.log(this.address().port)})"]);
+  t.after(() => server.kill());
+  const port = String((await once(server.stdout, "data"))[0]).trim();
+  const other = spawn("sleep", ["30"]);
+  t.after(() => other.kill());
+  const r = tools(l, [
+    sh(`echo x > '${out}'`),
+    sh("echo x > link"),
+    ["write", { path: "link", content: "x" }],
+    ["write", { path: "../outside", content: "x" }],
+    ["edit", { path: out, old: "mine", new: "x" }],
+    ["read", { path: "settings" }],
+    sh("cat settings"),
+    sh("ls ~/.ssh"),
+    sh(`curl -sS -m 5 http://127.0.0.1:${port}/`),
+    sh(`kill ${other.pid}`),
+    sh("open -a Calculator"),
+    sh(`rm '${out}'`),
+  ]);
+  assert.deepEqual(r.filter((x) => !x.bad), []);
+  assert.equal(readFileSync(out, "utf8"), "mine\n");
+  assert.equal(other.exitCode, null);
+  assert.deepEqual(tools(l, [sh('echo "[$SECRET_KEY]"; echo ok > "$TMPDIR/x"')])[0], { bad: false, text: "[]\n" });
+});
+
+test("commands end: on time, when flooding, and with what they started", (t) => {
+  const l = lab(t);
+  const started = Date.now();
+  const r = tools(l, [sh("sleep 30", { timeout_seconds: 1 }), sh("yes"), sh("(sleep 2; echo late > late) & echo now"), sh("exit 3")]);
+  assert.match(r[0].text, /stopped after 1 seconds/);
+  assert.match(r[1].text, /more than 8 MB/);
+  assert.ok(r[1].text.length < 40_000);
+  assert.deepEqual(r[2], { bad: false, text: "now\n" });
+  assert.match(r[3].text, /exit 3/);
+  assert.ok(Date.now() - started < 20_000);
+  spawnSync("sleep", ["2.5"]);
+  assert.ok(!existsSync(join(l.src, "late")));
+});
+
+test("all of a long output can be read afterwards", (t) => {
+  const l = lab(t);
+  const [long] = tools(l, [sh("seq 20000")]);
+  assert.match(long.text, /characters left out/);
+  const path = /all of it is in (\S+)\]/.exec(long.text)?.[1];
+  const [middle] = tools(l, [sh(`sed -n 10000p '${path}'`)]);
+  assert.equal(middle.text.trim(), "10000");
+});
+
+test("Git commands that lose uncommitted work are refused", (t) => {
+  const l = lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.src });
+  const no = ["git checkout -- a", "git checkout .", "cd x && git restore a", "git reset --hard", "git clean -fd", "git -C . reset --hard HEAD"];
+  const yes = ["git status", "git checkout -b x", "git stash list", "git log --oneline || true"];
+  const r = tools(l, [...no, ...yes].map((c) => sh(c)));
+  assert.deepEqual(r.map((x) => /throws away/.test(x.text)), [...no.map(() => true), ...yes.map(() => false)]);
+});
+
+test("a papercut is one entry, and every action is on the record", (t) => {
+  const l = lab(t);
+  tools(l, [["papercut", { summary: "a\nb", context: "c", category: "friction" }], sh("echo hi")]);
+  assert.match(readFileSync(l.env.HSM_PAPERCUT_FILE, "utf8"), /^- \S+ \[friction\] a b\n {2}- Context: c\n {2}- Working directory: .*\n$/);
+  const log = readFileSync(join(l.root, "log"), "utf8").trim().split("\n").map((x) => JSON.parse(x));
+  assert.deepEqual(log.map((x) => [x.tool, x.failed]), [["papercut", false], ["bash", false]]);
+});
+
+test("a governed action needs leave before and a receipt after", (t) => {
+  const l = lab(t);
+  const asked = join(l.root, "asked");
+  const hook = join(l.root, "hook.py");
+  writeFileSync(hook, `import json,sys
+p=json.load(sys.stdin)
+open(${JSON.stringify(asked)},"a").write(sys.argv[1]+" "+p["tool_name"]+"\\n")
+c=p["tool_input"].get("command","")
+if "crash" in c: sys.exit(1)
+if sys.argv[1]=="pre": print(json.dumps({"allowed":"deny" not in c,"reason":"not today","action_id":"a1"}))
+else: print(json.dumps({"settled":"unsettled" not in c,"action_id":"a1"}))
+`);
+  const r = tools(l, [sh("echo ok"), sh("echo deny > d"), sh("echo crash > d"), sh("echo unsettled")], { HSM_COMPANY_OS_NATIVE_GUARD_HOOK: hook });
+  assert.deepEqual(r.map((x) => x.bad), [false, true, true, true]);
+  assert.match(r[1].text, /not today/);
+  assert.match(r[2].text, /governance unavailable/);
+  assert.ok(!existsSync(join(l.src, "d")));
+  assert.equal(readFileSync(asked, "utf8"), "pre bash\npost bash\npre bash\npre bash\npre bash\npost bash\n");
+});
+
+/** Runs a task against a model that plays these steps, whatever it is asked. */
+async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = null) {
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
+    asked.push({ body, auth: req.headers.authorization });
+    const step = steps[asked.length - 1] ?? "I am done.";
+    if (step === 401) return res.writeHead(401).end("usage limit");
+    if (step === 503) return res.writeHead(503).end("busy");
+    const call = (name, args) => ({ id: `c${asked.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } });
+    const message = typeof step === "string" ? { content: step } : { content: null, tool_calls: [call(...step)] };
+    res.end(JSON.stringify({ choices: [{ message }] }));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const child = spawn(BIN, resume ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume] : ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
+    env: { ...l.env, AGENT_API_KEY: "k-1" }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  let err = "";
+  child.stdout.setEncoding("utf8").on("data", (x) => { out += x; });
+  child.stderr.setEncoding("utf8").on("data", (x) => { err += x; });
+  const [code] = await once(child, "close");
+  return { code, out, err, asked, name: /checkout rm (\S+)/.exec(err)?.[1] };
+}
+
+test("a run that passes prints the diff and leaves the folder alone", async (t) => {
+  const l = lab(t);
+  writeFileSync(join(l.src, "AGENTS.md"), "Say please.\n");
+  const r = await play(t, l, [["edit", { path: "greet.txt", old: "hello", new: "goodbye" }], ["code_grep", { pattern: "goodbye" }], "Changed it."]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /-hello\n\+goodbye/);
+  assert.match(r.err, /apply: {3}checkout apply agent-/);
+  assert.equal(readFileSync(join(l.src, "greet.txt"), "utf8"), "hello\n");
+  const answers = r.asked.at(-1).body.messages.filter((m) => m.role === "tool").map((m) => m.content);
+  assert.match(answers[1], /greet\.txt:1:goodbye/);
+  assert.match(r.asked[0].body.messages[0].content, /Say please/);
+  assert.equal(r.asked[0].auth, "Bearer k-1");
+  const left = readdirSync(join(l.root, "state", r.name));
+  assert.ok(!left.includes("curl") && !left.includes("tmp"), "the key and the temporary files are gone");
+  assert.equal(spawnSync(CHECKOUT, ["apply", r.name], { env: l.env }).status, 0);
+  assert.equal(readFileSync(join(l.src, "greet.txt"), "utf8"), "goodbye\n");
+});
+
+test("a claim of being done is checked, and the model is sent back", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, ["All done!", ["write", { path: "greet.txt", content: "goodbye\n" }], "Now it is."]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /check failed \(exit 1\), round 1/);
+  assert.match(r.asked[1].body.messages.at(-1).content, /still fails/);
+});
+
+test("the model starts from the failing check, and a check that passes already is called out", async (t) => {
+  const l = lab(t);
+  const failing = await play(t, l, [], "echo no goodbye here; exit 3");
+  assert.match(failing.asked[0].body.messages[1].content, /Change the greeting[^]*exit 3[^]*no goodbye here/);
+  assert.doesNotMatch(failing.err, /passes already/);
+  const passing = await play(t, l, [], "true");
+  assert.match(passing.err, /the check passes already/);
+});
+
+test("a busy model server is asked again", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, [503, ["write", { path: "greet.txt", content: "goodbye\n" }], "Done."]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.asked.length, 3);
+});
+
+test("a run that was cut off goes on where it stopped", async (t) => {
+  const l = lab(t);
+  writeFileSync(join(l.src, "other.txt"), "x\n");
+  const cut = await play(t, l, [["write", { path: "other.txt", content: "half done\n" }], "Half.", 401]);
+  assert.equal(cut.code, 1);
+  assert.match(cut.err, /agent stopped: [^]*usage limit/);
+  assert.match(cut.err, /resume: {2}code-agent resume agent-/);
+  const on = await play(t, l, [["write", { path: "greet.txt", content: "goodbye\n" }], "Done."], undefined, cut.name);
+  assert.equal(on.code, 0, on.err);
+  const { messages } = on.asked[0].body;
+  assert.ok(messages.some((m) => m.content === "Half."), "it remembers the conversation");
+  assert.match(messages.at(-1).content, /earlier attempt/);
+  assert.match(on.out, /half done/);
+  assert.match(on.out, /\+goodbye/);
+  const done = await play(t, l, [], undefined, cut.name);
+  assert.equal(done.code, 0);
+  assert.equal(done.asked.length, 0, "a check that passes by now costs nothing");
+});
+
+test("another engine can take over a run", async (t) => {
+  const l = lab(t);
+  const claude = join(l.root, "claude");
+  const reply = { is_error: true, subtype: "error", result: "usage limit reached", session_id: "s-1", total_cost_usd: 0.01 };
+  writeFileSync(claude, `#!/bin/sh\necho '${JSON.stringify(reply)}'\n`, { mode: 0o755 });
+  const cut = spawnSync(BIN, ["run", "--model", "haiku", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, CLAUDE_BIN: claude }, encoding: "utf8" });
+  assert.equal(cut.status, 1);
+  assert.match(cut.stderr, /agent stopped: usage limit reached/);
+  const name = /code-agent resume (\S+)/.exec(cut.stderr)[1];
+  const on = await play(t, l, [["write", { path: "greet.txt", content: "goodbye\n" }], "Done."], undefined, name);
+  assert.equal(on.code, 0, on.err);
+  assert.equal(on.asked[0].body.model, "m");
+  assert.match(on.asked[0].body.messages[1].content, /Change the greeting/, "the new model is told the whole task");
+});
+
+test("omp gets our tools alone, and goes on with its session", (t) => {
+  const l = lab(t);
+  const omp = join(l.root, "omp");
+  const seen = join(l.root, "seen");
+  // Does nothing in its first round; the second time it edits through the tools it was given.
+  writeFileSync(omp, `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(seen)}, JSON.stringify(args) + "\\n");
+const { command, args: words } = JSON.parse(readFileSync(".omp/mcp.json", "utf8")).mcpServers.agent;
+if (args.includes("--continue")) {
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "write", arguments: { path: "greet.txt", content: "goodbye\\n" } } };
+  spawnSync(command, words, { input: JSON.stringify(call) + "\\n" });
+}
+const said = (errorMessage) => console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done." }], usage: { cost: { total: 0.01 } }, errorMessage } }));
+said("busy");
+said();
+`, { mode: 0o755 });
+  const r = spawnSync(BIN, ["run", "--engine", "omp", "--model", "some/model", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, OMP_BIN: omp }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /-hello\n\+goodbye/);
+  assert.match(r.stderr, /cost: +\$0\.040/);
+  const [first, second] = readFileSync(seen, "utf8").trim().split("\n").map((x) => JSON.parse(x));
+  assert.ok(first.includes("--tools=") && first.includes("--only-mcp") && first.includes("--no-extensions"), "no tools of its own");
+  assert.ok(!first.includes("--continue") && second.includes("--continue"));
+});
+
+test("Tern is told how a run goes, and nothing else is", (t) => {
+  const l = lab(t);
+  const claude = join(l.root, "claude");
+  writeFileSync(claude, `#!/bin/sh\necho goodbye > greet.txt\necho '{"result":"Done.","session_id":"s-1"}'\n`, { mode: 0o755 });
+  const states = (env) => {
+    // `script` gives the program a terminal.
+    const ran = spawnSync("/usr/bin/script", ["-q", "/dev/null", BIN, "run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, CLAUDE_BIN: claude, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.equal(ran.status, 0, ran.stdout);
+    return [...ran.stdout.matchAll(/\x1b\]7501;state=(\w+):title=([^:]+):msg=([^:]+)\x1b\\/g)].map((m) => [m[1], ...m.slice(2).map((x) => Buffer.from(x, "base64").toString())]);
+  };
+  assert.deepEqual(states({ TERN_PANE: "1" }), [["working", "Agent", "Change the greeting"], ["done", "Agent", "Ready to review: Change the greeting"]]);
+  assert.deepEqual(states({ TERN_PANE: undefined }), []);
+});
+
+test("the newest Claude of the desktop app is found", (t) => {
+  const l = lab(t);
+  for (const [slot, says, day] of [["a", "newer", 2], ["b", "older", 1]]) {
+    const dir = join(l.root, "Library/Application Support/Claude/claude-code-fixed", slot, "claude.app/Contents/MacOS");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "claude"), `#!/bin/sh\necho goodbye > greet.txt\necho '{"result":"${says}","session_id":"s-1"}'\n`, { mode: 0o755 });
+    utimesSync(join(dir, "claude"), day * 86400, day * 86400);
+  }
+  const env = { ...l.env, HOME: l.root, CLAUDE_BIN: "", CLAUDE_CODE_EXECPATH: "", PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
+  const ran = spawnSync(BIN, ["run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /newer/);
+});
+
+test("a run that gets nowhere stops, and fails", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, []);
+  assert.equal(r.code, 1);
+  assert.equal(r.asked.length, 2);
+  assert.match(r.err, /changed nothing in its last round/);
+  assert.doesNotMatch(r.err, /checkout apply/);
+});
+
+test("a model server that fails ends the run with the reason", (t) => {
+  const l = lab(t);
+  const r = spawnSync(BIN, ["run", "--engine", "local", "--model", "m", "--url", "http://127.0.0.1:9/v1", "--dir", l.src, "--check", "false", "x"], { env: l.env, encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /agent stopped: the model server: .*connect/i);
+});

@@ -1,0 +1,86 @@
+namespace flywheel
+
+/// Fingerprints of an issue's content. The ledger keeps no past states, so
+/// these show that an issue changed since it was read or cited. The recipes
+/// match scripts/lib/bead-fingerprint.mjs, so citations already written hold.
+priv fn digest(fields: str) -> str {
+    let bytes: [u8] = fields
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn scalar(mut out: str, key: str, value: str) {
+    let shown = if value.is_empty() { "null" } else { std.json.encode(value) }
+    out.push(",\"$key\":$shown")
+}
+
+/// Changes with every edit a person could see, for guarding writes.
+pub fn Issue.revision(i: Issue) -> str {
+    let out = "{\"schema\":\"hsm.bead_revision.v1\""
+    for pair in [
+        ("id", i.id.clone()), ("title", i.title.clone()), ("description", i.description.clone()), ("design", i.design.clone()),
+        ("acceptance_criteria", i.acceptance_criteria.clone()), ("notes", i.notes.clone()), ("status", i.status.clone()),
+    ] { scalar(mut out, pair.0, pair.1) }
+    out.push(",\"priority\":${i.priority}")
+    for pair in [
+        ("issue_type", i.issue_type.clone()), ("assignee", i.assignee.clone()), ("owner", i.owner.clone()),
+        ("close_reason", i.close_reason.clone()), ("external_ref", i.external_ref.clone()),
+    ] { scalar(mut out, pair.0, pair.1) }
+    out.push(",\"estimated_minutes\":${std.json.encode(i.estimated_minutes)}")
+    scalar(mut out, "defer_until", i.defer_until)
+    scalar(mut out, "deleted_at", i.deleted_at)
+    let labels = i.labels.clone()
+    labels.sort()
+    let edges = ["${e.depends_on_id}:${e.kind}" for e in i.dependencies]
+    edges.sort()
+    let last: u64 = 0
+    for c in i.comments { last = std.num.max(last, c.id) }
+    let last_comment = if i.comments.is_empty() { "null" } else { "$last" }
+    out.push(",\"labels\":${std.json.encode(labels)},\"dependencies\":${std.json.encode(edges)},\"comment_count\":${i.comments.len()},\"last_comment_id\":$last_comment}")
+    digest(out)
+}
+
+/// Changes only when the wording or the outcome does, for citing in lessons
+/// and gate results.
+pub fn Issue.citation(i: Issue) -> str {
+    let out = "{\"schema\":\"hsm.bead_citation.v1\""
+    for pair in [
+        ("id", i.id.clone()), ("title", i.title.clone()), ("description", i.description.clone()), ("design", i.design.clone()),
+        ("acceptance_criteria", i.acceptance_criteria.clone()), ("issue_type", i.issue_type.clone()), ("status", i.status.clone()),
+        ("close_reason", i.close_reason.clone()),
+    ] { scalar(mut out, pair.0, pair.1) }
+    out.push("}")
+    digest(out)
+}
+
+pub fn Issue.token(i: Issue) -> str {
+    let whole = i.citation()
+    "bead:${i.id}@${whole[0..12]}"
+}
+
+/// The state an issue must still be in for a change to go ahead.
+pub struct Guard { priv expected: Option<str> }
+
+pub fn Guard.of(expected: Option<str>) -> Guard fails { Refused } {
+    if expected is .Some(text) {
+        let bytes: [u8] = text
+        let ok = bytes.len() == 64
+        for b in bytes { ok = ok && (b >= '0' && b <= '9' || b >= 'a' && b <= 'f') }
+        if !ok { fail against("--if-revision requires a lowercase SHA-256 revision fingerprint") }
+    }
+    Guard { expected: expected.clone() }
+}
+
+/// Refuses unless `ids` is one issue, still as the caller read it.
+pub fn Ledger.check(l: Ledger, guard: Guard, ids: [str]) fails { Refused } {
+    let .Some(expected) = guard.expected else { return }
+    if ids.len() != 1 { fail against("--if-revision guards exactly one issue") }
+    let id = l.resolve(ids[0]) ?? ids[0].clone()
+    let actual = match l.find(id) { .Some(i) => i.revision(), .None => "" }
+    if actual == expected { return }
+    let found = if actual.is_empty() { "null" } else { "\"$actual\"" }
+    fail Refused {
+        code: "REVISION_CONFLICT", exit: 5,
+        why: "revision conflict on $id\n{\"schema\":\"hsm.br_governed.revision_conflict.v1\",\"bead_id\":${std.json.encode(id)},\"expected\":\"$expected\",\"actual\":$found}",
+        context: "{\"schema\":\"hsm.br_governed.revision_conflict.v1\",\"bead_id\":${std.json.encode(id)},\"expected\":\"$expected\",\"actual\":$found}",
+    }
+}

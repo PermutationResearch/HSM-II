@@ -1,0 +1,134 @@
+namespace codeindex
+
+/// Why something could not be done, in words for the person who asked.
+pub struct Failed { pub why: str }
+
+pub fn io_failed(what: str, e: std.sys.IoError) -> Failed { Failed { why: "$what: $e" } }
+
+@derive(Copy) @repr(transparent)
+pub struct DbHandle { priv raw: u64 }
+
+/// A prepared statement. It belongs to the [[Db]] that made it.
+@derive(Copy) @repr(transparent)
+pub struct Stmt { priv raw: u64 }
+
+/// The SQLite that ships with macOS. bridge.c holds the `ci_` calls.
+pub extern service Sqlite {
+    priv fn open(path: [u8]) -> Option<DbHandle> = "ci_open"
+    priv fn close(db: DbHandle) -> i32 = "sqlite3_close"
+    priv fn busy_timeout(db: DbHandle, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn error(db: DbHandle, mut out: [u8]) -> u64 = "ci_error"
+    priv fn prepare(db: DbHandle, sql: [u8]) -> Option<Stmt> = "ci_prepare"
+    priv fn rewind(q: Stmt) = "ci_rewind"
+    priv fn finalize(q: Stmt) -> i32 = "sqlite3_finalize"
+    priv fn bind_int(q: Stmt, at: i32, x: i64) -> i32 = "sqlite3_bind_int64"
+    priv fn bind_text(q: Stmt, at: i32, x: [u8]) -> i32 = "ci_bind_text"
+    priv fn bind_blob(q: Stmt, at: i32, x: [u8]) -> i32 = "ci_bind_blob"
+    priv fn step(q: Stmt) -> i32 = "sqlite3_step"
+    priv fn column_type(q: Stmt, at: i32) -> i32 = "sqlite3_column_type"
+    priv fn column_int(q: Stmt, at: i32) -> i64 = "sqlite3_column_int64"
+    priv fn column(q: Stmt, at: i32, mut out: [u8]) -> u64 = "ci_column"
+    priv fn last_insert(db: DbHandle) -> i64 = "sqlite3_last_insert_rowid"
+}
+
+priv const SQLITE_ROW: i32 = 100
+priv const SQLITE_DONE: i32 = 101
+priv const SQLITE_NULL: i32 = 5
+
+pub struct Db {
+    priv raw: DbHandle
+    /// Statements by their SQL, so each is compiled once.
+    priv prepared: Map<str, Stmt>
+}
+
+/// Opens an existing file. It may be empty.
+pub fn Db.open(path: str) -> Db needs { Sqlite } fails { Failed } {
+    let .Some(raw) = Sqlite.open(path) else { fail Failed { why: "cannot open the index $path" } }
+    let _ = Sqlite.busy_timeout(raw, 60_000)
+    Db { raw, prepared: Map.new() }
+}
+
+pub fn Db.close(move db: Db) needs { Sqlite } {
+    for q in db.prepared.values_view() { let _ = Sqlite.finalize(q) }
+    let _ = Sqlite.close(db.raw)
+}
+
+priv fn Db.failed(db: Db) -> Failed needs { Sqlite } {
+    let text: [u8; 512] = [0; 512]
+    let len = std.num.min(Sqlite.error(db.raw, mut text), 512)
+    Failed { why: "index: ${std.text.from_utf8_lossy(text[0..len])}" }
+}
+
+/// The statement for `sql`, ready to bind. A statement still in use must not be
+/// asked for again.
+pub fn Db.prepare(mut db: Db, sql: str) -> Stmt needs { Sqlite } fails { Failed } {
+    if db.prepared.get_view(sql) is .Some(known) {
+        let q = known.to_owned()
+        Sqlite.rewind(q)
+        return q
+    }
+    let .Some(q) = Sqlite.prepare(db.raw, sql) else { fail db.failed() }
+    db.prepared.insert(sql.clone(), q)
+    q
+}
+
+/// Runs a statement that returns no rows.
+pub fn Db.run(db: Db, q: Stmt) needs { Sqlite } fails { Failed } {
+    let done = Sqlite.step(q) == SQLITE_DONE
+    if !done {
+        let why = db.failed()
+        Sqlite.rewind(q)
+        fail why
+    }
+    Sqlite.rewind(q)
+}
+
+pub fn Db.exec(mut db: Db, sql: str) needs { Sqlite } fails { Failed } {
+    let q = db.prepare(sql)?
+    while db.next(q)? { }
+}
+
+/// Moves to the next row, or answers false after the last one.
+pub fn Db.next(db: Db, q: Stmt) -> bool needs { Sqlite } fails { Failed } {
+    let code = Sqlite.step(q)
+    if code == SQLITE_ROW { return true }
+    if code == SQLITE_DONE { return false }
+    let why = db.failed()
+    Sqlite.rewind(q)
+    fail why
+}
+
+/// The first column of the only row, if there is one.
+pub fn Db.one(db: Db, q: Stmt) -> Option<i64> needs { Sqlite } fails { Failed } {
+    if !db.next(q)? { return .None }
+    let x = q.int(0)
+    Sqlite.rewind(q)
+    .Some(x)
+}
+
+pub fn Db.last_insert(db: Db) -> i64 needs { Sqlite } { Sqlite.last_insert(db.raw) }
+
+/// Parameters count from 1 and columns from 0, as in SQLite.
+pub fn Stmt.bind_int(q: Stmt, at: i32, x: i64) needs { Sqlite } { let _ = Sqlite.bind_int(q, at, x) }
+pub fn Stmt.bind_text(q: Stmt, at: i32, x: str) needs { Sqlite } { let _ = Sqlite.bind_text(q, at, x) }
+pub fn Stmt.bind_blob(q: Stmt, at: i32, x: [u8]) needs { Sqlite } { let _ = Sqlite.bind_blob(q, at, x) }
+
+/// Leaves the parameter null when `x` is none.
+pub fn Stmt.bind_option(q: Stmt, at: i32, x: Option<str>) needs { Sqlite } {
+    if x is .Some(text) { q.bind_text(at, text) }
+}
+
+pub fn Stmt.int(q: Stmt, at: i32) -> i64 needs { Sqlite } { Sqlite.column_int(q, at) }
+pub fn Stmt.is_null(q: Stmt, at: i32) -> bool needs { Sqlite } { Sqlite.column_type(q, at) == SQLITE_NULL }
+
+/// Copies as much of a value as fits in `out` and returns its whole length.
+pub fn Stmt.bytes(q: Stmt, at: i32, mut out: [u8]) -> u64 needs { Sqlite } { Sqlite.column(q, at, mut out) }
+
+pub fn Stmt.text(q: Stmt, at: i32) -> str needs { Sqlite } {
+    let short: [u8; 256] = [0; 256]
+    let len = q.bytes(at, mut short)
+    if len <= 256 { return std.text.from_utf8_lossy(short[0..len]) }
+    let long = std.bytes.Bytes.zeroed(len)
+    let _ = q.bytes(at, mut long.slice_mut(0, len))
+    std.text.from_utf8_lossy(long)
+}

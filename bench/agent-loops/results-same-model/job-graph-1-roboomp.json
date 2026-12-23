@@ -1,0 +1,74 @@
+{
+ "agent": "roboomp",
+ "task": "job-graph",
+ "repeat": 1,
+ "model": "openai-codex/gpt-6-luna",
+ "exit": 0,
+ "seconds": 227.2,
+ "usd": 0.016599,
+ "replies": 37,
+ "input": 34658,
+ "cached": 971971,
+ "output": 6826,
+ "models": [
+  "openai-codex/gpt-6-luna"
+ ],
+ "accounts": [
+  2
+ ],
+ "refused": null,
+ "roboomp": {
+  "comments": [
+   {
+    "id": 100,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Looking into this, will report back with a repro.",
+    "created_at": "2026-12-22T00:00:00Z"
+   },
+   {
+    "id": 101,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Reproduced both cases. A rejected `work()` is not handled, and the unresolved dependent stays in `waiting`; a dependency cycle also leaves every job waiting. The scheduler currently never records `failed`/`skipped`, and validation checks missing dependencies but not cycles.",
+    "created_at": "2026-12-22T00:00:00Z"
+   },
+   {
+    "id": 102,
+    "user": {
+     "login": "bench-bot"
+    },
+    "body": "Fixed in PR #7: https://example.invalid/7",
+    "created_at": "2026-12-22T00:00:00Z"
+   }
+  ],
+  "labels": [],
+  "pulls": [
+   {
+    "id": 7,
+    "number": 7,
+    "html_url": "https://example.invalid/7",
+    "state": "open",
+    "head": {
+     "ref": "farm/0b924373/failed-job-hangs-run"
+    },
+    "base": {
+     "ref": "main"
+    },
+    "title": "fix(scheduler): settle failed jobs and reject dependency cycles",
+    "body": "## Repro\nA rejected job with a dependent and an unrelated job leaves `run()` pending (recorded as `Rejected job leaves run pending`). Two jobs depending on each other also leave `run()` pending (`Dependency cycle leaves run pending`).\n\n## Cause\n`src/index.js` only handles fulfilled work promises and only schedules jobs whose dependencies are `done`; `src/validate.js` checked missing dependencies but did not detect cycles.\n\n## Fix\nRecord rejected work as `failed`, mark dependents (including transitive dependents) `skipped`, and validate dependency cycles before starting work.\n\n## Verification\n`node --test` \u2014 4 tests passed, 0 failed. Covers failed jobs, transitive skipping, unrelated jobs, and rejecting cycles before work starts.\n\nFixes #1"
+   }
+  ],
+  "unanswered": [],
+  "error": null,
+  "state": "opened"
+ },
+ "diff": "diff --git a/src/index.js b/src/index.js\nindex f60720e..73b0510 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -11,13 +11,22 @@ export function run(jobs, { limit = 2 } = {}) {\n       for (const name of waiting) {\n         if (active >= limit) return\n         const { needs = [], work } = jobs[name]\n+        if (needs.some((need) => results[need]?.status === 'failed' || results[need]?.status === 'skipped')) {\n+          waiting.delete(name)\n+          results[name] = { status: 'skipped' }\n+          continue\n+        }\n         if (!needs.every((need) => results[need]?.status === 'done')) continue\n         waiting.delete(name)\n         active++\n-        work().then((value) => {\n+        Promise.resolve().then(work).then((value) => {\n           results[name] = { status: 'done', value }\n           active--\n           next()\n+        }, (error) => {\n+          results[name] = { status: 'failed', error }\n+          active--\n+          next()\n         })\n       }\n     }\ndiff --git a/src/validate.js b/src/validate.js\nindex 4004435..a574dc3 100644\n--- a/src/validate.js\n+++ b/src/validate.js\n@@ -4,4 +4,15 @@ export function validate(jobs) {\n       if (!jobs[need]) throw new Error(`${name} needs unknown job ${need}`)\n     }\n   }\n+  const visiting = new Set()\n+  const visited = new Set()\n+  const visit = (name) => {\n+    if (visiting.has(name)) throw new Error(`dependency cycle at ${name}`)\n+    if (visited.has(name)) return\n+    visiting.add(name)\n+    for (const need of jobs[name].needs ?? []) visit(need)\n+    visiting.delete(name)\n+    visited.add(name)\n+  }\n+  for (const name of Object.keys(jobs)) visit(name)\n }\ndiff --git a/test/index.test.js b/test/index.test.js\nindex 5ba70af..8bdec21 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -13,3 +13,26 @@ test('runs in dependency order', async () => {\n test('no jobs', async () => {\n   assert.deepEqual(await run({}), {})\n })\n+\n+test('failed jobs are reported, dependents are skipped, unrelated jobs finish', async () => {\n+  const failure = new Error('boom')\n+  const results = await run({\n+    failed: { work: async () => { throw failure } },\n+    dependent: { needs: ['failed'], work: async () => assert.fail('skipped job ran') },\n+    independent: { work: async () => 'ok' },\n+    transitive: { needs: ['dependent'], work: async () => assert.fail('skipped job ran') },\n+  })\n+  assert.deepEqual(results.failed, { status: 'failed', error: failure })\n+  assert.deepEqual(results.dependent, { status: 'skipped' })\n+  assert.deepEqual(results.transitive, { status: 'skipped' })\n+  assert.deepEqual(results.independent, { status: 'done', value: 'ok' })\n+})\n+\n+test('rejects dependency cycles before starting work', async () => {\n+  let started = false\n+  assert.throws(() => run({\n+    a: { needs: ['b'], work: async () => { started = true } },\n+    b: { needs: ['a'], work: async () => { started = true } },\n+  }), /dependency cycle/)\n+  assert.equal(started, false)\n+})\n",
+ "passed": false,
+ "test_output": "\u2714 dependents of a failure are skipped, others run (1.149708ms)\n\u2716 skipped work never starts (2000.419833ms)\n\u2714 a job that throws synchronously is a failure (0.479375ms)\n\u2714 a cycle rejects before any work starts (0.280333ms)\n\u2714 a self dependency rejects (0.087084ms)\n\u2716 problems are reported as a rejected promise (0.058875ms)\n\u2714 a shared dependency is not a cycle, and the limit holds (16.807208ms)\n\u2716 all results are present when everything after a failure is skipped (2001.468ms)\n\u2714 runs in dependency order (0.693917ms)\n\u2714 no jobs (0.06275ms)\n\u2139 tests 10\n\u2139 suites 0\n\u2139 pass 7\n\u2139 fail 3\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 4057.648292\n\n\u2716 failing tests:\n\ntest at test/hidden.test.js:20:1\n\u2716 skipped work never starts (2000.419833ms)\n  Error: hung\n      at Timeout.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpw8j6kknn/tree/test/hidden.test.js:7:77)\n      at listOnTimeout (node:internal/timers:685:17)\n      at process.processTimers (node:internal/timers:618:7)\n\ntest at test/hidden.test.js:42:1\n\u2716 problems are reported as a rejected promise (0.058875ms)\n  Error: a needs unknown job missing\n      at validate (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpw8j6kknn/tree/src/validate.js:4:30)\n      at run (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpw8j6kknn/tree/src/index.js:4:3)\n      at TestContext.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpw8j6kknn/tree/test/hidden.test.js:43:19)\n      at Test.runInAsyncScope (node:async_hooks:227:14)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)\n      at Test.postRun (node:internal/test_runner/test:1542:19)\n      at Test.run (node:internal/test_runner/test:1467:12)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)\n\ntest at test/hidden.test.js:60:1\n\u2716 all results are present when everything after a failure is skipped (2001.468ms)\n  Error: hung\n      at Timeout.<anonymous> (file:///private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpw8j6kknn/tree/test/hidden.test.js:7:77)\n      at listOnTimeout (node:internal/timers:685:17)\n      at process.processTimers (node:internal/timers:618:7)\n",
+ "claimed_done": true,
+ "saw_answers": false,
+ "log_tail": "is%3Apr+is%3Amerged+%22failed+job%22+OR+%22nightly+run%22+OR+dependency+OR+cycle&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+}

@@ -1,0 +1,61 @@
+namespace flywheel
+
+/// Turns a call written for the older `bv`, whose reports were options, into
+/// one for this program. Returns none if `words` is no such call.
+pub fn from_bv(words: [str]) -> Option<Vec<str>> fails { Refused } {
+    let name: Vec<str> = []
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        // Go programs take one dash or two.
+        let word = if words[i].starts_with("--") || !words[i].starts_with("-") { words[i].clone() } else { "-${words[i]}" }
+        let value = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        match word {
+            "--version" => if words.len() == 1 && words[0] == "-version" { return .Some(["version"]) } else { return .None },
+            "--robot-next" => name = ["next"],
+            "--robot-triage" => name = ["triage"],
+            "--robot-triage-by-label" | "--robot-label-health" | "--robot-label-attention" => name = ["triage", "--by-label"],
+            "--robot-plan" | "--robot-triage-by-track" => name = ["plan"],
+            "--robot-priority" => name = ["priority"],
+            "--robot-graph" => name = ["graph"],
+            "--robot-insights" => name = ["insights"],
+            "--robot-alerts" => name = ["alerts"],
+            "--robot-capacity" => name = ["capacity"],
+            "--robot-history" => name = ["history"],
+            "--robot-file-hotspots" => name = ["hotspots"],
+            "--robot-schema" => name = ["capabilities"],
+            "--robot-docs" => { name = ["capabilities"]; i += 1 },
+            "--robot-orphans" => name = ["orphans"],
+            "--robot-suggest" => name = ["suggest"],
+            "--robot-label-flow" => name = ["label-flow"],
+            "--robot-sprint-list" => name = ["sprints"],
+            "--robot-metrics" => name = ["metrics"],
+            "--robot-forecast" => { name = if value.is_empty() || value == "all" { ["forecast"] } else { ["forecast", value] }; i += 1 },
+            "--export-graph" => { name = ["export-graph", value]; i += 1 },
+            "--agent-brief" => { name = ["export-brief", value]; i += 1 },
+            "--graph-title" => { rest.push("--title"); rest.push(value); i += 1 },
+            "--graph-preset" => { rest.push("--preset"); rest.push(value); i += 1 },
+            // The file's ending says the format.
+            "--graph-format" => i += 1,
+            "--robot-drift" | "--check-drift" => name = ["drift"],
+            "--bead-history" => { name = ["history", value]; i += 1 },
+            "--history-since" => { rest.push("--since"); rest.push(value); i += 1 },
+            "--save-baseline" => { name = ["baseline", "--why", value]; i += 1 },
+            "--as-of" => { rest.push("--as-of"); rest.push(value); i += 1 },
+            "--agents" => { rest.push("--agents"); rest.push(value); i += 1 },
+            "--hotspots-limit" => { rest.push("--limit"); rest.push(value); i += 1 },
+            "--format" | "--robot-max-results" => i += 1,
+            _ => {
+                if word.starts_with("--robot-") || word.starts_with("--export-") { fail against("$word was not carried over from bv; `flywheel --help` lists the reports") }
+                if name.is_empty() { return .None }
+                fail against("unknown option $word")
+            },
+        }
+        i += 1
+    }
+    if name.is_empty() { return .None }
+    let out: Vec<str> = ["--json"]
+    out.append_move(name)
+    out.append_move(rest)
+    .Some(out)
+}

@@ -1,0 +1,110 @@
+namespace codeindex
+
+/// A search waits for the batches before it. Filling an index went as fast with
+/// 2 as with 32, where most searches gave up on the model.
+priv const EMBED_BATCH: u64 = 2
+
+@derive(Copy, Eq)
+pub struct Synced {
+    pub checkout: i64
+    pub files: u64
+    pub updated: u64
+    pub removed: u64
+}
+
+/// Re-indexes what changed since the last sync. `root` must have no links in it.
+/// The write lock is taken only when something did, so searches that find
+/// nothing new never wait for each other.
+pub fn sync(mut db: Db, root: str) -> Synced
+    needs { Sqlite, TreeSitter, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let known = find_checkout(mut db, root)?
+    let before = if known is .Some(id) { load_tree(mut db, id)? } else { Tree { files: [] } }
+    let after = Tree.scan(root, before)?
+    if known is .Some(checkout) && before.same(after) {
+        return Synced { checkout, files: after.files.len(), updated: 0, removed: 0 }
+    }
+    begin(mut db)?
+    errdefer rollback(mut db)
+    let checkout = ensure_checkout(mut db, root)?
+    // Another process may have synced since.
+    before = load_tree(mut db, checkout)?
+    let changes = before.changes(after)
+    for path in changes.removed { remove_file(mut db, checkout, path)? }
+    let updated: u64 = 0
+    for i in changes.upserted {
+        let file: view File = after.files[i]
+        // The file can change or vanish between the scan and this read. Index
+        // what is read now; the older stat makes the next sync look again.
+        if read_text(std.path.join(root, file.path))? is .Some(text) {
+            let now = File { path: file.path.clone(), hash: sha256_hex(text), stat: file.stat }
+            insert_file(mut db, checkout, now, text, chunks(file.path, text))?
+            updated += 1
+        } else {
+            remove_file(mut db, checkout, file.path)?
+        }
+    }
+    for file in after.files {
+        if before.find(file.path) is .Some(i) && before.files[i].hash == file.hash && before.files[i].stat != file.stat {
+            refresh_stat(mut db, checkout, file)?
+        }
+    }
+    let q = db.prepare("UPDATE namespaces SET root_hash = ?2, synced_at = ?3 WHERE id = ?1")?
+    q.bind_int(1, checkout)
+    q.bind_text(2, after.root_hash())
+    q.bind_int(3, std.sys.Clock.wall().ns / 1_000_000_000)
+    db.run(q)?
+    commit(mut db)?
+    Synced { checkout, files: after.files.len(), updated, removed: changes.removed.len() }
+}
+
+/// The chunk at `at` in `text`, or none when those lines no longer hold it.
+pub fn slice(text: str, lines: Lines, at: Location) -> Option<str> {
+    if at.first == 0 || at.last < at.first || at.last > lines.len() { return .None }
+    let piece = lines.join(text, at.first - 1, at.last)
+    if sha256_hex(piece) == at.hash { .Some(piece) } else { .None }
+}
+
+/// Embeds up to `limit` chunks that have no vector, saving after each batch.
+/// `report` hears how many are done, of how many. Returns how many were embedded.
+pub fn embed_missing(mut db: Db, checkout: i64, root: str, limit: i64, report: (u64, u64) -> ()) -> u64
+    needs { Sqlite, Embedder, std.sys.Fs } fails { Failed } {
+    let model = Embedder.space()
+    let missing = missing_vectors(mut db, checkout, model, limit)?
+    let done: u64 = 0
+    let hashes: Vec<str> = []
+    let texts: Vec<str> = []
+    // Chunks arrive grouped by file, so only one file is held at a time.
+    let path: str = ""
+    let text: Option<str> = .None
+    let lines = Lines.of("")
+    for i in 0..missing.len() {
+        let at: view Location = missing[i]
+        if i == 0 || at.path != path {
+            path = at.path.clone()
+            text = read_text(std.path.join(root, path))?
+            lines = Lines.of(text ?? "")
+        }
+        if text is .Some(whole) {
+            if slice(whole, lines, at) is .Some(piece) {
+                hashes.push(at.hash.clone())
+                texts.push(piece)
+            }
+        }
+        if texts.len() == EMBED_BATCH || (i + 1 == missing.len() && texts.len() > 0) {
+            store_batch(mut db, model, hashes, texts)?
+            done += texts.len()
+            hashes.clear()
+            texts.clear()
+            report(done, missing.len())
+        }
+    }
+    done
+}
+
+priv fn store_batch(mut db: Db, model: str, hashes: [str], texts: [str]) needs { Sqlite, Embedder } fails { Failed } {
+    let vectors = Embedder.embed(texts, false)?
+    begin(mut db)?
+    errdefer rollback(mut db)
+    for i in 0..hashes.len() { put_vector(mut db, model, hashes[i], pack(vectors[i])?)? }
+    commit(mut db)?
+}

@@ -1,0 +1,290 @@
+namespace flywheel
+
+pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix }
+
+pub extern service Posix {
+    priv fn parent() -> i32 = "getppid"
+}
+
+/// An issue with the exact line it came from. A line nobody edits is written
+/// back byte for byte.
+pub struct Row {
+    pub issue: Issue
+    pub line: str
+}
+
+/// The issues in `.beads/issues.jsonl`, which is the only copy.
+pub struct Ledger {
+    pub dir: str
+    pub rows: Vec<Row>
+    pub policy: Policy
+    pub gates: Vec<GateEvent>
+    /// SHA-256 of the file, so reports say what they were made from.
+    pub hash: str
+    priv at: Map<str, u64>
+    priv children: Map<str, Vec<str>>
+    priv gates_changed: bool
+}
+
+/// `$BEADS_DIR`, else the nearest `.beads` at or above the current folder.
+pub fn find_beads() -> str needs { Disk } fails { Refused } {
+    if std.sys.Env.var("BEADS_DIR") is .Some(given) && !given.is_empty() { return given }
+    let here = std.sys.Fs.resolve(".") ?? "."
+    while true {
+        let dir = std.path.join(here, ".beads")
+        if std.sys.Fs.exists(dir) ?? false { return dir }
+        here = std.path.parent(here) ?? break
+    }
+    fail Refused { code: "NOT_INITIALIZED", why: "no .beads folder here or above; run `flywheel init`", exit: 2 }
+}
+
+pub fn read_text(path: str) -> Option<str> needs { std.sys.Fs } fails { Refused } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => .None,
+        std.sys.IoError { kind, .. } => fail Refused { code: "IO_ERROR", why: "cannot read $path: ${kind.message()}", exit: 1 },
+        std.Malformed { .. } => fail Refused { code: "IO_ERROR", why: "$path is not UTF-8 text", exit: 1 },
+    }
+}
+
+pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch { e => fail unreadable("write $path", e) }
+}
+
+pub fn Ledger.path(l: Ledger) -> str { std.path.join(l.dir, "issues.jsonl") }
+
+pub fn load(dir: str) -> Ledger needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(dir, "issues.jsonl")
+    let policy = parse_policy(read_text(std.path.join(dir, "policy.yaml"))? ?? "")?
+    policy.prefix = configured_prefix(read_text(std.path.join(dir, "config.yaml"))? ?? "")
+    let text = read_text(path)? ?? ""
+    let bytes: [u8] = text
+    let l = Ledger { dir: dir.clone(), hash: std.enc.hex_32(std.crypto.sha256(bytes)), rows: [], policy, gates: [], at: Map.new(), children: Map.new(), gates_changed: false }
+    let number: u64 = 0
+    for line in std.text.lines(text) {
+        number += 1
+        if line.is_empty() { continue }
+        let issue = try { std.json.decode<Issue>(line)? } catch {
+            e => fail Refused { code: "LEDGER_DAMAGED", why: "$path line $number is not an issue: ${e.format()}", exit: 1 },
+        }
+        if l.at.contains(issue.id) {
+            fail Refused { code: "LEDGER_DAMAGED", why: "$path line $number repeats ${issue.id}", exit: 1 }
+        }
+        l.append(Row { issue, line: line.clone() })
+    }
+    l.gates = read_gates(dir)?
+    l
+}
+
+priv fn Ledger.append(mut l: Ledger, move row: Row) {
+    let id = row.issue.id.clone()
+    if row.issue.parent() is .Some(parent) { l.adopt(parent, id) }
+    l.at.insert(id, l.rows.len())
+    l.rows.push(move row)
+}
+
+priv fn Ledger.adopt(mut l: Ledger, parent: str, child: str) {
+    let kids = l.children.lookup(parent) ?? []
+    kids.push(child.clone())
+    l.children.insert(parent.clone(), kids)
+}
+
+pub fn Ledger.find(l: Ledger, id: str) -> Option<view Issue> {
+    let .Some(i) = l.at.lookup(id) else { return .None }
+    .Some(l.rows[i].issue)
+}
+
+/// The full id of `given`, which may leave out the prefix.
+pub fn Ledger.resolve(l: Ledger, given: str) -> str fails { Refused } {
+    if l.at.contains(given) { return given.clone() }
+    let full = "${l.prefix()}-$given"
+    if l.at.contains(full) { return full }
+    fail missing(given)
+}
+
+pub fn Ledger.get(l: Ledger, id: str) -> Issue fails { Refused } {
+    let .Some(i) = l.at.lookup(id) else { fail missing(id) }
+    l.rows[i].issue.clone()
+}
+
+/// Puts an edited or new issue in the ledger. Refuses to edit an issue whose
+/// line holds something this program would drop.
+pub fn Ledger.put(mut l: Ledger, move issue: Issue) fails { Refused } {
+    issue.labels.sort()
+    let line = std.json.encode(issue)
+    let .Some(i) = l.at.lookup(issue.id) else {
+        l.append(Row { issue, line })
+        return
+    }
+    let row: view Row = l.rows[i]
+    if !row.line.is_empty() && std.json.encode(row.issue) != row.line {
+        fail against("${issue.id} holds fields this version does not know; not editing it")
+    }
+    l.rows[i] = Row { issue, line }
+    l.children = children_of(l.rows)
+}
+
+priv fn children_of(rows: [Row]) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    for row in rows {
+        if row.issue.parent() is .Some(parent) {
+            let kids = out.lookup(parent) ?? []
+            kids.push(row.issue.id.clone())
+            out.insert(parent, kids)
+        }
+    }
+    out
+}
+
+/// Writes the ledger, sorted by id, and `br`'s merge anchor beside it.
+priv fn Ledger.save(mut l: Ledger) needs { std.sys.Fs } fails { Refused } {
+    l.rows.sort_by { a, b => a.issue.id.cmp(b.issue.id) }
+    let out: str = ""
+    for row in l.rows { out.push("${row.line}\n") }
+    if l.gates_changed { write_gates(l.dir, l.gates)? }
+    write_text(l.path(), out)?
+    // Only a ledger the older `br` also merges has an anchor to keep up.
+    let anchor = std.path.join(l.dir, "beads.base.jsonl")
+    if std.sys.Fs.exists(anchor) ?? false { write_text(anchor, out)? }
+}
+
+/// Runs one change with the ledger to itself, then saves. Nothing is written
+/// when `change` fails.
+pub fn edit<R>(dir: str, change: (mut Ledger) -> R fails E) -> R needs { Disk } fails { Refused, E } {
+    let lock = std.path.join(dir, "flywheel.lock")
+    let fd = try { std.sys.Fs.open(lock, .ReadWriteCreateNoFollow)? } catch { e => fail unreadable("open $lock", e) }
+    // Closing the file releases the lock, as does the end of the process.
+    defer std.sys.Fs.close_quiet(move fd)
+    let tries: u64 = 0
+    while true {
+        let taken = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+        if taken is .Ok(_) { break }
+        if tries == 1200 { fail against("another governed mutation has held $lock for 30 seconds") }
+        tries += 1
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    if !may_pass(std.path.join(dir, "br-governed.lock")) {
+        fail against("another governed mutation owns $dir/br-governed.lock; if its owner is gone, move the lock aside")
+    }
+    let l = load(dir)?
+    let result = change(mut l)?
+    l.save()?
+    result
+}
+
+@derive(std.Json, Copy)
+priv struct Owner { pid: i64 }
+
+/// The older wrapper, scripts/br-governed.mjs, locks with a folder and then
+/// calls this program, perhaps through another, so the owner may be any of
+/// the processes this one came from.
+priv fn may_pass(lock: str) -> bool needs { Disk } {
+    if !(std.sys.Fs.exists(lock) ?? true) { return true }
+    try {
+        let owner = std.json.decode<Owner>(std.sys.Fs.read_text(std.path.join(lock, "owner.json"))?)?
+        let parents: Map<i64, i64> = Map.new()
+        let cmd = std.sys.command("ps")
+        std.sys.arg(mut cmd, "-axo")
+        std.sys.arg(mut cmd, "pid=,ppid=")
+        cmd.stdout = .Capture
+        for line in std.text.lines(std.sys.Process.run(cmd)?.stdout) {
+            let ends = std.text.split_once(std.text.trim(line), " ") ?? continue
+            parents.insert(std.num.parse_i64(ends.before)?, std.num.parse_i64(std.text.trim(ends.after))?)
+        }
+        let at = Posix.parent().to_i64()
+        for _ in 0..32 {
+            if at == owner.pid { return true }
+            at = parents.lookup(at) ?? break
+        }
+        false
+    } catch {
+        // If its owner cannot be made out, the lock is not ours to pass.
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } | std.Malformed { .. } | std.json.Bad { .. } | std.Overflow { .. } => false,
+    }
+}
+
+/// What new ids start with: `issue_prefix` in config.yaml, else what most ids start with.
+pub fn Ledger.prefix(l: Ledger) -> str {
+    if l.policy.prefix is .Some(prefix) { return prefix.clone() }
+    let counts: Map<str, u64> = Map.new()
+    let best = "bd"
+    let most: u64 = 0
+    for row in l.rows {
+        let head = std.text.split(row.issue.id, "-")[0].clone()
+        let n = (counts.lookup(head) ?? 0) + 1
+        counts.insert(head.clone(), n)
+        if n > most { most = n; best = head }
+    }
+    best
+}
+
+/// Children, in ledger order.
+pub fn Ledger.kids(l: Ledger, id: str) -> Vec<str> { l.children.lookup(id) ?? [] }
+
+pub fn Ledger.is_open(l: Ledger, id: str) -> bool {
+    match l.find(id) { .Some(i) => i.open(), .None => id.starts_with("external:") }
+}
+
+/// Open issues that `id` names as blocking it.
+pub fn Ledger.blockers(l: Ledger, id: str) -> Vec<str> {
+    let .Some(issue) = l.find(id) else { return [] }
+    [e.depends_on_id.clone() for e in issue.dependencies if holds(e.kind) && l.is_open(e.depends_on_id)]
+}
+
+pub fn Ledger.open_kids(l: Ledger, id: str) -> Vec<str> { [k.clone() for k in l.kids(id) if l.is_open(k)] }
+
+/// Open blockers of `id` and of everything it is part of.
+pub fn Ledger.holders(l: Ledger, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = id.clone()
+    // A damaged ledger could hold a loop of parents.
+    for _ in 0..64 {
+        for b in l.blockers(at) { if !out.contains(b) { out.push(b.clone()) } }
+        let .Some(issue) = l.find(at) else { break }
+        at = issue.parent() ?? break
+    }
+    out
+}
+
+/// Everything `id` waits for: its open blockers, an epic's open children, and
+/// its parent when the parent is itself held back.
+pub fn Ledger.waits_for(l: Ledger, id: str) -> Vec<str> {
+    let out = l.blockers(id)
+    let .Some(issue) = l.find(id) else { return out }
+    if issue.parent() is .Some(parent) && l.is_open(parent) && !l.holders(parent).is_empty() { out.push(parent) }
+    if issue.issue_type == "epic" { out.append_move(l.open_kids(id)) }
+    out
+}
+
+/// What must finish before `id` can, for finding loops: blockers of its own
+/// and of what it is part of, and its children.
+priv fn Ledger.needs(l: Ledger, id: str) -> Vec<str> {
+    let out = l.kids(id)
+    let at = id.clone()
+    for _ in 0..64 {
+        let .Some(issue) = l.find(at) else { break }
+        for e in issue.dependencies { if holds(e.kind) { out.push(e.depends_on_id.clone()) } }
+        at = issue.parent() ?? break
+    }
+    out
+}
+
+/// The way from `id` back to itself, if there is one.
+pub fn Ledger.loop_through(l: Ledger, id: str) -> Option<Vec<str>> {
+    let from: Map<str, str> = Map.new()
+    let todo: Vec<str> = [id.clone()]
+    while true {
+        let at = todo.pop() ?? break
+        for next in l.needs(at) {
+            if next == id {
+                let path: Vec<str> = [id.clone()]
+                let step = at.clone()
+                while step != id { path.push(step.clone()); step = from.lookup(step) ?? break }
+                path.push(id.clone())
+                path.reverse()
+                return .Some(path)
+            }
+            if !from.contains(next) { from.insert(next.clone(), at.clone()); todo.push(next.clone()) }
+        }
+    }
+    .None
+}

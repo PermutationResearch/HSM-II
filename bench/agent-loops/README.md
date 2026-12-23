@@ -31,6 +31,62 @@ python3 bench/agent-loops/run.py --out bench/agent-loops/results
 
 Run it again to continue after a stop: finished runs are kept. `--report DIR` rebuilds the table.
 
+## Our own agent and plain Claude Code
+
+Run on 2026-12-23 with Claude Haiku on a Claude subscription, six runs of each task. Not comparable
+with the table above, which used another model.
+
+| Agent | Hidden tests passed | Finished but failed | Median time | Median cost | Records |
+| --- | --- | --- | --- | --- | --- |
+| `tools/agent` | 29/36 | 7 | 28 s | $0.0057 | `results-claude-haiku` |
+| Claude Code alone | 25/36 | 11 | 29 s | $0.0089 | `results-claude-haiku` |
+| `tools/agent`, earlier rules | 17/36 | 19 | 15 s | $0.0028 | `results-claude-before`, `-before-2` |
+
+With Claude Sonnet, two runs of each task (`results-claude-sonnet`): both passed 12/12. `tools/agent`
+took 18 s and $0.0466 (medians), Claude Code alone 19 s and $0.0965.
+
+The earlier agent trusted a check that already passed. It is now told to reproduce the problem first
+and to try the neighbouring cases before it stops. `job-graph` (2/6) and `invoice-split` (3/6) remain
+its weak spots on Haiku.
+
+```bash
+python3 bench/agent-loops/run.py --out DIR --agents code-agent,claude --model haiku
+```
+
+## All four on one model
+
+Run on 2026-12-23: the same six tasks, three times each, all through the same omp login on
+`openai-codex/gpt-6-luna` with thinking `high`. `omp` is plain omp, with nothing around it.
+`code-agent` is ours in Blood (`tools/agent`): omp only carries the conversation there, and the
+tools, rules, checks and sandbox are ours.
+
+| Agent | Hidden tests passed | Said done but failed | Median time | Median cost | Total cost |
+| --- | --- | --- | --- | --- | --- |
+| omp | 13/18 | 5 | 70 s | $0.0051 | $0.0961 |
+| code-agent | 11/18 | 7 | 67 s | $0.0024 | $0.0461 |
+| persist | 10/18 | 8 | 73 s | $0.0053 | $0.0992 |
+| roboomp | 10/18 | 8 | 189 s | $0.0139 | $0.2636 |
+
+| Task | omp | code-agent | persist | roboomp |
+| --- | --- | --- | --- | --- |
+| csv-import | 3/3 | 3/3 | 3/3 | 3/3 |
+| invoice-split | 1/3 | 0/3 | 0/3 | 0/3 |
+| job-graph | 0/3 | 0/3 | 0/3 | 0/3 |
+| monthly-billing | 3/3 | 3/3 | 2/3 | 3/3 |
+| session-cache | 3/3 | 2/3 | 2/3 | 1/3 |
+| version-range | 3/3 | 3/3 | 3/3 | 3/3 |
+
+- 10 to 13 out of 18 is within chance. No agent was shown to solve more tasks than another, and
+  nothing here says that code-agent is better than plain omp.
+- code-agent cost about half as much as omp and persist, and roboomp nearly three times as much as
+  omp. code-agent sends much less text to the model with each request.
+- Its rules were adjusted earlier on these same six tasks, which favours it.
+- Other work ran on the computer at the same time, so only large differences in time mean anything.
+
+```bash
+python3 bench/agent-loops/run.py --out DIR --agents persist,roboomp,omp,code-agent --repeats 3
+```
+
 ## What is compared
 
 Six small bug reports, each with a repository, the tests its author would have, hidden tests and a
@@ -66,6 +122,6 @@ Setup: `git clone https://github.com/stencil-hq/roboomp` (tested at `d06e2b0f`),
 - roboomp also sorts reports, looks for duplicates and answers questions. That is not scored.
 - The answers are on the same disk. A run whose session mentions them is not counted as passed.
 
-`python3 bench/agent-loops/test_run.py` runs both real agents with a scripted model on this
+`python3 bench/agent-loops/test_run.py` runs the four real agents with a scripted model on this
 computer. It is free, and shows that a correct fix is delivered and scored, a wrong one is caught,
 and an account refusal is not counted against an agent.

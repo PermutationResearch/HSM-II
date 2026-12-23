@@ -1,0 +1,63 @@
+/// The desk panel beside the panes: the room it takes, what a click in it does,
+/// and how a command it wants to run becomes a tab.
+namespace bterm
+
+priv fn dt_model(open: bool) -> BtWinModel {
+    let (ws, _) = ly_workspace_new()
+    let rows: Vec<desk.Row> = [desk.Row { text: "First" }, desk.Row { text: "Second" }]
+    let board = desk.Board { ready: true, pages: [desk.Page { name: "Today", sections: [desk.Section { title: "Needs you", rows }] }] }
+    BtWinModel {
+        win_id: 1, is_quick: false, is_focused: true, win_w: 1200.0, win_h: 700.0, top_inset: 28.0,
+        ws, panes: [], cfg: cfg_default(), theme: ui.terminal.Theme.dark(), is_dark: true, home: "/Users/x",
+        platform: .MacOs, overlay: .None, palette_entries: [], palette_filtered: [], config_error: "", config_warn_count: 0,
+        config_path: "", has_ghostty: false, toast: "", bell_flash: false, native_title: "", dirty: true, pending_msgs: [],
+        desk: desk.State { board, me: "desk", hosted: true }, desk_open: open,
+    }
+}
+
+test "the panel takes its room from the panes, and never more than half" {
+    let m = dt_model(true)
+    assert bt_ws_bounds(dt_model(false)).w == 1200.0 - BT_DIVIDER_PT * 2.0
+    assert bt_ws_bounds(m).w == 1200.0 - BT_DESK_W_PT - BT_DIVIDER_PT * 2.0
+    assert bt_over_desk(m, 1100.0, 300.0) && !bt_over_desk(m, 100.0, 300.0) && !bt_over_desk(m, 1100.0, 5.0)
+    m.win_w = 500.0
+    assert bt_ws_bounds(m).w == 250.0 - BT_DIVIDER_PT * 2.0
+}
+
+test "clicks and typing in the panel reach desk" {
+    let m = dt_model(true)
+    let w = ui.Scene.open<BtMsg>(2048, 1200.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+    w.input_with(mut m, ui.Input.Key { key: .Down }, bt_draw_window, bt_on_msg)
+    assert m.pending_msgs.len() == 1 && m.pending_msgs[0] is .Desk(.Step(1))
+    m.pending_msgs = []
+    let hits: u64 = 0
+    // Down the middle of the panel there are two rows to choose.
+    for i in 0..63u64 {
+        let y = 60.0 + (i * 10).to_f32()
+        w.input_with(mut m, ui.Input.Down { x: 1000.0, y }, bt_draw_window, bt_on_msg)
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+        w.input_with(mut m, ui.Input.Up { x: 1000.0, y }, bt_draw_window, bt_on_msg)
+        w.invalidate()
+        let _ = w.step_with(m, mut sh, ui.OutlineText {}, bt_draw_window)
+        for x in m.pending_msgs { if x is .Desk(.Pick(1)) { hits += 1 } }
+        m.pending_msgs = []
+    }
+    assert hits > 0
+}
+
+test "the words of a command stay apart" {
+    assert bt_command_line(["code-agent", "it's $$(touch x)"]) == "exec /bin/zsh -l -c '\"$$0\" \"$$@\"; exec /bin/zsh -l' 'code-agent' 'it'\\''s $$(touch x)'"
+}
+
+test "a panel nobody looks at stops reading, once it has read and what it reads has ended" {
+    let m = dt_model(true)
+    m.is_focused = false
+    assert !bt_desk_rests(m, false)
+    m.desk.asked_ns = 1
+    assert bt_desk_rests(m, false) && !bt_desk_rests(m, true)
+    m.is_focused = true
+    assert !bt_desk_rests(m, false)
+}

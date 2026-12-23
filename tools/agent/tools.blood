@@ -1,0 +1,196 @@
+namespace agent
+
+priv const SHOWN: u64 = 30_000
+priv const LONGEST: u64 = 600
+
+pub const TOOLS: str = r#"[{"name":"bash","description":"Run a shell command in the checkout. Writes work only in the checkout and $TMPDIR. Nothing keeps running after the command ends.","inputSchema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Default 120"}}}},{"name":"read","description":"Read a text file, with line numbers.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"from":{"type":"integer","minimum":1,"description":"First line (default 1)"},"lines":{"type":"integer","minimum":1,"description":"Default 800"}}}},{"name":"edit","description":"Replace text in a file. `old` must match the file exactly and occur once, unless `all` is true. Give enough lines around it to make it unique.","inputSchema":{"type":"object","required":["path","old","new"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}}}},{"name":"write","description":"Create a file, or replace all of it.","inputSchema":{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}},{"name":"code_search","description":"Find code by meaning or keywords, when you do not know the exact name. Always up to date.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}}},{"name":"code_grep","description":"Find every line with exact text, or matching a regular expression.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean"},"path":{"type":"string","description":"Only this file or folder"}}}},{"name":"papercut","description":"Note a dead end, a broken tool or a flaky command, for people to fix later. Never include secrets.","inputSchema":{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"context":{"type":"string"},"category":{"type":"string","enum":["dead-end","broken-tool","flaky-command","friction","other"]}}}}]"#
+
+@derive(std.Json)
+priv struct Bash { command: str, timeout_seconds: u64 = 120 }
+@derive(std.Json)
+priv struct Read { path: str, from: u64 = 1, lines: u64 = 800 }
+@derive(std.Json)
+priv struct Edit { path: str, old: str, new: str, all: bool = false }
+@derive(std.Json)
+priv struct Write { path: str, content: str }
+@derive(std.Json)
+priv struct Search { query: str, limit: u64 = 8 }
+@derive(std.Json)
+priv struct Grep { pattern: str, regex: bool = false, path: str = "" }
+@derive(std.Json)
+priv struct Papercut { summary: str, context: str = "", category: str = "friction" }
+
+priv fn given<T: std.Json>(name: str, input: str) -> T fails { Failed } {
+    try { std.json.decode<T>(input)? } catch { e => fail Failed { why: "$name was called with arguments it does not take: ${e.format()}" } }
+}
+
+/// Does one action, with leave and on the record.
+pub fn Shop.act(s: Shop, id: str, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    let started = std.sys.Clock.wall()
+    let leave = s.ask(id, name, input)?
+    let went = try s.perform(name, input)
+    let text = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
+    let bad = went is .Err(_)
+    let took = (std.sys.Clock.wall().ns - started.ns) / 1_000_000
+    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(text, 2_000))}}\n"
+    append(s.log, line)?
+    s.settle(leave, text, bad)?
+    if bad { fail Failed { why: text } }
+    text
+}
+
+priv fn Shop.perform(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    match name {
+        "bash" => {
+            let a = given<Bash>(name, input)?
+            if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
+            let ran = s.run(["/bin/bash", "-c", a.command], std.num.clamp(a.timeout_seconds, 1, LONGEST))?
+            let end = if !ran.note.is_empty() { "\n[${ran.note}]" } else if ran.code != 0 { "\n[exit ${ran.code}]" } else { "" }
+            let text = "${s.shown(ran.text, SHOWN)?}$end"
+            if ran.code != 0 { fail Failed { why: text } }
+            if text.is_empty() { "[no output]" } else { text }
+        },
+        "read" => {
+            let a = given<Read>(name, input)?
+            let lines = std.text.lines(s.text_of(a.path)?)
+            let first = std.num.max(a.from, 1)
+            if lines.is_empty() { return "[the file is empty]" }
+            if first > lines.len() { fail Failed { why: "${a.path} has only ${lines.len()} lines" } }
+            let out: str = ""
+            let n = first
+            while n <= lines.len() && n < first + a.lines && out.len() < SHOWN {
+                out.push("$n\t${clip(lines[n - 1], 2_000)}\n")
+                n += 1
+            }
+            if n <= lines.len() { out.push("[${lines.len() - n + 1} more lines, from $n]\n") }
+            out
+        },
+        "edit" => {
+            let a = given<Edit>(name, input)?
+            if a.old.is_empty() { fail Failed { why: "`old` is empty; use write to create a file" } }
+            if a.old == a.new { fail Failed { why: "`old` and `new` are the same" } }
+            let before = s.text_of(a.path)?
+            if before.contains("\u{FFFD}") { fail Failed { why: "${a.path} is not UTF-8 text; change it with a command" } }
+            let found = std.text.count(before, a.old)
+            if found == 0 { fail Failed { why: near(before, a.old) } }
+            if found > 1 && !a.all { fail Failed { why: "`old` occurs $found times in ${a.path}; add lines around it, or set `all`" } }
+            s.put(a.path, std.text.replace(before, a.old, a.new))?
+            "changed ${a.path} in $found place${if found == 1 { "" } else { "s" }}"
+        },
+        "write" => {
+            let a = given<Write>(name, input)?
+            s.put(a.path, a.content)?
+            "wrote ${a.path}"
+        },
+        "code_search" => {
+            let a = given<Search>(name, input)?
+            s.index(["search", "--json", "--limit", "${std.num.clamp(a.limit, 1, 50)}", "--", a.query])?
+        },
+        "code_grep" => {
+            let a = given<Grep>(name, input)?
+            let words: Vec<str> = ["grep", "--limit", "200"]
+            if a.regex { words.push("--regex") }
+            if !a.path.is_empty() { words.push("--path"); words.push(a.path) }
+            words.push("--")
+            words.push(a.pattern)
+            let out = s.index(words)?
+            if out.is_empty() { "No matches." } else { out }
+        },
+        "papercut" => {
+            let a = given<Papercut>(name, input)?
+            note_papercut(s.root, a)?
+        },
+        _ => fail Failed { why: "there is no tool $name" },
+    }
+}
+
+/// Reading and writing also happen inside the sandbox, so that neither a link
+/// nor `..` leads anywhere a command could not go.
+priv fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/cat", "--", path.clone()], 30)?
+    if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
+    ran.text
+}
+
+priv fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
+    let from = std.path.join(s.scratch, ".incoming")
+    try { std.sys.Fs.write_atomic(from, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, path.clone()], 30)?
+    if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
+}
+
+/// Our own index program. It only reads the checkout.
+priv fn Shop.index(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(std.sys.Env.var("CODE_INDEX_BIN") ?? "code-index")
+    for a in ["--root", s.root.clone()] { std.sys.arg(mut cmd, a) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.timeout_ns = 600_000_000_000
+    try { clip(std.sys.Process.run(cmd)?.stdout, SHOWN) } catch {
+        std.sys.Nonzero { output } => fail Failed { why: "code-index: ${std.text.trim(output.stderr)}" },
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run code-index: ${kind.message()}" },
+    }
+}
+
+/// Takes the checkout out of the index again.
+pub fn Shop.forget(s: Shop) needs { Machine } fails { Failed } { let _ = s.index(["remove"])? }
+
+/// Helps when only the spaces are wrong, the usual reason an edit misses.
+priv fn near(text: str, old: str) -> str {
+    let wanted = std.text.trim(old)
+    let first = if wanted.is_empty() { "" } else { std.text.trim(std.text.lines(wanted)[0]) }
+    let number: u64 = 0
+    for line in std.text.lines(text) {
+        number += 1
+        if !first.is_empty() && std.text.trim(line) == first { return "`old` is not in the file. Line $number has its first line with other spaces or other lines after it; read the file there and copy it exactly" }
+    }
+    "`old` is not in the file"
+}
+
+/// The start and the end of a long text.
+pub fn clip(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let head = most / 3
+    while !std.text.is_char_boundary(text, head) { head -= 1 }
+    let tail = text.len() - (most - most / 3)
+    while !std.text.is_char_boundary(text, tail) { tail += 1 }
+    "${text[0..head]}\n[... ${tail - head} characters left out ...]\n${text[tail..text.len()]}"
+}
+
+/// A long text cut short, with all of it in a file the agent can read, so that
+/// it need not run the command again.
+pub fn Shop.shown(s: Shop, text: str, most: u64) -> str needs { Machine } fails { Failed } {
+    if text.len() <= most { return text.clone() }
+    let path = std.path.join(s.scratch, "output-${std.sys.Clock.wall().ns}.txt")
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    "${clip(text, most)}\n[all of it is in $path]"
+}
+
+pub fn append(path: str, line: str) needs { Machine } fails { Failed } {
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, line)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}
+
+priv fn one_line(text: str, most: u64) -> str {
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.replace(std.text.replace(std.text.replace(text, "\n", " "), "\t", " "), "\r", " "), " ") { if !w.is_empty() { words.push(w.clone()) } }
+    let line = std.text.join(words, " ")
+    let end = std.num.min(line.len(), most)
+    while !std.text.is_char_boundary(line, end) { end -= 1 }
+    line[0..end].clone()
+}
+
+/// Kept in the file our other agents use, so that there is one list.
+priv fn note_papercut(root: str, p: Papercut) -> str needs { Machine } fails { Failed } {
+    let summary = one_line(p.summary, 500)
+    if summary.is_empty() { fail Failed { why: "papercut needs a summary" } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("HSM_PAPERCUT_FILE") ?? std.path.join(std.sys.Env.var("PI_CODING_AGENT_DIR") ?? std.path.join(home, ".omp/agent"), "papercuts.md")
+    let context = one_line(p.context, 2_000)
+    let detail = if context.is_empty() { "" } else { "\n  - Context: $context" }
+    try { std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    append(path, "- ${std.time.format_rfc3339(std.sys.Clock.wall())} [${one_line(p.category, 40)}] $summary$detail\n  - Working directory: $root\n")?
+    "noted in $path"
+}

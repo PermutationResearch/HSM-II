@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Build "Blood Terminal", Blood's own terminal with the Company OS panel in it.
+# Usage: tools/term/build.sh [--test] [--install]
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+source_repo=${BLOOD_SRC:-$HOME/hsm-stack/blood-src}
+commit=2d107f137191b2c89b36998034017627a48fbf34
+work=${HSM_TERM_WORK:-$here/build}
+blood=$(command -v blood || echo "$HOME/.blood/bin/blood")
+app="$work/Blood Terminal.app"
+run_tests=no
+install=no
+for a in "$@"; do
+  case $a in
+    --test) run_tests=yes ;;
+    --install) install=yes ;;
+    *) echo "usage: build.sh [--test] [--install]" >&2; exit 2 ;;
+  esac
+done
+
+if ! git -C "$source_repo" cat-file -e "$commit:apps/bterm" 2>/dev/null; then
+  echo "Blood's source at $commit is not in $source_repo. Clone github.com/anomalyco/blood there, or set BLOOD_SRC." >&2
+  exit 1
+fi
+
+# The sources are made anew each time; what Blood has compiled before stays.
+mkdir -p "$work"
+rm -rf "$work/term" "$work/desk" "$work/keep"
+mkdir "$work/term" "$work/desk" "$work/keep"
+git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/term"
+mv "$work/term/apps/bterm"/* "$work/term/"
+rm -r "$work/term/apps"
+(cd "$work/term" && patch -s -p1 < "$here/desk.patch")
+cp "$here"/*_tests.blood "$work/term/"
+for p in desk keep; do
+  cp "$here/../$p"/*.blood "$work/$p/"
+  # In a workspace the version is said once, here.
+  grep -v '^ *toolchain:' "$here/../$p/package.blood" > "$work/$p/package.blood"
+done
+cp "$here/workspace.blood" "$work/workspace.blood"
+
+cd "$work"
+"$blood" pkg lock
+if [ "$run_tests" = yes ]; then "$blood" test bterm; "$blood" test keep; fi
+# A failed build leaves the program of the last one, so that one goes first.
+rm -f "$work/bterm" "$work/keep/keep"
+"$blood" build bterm.main -o "$work/bterm"
+"$blood" build keep.main -o "$work/keep/keep"
+
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$work/bterm" "$app/Contents/MacOS/bterm"
+cp "$work/keep/keep" "$app/Contents/MacOS/keep"
+cp "$here/Info.plist" "$app/Contents/Info.plist"
+cp "$work/term/LICENSE" "$app/Contents/Resources/LICENSE"
+codesign --force --sign - --identifier dev.hsm.keep "$app/Contents/MacOS/keep"
+codesign --force --sign - --identifier dev.hsm.blood-terminal "$app"
+echo "Built $app"
+
+if [ "$install" = yes ]; then
+  mkdir -p "$HOME/Applications"
+  rm -rf "$HOME/Applications/Blood Terminal.app"
+  cp -R "$app" "$HOME/Applications/"
+  # macOS checks a new program before its first run, at times for more than ten
+  # seconds. Better now than when the window asks keep what still runs.
+  "$HOME/Applications/Blood Terminal.app/Contents/MacOS/keep" list >/dev/null
+  "$HOME/Applications/Blood Terminal.app/Contents/MacOS/bterm" --help >/dev/null
+  echo "Installed in $HOME/Applications"
+fi

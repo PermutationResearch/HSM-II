@@ -1,0 +1,636 @@
+namespace flywheel
+
+/// The issue ledger and the work around it. Everything lives in `.beads`.
+@derive(cli.Command)
+@cli.Command(name: "flywheel", version: "0.1.0")
+priv struct Cli {
+    @cli.Command(help: "Answer in JSON")
+    priv json: bool
+    @cli.Command(help: "Who is making the change (default: $$BR_ACTOR, then $$USER)", value_name: "NAME")
+    priv actor: Option<str> = .None
+    @cli.Command(help: "Refuse the change unless the issue still has this fingerprint", value_name: "SHA256", hidden: true)
+    priv if_revision: Option<str> = .None
+    @cli.Command(help: "Say that skipping --if-revision is deliberate", hidden: true)
+    priv unconditional: bool
+    priv command: Command
+}
+
+@derive(cli.Command)
+priv struct Wanted {
+    @cli.Command(short: "s", delimiter: ",", help: "Only these statuses, or `all`")
+    priv status: Vec<str>
+    @cli.Command(short: "t", long: "type", delimiter: ",")
+    priv kind: Vec<str>
+    @cli.Command(delimiter: ",")
+    priv id: Vec<str>
+    @cli.Command(short: "l", delimiter: ",", help: "Has every one of these labels")
+    priv label: Vec<str>
+    @cli.Command(delimiter: ",", help: "Has any of these labels")
+    priv label_any: Vec<str>
+    @cli.Command(delimiter: ",")
+    priv exclude_label: Vec<str>
+    @cli.Command(short: "p", help: "One priority (1), or a range (0-1)")
+    priv priority: Option<str>
+    priv assignee: Option<str>
+    priv unassigned: bool
+    @cli.Command(help: "Only children of this issue")
+    priv parent: Option<str>
+    @cli.Command(short: "a", help: "Closed issues too")
+    priv all: bool
+    @cli.Command(help: "0 means all")
+    priv limit: u64 = 0
+    priv offset: u64 = 0
+}
+
+@derive(cli.Command)
+priv enum Command {
+    /// Start a ledger here.
+    Init { prefix: Option<str> },
+    /// Add an issue.
+    Create {
+        @cli.Command(positional: true)
+        words: Vec<str>,
+        title: Option<str>,
+        @cli.Command(short: "t", long: "type")
+        kind: str = "task",
+        @cli.Command(help: "Words to put in the id")
+        slug: Option<str>,
+        @cli.Command(short: "p")
+        priority: str = "2",
+        @cli.Command(short: "s")
+        status: str = "open",
+        @cli.Command(short: "d", alias: "body")
+        description: Option<str>,
+        description_file: Option<str>,
+        design: Option<str>,
+        notes: Option<str>,
+        @cli.Command(alias: "acceptance")
+        acceptance_criteria: Option<str>,
+        prerequisites: Option<str>,
+        @cli.Command(short: "a")
+        assignee: Option<str>,
+        owner: Option<str>,
+        @cli.Command(short: "l", alias: "label", delimiter: ",")
+        labels: Vec<str>,
+        parent: Option<str>,
+        @cli.Command(delimiter: ",", help: "ID, or KIND:ID")
+        deps: Vec<str>,
+        @cli.Command(short: "e")
+        estimate: Option<i64>,
+        due: Option<str>,
+        defer: Option<str>,
+        external_ref: Option<str>,
+        @cli.Command(help: "Print only the id")
+        silent: bool,
+    },
+    /// Add an issue from a title alone.
+    Q { @cli.Command(positional: true) words: Vec<str> },
+    /// Change issues.
+    Update {
+        @cli.Command(positional: true)
+        ids: Vec<str>,
+        title: Option<str>,
+        @cli.Command(short: "d", alias: "body")
+        description: Option<str>,
+        description_file: Option<str>,
+        design: Option<str>,
+        @cli.Command(alias: "acceptance")
+        acceptance_criteria: Option<str>,
+        prerequisites: Option<str>,
+        notes: Option<str>,
+        append_notes: Option<str>,
+        @cli.Command(alias: "comment")
+        transition_comment: Option<str>,
+        @cli.Command(short: "s")
+        status: Option<str>,
+        @cli.Command(short: "p")
+        priority: Option<str>,
+        @cli.Command(short: "t", long: "type")
+        kind: Option<str>,
+        assignee: Option<str>,
+        owner: Option<str>,
+        @cli.Command(help: "Take the issue and start it")
+        claim: bool,
+        @cli.Command(help: "Refuse if `updated_at` is no longer this")
+        if_unchanged: Option<str>,
+        force: bool,
+        due: Option<str>,
+        defer: Option<str>,
+        estimate: Option<i64>,
+        @cli.Command(delimiter: ",")
+        add_label: Vec<str>,
+        @cli.Command(delimiter: ",")
+        remove_label: Vec<str>,
+        @cli.Command(alias: "labels")
+        set_labels: Option<str>,
+        parent: Option<str>,
+        external_ref: Option<str>,
+        session: Option<str>,
+    },
+    /// Close finished issues.
+    Close {
+        @cli.Command(positional: true)
+        ids: Vec<str>,
+        @cli.Command(short: "r")
+        reason: str = "done",
+        transition_comment: Option<str>,
+        @cli.Command(short: "f", help: "Close despite open blockers or children. Gates still apply")
+        force: bool,
+        @cli.Command(help: "Also list what this frees")
+        suggest_next: bool,
+        session: Option<str>,
+    },
+    /// Open closed issues again.
+    Reopen {
+        @cli.Command(positional: true)
+        ids: Vec<str>,
+        @cli.Command(short: "r")
+        reason: Option<str>,
+    },
+    /// Put issues off.
+    Defer {
+        @cli.Command(positional: true)
+        ids: Vec<str>,
+        @cli.Command(help: "2027-01-15, a timestamp, or +2d")
+        until: Option<str>,
+    },
+    /// Bring back issues that were put off.
+    Undefer { @cli.Command(positional: true) ids: Vec<str> },
+    /// Delete issues, leaving a tombstone. Shows what would go when others depend on them.
+    Delete {
+        @cli.Command(positional: true)
+        ids: Vec<str>,
+        reason: str = "delete",
+        force: bool,
+        dry_run: bool,
+    },
+    /// Show issues in full.
+    Show { @cli.Command(positional: true) ids: Vec<str> },
+    /// List unfinished issues.
+    List {
+        wanted: Wanted,
+        @cli.Command(help: "priority, created_at, updated_at (both newest first) or title")
+        sort: str = "",
+        @cli.Command(short: "r")
+        reverse: bool,
+    },
+    /// List what can start now.
+    Ready { wanted: Wanted },
+    /// List unfinished issues that wait for others.
+    Blocked { limit: u64 = 0 },
+    /// Find issues by their text.
+    Search {
+        @cli.Command(positional: true)
+        query: str,
+        wanted: Wanted,
+    },
+    /// List issues nobody has changed for a while.
+    Stale { days: i64 = 30 },
+    /// Count unfinished issues.
+    Count,
+    /// Count issues by state.
+    @cli.Command(alias: "status")
+    Stats,
+    /// Comments on an issue.
+    Comments { action: CommentsAction },
+    /// Labels.
+    Label { action: LabelAction },
+    /// What issues wait for, belong to or relate to.
+    Dep { action: DepAction },
+    /// Progress of epics.
+    Epic { action: EpicAction },
+    /// Checks an issue must pass before it moves on.
+    Gate { action: GateAction },
+    /// Who has claimed what.
+    Coordination { action: CoordinationAction },
+    /// Show where the ledger is.
+    Where,
+    /// Show where the ledger is and how big it is.
+    Info,
+    /// Check that the ledger can be read. There is nothing to sync.
+    Sync {
+        status: bool,
+        flush_only: bool,
+        import_only: bool,
+    },
+    /// Look for damage: loops, links to nothing.
+    Doctor { robot_triage: bool },
+    /// Check the ledger and refresh the merge anchor.
+    Repair,
+    /// Print the version.
+    Version,
+    /// Show what to do next and why.
+    Next,
+    /// Rank everything that can go on now, with the state of the project.
+    Triage { @cli.Command(help: "Group by label") by_label: bool },
+    /// Sort ready work into tracks that do not touch each other.
+    Plan,
+    /// Rank all unfinished issues by how much they matter.
+    Priority,
+    /// List ready issues in the order to hand them out.
+    Scheduler { limit: u64 = 0 },
+    /// Show the dependency graph.
+    Graph,
+    /// Show numbers about the shape of the graph.
+    Insights,
+    /// Show loops, forgotten claims and stale work.
+    Alerts,
+    /// Estimate how long the unfinished work takes.
+    Capacity { agents: u64 = 1 },
+    /// Compare the graph with the saved baseline. Exit 1 if critical, 2 if worth a look.
+    Drift,
+    /// Save the graph as the new baseline.
+    Baseline { @cli.Command(help: "Why now") why: str = "" },
+    /// Show status changes in committed ledgers.
+    History {
+        @cli.Command(positional: true)
+        id: Option<str>,
+        @cli.Command(help: "7d, 2w, 1m or a date")
+        since: str = "",
+        @cli.Command(help: "A git ref")
+        as_of: str = "",
+    },
+    /// List the files most issues touch.
+    Hotspots { limit: u64 = 20 },
+    /// List recent commits that belong to no issue.
+    Orphans { limit: u64 = 500 },
+    /// Suggest labels, and issues that may be about the same thing.
+    Suggest,
+    /// Show which labels hold up which.
+    LabelFlow,
+    /// Guess when unfinished issues will be done, at the recent pace.
+    Forecast { @cli.Command(positional: true) id: Option<str> },
+    /// List sprints. The ledger keeps none.
+    Sprints,
+    /// Time this program on this ledger.
+    Metrics,
+    /// List the commands, for programs that ask before they call.
+    @cli.Command(alias: "robot-docs")
+    Capabilities { @cli.Command(positional: true, help: "Ignored; br's robot-docs takes one") topic: Option<str> },
+    /// Write the graph to a .svg, .html or .json file.
+    ExportGraph {
+        @cli.Command(positional: true)
+        path: str,
+        title: str = "Unfinished work",
+        @cli.Command(help: "compact or roomy")
+        preset: str = "compact",
+    },
+    /// Write a folder for another agent to start from.
+    ExportBrief { @cli.Command(positional: true) folder: str },
+    /// Check something about an issue and record the result as a gate.
+    Verify { action: VerifyAction },
+    /// Print an issue's citation, which changes when its wording or outcome does.
+    Cite { @cli.Command(positional: true) id: str },
+    /// Find citations in files whose issue has changed since.
+    Citations { @cli.Command(positional: true) files: Vec<str> },
+}
+
+@derive(cli.Command)
+pub enum VerifyAction {
+    /// Record a result from elsewhere, such as a test run.
+    Record {
+        @cli.Command(positional: true)
+        id: str,
+        gate: str,
+        @cli.Command(help: "pass or fail")
+        status: str,
+        provider: str = "external",
+        @cli.Command(help: "Where the proof is")
+        evidence: str,
+        note: Option<str>,
+        to: Option<str>,
+    },
+    /// Record whether the graph has drifted from its baseline.
+    Drift { @cli.Command(positional: true) id: str, to: Option<str> },
+    /// Record the capacity estimate.
+    Capacity { @cli.Command(positional: true) id: str, agents: u64 = 2, to: Option<str> },
+    /// Record whether the issue's history at a git ref is still intact.
+    ClaimCheck { @cli.Command(positional: true) id: str, as_of: str, to: Option<str> },
+    /// Compare a plan with the issues under its epic, both ways.
+    Transfer {
+        @cli.Command(positional: true)
+        id: str,
+        plan: str,
+        item_pattern: Option<str>,
+        @cli.Command(delimiter: ",", help: "Heading levels that count (default 2,3)")
+        levels: Vec<u64>,
+        exclude: Option<str>,
+        @cli.Command(help: "Exit 0 whatever is found")
+        report_only: bool,
+        @cli.Command(help: "Record the result as a gate")
+        record: bool,
+        to: Option<str>,
+    },
+}
+
+@derive(cli.Command)
+priv enum CommentsAction {
+    /// Show an issue's comments.
+    List { @cli.Command(positional: true) id: str },
+    /// Add a comment.
+    Add {
+        @cli.Command(positional: true)
+        id: str,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+        @cli.Command(short: "f")
+        file: Option<str>,
+    },
+}
+
+@derive(cli.Command)
+priv enum LabelAction {
+    /// Add labels to an issue.
+    Add {
+        @cli.Command(positional: true)
+        id: str,
+        @cli.Command(positional: true, help: "Labels, separated by spaces or commas")
+        words: Vec<str>,
+        @cli.Command(short: "l", delimiter: ",")
+        label: Vec<str>,
+    },
+    /// Take labels off an issue.
+    Remove {
+        @cli.Command(positional: true)
+        id: str,
+        @cli.Command(positional: true, help: "Labels, separated by spaces or commas")
+        words: Vec<str>,
+        @cli.Command(short: "l", delimiter: ",")
+        label: Vec<str>,
+    },
+    /// Show an issue's labels, or every label in use.
+    List { @cli.Command(positional: true) id: Option<str> },
+}
+
+@derive(cli.Command)
+priv enum DepAction {
+    /// Make one issue depend on another.
+    Add {
+        @cli.Command(positional: true)
+        issue: str,
+        @cli.Command(positional: true)
+        depends_on: str,
+        @cli.Command(short: "t", long: "type")
+        kind: str = "blocks",
+    },
+    /// Remove a dependency.
+    @cli.Command(alias: "rm")
+    Remove {
+        @cli.Command(positional: true)
+        issue: str,
+        @cli.Command(positional: true)
+        depends_on: str,
+        @cli.Command(short: "t", long: "type")
+        kind: Option<str>,
+    },
+    /// Show what an issue depends on, or with `up`, what depends on it.
+    List {
+        @cli.Command(positional: true)
+        issue: str,
+        direction: str = "down",
+    },
+    /// Show everything an issue depends on, step by step.
+    Tree { @cli.Command(positional: true) issue: str },
+    /// Find issues that wait for each other.
+    Cycles,
+}
+
+@derive(cli.Command, Copy)
+priv enum EpicAction {
+    /// Show open epics and how many children are done.
+    Status,
+    /// Close epics whose children are all done.
+    CloseEligible,
+}
+
+@derive(cli.Command)
+priv enum GateAction {
+    /// Record a result.
+    Report {
+        @cli.Command(positional: true)
+        id: str,
+        gate: str,
+        provider: str,
+        @cli.Command(help: "pass or fail")
+        status: str,
+        to: Option<str>,
+        note: Option<str>,
+    },
+    /// Take over results from br's `gate_result_history`, given as a JSON array of rows.
+    Import { @cli.Command(positional: true) file: str },
+    /// Show results and what is still needed.
+    List { @cli.Command(positional: true) id: str },
+}
+
+@derive(cli.Command, Copy)
+priv enum CoordinationAction {
+    /// Show claims and how old they are.
+    Status,
+}
+
+/// Rewrites what callers of the older `br` type into what this program reads:
+/// options that apply everywhere go first, and `comments ID` means `comments list ID`.
+pub fn tidy(words: [str]) -> Vec<str> fails { Refused } {
+    let first: Vec<str> = []
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let word: view str = words[i]
+        if word == "--" { break }
+        match word {
+            "--json" | "--robot" => if !first.contains("--json") { first.push("--json") },
+            "--unconditional" => first.push(word.to_owned()),
+            "--no-auto-import" | "--no-auto-flush" | "--no-daemon" | "--no-color" | "--no-activity" | "--quiet" | "-q" | "--wrap" => (),
+            "--actor" | "--if-revision" => if i + 1 < words.len() {
+                first.push(word.to_owned())
+                first.push(words[i + 1].clone())
+                i += 1
+            },
+            "--lock-timeout" => i += 1,
+            "--format" => {
+                if i + 1 < words.len() && words[i + 1] == "json" && !first.contains("--json") { first.push("--json") }
+                i += 1
+            },
+            "--db" | "--no-db" | "--allow-stale" | "--allow-external-jsonl" => fail against("explicit workspace selection is not supported; the ledger is the nearest .beads folder, or $$BEADS_DIR"),
+            _ => {
+                if word.starts_with("--db=") { fail against("explicit workspace selection is not supported; the ledger is the nearest .beads folder, or $$BEADS_DIR") }
+                if word.starts_with("--actor=") || word.starts_with("--if-revision=") { first.push(word.to_owned()) }
+                else if word == "--format=json" { first.push("--json") }
+                else { rest.push(word.to_owned()) }
+            },
+        }
+        i += 1
+    }
+    let bare = rest.len() > 1 && rest[0] == "comments" && rest[1] != "add" && rest[1] != "list" && !rest[1].starts_with("-")
+    for k in 0..rest.len() {
+        first.push(rest[k].clone())
+        if k == 0 && bare { first.push("list") }
+    }
+    for word in words[i..words.len()] { first.push(word.clone()) }
+    first
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if text.ends_with("\n") || text.is_empty() { text.clone() } else { "$text\n" })?
+}
+
+priv fn number(field: str, text: str) -> u64 fails { Refused } {
+    let digits = std.text.trim_matches(text, "Pp")
+    std.num.parse_u64(digits) ?? fail Refused { code: "INVALID_PRIORITY", why: "$field must be a number, got: $text", exit: 4 }
+}
+
+pub fn Ledger.filter(l: Ledger, w: Wanted, unfinished: bool) -> Filter fails { Refused } {
+    let f = Filter {
+        statuses: w.status.clone(), kinds: w.kind.clone(), labels: w.label.clone(), any_labels: w.label_any.clone(),
+        not_labels: w.exclude_label.clone(), assignee: w.assignee.clone(), unassigned: w.unassigned,
+    }
+    for id in w.id { f.ids.push(l.resolve(id)?) }
+    if w.parent is .Some(parent) { f.within = .Some(l.resolve(parent)?) }
+    if w.priority is .Some(range) {
+        let ends = std.text.split(range, "-")
+        f.priority_min = number("Priority", ends[0])?
+        f.priority_max = number("Priority", ends[ends.len() - 1])?
+    }
+    for status in f.statuses { if status != "all" { l.check_status(status)? } }
+    if f.statuses.contains("all") { f.statuses = [] }
+    else if f.statuses.is_empty() && !w.all && unfinished && f.ids.is_empty() {
+        for row in l.rows {
+            let status = row.issue.status.clone()
+            if !is_over(status) && !f.statuses.contains(status) { f.statuses.push(status) }
+        }
+        // An empty list would mean every status.
+        if f.statuses.is_empty() { f.statuses.push("open") }
+    }
+    f
+}
+
+/// Shows one page of `issues`, as JSON rows or lines of text.
+pub fn Ledger.show_page(l: Ledger, issues: [Issue], limit: u64, offset: u64, json: bool) -> str {
+    let total = issues.len()
+    let from = std.num.min(offset, total)
+    let to = if limit == 0 { total } else { std.num.min(from + limit, total) }
+    if json { return page_json([l.row_json(i) for i in issues[from..to]], total, limit, offset) }
+    let out: str = ""
+    for i in issues[from..to] { out.push(line_of(i)) }
+    if to < total { out.push("(${total - to} more)\n") }
+    out
+}
+
+priv fn body(text: Option<str>, file: Option<str>) -> Option<str> needs { std.sys.Fs } fails { Refused } {
+    if file is .Some(path) { return .Some(read_text(path)? ?? fail against("no such file: $path")) }
+    text.clone()
+}
+
+/// The date an option gives; empty clears it.
+priv fn when(text: str) -> str needs { std.sys.Clock } fails { Refused } { if text.is_empty() { "" } else { moment(text)? } }
+
+priv fn or_null(s: str) -> str { if s.is_empty() { "null" } else { std.json.encode(s) } }
+
+priv fn changed_json(i: Issue) -> str {
+    "{\"id\":${std.json.encode(i.id)},\"title\":${std.json.encode(i.title)},\"status\":${std.json.encode(i.status)},\"priority\":${i.priority},\"assignee\":${or_null(i.assignee)},\"owner\":${or_null(i.owner)},\"updated_at\":${std.json.encode(i.updated_at)}}"
+}
+
+/// Answers the commands about ranking and evidence, with an exit code.
+priv fn report(dir: str, by: By, command: Command, json: bool) -> Option<(str, u8)> needs { Disk } fails { Refused } {
+    let text = match command {
+        .Verify { action } => return .Some(verify(dir, by, action)?),
+        .Baseline { why } => load(dir)?.save_baseline(by, why)?,
+        .Citations { files } => {
+            let lessons = std.path.join(std.path.parent(dir) ?? ".", "tasks/lessons.md")
+            let where: Vec<str> = if files.is_empty() { [lessons] } else { files.clone() }
+            return .Some(check_citations(load(dir)?, where, json)?)
+        },
+        .Cite { id } => {
+            let l = load(dir)?
+            let i = l.get(l.resolve(id)?)?
+            if json { "{\"schema\":\"hsm.bead_cite.v1\",\"bead_id\":\"${i.id}\",\"token\":\"${i.token()}\",\"revision\":\"${i.revision()}\",\"status\":\"${i.status}\"}" } else { i.token() }
+        },
+        .Drift => { let l = load(dir)?; let d = l.drift(by.now)?; return .Some((shown("${l.origin(by.now)},${d.members()}}", json), d.exit())) },
+        .Next => shown(load(dir)?.next_json(by.now), json),
+        .Triage { by_label } => { let l = load(dir)?; shown(if by_label { l.labels_json(by.now) } else { l.triage_json(by.now) }, json) },
+        .Plan => shown(load(dir)?.plan_json(by.now), json),
+        .Priority => shown(load(dir)?.priority_json(by.now), json),
+        .Scheduler { limit } => shown(load(dir)?.schedule_json(limit, by.now), json),
+        .Graph => shown(load(dir)?.graph_json(by.now), json),
+        .Insights => shown(load(dir)?.insights_json(by.now), json),
+        .Alerts => { let l = load(dir)?; let found = l.alerts(by.now); shown("${l.origin(by.now)},\"alerts\":${std.json.encode(found)},\"summary\":${alerts_summary(found)}}", json) },
+        .Capacity { agents } => shown(load(dir)?.capacity_json(agents, by.now), json),
+        .History { id, since, as_of } => { let l = load(dir)?; let only = match id { .Some(given) => l.resolve(given)?, .None => "" }; shown(l.history_json(only, since, as_of, by.now)?, json) },
+        .Hotspots { limit } => shown(load(dir)?.hotspots_json(limit, by.now)?, json),
+        .Orphans { limit } => shown(load(dir)?.orphans_json(limit, by.now)?, json),
+        .Suggest => shown(load(dir)?.suggest_json(by.now), json),
+        .LabelFlow => shown(load(dir)?.label_flow_json(by.now), json),
+        .Forecast { id } => { let l = load(dir)?; let only = match id { .Some(given) => l.resolve(given)?, .None => "" }; shown(l.forecast_json(only, by.now), json) },
+        .Sprints => {
+            if std.sys.Fs.exists(std.path.join(dir, "sprints.jsonl")) ?? false { fail against("this ledger has a sprints.jsonl, which this program does not read") }
+            shown("${load(dir)?.origin(by.now)},\"sprint_count\":0,\"sprints\":[]}", json)
+        },
+        .Metrics => shown(metrics_json(dir, by.now)?, json),
+        .ExportGraph { path, title, preset } => load(dir)?.export_graph(path, title, preset, by.now)?,
+        .ExportBrief { folder } => load(dir)?.export_brief(folder, by.now)?,
+        _ => return .None,
+    }
+    .Some((text, 0))
+}
+
+/// The commands as `--help` lists them, so that there is one list.
+priv fn capabilities(me: str) -> str needs { Disk } fails { Refused } {
+    let cmd = std.sys.command(me)
+    std.sys.arg(mut cmd, "--help")
+    cmd.stdout = .Capture
+    let help = try { std.sys.Process.run(cmd)?.stdout } catch { _ => fail against("cannot run $me --help") }
+    let out: Vec<str> = []
+    let on = false
+    for line in std.text.lines(help) {
+        if line == "Commands:" { on = true; continue }
+        if line.is_empty() { on = false }
+        let words = std.text.trim(line)
+        let gap = words.find("  ") ?? continue
+        if on { out.push("{\"name\":${std.json.encode(words[0..gap].clone())},\"summary\":${std.json.encode(std.text.trim(words[gap..words.len()]))}}") }
+    }
+    "{\"tool\":\"flywheel\",\"version\":\"0.1.0\",\"contract_version\":\"br.capabilities.v1\",\"machine_output\":\"--json\",\"commands\":${listed(out)}}"
+}
+
+/// Reports are JSON either way; for a person, one field to a line.
+priv fn shown(text: str, json: bool) -> str { if json { text.clone() } else { std.json.format_pretty(text) ?? text.clone() } }
+
+priv fn run(c: Cli, me: str) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let by = By.here(c.actor)
+    if c.command is .Init { prefix } { say(start(prefix)?)?; return 0 }
+    if c.command is .Capabilities { .. } { say(capabilities(me)?)?; return 0 }
+    if c.command is .Version { say("flywheel 0.1.0")?; return 0 }
+    let dir = find_beads()?
+    if c.if_revision is .Some(_) && c.unconditional { fail against("--if-revision and --unconditional are mutually exclusive") }
+    let guard = Guard.of(c.if_revision)?
+    if act(dir, by, guard, c.command, c.json)? is .Some(done) {
+        say(done.text)?
+        if done.refused is .Some(r) { fail r.clone() }
+        return 0
+    }
+    if c.if_revision is .Some(_) || c.unconditional { fail against("--if-revision and --unconditional apply only to governed mutations") }
+    if report(dir, by, c.command, c.json)? is .Some(answer) { say(answer.0)?; return answer.1 }
+    say(look(load(dir)?, by, c.command, c.json)?)?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let json = false
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "flywheel" }
+    provide { Posix } { try {
+        let given = std.os.args()
+        let words = from_bv(given)? ?? tidy(given)?
+        json = words.contains("--json")
+        run(cli.parse<Cli>(words)?, me)?
+    } catch {
+        Refused { code, why, exit, context } => {
+            if json {
+                let _ = try say("{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(why)},\"context\":$context}}")
+            }
+            std.sys.Stdio.eprintln("flywheel: $why")
+            exit
+        },
+        std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("flywheel: ${kind.message()}"); 1 },
+        u => cli.report(u),
+    } }
+}
