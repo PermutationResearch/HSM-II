@@ -49,7 +49,15 @@ case "$1" in
   *) echo '[]' ;;
 esac`);
   chmodSync(br, 0o755);
-  const env = { ...process.env, HSM_COMPANY_OS_REPO: dir, HSM_COMPANY_OS_BR: br, HSM_COMPANY_OS_NODE: process.execPath, DESK_BOARD: join(dir, "state/board.json") };
+  // Answers a search with the words it was given, after a while.
+  const index = put("code-index", `#!/bin/sh
+case "$1" in
+  status) echo '{"root":"/x","root_hash":"h","synced_at_unix":1,"files":1200,"chunks":3,"chunks_with_vectors":2}' ;;
+  search) [ "$6" = broken ] && { echo "code-index: no such index" >&2; exit 1; }
+    printf '{"hits":[{"path":"src/a.rs","start_line":4,"end_line":9,"score":1,"signals":[],"text":"%s"}],"note":null}' "$6" ;;
+esac`);
+  chmodSync(index, 0o755);
+  const env = { ...process.env, HSM_COMPANY_OS_REPO: dir, HSM_COMPANY_OS_BR: br, CODE_INDEX_BIN: index, HSM_COMPANY_OS_NODE: process.execPath, DESK_BOARD: join(dir, "state/board.json") };
   const read = (...args) => {
     const r = spawnSync(BIN, ["read", ...args], { encoding: "utf8", env });
     assert.equal(r.status, 0, r.stderr);
@@ -62,7 +70,8 @@ esac`);
 test("each page shows what its source said", (t) => {
   const s = site(t);
   const b = s.board();
-  assert.deepEqual(b.pages.map((p) => p.name), ["Today", "Work", "Company", "Code", "Actions"]);
+  assert.deepEqual(b.pages.map((p) => p.name), ["Today", "Work", "Company", "Code", "Actions", "Agent"]);
+  assert.match(b.section("Agent", "Code index").rows[0].text, /1,200 files in 3 pieces/);
   assert.equal(b.needs, 1);
   assert.equal(b.ready, true);
   assert.equal(b.reading, false);
@@ -127,4 +136,17 @@ test("the window reads by itself once it is open", async (t) => {
   assert.equal(read().reading, false);
   assert.equal(read().needs, 1);
   assert.equal(app.exitCode, null);
+});
+
+test("a search leaves its answer, or why there is none, for the window", (t) => {
+  const s = site(t);
+  const find = (words) => {
+    const r = spawnSync(BIN, ["find", "--", words], { encoding: "utf8", env: s.env });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(readFileSync(join(s.dir, "state/found.json"), "utf8"));
+  };
+  const hit = find("--limit $(id)");
+  assert.equal(hit.words, "--limit $(id)");
+  assert.deepEqual([hit.section.rows[0].text, hit.section.rows[0].detail, hit.section.rows[0].side], ["src/a.rs", "--limit $(id)", "4–9"]);
+  assert.equal(find("broken").section.trouble, "code-index: no such index");
 });

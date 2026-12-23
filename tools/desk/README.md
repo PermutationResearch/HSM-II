@@ -14,13 +14,17 @@ cockpit panels of `integrations/tern-companyos`; Tern stays the terminal.
 | Company | approvals, tasks waiting on an admin, runs, setup | the operator CLI |
 | Code | size, most edited files, edits by area | `scripts/company-os-map.mjs` |
 | Actions | the commands Tern's palette had | `scripts/company-os` |
+| Agent | code search, the index, and a form that gives an agent a task | `code-index`, `code-agent` |
 
-Keys: arrows or `j`/`k` choose, Enter opens, `1`–`5` change page, `R` or F5
+Keys: arrows or `j`/`k` choose, Enter opens, `1`–`6` change page, `R` or F5
 reads again, `W` opens the Console signed in. A first click chooses a row and a
-second opens it. It reads again every five minutes.
+second opens it. It reads again every five minutes. On the Agent page letters and
+digits go to its text fields; arrows, Enter and F5 still work.
 
 Opening an issue starts a governed chat about it in a new Tern tab (Terminal if
-Tern is missing). The app never approves, claims or changes anything itself.
+Tern is missing). A task for an agent opens one too: it works on a private copy,
+may spend $2 at most, and ends with a diff to review. The app never approves,
+claims or changes anything itself.
 
 ## How it works
 
@@ -31,7 +35,7 @@ CLI run one after another, because its saved login is good for a single use.
 
 `HSM_COMPANY_OS_REPO`, `HSM_COMPANY_OS_NODE`, `HSM_COMPANY_OS_BR`,
 `HSM_COMPANY_CONSOLE_PORT` and `HSM_TERN_BIN` mean the same as in the Tern
-plugin.
+plugin. `CODE_INDEX_BIN` and `CODE_AGENT_BIN` name those two programs.
 
 ## Not carried over
 

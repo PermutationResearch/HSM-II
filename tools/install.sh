@@ -59,18 +59,7 @@ if [ "${1:-}" = --old-names ]; then
   keep bv
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  printf '#!/bin/sh\nexec "%s/flywheel" "$@"\n' "$bin" >"$tmp/br"
-  cat >"$tmp/bv" <<BV
-#!/bin/sh
-# These reports were not carried over; the real bv only reads the ledger.
-for word in "\$@"; do
-  case "\${word#-}" in
-    -robot-suggest|robot-suggest|-robot-label-flow|robot-label-flow|-robot-orphans|robot-orphans|-robot-forecast|robot-forecast|-robot-sprint-list|robot-sprint-list|-robot-metrics|robot-metrics|-robot-docs|robot-docs|-robot-schema|robot-schema|-robot-recipes|robot-recipes|-export-graph|export-graph)
-      exec "$bin/bv-original" "\$@" ;;
-  esac
-done
-exec "$bin/flywheel" "\$@"
-BV
+  for name in br bv; do printf '#!/bin/sh\nexec "%s/flywheel" "$@"\n' "$bin" >"$tmp/$name"; done
   put "$tmp/br" br
   put "$tmp/bv" bv
 fi

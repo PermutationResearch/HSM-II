@@ -136,3 +136,20 @@ pub fn Ledger.hotspots_json(l: Ledger, limit: u64, now: str) -> str needs { Disk
     if limit > 0 && total > limit { out.truncate(limit) }
     "${l.origin(now)},\"hotspots\":${std.json.encode(out)},\"stats\":{\"total_files\":$total}}"
 }
+
+/// Recent commits that name no issue and change no issue's status.
+pub fn Ledger.orphans_json(l: Ledger, limit: u64, now: str) -> str needs { Disk } fails { Refused } {
+    let tied: Vec<str> = [e.commit_sha.clone() for e in events(l.dir, "", "")?]
+    let top = std.text.trim(git(l.dir, ["rev-parse", "--show-toplevel"])?)
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for record in std.text.split(git(top, ["log", "--no-color", "-n", "$limit", "--format=%H%x09%cI%x09%s%x09%b%x01"])?, "\x01") {
+        let part = std.text.split(std.text.trim(record), "\t")
+        if part.len() < 3 { continue }
+        total += 1
+        let named = tied.contains(part[0])
+        for row in l.rows { if !named && record.contains(row.issue.id) { named = true } }
+        if !named { out.push("{\"sha\":\"${part[0]}\",\"timestamp\":\"${part[1]}\",\"message\":${std.json.encode(part[2])}}") }
+    }
+    "${l.origin(now)},\"stats\":{\"total_commits\":$total,\"orphan_count\":${out.len()},\"correlated_count\":${total - out.len()}},\"candidates\":${listed(out)}}"
+}

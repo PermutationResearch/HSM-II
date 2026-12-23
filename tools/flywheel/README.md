@@ -46,9 +46,9 @@ marks at ten), and a tenth age (full marks at ninety days).
 Scripts can keep calling the old names. `bash tools/install.sh --old-names` puts
 two small files in place of `br` and `bv`; `--undo` puts the real ones back,
 which stay next to them as `br-original` and `bv-original`. Old `bv` options
-such as `--robot-triage` are translated. Reports nothing of ours reads (sprints,
-forecast, suggestions, label flow, orphans, metrics) still come from the real
-`bv`, which only reads the ledger.
+such as `--robot-triage` are translated, and every report and export the Console
+and our scripts call is answered here. The formulas are our own, so rankings,
+forecasts and suggestions differ from `bv`'s. This ledger has no sprints.
 
 ## Tests
 

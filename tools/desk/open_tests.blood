@@ -16,7 +16,7 @@ fn issue_chat() needs { std.sys.Host } {
         let _ = std.sys.Process.run_status(cmd)?
     }
     assert made is .Ok(_)
-    let s = desk.Site { repo: dir.clone(), node: "node", beads: "br", console: "http://127.0.0.1:1", tern }
+    let s = desk.Site { repo: dir.clone(), node: "node", beads: "br", console: "http://127.0.0.1:1", tern, index: "code-index", agent: "code-agent" }
 
     // Neither of these reaches the terminal.
     assert s.open(.Issue { id: "t-1", title: TITLE }, false).starts_with("Log this computer in")
@@ -27,9 +27,13 @@ fn issue_chat() needs { std.sys.Host } {
     let words = std.sys.Fs.read_text("$dir/words") ?? ""
     assert words.starts_with("new\ntab\n--cwd\n$dir\n--keep-open\n--\n/bin/zsh\n")
     assert words.contains("/scripts/company-os\nchat\n--start\nWork on Beads issue t-1: ${TITLE}\n")
+
+    assert s.start_agent(TITLE, "").starts_with("Say what to do")
+    assert s.start_agent("--dir / $TITLE", "npm test && true").starts_with("Started")
+    assert (std.sys.Fs.read_text("$dir/words") ?? "").ends_with("\ncode-agent\nrun\n--dir\n$dir\n--check\nnpm test && true\n--\n--dir / $TITLE\n")
     assert !(std.sys.Fs.exists("$dir/ran") ?? true)
 }
 
-test "an issue opens as a chat, and its title is never run" { provide { std.sys.Host } { issue_chat() } }
+test "issues and tasks open in a terminal, and their words are never run" { provide { std.sys.Host } { issue_chat() } }
 
 test "a word for the shell stays one word" { assert desk.quoted("a'b c") == "'a'\\''b c'" }

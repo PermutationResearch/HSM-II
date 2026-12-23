@@ -12,6 +12,8 @@ priv enum Command {
         @cli.Command(help: "Keep it for the window too")
         save: bool,
     },
+    /// Search the code, and keep what is found for the window.
+    Find { @cli.Command(positional: true) words: str },
 }
 
 priv fn window(me: str) -> u8 needs { Desk, ui.WindowHost } {
@@ -38,6 +40,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 std.sys.Stdio.write_out(if json { "${std.json.encode(b)}\n" } else { b.text() })?
                 0
             },
+            .Find { words } => { save_found(site().find(words))?; 0 },
         }
     } catch {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("desk: ${kind.message()}"); 1 },

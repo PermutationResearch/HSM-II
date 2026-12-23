@@ -13,10 +13,19 @@ pub fn look(l: Ledger, by: By, command: Command, json: bool) -> str needs { Disk
             if json { return listed([l.full_json(i) for i in issues]) }
             std.text.join([l.page(i) for i in issues], "\n")
         },
-        .List { wanted } => {
+        .List { wanted, sort, reverse } => {
             let found = l.select(l.filter(wanted, true)?)
             // Even --all leaves deleted issues out, unless asked for by status.
             if wanted.status.is_empty() { found = [i.clone() for i in found if i.status != "tombstone"] }
+            match sort {
+                "" => (),
+                "priority" => found.sort_by { a, b => a.priority.cmp(b.priority) },
+                "created_at" | "created" => found.sort_by { a, b => b.created_at.cmp(a.created_at) },
+                "updated_at" | "updated" => found.sort_by { a, b => b.updated_at.cmp(a.updated_at) },
+                "title" => found.sort_by { a, b => a.title.cmp(b.title) },
+                _ => fail against("--sort is priority, created_at, updated_at or title"),
+            }
+            if reverse { found.reverse() }
             l.show_page(found, wanted.limit, wanted.offset, json)
         },
         .Search { query, wanted } => {

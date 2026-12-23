@@ -167,7 +167,13 @@ priv enum Command {
     /// Show issues in full.
     Show { @cli.Command(positional: true) ids: Vec<str> },
     /// List unfinished issues.
-    List { wanted: Wanted },
+    List {
+        wanted: Wanted,
+        @cli.Command(help: "priority, created_at, updated_at (both newest first) or title")
+        sort: str = "",
+        @cli.Command(short: "r")
+        reverse: bool,
+    },
     /// List what can start now.
     Ready { wanted: Wanted },
     /// List unfinished issues that wait for others.
@@ -246,6 +252,31 @@ priv enum Command {
     },
     /// List the files most issues touch.
     Hotspots { limit: u64 = 20 },
+    /// List recent commits that belong to no issue.
+    Orphans { limit: u64 = 500 },
+    /// Suggest labels, and issues that may be about the same thing.
+    Suggest,
+    /// Show which labels hold up which.
+    LabelFlow,
+    /// Guess when unfinished issues will be done, at the recent pace.
+    Forecast { @cli.Command(positional: true) id: Option<str> },
+    /// List sprints. The ledger keeps none.
+    Sprints,
+    /// Time this program on this ledger.
+    Metrics,
+    /// List the commands, for programs that ask before they call.
+    @cli.Command(alias: "robot-docs")
+    Capabilities { @cli.Command(positional: true, help: "Ignored; br's robot-docs takes one") topic: Option<str> },
+    /// Write the graph to a .svg, .html or .json file.
+    ExportGraph {
+        @cli.Command(positional: true)
+        path: str,
+        title: str = "Unfinished work",
+        @cli.Command(help: "compact or roomy")
+        preset: str = "compact",
+    },
+    /// Write a folder for another agent to start from.
+    ExportBrief { @cli.Command(positional: true) folder: str },
     /// Check something about an issue and record the result as a gate.
     Verify { action: VerifyAction },
     /// Print an issue's citation, which changes when its wording or outcome does.
@@ -526,17 +557,47 @@ priv fn report(dir: str, by: By, command: Command, json: bool) -> Option<(str, u
         .Capacity { agents } => shown(load(dir)?.capacity_json(agents, by.now), json),
         .History { id, since, as_of } => { let l = load(dir)?; let only = match id { .Some(given) => l.resolve(given)?, .None => "" }; shown(l.history_json(only, since, as_of, by.now)?, json) },
         .Hotspots { limit } => shown(load(dir)?.hotspots_json(limit, by.now)?, json),
+        .Orphans { limit } => shown(load(dir)?.orphans_json(limit, by.now)?, json),
+        .Suggest => shown(load(dir)?.suggest_json(by.now), json),
+        .LabelFlow => shown(load(dir)?.label_flow_json(by.now), json),
+        .Forecast { id } => { let l = load(dir)?; let only = match id { .Some(given) => l.resolve(given)?, .None => "" }; shown(l.forecast_json(only, by.now), json) },
+        .Sprints => {
+            if std.sys.Fs.exists(std.path.join(dir, "sprints.jsonl")) ?? false { fail against("this ledger has a sprints.jsonl, which this program does not read") }
+            shown("${load(dir)?.origin(by.now)},\"sprint_count\":0,\"sprints\":[]}", json)
+        },
+        .Metrics => shown(metrics_json(dir, by.now)?, json),
+        .ExportGraph { path, title, preset } => load(dir)?.export_graph(path, title, preset, by.now)?,
+        .ExportBrief { folder } => load(dir)?.export_brief(folder, by.now)?,
         _ => return .None,
     }
     .Some((text, 0))
 }
 
+/// The commands as `--help` lists them, so that there is one list.
+priv fn capabilities(me: str) -> str needs { Disk } fails { Refused } {
+    let cmd = std.sys.command(me)
+    std.sys.arg(mut cmd, "--help")
+    cmd.stdout = .Capture
+    let help = try { std.sys.Process.run(cmd)?.stdout } catch { _ => fail against("cannot run $me --help") }
+    let out: Vec<str> = []
+    let on = false
+    for line in std.text.lines(help) {
+        if line == "Commands:" { on = true; continue }
+        if line.is_empty() { on = false }
+        let words = std.text.trim(line)
+        let gap = words.find("  ") ?? continue
+        if on { out.push("{\"name\":${std.json.encode(words[0..gap].clone())},\"summary\":${std.json.encode(std.text.trim(words[gap..words.len()]))}}") }
+    }
+    "{\"tool\":\"flywheel\",\"version\":\"0.1.0\",\"contract_version\":\"br.capabilities.v1\",\"machine_output\":\"--json\",\"commands\":${listed(out)}}"
+}
+
 /// Reports are JSON either way; for a person, one field to a line.
 priv fn shown(text: str, json: bool) -> str { if json { text.clone() } else { std.json.format_pretty(text) ?? text.clone() } }
 
-priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn run(c: Cli, me: str) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let by = By.here(c.actor)
     if c.command is .Init { prefix } { say(start(prefix)?)?; return 0 }
+    if c.command is .Capabilities { .. } { say(capabilities(me)?)?; return 0 }
     if c.command is .Version { say("flywheel 0.1.0")?; return 0 }
     let dir = find_beads()?
     if c.if_revision is .Some(_) && c.unconditional { fail against("--if-revision and --unconditional are mutually exclusive") }
@@ -554,11 +615,12 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let json = false
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "flywheel" }
     provide { Posix } { try {
         let given = std.os.args()
         let words = from_bv(given)? ?? tidy(given)?
         json = words.contains("--json")
-        run(cli.parse<Cli>(words)?)?
+        run(cli.parse<Cli>(words)?, me)?
     } catch {
         Refused { code, why, exit, context } => {
             if json {

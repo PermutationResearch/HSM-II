@@ -27,7 +27,7 @@ test "old calls for reports become new ones" {
     let r = from_bv(["-robot-capacity", "-agents", "2", "-format", "json"])? ?? []
     assert r == ["--json", "capacity", "--agents", "2"]
     assert from_bv(["ready", "--json"])? is .None
-    let gone = try from_bv(["-robot-sprint-list"])
+    let gone = try from_bv(["-robot-recipes"])
     assert gone is .Err(_)
 }
 

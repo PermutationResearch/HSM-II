@@ -12,6 +12,8 @@ pub struct Site {
     pub console: str
     /// Empty when Tern is not installed.
     pub tern: str
+    pub index: str
+    pub agent: str
 }
 
 pub fn setting(name: str, other: str) -> str needs { std.sys.Env } {
@@ -36,6 +38,8 @@ pub fn site() -> Site needs { Desk } {
         beads: setting("HSM_COMPANY_OS_BR", first_of([std.path.join(bin, "flywheel"), std.path.join(bin, "br")], "flywheel")),
         console: "http://127.0.0.1:$port",
         tern: setting("HSM_TERN_BIN", first_of(["/Applications/Tern.app/Contents/MacOS/tern", std.path.join(bin, "tern")], "")),
+        index: setting("CODE_INDEX_BIN", std.path.join(bin, "code-index")),
+        agent: setting("CODE_AGENT_BIN", std.path.join(bin, "code-agent")),
     }
 }
 
@@ -348,6 +352,60 @@ pub fn Site.code(s: Site, mut b: Board) needs { Desk } {
     }
 }
 
+// Agent ---------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct Indexed { files: u64, chunks: u64, chunks_with_vectors: u64, synced_at_unix: i64 }
+
+pub fn Site.agent_page(s: Site, mut b: Board) needs { Desk } {
+    let went = try { decoded<Indexed>(worked(s.ask([s.index.clone(), "status"], 30)?, "code-index")?, "code-index")? }
+    let part = match went {
+        .Err(e) => Section { title: "Code index", trouble: e.why.clone() },
+        .Ok(i) => Section { title: "Code index", rows: [Row {
+            text: "${grouped(i.files)} files in ${grouped(i.chunks)} pieces", detail: "${grouped(i.chunks_with_vectors)} can be found by meaning, all by words",
+            side: span(std.num.max(std.sys.Clock.wall().ns / 1_000_000_000 - i.synced_at_unix, 0)),
+            open: .Run { words: [s.index.clone(), "--root", s.repo.clone(), "sync"] },
+        }], note: "Open the row to bring it up to date. Every search does that too." },
+    }
+    b.put(Page { name: "Agent", sections: [part] })
+}
+
+@derive(std.Json)
+priv struct Hit { path: str, start_line: u64, end_line: u64, text: str }
+
+@derive(std.Json)
+priv struct Hits { hits: Vec<Hit>, note: Option<str> = .None }
+
+/// What a search found, kept in a file for the window.
+@derive(std.Json)
+pub struct Found { pub words: str = "", pub section: Section }
+
+pub fn found_path() -> str needs { std.sys.Env } { std.path.join(std.path.parent(board_path()) ?? ".", "found.json") }
+
+pub fn load_found() -> Option<Found> needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(found_path()) ?? return .None
+    let read = try std.json.decode<Found>(text)
+    if read is .Ok(f) { .Some(f.clone()) } else { .None }
+}
+
+pub fn Site.find(s: Site, words: str) -> Found needs { Desk } {
+    let went = try { decoded<Hits>(worked(s.ask([s.index.clone(), "search", "--json", "--limit", "20", "--", words.clone()], 120)?, "The search")?, "The search")? }
+    let section = match went {
+        .Err(e) => Section { title: "Found", trouble: e.why.clone() },
+        .Ok(h) => {
+            let rows: Vec<Row> = []
+            for hit in h.hits { rows.push(Row { text: hit.path.clone(), detail: one_line(hit.text, 110), side: "${hit.start_line}–${hit.end_line}", open: .Run { words: ["/usr/bin/open", "-t", "${s.repo}/${hit.path}"] } }) }
+            Section { title: "Found", note: if rows.is_empty() { "Nothing matches." } else { h.note ?? "" }, rows }
+        },
+    }
+    Found { words: words.clone(), section }
+}
+
+pub fn save_found(f: Found) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(found_path()) ?? ".")?
+    std.sys.Fs.write_atomic(found_path(), std.json.encode(f))?
+}
+
 // Actions -------------------------------------------------------------------
 
 priv fn joined(first: [str], rest: [str]) -> Vec<str> {
@@ -423,7 +481,9 @@ pub fn read_all(save: bool) -> Board needs { Desk } fails { std.sys.IoError } {
     s.company_page(mut b)
     if save { save_board(b)? }
     s.code(mut b)
-    let order = ["Today", "Work", "Company", "Code", "Actions"]
+    if save { save_board(b)? }
+    s.agent_page(mut b)
+    let order = ["Today", "Work", "Company", "Code", "Actions", "Agent"]
     let pages: Vec<Page> = []
     for name in order { for p in b.pages { if p.name == name { pages.push(p.clone()) } } }
     b.pages = pages

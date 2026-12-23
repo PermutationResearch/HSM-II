@@ -1,0 +1,100 @@
+namespace flywheel
+
+pub fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// At most `most` characters.
+priv fn short(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.split(text, "") { if c.is_empty() { continue }; if n == most { return "$out…" }; out.push(c); n += 1 }
+    out
+}
+
+/// Unfinished issues as boxes: what can start on the left, and to its right
+/// whatever waits for it, one column per step.
+pub fn Ledger.svg(l: Ledger, title: str, roomy: bool, now: str) -> str {
+    let wide: i64 = if roomy { 300 } else { 240 }
+    let high: i64 = if roomy { 56 } else { 44 }
+    let gap: i64 = if roomy { 90 } else { 60 }
+    let works = l.weigh(now)
+    let column: Map<str, u64> = Map.new()
+    // A loop would push its members right for ever, hence the limit.
+    for _ in 0..32 {
+        let moved = false
+        for w in works {
+            let at: u64 = 0
+            for h in l.holders(w.issue.id) { at = std.num.max(at, (column.lookup(h) ?? 0) + 1) }
+            if at < 32 && at != (column.lookup(w.issue.id) ?? 0) { column.insert(w.issue.id.clone(), at); moved = true }
+        }
+        if !moved { break }
+    }
+    let filled: Vec<i64> = [0 for _ in 0..33]
+    let x: Map<str, i64> = Map.new()
+    let y: Map<str, i64> = Map.new()
+    let boxes = ""
+    let right: i64 = 0
+    let bottom: i64 = 0
+    for w in works {
+        let c = column.lookup(w.issue.id) ?? 0
+        let left = 20 + c.to_i64() * (wide + gap)
+        let top = 70 + filled[c] * (high + 12)
+        filled[c] += 1
+        x.insert(w.issue.id.clone(), left)
+        y.insert(w.issue.id.clone(), top)
+        right = std.num.max(right, left + wide + 20)
+        bottom = std.num.max(bottom, top + high + 20)
+        let fill = if w.issue.status == "in_progress" { "#dbeafe" } else if w.ready { "#dcfce7" } else { "#f3f4f6" }
+        let fit: u64 = if roomy { 40 } else { 32 }
+        boxes.push("<g><title>${escaped(w.issue.title)}</title><rect x=\"$left\" y=\"$top\" width=\"$wide\" height=\"$high\" rx=\"6\" fill=\"$fill\" stroke=\"#9ca3af\"/><text x=\"${left + 10}\" y=\"${top + 18}\" fill=\"#6b7280\">P${w.issue.priority} ${escaped(short(w.issue.id, fit - 3))}</text><text x=\"${left + 10}\" y=\"${top + 35}\" fill=\"#111827\">${escaped(short(w.issue.title, fit))}</text></g>\n")
+    }
+    let lines = ""
+    for w in works {
+        for h in l.holders(w.issue.id) {
+            if x.lookup(h) is .Some(hx) && y.lookup(h) is .Some(hy) && x.lookup(w.issue.id) is .Some(wx) && y.lookup(w.issue.id) is .Some(wy) {
+                lines.push("<path d=\"M${hx + wide} ${hy + high / 2} L$wx ${wy + high / 2}\" stroke=\"#9ca3af\" fill=\"none\" marker-end=\"url(#to)\"/>\n")
+            }
+        }
+    }
+    let width = std.num.max(right, 480)
+    let height = std.num.max(bottom, 100)
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$width\" height=\"$height\" viewBox=\"0 0 $width $height\" font-family=\"system-ui, sans-serif\" font-size=\"12\">
+<defs><marker id=\"to\" viewBox=\"0 0 8 8\" refX=\"8\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#9ca3af\"/></marker></defs>
+<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>
+<text x=\"20\" y=\"28\" font-size=\"16\" font-weight=\"600\" fill=\"#111827\">${escaped(title)}</text>
+<text x=\"20\" y=\"48\" fill=\"#6b7280\">${works.len()} unfinished issues. Green can start, blue is in progress, grey waits for what points to it.</text>
+$lines$boxes</svg>
+"
+}
+
+priv fn put(path: str, text: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail against("cannot write $path: ${kind.message()}") }
+}
+
+/// Writes the graph as a picture (.svg), a page (.html) or data (.json).
+pub fn Ledger.export_graph(l: Ledger, path: str, title: str, preset: str, now: str) -> str needs { Disk } fails { Refused } {
+    if preset != "compact" && preset != "roomy" { fail against("--preset is compact or roomy") }
+    let picture = l.svg(title, preset == "roomy", now)
+    let text = if path.ends_with(".svg") { picture }
+        else if path.ends_with(".html") { "<!doctype html><meta charset=\"utf-8\"><title>${escaped(title)}</title>\n$picture" }
+        else if path.ends_with(".json") { l.graph_json(now) }
+        else { fail against("name a .svg, .html or .json file") }
+    put(path, text)?
+    "Wrote $path"
+}
+
+/// A folder another agent can start from: a page to read, and the two reports behind it.
+pub fn Ledger.export_brief(l: Ledger, folder: str, now: str) -> str needs { Disk } fails { Refused } {
+    let works = l.weigh(now)
+    let able = [w.clone() for w in works if w.ready && w.issue.issue_type != "epic"]
+    let page = "# Work brief\n\nMade $now from ${l.rows.len()} issues (ledger ${l.hash}).\n\n${l.with_status("open")} open, ${l.with_status("in_progress")} in progress, ${l.blocked().len()} blocked, ${able.len()} can go on now.\n\n## Do next\n\n"
+    for w in able[0..std.num.min(able.len(), 10)] { page.push("- `${w.issue.id}` P${w.issue.priority} ${w.issue.title}. ${std.text.join(w.reasons, "; ")}.\n") }
+    page.push("\n## Clear first\n\n")
+    let shown: u64 = 0
+    for w in works { if w.behind.len() > 1 && shown < 10 { shown += 1; page.push("- `${w.issue.id}` ${w.issue.title}: ${w.behind.len()} wait for it.\n") } }
+    page.push("\nSee an issue with `flywheel show ID`, take it with `flywheel update ID --claim`, finish it with `flywheel close ID --reason \"...\"`.\n")
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail against("cannot make $folder: ${kind.message()}") }
+    put(std.path.join(folder, "brief.md"), page)?
+    put(std.path.join(folder, "triage.json"), l.triage_json(now))?
+    put(std.path.join(folder, "insights.json"), l.insights_json(now))?
+    "Wrote $folder"
+}

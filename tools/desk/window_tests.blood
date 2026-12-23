@@ -11,6 +11,7 @@ fn board() -> desk.Board {
             desk.Section { title: "Broken", trouble: "company-os did not answer in 20 seconds" },
         ] },
         desk.Page { name: "Work", sections: [desk.Section { title: "Ready", rows }] },
+        desk.Page { name: "Agent", sections: [desk.Section { title: "Code index", rows: [desk.Row { text: "9 files" }] }] },
     ] }
 }
 
@@ -23,7 +24,7 @@ fn faults(w: ui.Scene<desk.Msg>) -> str {
 }
 
 test "every page is laid out without overlaps, cut text or tiny targets" {
-    for tab in 0..2u64 {
+    for tab in 0..3u64 {
         for width in [860.0f32, 480.0f32] {
             let s = state()
             s.tab = tab
@@ -93,3 +94,50 @@ fn clicks() needs { desk.Desk } {
 }
 
 test "one click chooses and a new page forgets the choice" { provide { std.sys.Host } { clicks() } }
+
+fn send(mut w: ui.Scene<desk.Msg>, mut h: Heard, input: ui.Input) needs { desk.Desk } {
+    let sh = ui.FakeShell {}
+    h.msgs = []
+    w.input_with(mut h, input, heard_draw) { mut h, move msg, move cmds => h.msgs.push(move msg); cmds }
+    for m in h.msgs { desk.on(mut h.s, m.clone()) }
+    w.invalidate()
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+}
+
+fn typing() needs { desk.Desk } {
+    let h = Heard { s: state() }
+    h.s.tab = 2
+    // Refresh does nothing while reading, so this test starts no program.
+    h.s.board.reading = true
+    let w = ui.Scene.open<desk.Msg>(2048, 860.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+    let .Some(at) = w.rect_of(ui.key("root").child("forms").child("task")) else { assert false; return }
+    send(mut w, mut h, .Down { x: at.x + 20.0, y: at.y + at.h / 2.0 })
+    send(mut w, mut h, .Up { x: at.x + 20.0, y: at.y + at.h / 2.0 })
+    // Every letter here is also a shortcut of the window.
+    for c in ["k", "j", "1", "2"] {
+        send(mut w, mut h, .Key { key: .Char { ch: c.byte(0).to_u32() } })
+    }
+    assert h.s.task == "kj12"
+    assert h.s.tab == 2 && !h.s.chosen
+}
+
+test "typing in a field does not press the window's shortcuts" { provide { std.sys.Host } { typing() } }
+
+fn finding() needs { desk.Desk } {
+    let s = state()
+    s.tab = 2
+    s.found = .Some(desk.Section { title: "Found", rows: [desk.Row { text: "a.rs" }, desk.Row { text: "b.rs" }] })
+    for _ in 0..3 { desk.on(mut s, .Step(1)) }
+    assert s.row == 2
+    desk.on(mut s, .Words("x"))
+    assert !s.chosen
+    desk.on(mut s, .Start)
+    assert s.said.starts_with("Say what to do")
+    desk.on(mut s, .Words("  "))
+    desk.on(mut s, .Find)
+    assert s.finding_ns == 0
+}
+
+test "found rows come before the index, and empty forms do nothing" { provide { std.sys.Host } { finding() } }

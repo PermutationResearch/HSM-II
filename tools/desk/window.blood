@@ -1,6 +1,6 @@
 namespace desk
 
-pub enum Msg { Poll, Refresh, Tab(u64), Step(i64), Pick(u64), OpenPicked, OpenThis(Open) }
+pub enum Msg { Poll, Refresh, Tab(u64), Step(i64), Pick(u64), OpenPicked, OpenThis(Open), Words(str), Find, Task(str), Check(str), Start }
 
 pub struct State {
     pub board: Board
@@ -16,6 +16,13 @@ pub struct State {
     pub me: str
     /// When reading was last started, to notice one that never ends.
     pub asked_ns: i64 = 0
+    pub words: str = ""
+    pub words_asked: str = ""
+    pub found: Option<Section> = .None
+    /// When a search was started, while it runs.
+    pub finding_ns: i64 = 0
+    pub task: str = ""
+    pub check: str = ""
 }
 
 /// How far under the first row the choice may go; this many fit even when titles wrap.
@@ -25,7 +32,18 @@ const ROWS_BELOW: u64 = 6
 priv const LONGEST_NS: i64 = 180_000_000_000
 priv const EVERY_NS: i64 = 300_000_000_000
 
-priv fn State.page(s: State) -> Option<Page> { if s.tab < s.board.pages.len() { .Some(s.board.pages[s.tab].clone()) } else { .None } }
+priv fn State.page(s: State) -> Option<Page> {
+    if s.tab >= s.board.pages.len() { return .None }
+    let p = s.board.pages[s.tab].clone()
+    if p.name == "Agent" && s.found is .Some(f) {
+        let all: Vec<Section> = [f.clone()]
+        all.append_move(p.sections)
+        p.sections = all
+    }
+    .Some(p)
+}
+
+pub fn State.on_agent(s: State) -> bool { s.tab < s.board.pages.len() && s.board.pages[s.tab].name == "Agent" }
 
 pub fn Page.rows(p: Page) -> u64 {
     let n: u64 = 0
@@ -87,24 +105,43 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         let labels: Vec<str> = []
         for p in s.board.pages { labels.push(if p.count > 0 { "${p.name} ${p.count}" } else { p.name.clone() }) }
         if !labels.is_empty() { ui.kit.tabs(mut v, "tabs", labels, s.tab, .Pill, .Dark) { i => Msg.Tab(i) } }
+        if s.on_agent() { forms(s, ink, mut v) }
         v.scroll("page-${s.tab}-${s.first}", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
             if s.page() is .Some(p) { page(p, s.first, if s.chosen { .Some(s.row) } else { .None }, ink, mut v) }
         }
         v.row("foot", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text("said", if s.said.is_empty() { "↑↓ choose   ↩ open   1–5 pages   R refresh   W Console" } else { s.said }, ink.muted)
+            v.text("said", if !s.said.is_empty() { s.said } else if s.on_agent() { "↑↓ choose   ↩ find or open   F5 refresh" } else { "↑↓ choose   ↩ open   1–6 pages   R refresh   W Console" }, ink.muted)
             v.space()
             v.text("at", s.at, ink.muted)
         }
     }
     v.key(.Up, ui.Mods {}, .Step(-1))
     v.key(.Down, ui.Mods {}, .Step(1))
+    v.key(.Enter, ui.Mods {}, .OpenPicked)
+    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
+    // These would be taken from the text fields, which come second to the window.
+    if s.on_agent() { return }
     v.key(.Char { ch: 107 }, ui.Mods {}, .Step(-1))
     v.key(.Char { ch: 106 }, ui.Mods {}, .Step(1))
-    v.key(.Enter, ui.Mods {}, .OpenPicked)
     v.key(.Char { ch: 114 }, ui.Mods {}, .Refresh)
-    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
     v.key(.Char { ch: 119 }, ui.Mods {}, .OpenThis(.Workspace))
-    for i in 0..5u64 { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods {}, .Tab(i)) }
+    for i in 0..6u64 { v.key(.Char { ch: 49 + i.to_u32() }, ui.Mods {}, .Tab(i)) }
+}
+
+priv fn forms(s: State, ink: Ink, mut v: ui.View<Msg>) {
+    v.col("forms", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("find-title", "Find code by words or meaning", ink.head)
+        v.row("find", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.field("words", "What to find", s.words, ui.FieldSpec {}, |move t| Msg.Words(t))
+            ui.kit.button(mut v, "go", if s.finding_ns > 0 { "Searching…" } else { "Find" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.finding_ns > 0 }, .Dark, .Find)
+        }
+        v.text("task-title", "Give an agent a task (Claude, at most $$2; it works on a copy)", ink.head)
+        v.field("task", "What to do", s.task, ui.FieldSpec {}, |move t| Msg.Task(t))
+        v.row("start", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.field("check", "Command that succeeds when it is done", s.check, ui.FieldSpec {}, |move t| Msg.Check(t))
+            ui.kit.button(mut v, "go", "Start", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Start)
+        }
+    }
 }
 
 /// When it was read, on the clock here.
@@ -153,6 +190,11 @@ pub fn on(mut s: State, move msg: Msg) needs { Desk } {
     match move msg {
         .Poll => {
             let now = std.sys.Clock.wall().ns
+            if s.finding_ns > 0 {
+                // The old answer was blanked when this search began.
+                if load_found() is .Some(f) && f.words == s.words_asked { s.found = .Some(f.section.clone()); s.finding_ns = 0; s.row = 0; s.first = 0; s.chosen = false }
+                else if now - s.finding_ns > LONGEST_NS { s.finding_ns = 0; s.said = "The search did not finish" }
+            }
             if s.board.reading || s.asked_ns == 0 || now - s.asked_ns < 3_000_000_000 {
                 s.board = load_board()
                 s.at = when_read(s.board)
@@ -174,7 +216,12 @@ pub fn on(mut s: State, move msg: Msg) needs { Desk } {
         },
         // One click chooses, a second on the same row opens.
         .Pick(at) => if s.chosen && s.row == at { follow(mut s) } else { s.row = at; s.chosen = true },
-        .OpenPicked => if s.chosen { follow(mut s) },
+        .OpenPicked => if s.chosen { follow(mut s) } else if s.on_agent() { find(mut s) },
+        .Words(t) => { s.words = t; s.chosen = false },
+        .Find => find(mut s),
+        .Task(t) => s.task = t,
+        .Check(t) => s.check = t,
+        .Start => s.said = site().start_agent(s.task, s.check),
         .OpenThis(what) => s.said = site().open(what, s.board.logged_in),
     }
 }
@@ -184,8 +231,21 @@ priv fn follow(mut s: State) needs { Desk } {
     if p.row(s.row) is .Some(r) { s.said = site().open(r.open, s.board.logged_in) }
 }
 
+priv fn find(mut s: State) needs { Desk } {
+    let words = std.text.trim(s.words)
+    if words.is_empty() || s.finding_ns > 0 { return }
+    s.said = ""
+    // An answer to the same words may still be there from before.
+    try {
+        save_found(Found { section: Section { title: "" } })?
+        later(s.me, ["find", "--", words.clone()])?
+        s.words_asked = words
+        s.finding_ns = std.sys.Clock.wall().ns
+    } catch { _ => s.said = "Could not start the search" }
+}
+
 priv fn start(mut s: State) needs { Desk } {
     s.asked_ns = std.sys.Clock.wall().ns
-    let went = try read_later(s.me)
+    let went = try later(s.me, ["read", "--save"])
     match went { .Ok(_) => s.board.reading = true, .Err(e) => s.said = e.why.clone() }
 }

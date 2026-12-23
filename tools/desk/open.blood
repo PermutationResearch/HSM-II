@@ -74,9 +74,17 @@ priv fn Site.terminal(s: Site, words: [str]) needs { Desk } fails { Failed } {
 
 pub fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
 
-/// Reads everything in the background; the window sees it through the file.
-pub fn read_later(me: str) needs { Desk } fails { Failed } {
+/// Runs this program again in the background; the window sees what it wrote.
+pub fn later(me: str, words: [str]) needs { Desk } fails { Failed } {
     let cmd = std.sys.command("/bin/sh")
-    for a in ["-c", "\"$$0\" read --save >/dev/null 2>&1 &", me.clone()] { std.sys.arg(mut cmd, a) }
-    try { let _ = std.sys.Process.run(cmd)? } catch { _ => fail Failed { why: "could not start reading" } }
+    for a in ["-c", "\"$$0\" \"$$@\" >/dev/null 2>&1 &", me.clone()] { std.sys.arg(mut cmd, a) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => fail Failed { why: "could not start in the background" } }
+}
+
+/// The agent works on a copy, in a terminal where the person can watch and stop it.
+pub fn Site.start_agent(s: Site, task: str, check: str) -> str needs { Desk } {
+    if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { return "Say what to do, and which command shows that it is done" }
+    let went = try s.terminal([s.agent.clone(), "run", "--dir", s.repo.clone(), "--check", check.clone(), "--", task.clone()])
+    match went { .Ok(_) => "Started in a terminal; it ends with a diff to review", .Err(e) => e.why.clone() }
 }
