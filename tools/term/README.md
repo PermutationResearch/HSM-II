@@ -30,6 +30,11 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   next start shows each one in a tab. ⌘⇧T brings back those of a window closed
   while others stayed open. Splits come back as tabs, and the quick terminal
   still ends its program.
+- The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
+  those that need you first, with what their program said. ⌘⇧A goes straight to
+  the next one that waits, stopped or is done.
+- "Rename Tab" and "Type in All Panes" are in that list. With the second, every
+  pane of the tab has the blue edge and gets what you type.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
 - The panel reads Company OS every five minutes only while its window has the
@@ -37,7 +42,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 
 ## What Tern has and this does not
 
-There are no browser, file or git panes, no side tabs, and no phone access.
+Browser, file and Git panes, tabs down the side, control from other programs or a
+phone, and plugins. A split comes back as separate tabs after a restart of the
+app, where Tern keeps the layout.
 
 ## Changing it
 

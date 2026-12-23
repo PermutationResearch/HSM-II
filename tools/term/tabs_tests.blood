@@ -1,0 +1,58 @@
+/// Finding, listing and naming tabs, and typing in all panes of one.
+namespace bterm
+
+priv fn tt_pane(id: PaneId, mux_id: u64, title: str, says: str) -> BtPaneEntry {
+    let reports = keep.Reports {}
+    let _ = keep.read_reports(mut reports, std.bytes.of_str(says).view_of())
+    BtPaneEntry {
+        id, mux_id, state: ui.terminal.PaneState.with_scrollback(24, 80, .Dark, 100, .MacOs), title: title.clone(), cwd: "", running: true,
+        exited_banner: false, exit_status: "", is_remote: false, notif_buf: [], a11y_tracker: DmA11yTracker {}, reports,
+    }
+}
+
+/// Four tabs: an editor in sight, a build at work, an agent that is done and one that waits.
+priv fn tt_model() -> BtWinModel {
+    let m = dt_model(false)
+    let first = ly_active_pane(m.ws) ?? PaneId { raw: 0 }
+    m.panes.push(tt_pane(first, 1, "editor", ""))
+    let says: Vec<(str, str)> = [("build", "\u{1b}]7501;state=working\u{1b}\\"), ("one agent", "\u{1b}]7501;state=done\u{1b}\\"), ("other agent", "\u{1b}]7501;state=blocked:msg=V2hpY2ggZmlsZT8=\u{1b}\\")]
+    for i in 0u64..says.len() {
+        if ly_new_tab(mut m.ws) is .Some(id) { m.panes.push(tt_pane(id, i + 2, says[i].0, says[i].1)) }
+    }
+    let _ = ly_select_tab(mut m.ws, 0)
+    m
+}
+
+test "the command list starts with the other tabs, those that need you first" {
+    let list = bt_tab_entries(tt_model())
+    assert [e.title.clone() for e in list] == ["other agent", "one agent", "build"]
+    assert list[0].category == "needs you: Which file?" && list[0].action == .SelectTab(3)
+    assert list[2].category == "working"
+}
+
+test "going to what needs you takes the waiting tab, then the done one, then none" {
+    let m = tt_model()
+    assert bt_next_waiting(m) == .Some(3)
+    let _ = ly_select_tab(mut m.ws, 3)
+    assert bt_next_waiting(m) == .Some(2)
+    let _ = ly_select_tab(mut m.ws, 2)
+    m.panes[3].reports = keep.Reports {}
+    assert bt_next_waiting(m) == .None
+}
+
+test "typing in all panes reaches the others of that tab, but not the mouse or the focus" {
+    let m = tt_model()
+    let first = m.panes[0].id
+    let beside = ly_split(mut m.ws, .Horizontal) ?? first
+    m.panes.push(tt_pane(beside, 9, "", ""))
+    let keys = std.bytes.of_str("ls\r")
+    assert bt_typed_to(m, first, keys.view_of()) == []
+    m.together = .Some(m.ws.tabs[0].id)
+    assert bt_typed_to(m, first, keys.view_of()) == [9] && bt_typed_to(m, beside, keys.view_of()) == [1]
+    assert bt_pane_has_keys(m, first) && bt_pane_has_keys(m, beside)
+    // Another tab is not part of it.
+    assert bt_typed_to(m, m.panes[1].id, keys.view_of()) == []
+    for own in ["\u{1b}[<0;3;4M", "\u{1b}[I", "\u{1b}[O"] { assert bt_typed_to(m, first, std.bytes.of_str(own).view_of()) == [] }
+    m.panes[4].running = false
+    assert bt_typed_to(m, first, keys.view_of()) == []
+}
