@@ -17,6 +17,10 @@ export type TodayInput = {
   runningRuns: Array<Record<string, unknown>>;
 };
 
+const FAILURES_SHOWN = 5;
+/** Enough runs to see past one failure that repeats. */
+const FAILURES_READ = 200;
+
 const epoch = (value: unknown): number | undefined => {
   const ms = typeof value === "string" ? Date.parse(value) : Number.NaN;
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : undefined;
@@ -57,15 +61,22 @@ export function buildToday(input: TodayInput, now: number, companyId?: string): 
       age: at(approval.created_at),
     });
   }
+  // Runs come newest first. Those that failed for the same reason share one
+  // row, which opens the newest, so that a repeat does not hide other failures.
+  const failures = new Map<string, Array<Record<string, unknown>>>();
   for (const run of input.failedRuns) {
-    const id = String(run.id ?? run.run_id ?? "");
+    const reason = text(run.summary) ?? "Agent run failed, no reason recorded";
+    failures.set(reason, [...(failures.get(reason) ?? []), run]);
+  }
+  for (const [reason, runs] of [...failures].slice(0, FAILURES_SHOWN)) {
+    const id = String(runs[0].id ?? runs[0].run_id ?? "");
     needs.push({
       rank: 2,
       kind: "failed",
       id,
-      text: text(run.summary) ?? `Agent run ${id.slice(0, 8)}`,
+      text: runs.length > 1 ? `(${runs.length}x) ${reason}` : reason,
       next: `company-os why ${id}`,
-      age: at(run.finished_at),
+      age: at(runs[0].finished_at),
     });
   }
   for (const task of input.waitingTasks) {
@@ -106,7 +117,7 @@ function rows(value: unknown, key: string): Array<Record<string, unknown>> {
  */
 export async function gatherToday(tools: Tools, companyId: string | undefined, limit = 5): Promise<TodayInput> {
   const approvals = await tools.company_os_list_approvals({ company_id: companyId, status: "pending", limit: 50 });
-  const failedRuns = await tools.company_os_list_agent_runs({ company_id: companyId, status: "error", limit });
+  const failedRuns = await tools.company_os_list_agent_runs({ company_id: companyId, status: "error", limit: FAILURES_READ });
   const waitingTasks = await tools.company_os_list_tasks({ company_id: companyId, state: "waiting_admin", limit });
   const runningRuns = await tools.company_os_list_agent_runs({ company_id: companyId, status: "running", limit });
   return {

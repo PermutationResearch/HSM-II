@@ -301,6 +301,33 @@ test("today ranks approvals, failures, and waiting tasks, each with its next com
   assert.match(human.out, /^Needs you: nothing\.\n\nAgents running: none\.\n$/);
 });
 
+test("today shows a repeated failure once, so it does not hide the others", () => {
+  const now = Math.floor(Date.parse("2026-10-15T12:00:00Z") / 1000);
+  const repeats = Array.from({ length: 30 }, (_, index) => ({ id: `run-${index}`, summary: "Session ended", finished_at: `2026-10-15T1${index < 5 ? 1 : 0}:00:00Z` }));
+  const report = buildToday({
+    approvals: [],
+    failedRuns: [...repeats, { id: "run-other", summary: "Import failed" }, { id: "run-a" }, { id: "run-b", summary: " " }],
+    waitingTasks: [],
+    runningRuns: [],
+  }, now);
+  assert.deepEqual(report.needs.map((row) => [row.text, row.next, row.age]), [
+    ["(30x) Session ended", "company-os why run-0", "1h"],
+    ["Import failed", "company-os why run-other", ""],
+    ["(2x) Agent run failed, no reason recorded", "company-os why run-a", ""],
+  ]);
+});
+
+test("today reads far enough back to see past a repeated failure", async () => {
+  const { client, requests } = host({
+    "/api/company/companies/company-1/workflow-approvals": { approvals: [] },
+    "/api/company/companies/company-1/agent-runs": { runs: [] },
+    "/api/company/companies/company-1/tasks": { tasks: [] },
+  });
+  await run(["today"], { client });
+  const failed = requests.map((request) => new URL(request.url, "http://host")).find((url) => url.searchParams.get("status") === "error");
+  assert.equal(failed?.searchParams.get("limit"), "200");
+});
+
 test("lifecycle verbs go to the stack launcher with their own flags untouched", async () => {
   const calls: string[][] = [];
   const launcher = async (args: readonly string[]) => {
