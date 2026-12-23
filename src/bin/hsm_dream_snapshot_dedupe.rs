@@ -20,7 +20,8 @@
 //!   cargo run --bin hsm_dream_snapshot_dedupe -- --dry-run
 //!   cargo run --bin hsm_dream_snapshot_dedupe -- --company <uuid> --batch 1000 --limit 20000
 //!
-//! Connection: HSM_COMPANY_OS_DATABASE_URL, else DATABASE_URL.
+//! Connection: HSM_COMPANY_OS_DATABASE_URL, else DATABASE_URL. The login must be
+//! allowed to take the `hsm_company_runtime` role.
 
 use anyhow::Context as _;
 use serde_json::json;
@@ -172,6 +173,16 @@ async fn main() -> anyhow::Result<()> {
         .context("HSM_COMPANY_OS_DATABASE_URL or DATABASE_URL must be set")?;
     let pool = PgPoolOptions::new()
         .max_connections(2)
+        // The login role is NOINHERIT: it holds no privileges until it takes
+        // the runtime role.
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE hsm_company_runtime")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect(&url)
         .await
         .context("connect")?;
