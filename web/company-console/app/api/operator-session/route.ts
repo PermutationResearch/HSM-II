@@ -70,7 +70,11 @@ export async function POST(req: NextRequest) {
     // Authorization header counts: a browser session must not mint tickets.
     if (!verifyOperatorCandidate(bearerCandidate(req))) return unauthorizedResponse("json");
     return NextResponse.json(
-      { ok: true, ticket: operatorSessionTickets.mint(), expires_in: OPERATOR_TICKET_TTL_MS / 1000 },
+      {
+        ok: true,
+        ticket: operatorSessionTickets.mint(),
+        expires_in: OPERATOR_TICKET_TTL_MS / 1000,
+      },
       { headers: { "Cache-Control": "no-store" } },
     );
   }
