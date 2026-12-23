@@ -1,0 +1,26 @@
+{
+ "agent": "omp",
+ "task": "monthly-billing",
+ "repeat": 3,
+ "model": "openai-codex/gpt-6-luna",
+ "exit": 0,
+ "seconds": 57.6,
+ "usd": 0.004875,
+ "replies": 11,
+ "input": 20500,
+ "cached": 180990,
+ "output": 2031,
+ "models": [
+  "openai-codex/gpt-6-luna"
+ ],
+ "accounts": [
+  2
+ ],
+ "refused": null,
+ "diff": "diff --git a/billing/schedule.py b/billing/schedule.py\nindex 2207213..f7a1f32 100644\n--- a/billing/schedule.py\n+++ b/billing/schedule.py\n@@ -4,22 +4,16 @@ from datetime import date\n def add_months(day, months):\n     index = day.month - 1 + months\n     year, month = day.year + index // 12, index % 12 + 1\n-    if months % 12 == 0:\n-        return day.replace(year=year)\n-    last = {2: 28, 4: 30, 6: 30, 9: 30, 11: 30}.get(month, 31)\n+    last = (date(year + (month == 12), month % 12 + 1, 1) - date.resolution).day\n     return date(year, month, min(day.day, last))\n \n \n def charge_dates(signup, count, months=1):\n-    dates, day = [], signup\n-    for _ in range(count):\n-        day = add_months(day, months)\n-        dates.append(day)\n-    return dates\n+    return [add_months(signup, months * n) for n in range(1, count + 1)]\n \n \n def next_charge(signup, today, months=1):\n-    day = signup\n-    while day <= today:\n-        day = add_months(day, months)\n+    n = 1\n+    while (day := add_months(signup, months * n)) <= today:\n+        n += 1\n     return day\ndiff --git a/tests/test_schedule.py b/tests/test_schedule.py\nindex fb4fdec..2d1cf0f 100644\n--- a/tests/test_schedule.py\n+++ b/tests/test_schedule.py\n@@ -9,7 +9,13 @@ class ScheduleTest(unittest.TestCase):\n         self.assertEqual(charge_dates(date(2025, 11, 15), 2), [date(2025, 12, 15), date(2026, 1, 15)])\n \n     def test_short_month(self):\n-        self.assertEqual(charge_dates(date(2025, 1, 31), 1), [date(2025, 2, 28)])\n+        self.assertEqual(charge_dates(date(2025, 1, 31), 4), [date(2025, 2, 28), date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31)])\n+\n+    def test_yearly_leap_day(self):\n+        self.assertEqual(charge_dates(date(2024, 2, 29), 3, 12), [date(2025, 2, 28), date(2026, 2, 28), date(2027, 2, 28)])\n+\n+    def test_yearly_leap_day_returns_in_leap_year(self):\n+        self.assertEqual(charge_dates(date(2020, 2, 29), 4, 12)[3], date(2024, 2, 29))\n \n     def test_next_charge(self):\n         self.assertEqual(next_charge(date(2025, 1, 10), date(2025, 3, 10)), date(2025, 4, 10))\n",
+ "passed": true,
+ "test_output": "----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nOK\n",
+ "claimed_done": true,
+ "saw_answers": false,
+ "log_tail": "Working...\nMonthly billing now returns to the signup day when possible, and yearly billing handles 29 February without crashing. The CLI example now prints `2025-02-28`, `2025-03-31`, `2025-04-30`, `2025-05-31`.\n\nVerified: the requested unittest command passes (5 tests); the CLI example produced the dates above.\n"
+}
