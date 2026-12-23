@@ -61,5 +61,9 @@ if [ "$install" = yes ]; then
   mkdir -p "$HOME/Applications"
   rm -rf "$HOME/Applications/Blood Terminal.app"
   cp -R "$app" "$HOME/Applications/"
+  # macOS checks a new program before its first run, at times for more than ten
+  # seconds. Better now than when the window asks keep what still runs.
+  "$HOME/Applications/Blood Terminal.app/Contents/MacOS/keep" list >/dev/null
+  "$HOME/Applications/Blood Terminal.app/Contents/MacOS/bterm" --help >/dev/null
   echo "Installed in $HOME/Applications"
 fi

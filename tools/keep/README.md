@@ -18,7 +18,7 @@ programs ask a terminal, such as where the cursor is.
 
 The two talk over a Unix socket in `~/.local/state/keep` (or `HSM_KEEP_DIR`),
 which only its owner may enter. An idle program costs about 5 MB for its keeper
-and 3 MB for the window's side.
+and 3 MB for the window's side; after a lot of output the keeper holds about 10 MB.
 
 It does not survive a restart of the Mac. Pictures drawn in the terminal do not
 come back, and the lock that `bterm` shows at a password prompt does not appear.
