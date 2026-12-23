@@ -101,6 +101,20 @@ On three simple tasks with a check that shows the problem
 (`bench/agent/compare.py`) both pass every time. This agent takes 16 s and
 $0.0061 a run, Claude Code alone 10 s and $0.0103.
 
+## Checks on Linux
+
+    code-agent run --e2b='--send .' --check "npm test" "Make it work on Linux"
+
+`--e2b` runs the check, and only the check, in a new Linux sandbox through
+[`e2b`](../e2b). Its value is options for `e2b run`; `--send` must say which
+folders may be uploaded. The files go as they are at that moment, without
+ignored files and secrets. The model still works here, under the limits below,
+and never gets the E2B key.
+
+The sandbox has no internet unless you say `--network all`, so use a
+`--template` that has what the check needs. If E2B itself fails, the run stops
+without blaming the model, and `code-agent resume` goes on with it.
+
 ## Which model
 
 - `--engine claude` (the default of a run) runs the Claude program with your plan. All

@@ -54,6 +54,19 @@ test("a checkout has the files as they are, packages, and no secrets", (t) => {
   assert.equal(l.has("node_modules/m/i.js"), "m", "a copy, not the same file");
 });
 
+test("the files as they are now can be had as a Git tree, without secrets", (t) => {
+  const l = lab(t, { a: "a\n", ".env": "KEY=1\n" });
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "edited\n");
+  l.edit("new", "n\n");
+  l.edit(".env.local", "KEY=2\n");
+  const { store, tree } = JSON.parse(l.ok("--json", "tree", "c"));
+  const git = (...a) => execFileSync("git", ["--git-dir", store, ...a], { encoding: "utf8" });
+  assert.equal(git("ls-tree", "-r", "--name-only", tree), "a\nnew\n");
+  assert.equal(git("show", `${tree}:a`), "edited\n");
+  assert.equal(l.ok("tree", "c"), `${store} ${tree}`);
+});
+
 test("changes of every kind reach the folder, and only those", (t) => {
   const l = lab(t, { edit: "1\n2\n3\n", "dir/only": "x\n", stay: "s\n", tool: "#!/bin/sh\n", ".gitignore": "out/\n" });
   l.put("stay", "mine\n");

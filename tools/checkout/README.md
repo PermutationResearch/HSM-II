@@ -5,6 +5,7 @@ the five things we used `ovnfs` for.
 
     checkout new . --name fix-dates    open a copy in ~/agent-checkouts/fix-dates
     checkout diff fix-dates --patch    see what was changed in it
+    checkout tree fix-dates            save its files as a Git tree; prints the store and id
     checkout apply fix-dates           merge that into the folder
     checkout ls
     checkout rm fix-dates

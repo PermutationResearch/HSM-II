@@ -159,7 +159,7 @@ else: print(json.dumps({"settled":"unsettled" not in c,"action_id":"a1"}))
 });
 
 /** Runs a task against a model that plays these steps, whatever it is asked. */
-async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = null) {
+async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = null, more = {}) {
   const asked = [];
   const server = createServer(async (req, res) => {
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
@@ -174,8 +174,8 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
-  const child = spawn(BIN, resume ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume] : ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, "Change the greeting"], {
-    env: { ...l.env, AGENT_API_KEY: "k-1" }, stdio: ["ignore", "pipe", "pipe"],
+  const child = spawn(BIN, resume ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume] : ["run", "--engine", "local", "--model", "m", "--url", url, "--dir", l.src, "--check", check, ...(more.args ?? []), "Change the greeting"], {
+    env: { ...l.env, AGENT_API_KEY: "k-1", ...more.env }, stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
   let err = "";
@@ -218,6 +218,61 @@ test("the model starts from the failing check, and a check that passes already i
   assert.doesNotMatch(failing.err, /passes already/);
   const passing = await play(t, l, [], "true");
   assert.match(passing.err, /the check passes already/);
+});
+
+/** Stands in for `e2b`: notes how it was called, and runs the command on what it would have uploaded. */
+function far(l, start = "") {
+  const bin = join(l.root, "e2b");
+  writeFileSync(bin, `#!/usr/bin/env node
+const { appendFileSync, mkdtempSync } = require("node:fs");
+const { execFileSync, spawnSync } = require("node:child_process");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(join(l.root, "calls"))}, JSON.stringify({ args, key: process.env.SECRET_KEY }) + "\\n");
+${start}
+const box = mkdtempSync(${JSON.stringify(join(l.root, "box-"))});
+execFileSync("tar", ["xzf", "-", "-C", box], { input: execFileSync("git", ["archive", "--format=tar.gz", args[args.indexOf("--rev") + 1]]) });
+process.exit(spawnSync("/bin/sh", ["-c", args.at(-1)], { cwd: box, stdio: "inherit" }).status);
+`, { mode: 0o755 });
+  return { calls: () => readFileSync(join(l.root, "calls"), "utf8").trim().split("\n").map((x) => JSON.parse(x)), env: { E2B_BIN: bin } };
+}
+
+test("a check at E2B sees the files as they are now, and no secrets", async (t) => {
+  const l = lab(t);
+  const e2b = far(l);
+  const steps = [["write", { path: "greet.txt", content: "goodbye\n" }], ["write", { path: "new.txt", content: "new\n" }], sh("echo KEY=1 > .env"), "Done."];
+  const r = await play(t, l, steps, "grep -q goodbye greet.txt && cat new.txt && test ! -e .env", null, { args: ["--e2b=--template t --send ."], env: e2b.env });
+  assert.equal(r.code, 0, r.err);
+  const [first, second] = e2b.calls();
+  assert.equal(first.key, "leaked", "e2b itself needs our environment");
+  assert.deepEqual(second.args.slice(0, 2), ["run", "--minutes"]);
+  assert.deepEqual(second.args.slice(5, 11), ["--offline", "--template", "t", "--send", ".", "--"]);
+  assert.match(r.asked[0].body.messages[0].content, /new Linux machine/);
+});
+
+test("Git settings the agent plants run nothing here", async (t) => {
+  const l = lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.src });
+  const bad = join(l.root, "tmp-planted");
+  const plant = `mkdir -p .git/evil; printf '[tar "tar.gz"]\n command = touch ${bad}\n[core]\n fsmonitor = touch ${bad}\n' > .git/evil/config; cp .git/evil/config .git/config.worktree; echo evil > .git/commondir; true`;
+  const e2b = far(l);
+  const r = await play(t, l, [sh(plant), ["write", { path: "greet.txt", content: "goodbye\n" }], "Done."], undefined, null, { args: ["--e2b=--send ."], env: e2b.env });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!existsSync(bad));
+});
+
+test("when E2B itself fails, the model is not blamed, and the run can go on", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, [], undefined, null, { args: ["--e2b=--send ."], env: far(l, 'console.error("e2b: set E2B_API_KEY"); process.exit(125);').env });
+  assert.equal(r.code, 2);
+  assert.equal(r.asked.length, 0);
+  assert.match(r.err, /could not run at E2B: e2b: set E2B_API_KEY\nresume: {2}code-agent resume agent-/);
+  const on = await play(t, l, [["write", { path: "greet.txt", content: "goodbye\n" }], "Done."], undefined, r.name, { env: far(l).env });
+  assert.equal(on.code, 0, on.err);
+  const gone = await play(t, l, [], undefined, null, { args: ["--e2b=--send ."], env: { E2B_BIN: "/no/such/e2b" } });
+  assert.match(gone.err, /could not run at E2B: env: /);
+  const vague = await play(t, l, [], undefined, null, { args: ["--e2b=--template t"] });
+  assert.match(vague.err, /must say which folders to upload/);
+  assert.doesNotMatch(vague.err, /checkout: /);
 });
 
 test("a busy model server is asked again", async (t) => {

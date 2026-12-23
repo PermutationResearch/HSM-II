@@ -1,0 +1,32 @@
+namespace agent
+
+@derive(std.Json)
+priv struct Stored { store: str = "", tree: str = "" }
+
+/// The words of `--e2b`. It must say what may be uploaded: that is for the
+/// person to choose.
+pub fn far_options(text: str) -> Vec<str> fails { Failed } {
+    let words = [w.clone() for w in std.text.split(text, " ") if !w.is_empty()]
+    for w in words { if w == "--send" || w.starts_with("--send=") { return words } }
+    fail Failed { why: "--e2b must say which folders to upload, such as '--send .' for all" }
+}
+
+/// Runs a command in a new Linux sandbox at E2B, on the files as they are now.
+/// This runs outside the limits, because it needs the key and the network. So
+/// the files come from the store of `checkout`, which the agent cannot write
+/// to: settings of its own could make Git run a program here.
+pub fn Shop.run_far(s: Shop, name: str, options: str, line: str, seconds: u64) -> Ran needs { Machine } fails { Failed } {
+    let kept = std.json.decode<Stored>(checkout(["--json", "tree", name.clone()])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    let cmd = std.sys.command("/usr/bin/env")
+    let words: Vec<str> = ["GIT_DIR=${kept.store}", std.sys.Env.var("E2B_BIN") ?? "e2b", "run", "--minutes", "${seconds / 60 + 1}", "--rev", kept.tree.clone()]
+    if !(s.network is .All) { words.push("--offline") }
+    for w in far_options(options)? { words.push(w.clone()) }
+    words.push("--")
+    words.push(line.clone())
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, s.root)
+    let ran = try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run e2b: ${kind.message()}" } }
+    // Not the agent's fault, and nothing it could mend.
+    if ran.code == 125 || ran.code == 127 && ran.text.starts_with("env: ") { fail Failed { why: "the check could not run at E2B: ${clip(std.text.trim(ran.text), 2_000)}\nresume:  code-agent resume $name\ndiscard: checkout rm $name --force" } }
+    ran
+}

@@ -26,6 +26,8 @@ priv enum Command {
         model: str = "",
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
         url: str = "http://127.0.0.1:11434/v1",
+        @cli.Command(help: "Run the check on Linux at E2B, with these `e2b run` options, such as '--send .'")
+        e2b: str = "",
     },
     /// Go on with a run that stopped, in the same checkout.
     Resume {
@@ -80,9 +82,9 @@ priv fn engine_of(word: str) -> Engine fails { Failed } {
 
 priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url } => {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), me: me.clone() })?
         },
         .Resume { name, budget, minutes, engine, model, url } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
