@@ -69,3 +69,19 @@ test('directory symlinks are scanned once, like the runtime catalog', async () =
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a broken link is an error unless skills-lock.json lists the skill', async () => {
+  const root = fixtureRoot();
+  try {
+    writeSkill(join(root, 'skills'), 'focus', 'focus', 'body');
+    symlinkSync('../gone/locked', join(root, 'skills', 'locked'));
+    symlinkSync('../gone/stray', join(root, 'skills', 'stray'));
+    writeFileSync(join(root, 'skills-lock.json'), JSON.stringify({ skills: { locked: {} } }));
+    const report = await auditSkillCatalog(['skills'], root);
+    assert.equal(report.discovered, 1, 'intact skills are still found');
+    assert.deepEqual(report.not_installed.map((link) => link.path), ['skills/locked']);
+    assert.deepEqual(report.broken_links.map((link) => link.path), ['skills/stray']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
