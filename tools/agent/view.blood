@@ -12,6 +12,8 @@ pub struct View {
     pub screen: bool
     priv paint: Paint = Paint {}
     pub look: MdLook = MdLook {}
+    pub gallery: Gallery = Gallery {}
+    pub drawn_pictures: u64 = 0
     /// Part of an answer is on the screen.
     priv spoke: bool = false
     /// The last row is the one that says what is going on.
@@ -268,7 +270,14 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
     if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
 }
 
-pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if picture_in(text) is .Some(p) && v.wire is .None {
+        v.tells(Fed { kind: "result", text: "[a picture]", tool: name.clone() })
+        v.wipe()?
+        v.cards.push("${v.card}[a picture]\n")
+        if v.activity != "hidden" { v.show_picture(p.0, p.1)? }
+        return
+    }
     v.tells(Fed { kind: "result", text: clip(text, 40_000), tool: name.clone() })
     if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
     v.wipe()?

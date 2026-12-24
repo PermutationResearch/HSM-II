@@ -271,6 +271,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     v.links = hyperlinks_on(t.set)?
     v.look = md_look(t.set)
+    v.gallery = picture_look(t.set, t.mind.desk)
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     v.rate_shown = t.set.yes("composer", "tokenRate")
     v.cache_marked = t.set.yes("display", "cacheMissMarker")
