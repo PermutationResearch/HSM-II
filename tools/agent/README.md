@@ -306,6 +306,80 @@ not with React. Tested on Linux with Chromium only, headless and headed. On a
 Mac, commands are kept off the browser's two ports by the sandbox; that rule is
 not tested.
 
+## Binary analysis
+
+`dsm` studies a program or library without running or changing it: headers,
+functions, symbols, imports, exports, strings, disassembly, decompiled code, who
+calls what, and bytes. `read` of an ELF, Mach-O or Windows program gives its
+headers, and `read` of `program:overview`, `:imports`, `:exports`, `:strings`,
+`:FUNCTION`, `:FUNCTION:asm` or `:xrefs:FUNCTION` gives the same views.
+`PATH:10-40` reads those lines of any of them.
+
+Our own notes on a program are a database in the state folder: `open`, `list`,
+`get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
+and `exec`, a Python script with helpers over the program. `exec` is asked about
+as a shell command is, and runs where it can read but not write the project. The
+program itself is never changed.
+
+It uses `rizin` or `radare2` when installed, else `objdump`, `nm` and
+`strings` (`disassembler.backend`: auto, rizin, radare2, ghidra, ida, binja,
+binutils, none). Decompiling needs rizin, radare2, Ghidra (`ghidra.installDir`,
+else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
+(`ida.installDir`) or Binary Ninja (`binja.python`, a Python that imports it).
+
+Not there, compared with omp: a worker that stays running between calls, so
+each view analyses again and `exec` keeps no variables; the backends' own
+database objects in `exec`; notes are applied to the text of a view, not fed to
+the disassembler; universal Mach-O has no database per part. Tested on Linux
+with binutils. rizin, Ghidra, IDA and Binary Ninja are tested with stand-ins
+only, radare2 not at all, and nothing here on a Mac.
+
+## Security scan
+
+`agent scan [DIR]` looks for vulnerabilities with the model as read-only
+helpers: they can read and run short scripts, change nothing, and have no
+network. `--working` scans what is not committed, `--base REV` the change up to
+`--head`, `--include`/`--exclude` a part, and `--knowledge FILE` says what
+matters. A second helper then checks each finding again and marks it validated,
+rejected or partial. A finding that names no real line of a file in scope is
+dropped and listed. Results are `findings.json`, `report.md`, `results.sarif`
+and `scan.json`, kept in the state folder and also in `--out DIR` outside the
+repository (`--archive` moves what is there). `--budget` (2 dollars) and
+`--minutes` (30) limit it. It exits with 0 for a completed scan with nothing
+left, 1 with findings, and 2 when it did not finish.
+
+With `agent config security.enabled true` the model has the same as a tool,
+`security_scan` (preflight, start, status, cancel, validate), and reads results
+at `security://scans`. A started scan goes on by itself and ends with the chat.
+
+Not there, compared with omp: Codex Security cloud scans, choosing among stored
+sign-ins, and pinning the program and settings in the plan. Large files (over
+400 kB) are left out and listed, and only so many files are reviewed; the rest
+are listed as deferred. It is tested with a stand-in model only, so how well a
+real model finds faults is not measured.
+
+## Desktop
+
+`computer` sees your screen and uses your mouse and keyboard: screenshot, click,
+move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
+These are your real programs, outside every limit below, so it is off. Turn it on
+yourself with `agent config computer.enabled true`; a project cannot. Then each
+chat asks you before the first look, and `/computer off` closes it again.
+Somebody must be there to answer, so `run` never has it. `computer.max_width`
+(1280) is how wide the model sees the screen.
+
+On Linux it needs X11 with `xdotool`, ImageMagick (`import`) and, for the
+clipboard, `xclip`; Wayland is not supported. On a Mac it uses `screencapture`,
+`sips`, `osascript` and a small C program it compiles at first use (`xcode-select
+--install`), and macOS must allow your terminal under Privacy & Security >
+Accessibility and Screen Recording. The Mac side is written but has not been
+compiled or run on a Mac.
+
+Not there, compared with omp: the accessibility tree and acting through it,
+reading text off the screen (OCR), pictures of single windows or other displays,
+input to one window in the background, a sound and warning before it starts, and
+Windows.
+
 ## Review
 
 `agent review [DIR]` looks for bugs in what is not committed yet, new files too;
