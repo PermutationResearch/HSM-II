@@ -1,0 +1,152 @@
+/// What changes the repository: staging, unstaging and discarding files or lines,
+/// and switching branches. Each change knows how to be taken back.
+namespace look
+
+/// One change to the index or the working folder.
+pub enum Step {
+    /// `git apply` of a patch, to the index or to the files.
+    Patch { text: str, index: bool, reverse: bool },
+    Stage(str),
+    Unstage(str),
+    Delete(str),
+    Write { path: str, bytes: Vec<u8> },
+}
+
+/// The patch that holds only the changed lines of `diff` whose numbers are in
+/// `picked`, counting from 0. `reverse` says that it will be applied backwards,
+/// which changes what the lines left out must become.
+pub fn patch_of(diff: str, picked: [u64], reverse: bool) -> Option<str> {
+    let lines = std.text.lines(diff)
+    let out: str = ""
+    let head: str = ""
+    let hunk: str = ""
+    let wanted = false
+    let inside = false
+    let kept = true
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        if l.starts_with("@@") {
+            if wanted { out.push(hunk) }
+            hunk = "$l\n"
+            wanted = false
+            inside = true
+            continue
+        }
+        if !inside { head.push("$l\n"); continue }
+        if l.starts_with("\\") { if kept { hunk.push("$l\n") }; continue }
+        let change = l.starts_with("+") || l.starts_with("-")
+        let mine = change && among(picked, i)
+        if mine { wanted = true }
+        // A line left out stays as it is on the side the patch is applied to.
+        let there = if reverse { l.starts_with("+") } else { l.starts_with("-") }
+        kept = !change || mine || there
+        if !change || mine { hunk.push("$l\n") } else if there { hunk.push(" ${l[1..l.len()]}\n") }
+    }
+    if wanted { out.push(hunk) }
+    if out.is_empty() { .None } else { .Some("$head$out") }
+}
+
+priv fn among(all: [u64], one: u64) -> bool {
+    for n in all { if n == one { return true } }
+    false
+}
+
+/// The numbers of the changed lines in the hunk that line `at` is in.
+pub fn hunk_at(diff: str, at: u64) -> Vec<u64> {
+    let lines = std.text.lines(diff)
+    let out: Vec<u64> = []
+    let mine = false
+    for i in 0..lines.len() {
+        if lines[i].starts_with("@@") {
+            if mine { return out }
+            out = []
+        }
+        if i == at { mine = true }
+        if (lines[i].starts_with("+") && !lines[i].starts_with("+++")) || (lines[i].starts_with("-") && !lines[i].starts_with("---")) { out.push(i) }
+    }
+    if mine { out } else { [] }
+}
+
+/// The step that takes `step` back.
+pub fn undone_by(step: Step) -> Step {
+    match step {
+        .Patch { text, index, reverse } => .Patch { text: text.clone(), index, reverse: !reverse },
+        .Stage(p) => .Unstage(p.clone()),
+        .Unstage(p) => .Stage(p.clone()),
+        .Delete(p) => .Write { path: p.clone(), bytes: [] },
+        .Write { path, .. } => .Delete(path.clone()),
+    }
+}
+
+/// Makes the change, and says how to take it back.
+pub fn apply(root: str, step: Step) -> Step needs { Disk } fails { Failed } {
+    let back = undone_by(step)
+    match step {
+        .Stage(p) => { let _ = git(root, ["add", "-A", "--", p.clone()])? },
+        .Unstage(p) => { let _ = git(root, ["reset", "-q", "--", p.clone()])? },
+        .Delete(p) => {
+            let full = std.path.join(root, p)
+            let bytes = try { std.sys.Fs.read_regular_bounded(full, MOST_BYTES)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$p: ${kind.message()}" } }
+            try { std.sys.Fs.remove(full)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$p: ${kind.message()}" } }
+            let held: Vec<u8> = []
+            for b in bytes.view_of() { held.push(b) }
+            back = .Write { path: p.clone(), bytes: held }
+        },
+        .Write { path, bytes } => try { std.sys.Fs.write(std.path.join(root, path), bytes)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" } },
+        .Patch { text, index, reverse } => {
+            let held = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "look-${std.sys.Clock.wall().ns}.patch")
+            try { std.sys.Fs.write(held, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$held: ${kind.message()}" } }
+            let args: Vec<str> = ["apply", "--recount", "--whitespace=nowarn"]
+            if index { args.push("--cached") }
+            if reverse { args.push("--reverse") }
+            args.push(held.clone())
+            let went = try git(root, args)
+            let _ = try std.sys.Fs.remove(held)
+            if went is .Err(e) { fail Failed { why: e.why.clone() } }
+        },
+    }
+    back
+}
+
+/// The diff of one file as `git apply` takes it.
+pub fn patch_text(root: str, path: str, part: Part) -> str needs { Disk } fails { Failed } {
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--src-prefix=a/", "--dst-prefix=b/"]
+    if part == .Staged { args.push("--cached") }
+    args.push("--")
+    args.push(path.clone())
+    git(root, args)?
+}
+
+pub fn branches(root: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for l in std.text.lines(git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)%09%(refname)%09%(upstream:track)%09%(subject)", "refs/heads", "refs/remotes", "refs/tags"])?) {
+        let p = std.text.splitn(l, "\t", 4)
+        if p.len() != 4 || p[1].ends_with("/HEAD") { continue }
+        let (name, kind) = if p[1].starts_with("refs/heads/") { (p[1][11..p[1].len()].clone(), "branch") } else if p[1].starts_with("refs/remotes/") { (p[1][13..p[1].len()].clone(), "remote") } else { (p[1][10..p[1].len()].clone(), "tag") }
+        let mine = p[0] == "*"
+        out.push(Row { text: plain("${if mine { "* " } else { "  " }}$name  ${if kind == "branch" { "" } else { "($kind) " }}${p[2]}  · ${p[3]}"), tone: if mine { .Good } else if kind == "branch" { .Plain } else { .Quiet }, place: .Branch(p[1].clone()) })
+    }
+    if out.is_empty() { out.push(Row { text: "No branches yet", tone: .Quiet }) }
+    out
+}
+
+/// Checks out what a row of the branch list names.
+pub fn switch_to(root: str, full: str) -> str needs { Disk } fails { Failed } {
+    if full.starts_with("refs/heads/") {
+        let name = full[11..full.len()].clone()
+        let _ = git(root, ["switch", "--no-guess", name.clone()])?
+        return "On $name"
+    }
+    if full.starts_with("refs/remotes/") {
+        // A branch of this repository that follows it.
+        let _ = git(root, ["switch", "--track", full[13..full.len()].clone()])?
+        return "On a branch that follows ${full[13..full.len()]}"
+    }
+    let _ = git(root, ["switch", "--detach", full.clone()])?
+    "Looking at ${full[10..full.len()]}, on no branch"
+}
+
+pub fn new_branch(root: str, name: str) -> str needs { Disk } fails { Failed } {
+    let _ = git(root, ["switch", "-c", name.clone()])?
+    "On $name, a new branch"
+}

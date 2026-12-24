@@ -135,9 +135,10 @@ pub fn diff(root: str, path: str, part: Part) -> Vec<Row> needs { Disk } fails {
 
 pub fn log(root: str) -> Vec<Row> needs { Disk } fails { Failed } {
     let out: Vec<Row> = []
-    for l in std.text.lines(git(root, ["log", "-n", COMMITS, "--no-color", "--format=%h%x09%cr%x09%an%x09%s"])?) {
-        let p = std.text.splitn(l, "\t", 4)
-        if p.len() == 4 { out.push(Row { text: plain("${p[0]}  ${p[3]}  · ${p[2]}, ${p[1]}"), place: .Commit(p[0].clone()) }) }
+    // What stands before the first tab is the graph.
+    for l in std.text.lines(git(root, ["log", "--graph", "--all", "-n", COMMITS, "--no-color", "--format=%x09%h%x09%cr%x09%an%x09%s"])?) {
+        let p = std.text.splitn(l, "\t", 5)
+        if p.len() == 5 { out.push(Row { text: plain("${p[0]}${p[1]}  ${p[4]}  · ${p[3]}, ${p[2]}"), place: .Commit(p[1].clone()) }) } else { out.push(Row { text: plain(l), tone: .Quiet }) }
     }
     out
 }

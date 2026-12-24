@@ -170,6 +170,123 @@ test("programs that a folder names for showing changes are not started", () => {
   assert.throws(() => readFileSync(mark));
 });
 
+test("stages and discards single lines, only after a yes, and takes it back", () => {
+  const dir = repo("lines");
+  const long = (...changes) => {
+    const l = Array.from({ length: 14 }, (_, i) => `line ${i + 1}`);
+    for (const [i, t] of changes) l[i] = t;
+    return `${l.join("\n")}\n`;
+  };
+  writeFileSync(path.join(dir, "f.txt"), long());
+  git(dir, "add", "f.txt");
+  git(dir, "commit", "-qm", "f");
+  writeFileSync(path.join(dir, "f.txt"), long([1, "two"], [12, "thirteen"]));
+  writeFileSync(path.join(dir, "junk.txt"), "junk\n");
+  const read = () => readFileSync(path.join(dir, "f.txt"), "utf8");
+  const staged = () =>
+    git(dir, "diff", "--cached", "--unified=0").replace(/^(?![+-]line|[+-]t).*\n/gm, "");
+
+  const w = open("lines", "changes", dir);
+  w.see("f.txt");
+  w.press("enter");
+  w.see("+thirteen");
+  // The first hunk: nothing marked, so all of it.
+  w.type("/+two");
+  w.press("enter");
+  w.type("s");
+  w.see("+thirteen");
+  w.press("left");
+  w.see("Staged · 1");
+  assert.equal(staged(), "-line 2\n+two\n");
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(staged(), "");
+  w.type("U");
+  w.see("Made again");
+  assert.equal(staged(), "-line 2\n+two\n");
+  w.type("u");
+  w.see("Taken back");
+
+  // One marked line of a hunk: only the addition.
+  w.type("/f.txt");
+  w.press("enter", "enter");
+  w.see("+thirteen");
+  w.type("/+two");
+  w.press("enter");
+  w.type(" ");
+  w.see("▌+two");
+  w.type("s");
+  w.see("space mark");
+  assert.equal(git(dir, "show", ":f.txt"), long().replace("line 2\n", "line 2\ntwo\n"));
+  w.type("u");
+  w.see("Taken back");
+
+  // Discarding asks first; anything but yes keeps the work.
+  w.type("/+thirteen");
+  w.press("enter");
+  w.type("x");
+  w.see("Discard the chosen lines of f.txt?");
+  w.type("n");
+  w.see("Kept");
+  assert.equal(read(), long([1, "two"], [12, "thirteen"]));
+  w.type("x");
+  w.see("Discard the chosen lines");
+  w.type("y");
+  w.see("Discarded");
+  assert.equal(read(), long([1, "two"]));
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(read(), long([1, "two"], [12, "thirteen"]));
+
+  // A new file is removed, and brought back with what it held.
+  w.press("left");
+  w.see("junk.txt");
+  w.type("/junk");
+  w.press("enter");
+  w.type("x");
+  w.see("Discard the new file junk.txt?");
+  w.type("y");
+  w.see("Discarded");
+  assert.throws(() => readFileSync(path.join(dir, "junk.txt")));
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(readFileSync(path.join(dir, "junk.txt"), "utf8"), "junk\n");
+  w.type("q");
+});
+
+test("lists branches, makes one and switches, and draws the log as a graph", () => {
+  const dir = repo("branches");
+  const head = () => git(dir, "branch", "--show-current").trim();
+  const first = head();
+  git(dir, "branch", "side");
+  writeFileSync(path.join(dir, "a.txt"), "ahead\n");
+  git(dir, "commit", "-qam", "Second words");
+
+  const w = open("branches", "changes", dir);
+  w.see("Nothing has changed");
+  w.type("b");
+  w.see("side");
+  w.type("/side");
+  w.press("enter", "enter");
+  w.see("On side");
+  assert.equal(head(), "side");
+  w.type("a");
+  w.type("topic/one");
+  w.press("enter");
+  w.see("a new branch");
+  assert.equal(head(), "topic/one");
+  w.type(`/${first}`);
+  w.press("enter", "enter");
+  w.see(`On ${first}`);
+  assert.equal(head(), first);
+  w.press("left");
+  w.see("Nothing has changed");
+  w.type("l");
+  w.see("Second words");
+  assert.match(w.screen(), /\* [0-9a-f]+ {2}Second words/);
+  w.type("q");
+});
+
 test("says plainly what is wrong", () => {
   const none = spawnSync(LOOK, ["changes", base], { env, encoding: "utf8" });
   assert.equal(none.status, 1);

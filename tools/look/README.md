@@ -13,11 +13,16 @@ line at the bottom names the other keys: `e` opens your editor (`VISUAL`,
 `g` goes from a folder to its changes, `q` quits.
 
 In the changes, `s` stages or unstages the chosen file, `c` runs `git commit` as
-you would, with your editor and the project's hooks, and `l` shows the last 200
-commits. Lists are read again every two seconds, so what an agent does shows up.
+you would, with your editor and the project's hooks, `l` shows the last 200
+commits as a graph, and `b` the branches: Enter switches, `a` makes a new one.
+Lists are read again every two seconds, so what an agent does shows up.
 
-It stages whole files, not parts of them, and offers nothing that throws work
-away. It shows text without colors for the language, up to 8 MB. What a file or
+In the changes of a file, `space` marks lines and `s` stages (or unstages) the
+marked ones, or the whole hunk under the cursor when none is marked. `x`
+discards a file or those lines, only after you answer `y`. `u` takes back the
+last of these changes and `U` makes it again, for as long as `look` stays open.
+
+It shows text without colors for the language, up to 8 MB. What a file or
 its name holds cannot steer the terminal, and showing a change starts no program
 that the repository names, such as an external diff.
 

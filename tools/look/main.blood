@@ -18,7 +18,10 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Folder(dir) => Page { place: place.clone(), title: dir.clone(), rows: folder(dir, here.hidden)? },
         .File(path) => Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true },
         .Changes => Page { place: .Changes, title: standing(here.root), rows: changes(here.root)?, at: 1 },
-        .Diff { path, part } => Page { place: place.clone(), title: "$path · ${part_word(part)}", rows: diff(here.root, path, part)?, text: true },
+        // A new file is only read; the lines of a change are chosen one by one.
+        .Diff { path, part } => Page { place: place.clone(), title: "$path · ${part_word(part)}", rows: diff(here.root, path, part)?, text: part == .New },
+        .Branches => Page { place: .Branches, title: "${standing(here.root)} · branches", rows: branches(here.root)? },
+        .Branch(_) => fail Failed { why: "nothing to open there" },
         .Log => Page { place: .Log, title: "${standing(here.root)} · log", rows: log(here.root)? },
         .Commit(id) => Page { place: place.clone(), title: id.clone(), rows: commit(here.root, id)?, text: true },
         .Nowhere => fail Failed { why: "nothing to open there" },
@@ -34,10 +37,13 @@ priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
+            // Marks stay while the lines do.
+            let same = p.rows.len() == s.pages[s.pages.len() - 1].rows.len()
+            if same { for i in 0..p.rows.len() { p.rows[i].marked = p.rows[i].text == s.pages[s.pages.len() - 1].rows[i].text && s.pages[s.pages.len() - 1].rows[i].marked } }
             if p.rows != s.pages[s.pages.len() - 1].rows { s.refill(p.rows.clone()) }
         }
     }
@@ -63,16 +69,77 @@ priv fn back(mut s: State, here: Here) needs { Disk } {
 
 /// The file that the page or the chosen row is about.
 priv fn file_here(s: State, here: Here) -> Option<str> {
-    let place = match s.chosen() { .Some(r) => r.place.clone(), .None => s.pages[s.pages.len() - 1].place.clone() }
+    let place = match s.chosen() { .Some(r) if r.place != .Nowhere => r.place.clone(), _ => s.pages[s.pages.len() - 1].place.clone() }
     match place { .File(p) => .Some(p.clone()), .Diff { path, .. } => .Some(std.path.join(here.root, path)), _ => .None }
 }
 
-priv fn stage(mut s: State, here: Here) needs { Disk } {
-    let .Some(r) = s.chosen() else { return }
-    let .Diff { path, part } = r.place else { return }
-    let went = try git(here.root, if part == .Staged { ["reset", "-q", "--", path.clone()] } else { ["add", "-A", "--", path.clone()] })
-    if went is .Err(e) { s.said = e.why.clone() }
+/// Makes a change and keeps how to take it back.
+priv fn change(mut s: State, here: Here, step: Step) needs { Disk } {
+    let went = try apply(here.root, step)
+    match went { .Ok(back) => { s.done.push(back.clone()); s.undone = [] }, .Err(e) => s.said = e.why.clone() }
     again(mut s, here)
+}
+
+/// Takes the last change back, or makes it again.
+priv fn retrace(mut s: State, here: Here, redo: bool) needs { Disk } {
+    let next = if redo { try s.undone.pop() } else { try s.done.pop() }
+    let .Ok(step) = next else { s.said = if redo { "Nothing to make again" } else { "Nothing to take back" }; return }
+    let went = try apply(here.root, step)
+    match went {
+        .Ok(back) => { if redo { s.done.push(back.clone()) } else { s.undone.push(back.clone()) }; s.said = if redo { "Made again" } else { "Taken back" } },
+        .Err(e) => s.said = e.why.clone(),
+    }
+    again(mut s, here)
+}
+
+/// The patch of the marked lines of the diff that is shown, or of the hunk under
+/// the cursor when none is marked.
+priv fn chosen_lines(s: State, here: Here, path: str, part: Part, reverse: bool) -> str needs { Disk } fails { Failed } {
+    let last = s.pages.len() - 1
+    let text = patch_text(here.root, path, part)?
+    let lines = std.text.lines(text)
+    let marked: Vec<u64> = []
+    for i in 0..s.pages[last].rows.len() { if s.pages[last].rows[i].marked { marked.push(i) } }
+    let picked = if marked.is_empty() { hunk_at(text, s.pages[last].at) } else { marked }
+    // The file may have changed since it was drawn.
+    for i in picked {
+        if i >= lines.len() || i >= s.pages[last].rows.len() || plain(lines[i]) != s.pages[last].rows[i].text { fail Failed { why: "It changed since it was shown; look again" } }
+    }
+    patch_of(text, picked.view_of(), reverse) ?? fail Failed { why: "No changed line is chosen" }
+}
+
+priv fn stage(mut s: State, here: Here) needs { Disk } {
+    let last = s.pages.len() - 1
+    let place = s.pages[last].place.clone()
+    if place is .Diff { path, part } && part != .New {
+        let got = try chosen_lines(s, here, path, part, part == .Staged)
+        match got { .Ok(text) => change(mut s, here, .Patch { text: text.clone(), index: true, reverse: part == .Staged }), .Err(e) => s.said = e.why.clone() }
+        return
+    }
+    let shown = if place is .Diff { .. } { place.clone() } else { match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere } }
+    let .Diff { path, part } = shown else { return }
+    change(mut s, here, if part == .Staged { .Unstage(path.clone()) } else { .Stage(path.clone()) })
+}
+
+/// Asks before work is thrown away; nothing happens until the answer is yes.
+priv fn ask_discard(mut s: State, here: Here) needs { Disk } {
+    let last = s.pages.len() - 1
+    let place = s.pages[last].place.clone()
+    let shown = if place is .Diff { .. } { place.clone() } else { match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere } }
+    let .Diff { path, part } = shown else { return }
+    if part == .Staged { s.said = "Unstage it first (s): only changes that are not staged are discarded"; return }
+    let what = "the changes to ${plain(path)}"
+    let step: Result<Step, str> = if part == .New {
+        what = "the new file ${plain(path)}"
+        .Ok(.Delete(path.clone()))
+    } else {
+        let got = if place is .Diff { .. } { what = "the chosen lines of ${plain(path)}"; try chosen_lines(s, here, path, part, true) } else { try patch_text(here.root, path, part) }
+        match got { .Ok(text) => .Ok(.Patch { text: text.clone(), index: false, reverse: true }), .Err(e) => .Err(e.why.clone()) }
+    }
+    match step {
+        .Ok(st) => { s.pending = [st.clone()]; s.asking = .Discard; s.said = "Discard $what?  y discards, any other key keeps them" },
+        .Err(why) => s.said = why.clone(),
+    }
 }
 
 /// Lends the terminal to another program.
@@ -148,6 +215,28 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                 }
                 continue
             }
+            if s.asking == .Discard {
+                s.asking = .Nothing
+                s.said = "Kept"
+                let step = try s.pending.pop()
+                if k is .Char(c) && c == "y" && step is .Ok(st) { s.said = "Discarded; u brings it back"; change(mut s, here, st.clone()) }
+                continue
+            }
+            if s.asking == .NewBranch {
+                match k {
+                    .Enter => {
+                        s.asking = .Nothing
+                        let went = try new_branch(here.root, s.words)
+                        match went { .Ok(said) => s.said = said.clone(), .Err(e) => s.said = e.why.clone() }
+                        again(mut s, here)
+                    },
+                    .Back => { s.asking = .Nothing; s.words = "" },
+                    .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                    .Char(c) => s.words.push(c),
+                    _ => {},
+                }
+                continue
+            }
             s.said = ""
             let page = s.room().to_i64()
             match k {
@@ -158,7 +247,13 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                 .Home => s.move_by(-1_000_000_000),
                 .End => s.move_by(1_000_000_000),
                 .Back | .Rub => back(mut s, here),
-                .Enter => if s.chosen() is .Some(r) { go(mut s, r.place, here) },
+                .Enter => if s.chosen() is .Some(r) {
+                    if r.place is .Branch(full) {
+                        let went = try switch_to(here.root, full)
+                        match went { .Ok(said) => s.said = said.clone(), .Err(e) => s.said = e.why.clone() }
+                        again(mut s, here)
+                    } else { go(mut s, r.place, here) }
+                },
                 // One click chooses, a second on the same row opens.
                 .Click(line) => {
                     let last = s.pages.len() - 1
@@ -172,7 +267,13 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                         "q" => return,
                         "k" => s.move_by(-1),
                         "j" => s.move_by(1),
-                        " " => s.move_by(page),
+                        " " => if place is .Diff { .. } && !s.pages[s.pages.len() - 1].text {
+                            let last = s.pages.len() - 1
+                            let at = s.pages[last].at
+                            let t = if at < s.pages[last].rows.len() { s.pages[last].rows[at].text.clone() } else { "" }
+                            if (t.starts_with("+") && !t.starts_with("+++")) || (t.starts_with("-") && !t.starts_with("---")) { s.pages[last].rows[at].marked = !s.pages[last].rows[at].marked }
+                            s.move_by(1)
+                        } else { s.move_by(page) },
                         "/" => { s.asking = .Find; s.words = "" },
                         "n" => s.find_next(),
                         "." => if place is .Folder(_) { here.hidden = !here.hidden; again(mut s, here) },
@@ -181,7 +282,12 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                             match root { .Ok(r) => { here.root = r.clone(); go(mut s, .Changes, here) }, .Err(e) => s.said = e.why.clone() }
                         },
                         "l" => if place is .Changes { go(mut s, .Log, here) },
-                        "s" => if place is .Changes { stage(mut s, here) },
+                        "s" => if place is .Changes || place is .Diff { .. } { stage(mut s, here) },
+                        "x" => if place is .Changes || place is .Diff { .. } { ask_discard(mut s, here) },
+                        "u" => if place is .Changes || place is .Diff { .. } { retrace(mut s, here, false) },
+                        "U" => if place is .Changes || place is .Diff { .. } { retrace(mut s, here, true) },
+                        "b" => if place is .Changes { go(mut s, .Branches, here) },
+                        "a" => if place is .Branches { s.asking = .NewBranch; s.words = "" },
                         "c" => if place is .Changes {
                             // As typed in a shell: the editor asks for the message and the hooks run.
                             if !lend("git", ["commit", "--verbose"], here.root, tty, before)? { s.said = "Nothing was committed"; pause(tty)? }
