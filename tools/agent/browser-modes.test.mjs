@@ -230,7 +230,7 @@ test("cmux's browser is driven through its command line", async (t) => {
   const cmux = join(dir, "cmux");
   writeFileSync(
     cmux,
-    `#!/bin/sh\necho "$*" >> ${log}\ncase "$*" in "browser open"*) echo "OK surface:7 pane:2";; *"get title"*) echo Shop;; *screenshot*) for a; do f=$a; done; echo png > "$f";; esac\n`,
+    `#!/bin/sh\necho "$*" >> ${log}\ncase "$*" in "browser open"*) echo "OK surface:7 pane:2";; *"get title"*) echo Shop;; *screenshot*) for a; do f=$a; done; echo png > "$f";; *"state save"*) for a; do f=$a; done; echo state > "$f";; *"download --path"*) echo file > "$5";; esac\n`,
   );
   chmodSync(cmux, 0o755);
   writeFileSync(join(dir, "cmux.sock"), "");
@@ -249,19 +249,43 @@ test("cmux's browser is driven through its command line", async (t) => {
   await ok({ action: "wait", text: "done", timeout_seconds: 3 });
   await ok({ action: "screenshot", path: "c.png" });
   assert.match((await call({ action: "pdf", path: "a.pdf" })).text, /cmux's browser cannot pdf/);
+  await ok({ action: "attr", selector: "a", key: "href" });
+  await ok({ action: "is_visible", selector: "#q", frame: "#pay" });
+  await ok({ action: "dialog", accept: true, text: "fine" });
+  await ok({ action: "storage", key: "theme", value: "dark" });
+  await ok({ action: "set_cookies", cookies: '[{"name":"s","value":"1","domain":"a.test"}]' });
+  await ok({ action: "save_state", path: "state.json" });
+  assert.equal(readFileSync(join(s.src, "state.json"), "utf8").trim(), "state");
+  await ok({ action: "wait_download", path: "got.csv" });
+  assert.equal(readFileSync(join(s.src, "got.csv"), "utf8").trim(), "file");
   await ok({ action: "close" });
   assert.deepEqual(
     readFileSync(log, "utf8")
       .trim()
       .split("\n")
-      .map((l) => l.replace(/--out \S+/, "--out F")),
+      .map((l) =>
+        l
+          .replace(/--out \S+/, "--out F")
+          .replace(/\S*\/\.cmux-\d+$/, "F")
+          .replace(/--path \S+/, "--path F"),
+      ),
     [
       "browser open http://127.0.0.1:1/",
+      "browser surface:7 wait --load-state complete --timeout-ms 10000",
       "browser surface:7 get title",
       "browser surface:7 fill #q --text tea",
       "browser surface:7 click button",
       "browser surface:7 wait --text done --timeout-ms 3000",
       "browser surface:7 screenshot --out F",
+      "browser surface:7 get attr a --attr href",
+      "browser surface:7 frame #pay",
+      "browser surface:7 is visible #q",
+      "browser surface:7 frame main",
+      "browser surface:7 dialog accept fine",
+      "browser surface:7 storage local set theme dark",
+      "browser surface:7 cookies set s 1 --domain a.test",
+      "browser surface:7 state save F",
+      "browser surface:7 download --path F --timeout-ms 10000",
       "browser tab close surface:7",
     ],
   );
@@ -278,13 +302,18 @@ test("inside Blood Terminal a tab is its browser pane, driven through bterm ctl"
     `#!/bin/sh
 echo "$*" >> ${log}
 case "$2 $3" in
-  "whoami ") echo 1.1;;
   "browser open") echo 1.3;;
-  "browser ls") echo "1.3  1*  default  http://127.0.0.1:1/  Shop";;
-  "browser eval") case "$5" in *readyState*|*includes*) echo true;; *) echo done;; esac;;
+  "browser title") echo Shop;;
+  "browser url") echo http://127.0.0.1:1/;;
+  "browser eval") case "$5" in *getBoundingClientRect*) echo "10 20";; *btRef*=*) echo 900001;; *includes*) echo true;; *) echo done;; esac;;
   "browser snapshot") echo "Shop http://127.0.0.1:1/";;
   "browser capture") echo png > "$5";;
+  "browser pdf") echo "%PDF" > "$5";;
+  "browser record") if [ "$5" = start ]; then echo film > "$6"; fi;;
+  "browser console") echo "1 log hello"; echo "2 error broke";;
+  "browser requests") echo "3 GET 200 http://a/x.js (script)";;
   "browser log") echo "permission http://a camera"; echo "download a.zip done";;
+  "browser mouse") [ -e ${dir}/hidden ] && exit 1 || true;;
 esac
 `,
   );
@@ -300,22 +329,41 @@ esac
   await ok({ action: "wait", text: "done", timeout_seconds: 3 });
   assert.match(await ok({ action: "observe" }), /^Shop /);
   await ok({ action: "screenshot", path: "t.png" });
-  assert.match((await call({ action: "pdf", path: "a.pdf" })).text, /Blood Terminal cannot pdf/);
+  assert.match((await call({ action: "react_tree" })).text, /Blood Terminal cannot react_tree/);
+  await ok({ action: "press", selector: "#q", key: "Control+a" });
   await ok({ action: "press", selector: "#q", key: "Enter" });
+  await ok({ action: "type", selector: "#q", text: "ab c" });
   await ok({ action: "hover", selector: "#q" });
-  await ok({ action: "requests" });
+  await ok({ action: "dblclick", selector: "#q" });
+  assert.match(await ok({ action: "requests" }), /GET 200 http:\/\/a\/x\.js/);
+  assert.equal((await ok({ action: "console", level: "error" })).trim(), "2 error broke");
+  await ok({ action: "dialog", accept: true, text: "yes please" });
+  writeFileSync(join(s.src, "up.txt"), "up");
+  await ok({ action: "upload", selector: "#f", files: ["up.txt"] });
+  await ok({ action: "pdf", path: "a.pdf" });
+  assert.equal(readFileSync(join(s.src, "a.pdf"), "utf8").trim(), "%PDF");
+  await ok({ action: "record_start" });
+  await ok({ action: "record_stop", path: "r.mov" });
+  assert.equal(readFileSync(join(s.src, "r.mov"), "utf8").trim(), "film");
+  writeFileSync(join(dir, "hidden"), "");
+  assert.match(await ok({ action: "click", selector: "#q" }), /by script/);
   assert.equal((await ok({ action: "downloads" })).trim(), "download a.zip done");
   await ok({ action: "close" });
   const said = readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual(said.slice(0, 3), [
-    "ctl whoami",
-    "ctl browser open http://127.0.0.1:1/",
-    "ctl focus 1.1",
-  ]);
+  assert.equal(said[0], "ctl browser open http://127.0.0.1:1/ --no-focus");
+  assert.equal(said[1], "ctl browser wait 1.3 --timeout 10");
   assert.ok(said.some((l) => l.includes('querySelector("#q")') && l.includes('e.value="tea"')));
-  for (const part of ["requestSubmit", "mouseenter", "getEntriesByType"])
-    assert.ok(readFileSync(log, "utf8").includes(part), part);
-  assert.ok(said.some((l) => l.includes('data-bt-ref=\\"3\\"') && l.includes("e.click()")));
+  assert.ok(said.some((l) => l.includes('data-bt-ref=\\"3\\"') && l.includes("scrollIntoView")));
+  for (const line of [
+    "ctl browser mouse 1.3 click 10 20",
+    "ctl browser mouse 1.3 move 10 20",
+    "ctl browser key 1.3 ctrl-a",
+    "ctl browser key 1.3 enter",
+    "ctl browser key 1.3 space",
+    "ctl browser dialog 1.3 accept yes please",
+  ])
+    assert.ok(said.includes(line), line);
+  assert.ok(said.some((l) => /^ctl browser upload 1\.3 900001 \S*up\.txt$/.test(l)));
   assert.equal(said.at(-1), "ctl close-pane 1.3");
 });
 

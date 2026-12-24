@@ -46,7 +46,8 @@ pub fn backoff(base: u64, attempt: u64) -> u64 needs { std.sys.Clock } {
 
 /// Whether this failure may move the talk to another model (retry.fallback_on).
 pub fn Retrying.walks(r: Retrying, why: str) -> bool {
-    if !r.models { return false }
+    // `retry.usage_reserve_policy: fail-closed` refuses, and nothing stands in.
+    if !r.models || why.ends_with(FAIL_CLOSED) { return false }
     match r.when { "usage-limit" => usage_limit(why), "except-usage-limit" => !usage_limit(why), _ => true }
 }
 

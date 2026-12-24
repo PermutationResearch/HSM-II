@@ -103,7 +103,10 @@ test("opens a page, reads its tree, fills a form, clicks, waits and takes pictur
   assert.match(await ok({ action: "forward" }), /— Next/);
 
   await ok({ action: "open", name: "two", url: `${at}/next` });
-  assert.match(await ok({ action: "tabs" }), /main: .*\ntwo: /);
+  assert.match(
+    await ok({ action: "tabs" }),
+    /main: .* \[own [0-9A-F]+\]\ntwo: .* \[own [0-9A-F]+\]/,
+  );
   await ok({ action: "close", name: "two" });
   assert.doesNotMatch(await ok({ action: "tabs" }), /two/);
 

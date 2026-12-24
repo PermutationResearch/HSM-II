@@ -529,3 +529,24 @@ test("a guest fills in a form, field by field", async (t) => {
     'User answers:\n{\n  "db": "lite",\n  "n": 3\n}\nOption notes:\n- db / SQLite: small is enough',
   );
 });
+
+test("stream.serverUrl names the server a stream goes to", async (t) => {
+  const l = await lab(t, []);
+  const port = 20000 + ((process.pid + 7) % 20000);
+  const relay = spawn(BIN, ["relay", "--bind", `127.0.0.1:${port}`], {
+    env: l.env,
+    stdio: "ignore",
+  });
+  t.after(() => relay.kill());
+  const url = `http://127.0.0.1:${port}`;
+  await until(() =>
+    fetch(`${url}/healthz`).then(
+      (r) => r.ok,
+      () => false,
+    ),
+  );
+  await agent(l, ["config", "stream.serverUrl", url]);
+  const s = terminal(t, l, "stream", "--title", "Elsewhere");
+  const link = (await s.sees(/● (\S+) +"Elsewhere"/))[1];
+  assert.ok(link.includes(`127.0.0.1:${port}`), link);
+});

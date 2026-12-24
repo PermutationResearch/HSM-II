@@ -22,6 +22,7 @@ priv fn given<T: std.Json>(name: str, input: str) -> T fails { Failed } {
 pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let started = std.sys.Clock.wall()
     let desk = s.desk()
+    if far.unfolded(name, asked) is .Some(to) { return s.act(id, to.0, to.1, mut far)? }
     if name == "grep" { return s.act(id, "code_grep", if asked.contains("\"regex\"") { asked.clone() } else { "{\"regex\":true,${asked[1..asked.len()]}" }, mut far)? }
     if !s.may_use(name) || !ext_active(desk, name) { fail Failed { why: "there is no tool $name" } }
     s.tool_allows(name, asked)?
@@ -110,10 +111,13 @@ pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed 
 
 pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    // What was there, for `/commit`.
+    let had = try s.text_of(path)
     let from = std.path.join(s.scratch, ".incoming")
     try { std.sys.Fs.write_atomic(from, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, path.clone()], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
+    match had { .Ok(before) => s.commit_wrote(path, before, text, false), .Err(_) => s.commit_wrote(path, "", text, true) }
 }
 
 /// Our own index program. It only reads the checkout.

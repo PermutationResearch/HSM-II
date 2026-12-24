@@ -43,6 +43,8 @@ priv struct NewReply { checkout: Opened = Opened {} }
 /// another version.
 pub fn checkout_bin() -> str needs { Machine } {
     if std.sys.Env.var("CHECKOUT_BIN") is .Some(p) { return p }
+    let set = knob_word("", "ovnfs", "path", "")
+    if !set.is_empty() { return set }
     let me = std.sys.Process.self_path() ?? ""
     let beside = std.path.join(std.path.parent(me) ?? "", "checkout")
     if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { beside } else { "checkout" }
@@ -64,7 +66,7 @@ pub fn working_rules(root: str, last: str = "") -> str needs { Machine } {
     let extra = k.guides()
     let skills = k.skills()
     if !skills.is_empty() { extra.push("\n\nInstructions for some kinds of work; read the file, or for a bare name use the `skill` tool, when one fits:\n") }
-    for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
+    for x in start_listed(skills, root) { extra.push("\n- ${x.path}: ${x.about}") }
     "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
 
 You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.

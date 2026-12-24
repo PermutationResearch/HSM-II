@@ -44,16 +44,21 @@ pub fn start_logged(text: str, lines: str) -> str {
     std.text.replace(out, "\n$lines\n-", "\n$lines-")
 }
 
-priv fn start_changelog(before: str) needs { Machine } fails { Failed, std.sys.IoError } {
+priv fn start_changelog(before: str, c: StartCommit) needs { Machine } fails { Failed, std.sys.IoError } {
     let top = start_ask_git(["rev-parse", "--show-toplevel"])?
     let path = std.path.join(top, "CHANGELOG.md")
     let text = std.sys.Fs.read_text(path) ?? return
     let range: str = if before.is_empty() { "HEAD" } else { "$before..HEAD" }
     let touched = start_ask_git(["log", "--format=", "--name-only", range.clone()])?
     if std.text.lines(touched).contains("CHANGELOG.md") { return }
-    let subjects = start_ask_git(["log", "--reverse", "--format=%s", range])?
+    let from: str = if before.is_empty() { start_ask_git(["hash-object", "-t", "tree", "/dev/null"])? } else { before.clone() }
+    let diff = start_ask_git(["diff", from, "HEAD"])?
     let lines: str = ""
-    for s in std.text.lines(subjects) { lines.push("- $s\n") }
+    match commit_lines(top, diff, c.model, c.me) {
+        .Some(x) => lines = x.clone(),
+        // The subjects, when the model gave no lines.
+        .None => for s in std.text.lines(start_ask_git(["log", "--reverse", "--format=%s", range])?) { lines.push("- $s\n") },
+    }
     std.sys.Fs.write_atomic(path, start_logged(text, lines))?
     start_do_git(["-C", top, "commit", "--amend", "--no-edit", "--", "CHANGELOG.md"])?
 }
@@ -92,6 +97,8 @@ pub fn start_commit(c: StartCommit) -> u8 needs { Machine, std.sys.Stdio } fails
     }
     // A command of the chat is one line.
     if !c.context.is_empty() { said.push(" About these changes: ${std.text.replace(c.context, "\n", " ")}") }
+    let top = start_ask_git(["rev-parse", "--show-toplevel"])?
+    said.push(commit_summed(top, start_ask_git(["diff", "HEAD"])?, c.model, c.me))
     let before = start_ask_git(["rev-parse", "--quiet", "--verify", "HEAD"])?
     let logged = start_ask_git(["status", "--porcelain", "--", ":/CHANGELOG.md"])?
     let cmd = std.sys.command(c.me)
@@ -106,7 +113,7 @@ pub fn start_commit(c: StartCommit) -> u8 needs { Machine, std.sys.Stdio } fails
     }
     // A changelog someone was in the middle of is not touched.
     if c.log {
-        if logged.is_empty() { start_changelog(before)? } else { std.sys.Stdio.eprintln("CHANGELOG.md had changes of its own, so no line was added to it") }
+        if logged.is_empty() { start_changelog(before, c)? } else { std.sys.Stdio.eprintln("CHANGELOG.md had changes of its own, so no line was added to it") }
     }
     if c.push { start_push()? } else { 0 }
 }

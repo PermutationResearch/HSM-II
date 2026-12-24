@@ -298,14 +298,26 @@ priv fn Shop.copy_of(s: Shop, name: str) -> str { "${std.path.file_name(s.desk()
 
 priv fn Shop.crew_start(s: Shop, tasks: [Task], background: bool, seconds: u64) -> str needs { Machine } fails { Failed } {
     let n = tasks.len()
-    let free = s.helpers.most - std.num.min(s.crew_busy(), s.helpers.most)
+    // Those launched while the call was still coming are these, or are stopped.
+    let early: Vec<str> = []
+    let launched = s.launched()
+    for t in tasks {
+        let word = std.json.encode(t)
+        let found = std.Vec.find_index(launched) { l => !l.name.is_empty() && l.task == word }
+        match found { .Some(k) => { early.push(launched[k].name.clone()); launched[k].name = "" }, .None => early.push("") }
+    }
+    s.drop_launched_of(launched)
+    let taken = [x.clone() for x in early if !x.is_empty()].len()
+    let free = s.helpers.most - std.num.min(s.crew_busy() - std.num.min(taken, s.crew_busy()), s.helpers.most)
     if n == 0 { fail Failed { why: "give at least one task" } }
     if n > free { fail Failed { why: "only $free more can work now, of ${s.helpers.most}" } }
     if !tasking(s.root).batch && n > 1 { fail Failed { why: "one task in a call (task.batch is off)" } }
     let left = s.reserved()
     if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
     let names: Vec<str> = []
-    for t in tasks {
+    for k in 0..n {
+        if !early[k].is_empty() { names.push(early[k].clone()); continue }
+        let t = tasks[k].clone()
         let r = ext_emit(s.desk(), "before_subagent_spawn", "{\"agent\":${std.json.encode(if t.kind.is_empty() { "task" } else { t.kind })},\"invocationKind\":\"task\",\"task\":${std.json.encode(t.what)}}")?
         let told: Option<str> = if (dig(r, ["block"]).as_bool() ?? false) { .Some(text_at(r, "reason")) } else { .None }
         let chosen = Task { forced: text_at(r, "model"), ..t.clone() }
@@ -326,20 +338,23 @@ pub fn Shop.tool_task(s: Shop, input: str) -> str needs { Machine } fails { Fail
     let context = text_at(v, "context")
     let kinds = knows_of(s.root).kinds()
     let tasks: Vec<Task> = []
-    for item in items {
-        let what = text_at(item, "task")
-        if std.text.trim(what).is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
-        let agent = text_at(item, "agent")
-        let kind = if agent == "task" { "" } else { agent.clone() }
-        let write = if s.looking { false } else if kind.is_empty() { true } else { tool_kind_writes(kinds, kind) }
-        let full = if context.is_empty() { what.clone() } else { "$context\n\n$what" }
-        let schema = dig(item, ["outputSchema"])
-        // Where answers are checked against a schema, the loop asks for it itself.
-        let checked = tasking(s.root).structured && schema is .Object { .. }
-        if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
-        tasks.push(Task { what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) })
-    }
+    for item in items { tasks.push(s.tool_task_item(kinds, context, item)?) }
     s.crew_start(tasks, !(dig(v, ["wait"]).as_bool() ?? false), 1_800)?
+}
+
+/// One item of a `task` call, as a task of the crew.
+priv fn Shop.tool_task_item(s: Shop, kinds: [Kind], context: str, item: std.json.Value) -> Task needs { Machine } fails { Failed } {
+    let what = text_at(item, "task")
+    if std.text.trim(what).is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
+    let agent = text_at(item, "agent")
+    let kind = if agent == "task" { "" } else { agent.clone() }
+    let write = if s.looking { false } else if kind.is_empty() { true } else { tool_kind_writes(kinds, kind) }
+    let full = if context.is_empty() { what.clone() } else { "$context\n\n$what" }
+    let schema = dig(item, ["outputSchema"])
+    // Where answers are checked against a schema, the loop asks for it itself.
+    let checked = tasking(s.root).structured && schema is .Object { .. }
+    if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
+    Task { what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) }
 }
 
 priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
@@ -634,5 +649,97 @@ pub fn wait_if_paused() needs { Machine } fails { Failed } {
         if Halt.asked() { fail Failed { why: "stopped while all agents were paused" } }
         Person.attend()
         std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+/// `task.speculative_launch`: a helper that only reads is started as soon as
+/// its part of a call has arrived, where nothing would stand in the call's way.
+@derive(std.Json)
+priv struct Launched { task: str = "", name: str = "" }
+
+priv fn Shop.launched(s: Shop) -> Vec<Launched> needs { std.sys.Fs } { std.json.decode<Vec<Launched>>(file_text(std.path.join(s.desk(), "launched.json")) ?? "[]") ?? [] }
+
+priv fn Shop.drop_launched_of(s: Shop, left: [Launched]) needs { Machine } {
+    for l in left {
+        if l.name.is_empty() { continue }
+        s.dismiss(l.name)
+        let _ = try std.sys.Fs.remove_tree(std.path.join(s.crew_folder(), l.name))
+    }
+    let _ = try std.sys.Fs.remove(std.path.join(s.desk(), "launched.json"))
+}
+
+/// Stops those that no call came to claim.
+pub fn Shop.drop_launched(s: Shop) needs { Machine } { s.drop_launched_of(s.launched()) }
+
+/// Whether this chat may start helpers before a call is complete.
+pub fn Shop.may_launch_early(s: Shop) -> bool needs { Machine } {
+    if !(run_setting(s.root, "task", "speculative_launch") is .Some(v) && (v.as_bool() ?? false)) || s.helpers.most == 0 { return false }
+    // A hook, a module or governance may still refuse the call.
+    if !(std.sys.Env.var("HSM_COMPANY_OS_NATIVE_GUARD_HOOK") ?? "").is_empty() || !plugged("hooks", s.root).is_empty() { return false }
+    for event in ["tool_call", "tool_result", "before_subagent_spawn"] { if ext_hears(s.desk(), event) { return false } }
+    true
+}
+
+/// The items of `tasks` that are complete in the arguments so far, and what
+/// stands before the list.
+priv fn items_so_far(args: str) -> (str, Vec<str>) {
+    let items: Vec<str> = []
+    let at = place(args, "\"tasks\"", 0) ?? return ("", items)
+    let open = place(args, "[", at) ?? return ("", items)
+    let depth: u64 = 0
+    let from: u64 = 0
+    let quoted = false
+    let escaped = false
+    for k in open + 1..args.len() {
+        let c = args.byte(k)
+        if quoted {
+            if escaped { escaped = false } else if c == 92 { escaped = true } else if c == 34 { quoted = false }
+        } else if c == 34 { quoted = true } else if c == 123 || c == 91 {
+            if depth == 0 { from = k }
+            depth += 1
+        } else if c == 125 || c == 93 {
+            // The list itself has closed.
+            if depth == 0 { break }
+            depth -= 1
+            if depth == 0 { items.push(args[from..k + 1].clone()) }
+        }
+    }
+    (args[0..open].clone(), items)
+}
+
+/// Starts the helpers of a `crew` or `task` call whose items have arrived.
+pub fn Shop.launch_early(s: Shop, tool: str, args: str) needs { Machine } {
+    if !one_of(["crew", "task"], tool) { return }
+    let so_far = items_so_far(args)
+    let done = s.launched()
+    if so_far.1.len() <= done.len() || !s.may_use(tool) || !ext_active(s.desk(), tool) { return }
+    let head = std.json.Value.parse("${so_far.0}[]}") ?? std.json.Value.Null
+    if !one_of(["", "start"], text_at(head, "action")) { return }
+    let mode = s.asking(s.leaves().mode)
+    // `task` is asked about wherever changes are.
+    if !(mode is .Never || mode is .Changes && tool == "crew") { return }
+    let kinds = knows_of(s.root).kinds()
+    let batch = tasking(s.root).batch
+    for k in done.len()..so_far.1.len() {
+        let item = std.json.Value.parse(so_far.1[k]) ?? return
+        let found: Result<Task, Failed> = if tool == "task" { try s.tool_task_item(kinds, text_at(head, "context"), item) } else {
+            match (try std.json.decode<Task>(so_far.1[k])) { .Ok(t) => .Ok(t.clone()), .Err(_) => .Err(Failed { why: "not a task" }) }
+        }
+        let name: str = ""
+        let word: str = ""
+        if found is .Ok(t) {
+            word = std.json.encode(t)
+            let writes = t.write ?? (!t.kind.is_empty() && tool_kind_writes(kinds, t.kind))
+            let rule: Result<str, Failed> = try s.ruled(tool, "{\"tasks\":[${so_far.1[k]}]}")
+            let allowed = match rule { .Ok(r) => r == "" || r == "allow", .Err(_) => false }
+            // Where the mode asks, `crew` is let through only when it says it writes nothing.
+            let looks = !writes && (mode is .Never || t.write is .Some(false))
+            if allowed && looks && (batch || k == 0) && s.crew_busy() < s.helpers.most && s.reserved() >= 0.001 {
+                let got = try s.hire(t.clone(), s.reserved() / s.helpers.most.to_f64())
+                if got is .Ok(x) { name = x.clone() }
+            }
+        }
+        done.push(Launched { task: word, name })
+        let _ = try std.sys.Fs.write_atomic(std.path.join(s.desk(), "launched.json"), std.json.encode(done))
     }
 }

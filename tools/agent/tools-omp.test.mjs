@@ -643,7 +643,9 @@ test("jobs have a most, python a program and a kernel way, ssh one connection", 
         l.env.SSH_BIN = join(l.root, "ssh");
       },
     );
-    assert.equal(/ControlMaster=auto/.test(c.said[0]), multiplexing, c.said[0]);
+    // A socket's path must be short, so a long settings folder has no sharing.
+    const short = join(c.l.root, "config/cm").length <= 60;
+    assert.equal(/ControlMaster=auto/.test(c.said[0]), multiplexing && short, c.said[0]);
   }
 });
 

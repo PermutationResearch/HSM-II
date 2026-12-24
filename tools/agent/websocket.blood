@@ -96,6 +96,12 @@ priv fn Ws.frame(mut w: Ws, kind: u8, body: [u8]) needs { Machine } fails { Fail
 
 pub fn Ws.send(mut w: Ws, text: str) needs { Machine } fails { Failed } { w.frame(1, std.bytes.of_str(text))? }
 
+/// Says goodbye and closes.
+pub fn Ws.close(mut w: Ws) needs { Machine } {
+    let _ = try w.frame(8, [])
+    shut(w.sock)
+}
+
 /// The next message, waiting until a time.
 pub fn Ws.read(mut w: Ws, until: i64) -> str needs { Machine } fails { Failed } {
     while true {

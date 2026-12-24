@@ -194,14 +194,14 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "hold_key") && argc >= 5) {
     int c = code(argv[2]); if (c < 0) { fprintf(stderr, "there is no key %s\n", argv[2]); return 1; }
     holding_key = c; watch_signals();
-    key(c, 1, flags(argv[3])); sleep((unsigned)atoi(argv[4])); key(c, 0, flags(argv[3])); return 0;
+    key(c, 1, flags(argv[3])); usleep((useconds_t)(atof(argv[4]) * 1e6)); key(c, 0, flags(argv[3])); return 0;
   }
   if (!strcmp(what, "hold_button") && argc >= 6) {
     holding_button = atoi(argv[4]) - 1;
     holding_at = CGPointMake(atof(argv[2]), atof(argv[3]));
     watch_signals();
     mouse(kCGEventMouseMoved, holding_at, kCGMouseButtonLeft, 0, 0);
-    button(1); sleep((unsigned)atoi(argv[5])); button(0); return 0;
+    button(1); usleep((useconds_t)(atof(argv[5]) * 1e6)); button(0); return 0;
   }
   if ((!strcmp(what, "type_to") || !strcmp(what, "key_to")) && argc >= 3) {
     only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }

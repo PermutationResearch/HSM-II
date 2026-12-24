@@ -276,7 +276,7 @@ priv fn Broker.route(b: Broker, mut c: Caller) needs { Serving } fails { Wrong }
                 let s = std.json.decode<Spent>(l) ?? continue
                 if s.at * 1000 >= since && (provider.is_empty() || s.place == provider) { rows.push(l.clone()) }
             }
-            c.answer(200, "{\"history\":[${std.text.join(rows, ",")}]}")
+            c.answer(200, "{\"history\":[${std.text.join(rows, ",")}],\"limits\":[${std.text.join(usage_history(provider, since), ",")}]}")
             return
         },
         "GET /v1/usage/clients" => { c.answer(200, "{\"clients\":${spent_json(broker_spent(), since / 1000, true)}}"); return },
@@ -510,13 +510,13 @@ pub fn tell_usage(s: Spent) needs { Machine } {
 }
 
 /// A sign-in the broker has: its token, renewed there if it has run out.
-pub fn lent_token(url: str) -> str needs { Machine } fails { Failed } {
+pub fn lent_token(url: str, renew: bool = false) -> str needs { Machine } fails { Failed } {
     let .Some(l) = lender()? else { return "" }
     for e in parts_of(dig(l.snapshot()?, ["credentials"])) {
         if text_at(e, "at") != url || text_at(e, "type") != "oauth" { continue }
         let c = dig(e, ["credential"])
         let expires = dig(c, ["expires"]).as_i64() ?? 0
-        if expires == 0 || expires > now_ms() + 60_000 { return text_at(c, "access") }
+        if !renew && (expires == 0 || expires > now_ms() + 60_000) { return text_at(c, "access") }
         let (status, text) = l.ask("POST", "/v1/credential/${text_at(e, "id")}/refresh?reason=auth-recovery", "", "", 60)
         if status != 200 { fail Failed { why: "the broker could not renew the sign-in to $url: ${why_in(text)}" } }
         let _ = try l.snapshot(true)

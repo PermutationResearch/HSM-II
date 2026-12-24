@@ -1007,7 +1007,7 @@ priv fn Smb.serve_client(mut s: Smb, mut c: Client, f: std.os.Fd) -> bool needs 
 }
 
 /// Serves `what` (a checkout or `snap:ID`) by SMB until stopped.
-pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.smb(p: Places, what: str, listen: str, wanted: Option<str>) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let x = p.export(what)?
     x.read_only = what.starts_with("snap:")
     let dir = p.serve_dir()
@@ -1027,7 +1027,9 @@ pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll,
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     while true {
         // While something waits, look again soon.
-        let _ = std.sys.Poll.wait(mut poll, mut ready, if s.waiting.is_empty() { .None } else { .Some(100_000_000) })?
+        // One made for a mount ends when that is no longer wanted.
+        if wanted is .Some(file) && kind_of(file) is .None { return }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, if !s.waiting.is_empty() { .Some(100_000_000) } else if wanted is .Some(_) { .Some(500_000_000) } else { .None })?
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == SMB_DOOR {

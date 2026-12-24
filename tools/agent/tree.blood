@@ -164,7 +164,8 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
         if words.len() > 1 && words[1] == "sum" { sum = .Some(std.text.join([ w.clone() for w in words[2..words.len()] ], " ")) }
     } else {
         // `treeFilterMode`, in omp's names; a chat that never branched shows all.
-        if words.is_empty() {
+        // It is the selector's: a listing keeps every place, for `/tree NUMBER`.
+        if words.is_empty() && v.screen {
             let usual = t.set.word("", "", "treeFilterMode", "branches")
             only = match usual { "user-only" => "you", "labeled-only" => "labels", "branches" => "branches", _ => "all" }
             let edges = false

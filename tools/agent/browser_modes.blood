@@ -153,6 +153,9 @@ pub fn Shop.keep_surfaces(s: Shop, file: str, all: Vec<Surface>) needs { Machine
     try { std.sys.Fs.make_dir_all(s.browser_folder())?; std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), file), std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
 }
 
+@derive(std.Json)
+priv struct CmuxCookie { name: str, value: str, domain: str = "", path: str = "" }
+
 /// Whether this name is a tab of cmux.
 pub fn Shop.in_cmux(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces("cmux.json") { if x.name == name { return true } }; false }
 
@@ -172,17 +175,30 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         if id.is_empty() { fail Failed { why: "cmux named no surface: ${clip(said, 300)}" } }
         all.push(Surface { name: a.name.clone(), id: id.clone() })
         s.keep_surfaces("cmux.json", all)?
+        if !a.url.is_empty() { let _ = desk_run([program.clone(), "browser", id.clone(), "wait", "--load-state", "complete", "--timeout-ms", "${std.num.clamp(a.timeout_seconds, 1, 300) * 1000}"])? }
         return "tab ${a.name}: $id in cmux"
     }
     let i = match at { .Some(i) => i, .None => 0 }
     let id = all[i].id.clone()
     let words: Vec<str> = [program.clone(), "browser", id.clone()]
     let sel = a.selector.clone()
+    // Inside a frame for this one call, and back out of it.
+    if !a.frame.is_empty() { let _ = desk_run([program.clone(), "browser", id.clone(), "frame", a.frame.clone()])? }
+    let done = try s.cmux_action(program, id, mut words, a)
+    if !a.frame.is_empty() { let _ = desk_run([program.clone(), "browser", id.clone(), "frame", "main"])? }
+    let said = done?
+    if a.action == "close" {
+        let _ = try all.remove(i)
+        s.keep_surfaces("cmux.json", all)?
+    }
+    said
+}
+
+priv fn Shop.cmux_action(s: Shop, program: str, id: str, mut words: Vec<str>, a: Act) -> str needs { Machine } fails { Failed } {
+    let sel = a.selector.clone()
     match a.action {
         "close" => {
-            let _ = desk_run([program, "browser", "tab", "close", id])?
-            let _ = try all.remove(i)
-            s.keep_surfaces("cmux.json", all)?
+            let _ = desk_run([program.clone(), "browser", "tab", "close", id.clone()])?
             return "closed ${a.name}"
         },
         "open" => { if a.url.is_empty() { return "tab ${a.name}: $id in cmux" }; words.push("navigate"); words.push(a.url.clone()) },
@@ -193,17 +209,60 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         "type" => { words.push("type"); words.push(sel); words.push(a.text.clone()) },
         "fill" => { words.push("fill"); words.push(sel); words.push("--text"); words.push(a.text.clone()) },
         "press" => { words.push("press"); words.push(a.key.clone()) },
+        "key_down" => { words.push("keydown"); words.push(a.key.clone()) },
+        "key_up" => { words.push("keyup"); words.push(a.key.clone()) },
+        "highlight" => { words.push("highlight"); words.push(sel) },
+        "is_visible" | "is_enabled" | "is_checked" => { words.push("is"); words.push(a.action[3..a.action.len()].clone()); words.push(sel) },
+        "dialog" => { words.push("dialog"); words.push(if a.accept ?? false { "accept" } else { "dismiss" }); if !a.text.is_empty() { words.push(a.text.clone()) } },
+        "init_script" => {
+            if a.script.is_empty() { fail Failed { why: "init_script needs script" } }
+            words.push("addinitscript"); words.push(a.script.clone())
+        },
+        "storage" => {
+            words.push("storage"); words.push(if a.area == "session" { "session" } else { "local" })
+            if a.reset { words.push("clear") } else {
+                words.push(if a.value.is_empty() { "get" } else { "set" })
+                words.push(a.key.clone())
+                if !a.value.is_empty() { words.push(a.value.clone()) }
+            }
+        },
+        "clear_cookies" => { words.push("cookies"); words.push("clear"); words.push("--all") },
+        "set_cookies" => {
+            let cookies = std.json.decode<Vec<CmuxCookie>>(a.cookies) ?? fail Failed { why: "cookies is a JSON list of {name, value, domain, path}" }
+            for c in cookies {
+                let one: Vec<str> = words.clone()
+                for w in ["cookies", "set", c.name.clone(), c.value.clone()] { one.push(w.clone()) }
+                if !c.domain.is_empty() { one.push("--domain"); one.push(c.domain.clone()) }
+                if !c.path.is_empty() { one.push("--path"); one.push(c.path.clone()) }
+                let _ = desk_run(one)?
+            }
+            return "set ${cookies.len()} cookie(s)"
+        },
+        "save_state" | "wait_download" => {
+            if a.path.is_empty() { fail Failed { why: "${a.action} needs a path to write to" } }
+            let made = std.path.join(s.scratch, ".cmux-${std.sys.Clock.wall().ns}")
+            if a.action == "save_state" { words.push("state"); words.push("save"); words.push(made.clone()) }
+            else { for w in ["download", "--path", made.clone(), "--timeout-ms", "${std.num.clamp(a.timeout_seconds, 1, 300) * 1000}"] { words.push(w.clone()) } }
+            return s.tool_file(words, made, a.path)?
+        },
+        "load_state" => {
+            if a.path.is_empty() { fail Failed { why: "load_state needs a path" } }
+            words.push("state"); words.push("load")
+            for copy in s.upload_copies([a.path.clone()])? { words.push(copy.clone()) }
+        },
+        "downloads" => { words.push("download"); words.push("list") },
         "select" => { words.push("select"); words.push(sel); words.push(if a.values.is_empty() { "" } else { a.values[0].clone() }) },
         "scroll" => { for w in ["scroll", "--dx", "${a.dx}", "--dy", "${a.dy}"] { words.push(w.clone()) } },
         "wait" => {
             words.push("wait")
-            if !a.text.is_empty() { words.push("--text"); words.push(a.text.clone()) } else if !a.url.is_empty() { words.push("--url-contains"); words.push(a.url.clone()) } else { words.push("--selector"); words.push(sel) }
+            if !a.script.is_empty() { words.push("--function"); words.push(a.script.clone()) } else if !a.text.is_empty() { words.push("--text"); words.push(a.text.clone()) } else if !a.url.is_empty() { words.push("--url-contains"); words.push(a.url.clone()) } else { words.push("--selector"); words.push(sel) }
             words.push("--timeout-ms"); words.push("${std.num.clamp(a.timeout_seconds, 1, 300) * 1000}")
         },
         "evaluate" => { words.push("eval"); words.push(a.script.clone()) },
         "title" => { words.push("get"); words.push("title") },
-        "text" | "html" | "value" | "count" | "box" | "styles" => { words.push("get"); words.push(a.action.clone()); words.push(if sel.is_empty() { "html" } else { sel }) },
-        "attr" => { words.push("get"); words.push("attr"); words.push(sel); words.push(a.key.clone()) },
+        "text" | "html" | "value" | "count" | "box" => { words.push("get"); words.push(a.action.clone()); words.push(if sel.is_empty() { "html" } else { sel }) },
+        "styles" => { words.push("get"); words.push("styles"); words.push(if sel.is_empty() { "html" } else { sel }); for v in a.values { words.push("--property"); words.push(v.clone()) } },
+        "attr" => { words.push("get"); words.push("attr"); words.push(sel); words.push("--attr"); words.push(a.key.clone()) },
         "console" | "errors" => { words.push(a.action.clone()); words.push("list") },
         "cookies" => { words.push("cookies"); words.push("get") },
         "screenshot" => {

@@ -198,7 +198,8 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
         },
         "console" | "errors" => {
             let out: str = ""
-            for line in s.logged("console.jsonl") {
+            let all = s.logged("console.jsonl")
+            for line in all[std.num.min(a.since, all.len())..all.len()] {
                 let said = std.json.decode<str>(line) ?? continue
                 if a.action == "errors" && !said.starts_with("uncaught:") && !said.starts_with("error:") { continue }
                 if !a.level.is_empty() && !said.starts_with("${a.level}:") { continue }
@@ -209,7 +210,8 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
                 if lines.len() > a.limit { out = std.text.join([lines[k].clone() for k in lines.len() - a.limit..lines.len()], "\n") }
             }
             if a.reset { let _ = try std.sys.Fs.remove(std.path.join(folder, "console.jsonl")) }
-            if out.is_empty() { "nothing was written to the console" } else { s.shown(out, 20_000)? }
+            let said = if out.is_empty() { "nothing was written to the console" } else { s.shown(out, 20_000)? }
+            "${std.text.trim_end(said)}\n(next: ${all.len()})"
         },
         "downloads" => { s.deliver(target)?; let all = s.downloads_of(target); if all.is_empty() { "no downloads" } else { std.text.join(all, "\n") } },
         "wait_download" => {

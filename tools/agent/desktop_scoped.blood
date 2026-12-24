@@ -451,7 +451,7 @@ priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Fa
         },
         _ => {
             s.dismiss_canvas()?
-            let seconds = if a.seconds <= 1 { 60 } else { std.num.min(a.seconds, 600) }
+            let seconds = if a.seconds <= 1.0 { 60 } else { std.num.min(a.seconds.to_u64(), 600) }
             put_text(shown, std.json.encode(board.sheet(a.canvas, x, y)?))?
             put_text(s.scoped_file("canvas.shown"), "$file ${a.canvas}")?
             let _ = try std.sys.Fs.remove(s.scoped_file("canvas.stop"))
