@@ -44,6 +44,42 @@ pub struct Record {
     /// A mount over `below`, not a copy of the files.
     pub lazy: bool = false
     pub below: str = ""
+    /// What a lazy one reads from where it is until it is written.
+    pub borrowed: Vec<Borrow> = []
+}
+
+/// A file or folder that a lazy checkout shows as it is on disk. Git does not
+/// know it, so it is not in `below`.
+@derive(std.Json)
+pub struct Borrow {
+    pub path: str
+    pub from: str
+    /// Whether the secrets and hidden paths in it are kept out.
+    pub hide: bool
+}
+
+/// The exit code of a checkout that could be made but not mounted.
+priv const CANNOT_MOUNT: u8 = 3
+
+/// Opens `w` as a mount where that can be done, and as a copy where it cannot.
+pub fn Places.open_either(p: Places, w: Wish, copy: bool) -> Opened needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if w.lazy && copy { fail Refused { why: "--lazy and --copy are two ways to open; give one" } }
+    // A folder without Git has to be read through to be shown as a tree.
+    let tracked = w.from.is_some() || (kind_of(w.dir) is .Some(_) && ask(w.dir, ["rev-parse", "--git-dir"])?.is_some())
+    let lazy = w.lazy
+    let asked = w.clone()
+    asked.lazy = lazy || (!copy && tracked)
+    try { p.open(asked)? } catch {
+        Refused { why, exit } => {
+            if exit != CANNOT_MOUNT { fail Refused { why, exit } }
+            if lazy { fail Refused { why, exit: 1 } }
+            std.sys.Stdio.eprintln("checkout: $why; copying the files instead")
+            let plain = w.clone()
+            plain.lazy = false
+            p.open(plain)?
+        },
+        e => fail e,
+    }
 }
 
 pub fn Places.store(p: Places, name: str) -> str { std.path.join(std.path.join(p.state, name), "git") }
@@ -304,8 +340,11 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         record.base = o.held.record.base.clone()
         record.start = o.held.record.start.clone()
     }
+    record.borrowed = brought.borrowed.clone()
     p.save(record)?
-    if record.lazy { p.attach_lazy(record)? }
+    if record.lazy {
+        try { p.attach_lazy(record)? } catch { Refused { why, .. } => fail Refused { why, exit: CANNOT_MOUNT } }
+    }
     p.note("new", record.name, record.source)?
     Opened { record, files: files + unread, caches, left_out: left }
 }

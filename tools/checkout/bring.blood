@@ -5,12 +5,14 @@ pub struct Brought {
     pub count: u64
     /// Folders and files shared with the source, which Git must not count.
     pub live: Vec<str>
+    /// What a lazy checkout reads from where it is.
+    pub borrowed: Vec<Borrow>
 }
 
 /// Brings the ignored files and folders a checkout is to have: package folders,
 /// what the rules name, `--with` and `--take`.
 pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str, bool>) -> Brought needs { Disk } fails { Refused } {
-    let out = Brought { count: 0, live: [] }
+    let out = Brought { count: 0, live: [], borrowed: [] }
     let found: Vec<str> = []
     if ask(r.source, ["rev-parse", "--git-dir"])? is .Some(_) || kind_of(std.path.join(from.store, "HEAD")) is .Some(_) {
         for path in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
@@ -42,6 +44,8 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
         if asked && class == "cache" {
             link(real, to)?
             out.live.push(path.clone())
+        } else if r.lazy {
+            out.borrowed.push(Borrow { path: path.clone(), from: real.clone(), hide: hiding || !package })
         } else {
             clone(real, to)?
             if hiding || !package { hide(r, path)? }
@@ -54,8 +58,13 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
         if class_of(r.rules, path, false) == "hidden" { fail Refused { why: "--with cannot bring $given" } }
         if kind_of(std.path.join(r.path, path)) is .Some(_) { continue }
         make_above(r.path, path, mut made)?
-        clone(std.path.join(r.source, path), std.path.join(r.path, path))?
-        hide(r, path)?
+        if r.lazy {
+            if !([b.path.clone() for b in out.borrowed if b.path == path]).is_empty() { continue }
+            out.borrowed.push(Borrow { path: path.clone(), from: std.path.join(r.source, path), hide: true })
+        } else {
+            clone(std.path.join(r.source, path), std.path.join(r.path, path))?
+            hide(r, path)?
+        }
         out.count += 1
     }
     for given in w.take {

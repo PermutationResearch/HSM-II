@@ -22,23 +22,13 @@ import {
 import { createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
-import { BIN, lab } from "./lab.mjs";
+import { BIN, lab, mountTable } from "./lab.mjs";
 
 const FILES = { a: "hello\n", "d/b": "two\n" };
 
-const mountTable = () => execFileSync("/sbin/mount", { encoding: "utf8" });
-
-/** A lab whose server and mounts are gone before its folders are. */
+/** A lab with a folder of its own to mount in. */
 export function mounts(t, files = FILES, git = true) {
   const l = lab(t, files, git);
-  l.cleanup.push(() => {
-    l.run("serve", "stop");
-    for (const line of mountTable().split("\n")) {
-      const at = line.split(" on ")[1]?.split(" (")[0];
-      if (at?.startsWith(l.root)) spawnSync("/sbin/umount", ["-f", at]);
-    }
-    assert.ok(!mountTable().includes(l.root), "still mounted: not removing the folders");
-  });
   l.at = join(l.root, "m");
   l.read = (p) => readFileSync(join(l.at, p), "utf8");
   return l;
@@ -68,7 +58,7 @@ test("serve starts on this machine only, reports, logs and stops", (t) => {
 
 test("a mounted checkout takes reads, writes, renames, links and attributes", (t) => {
   const l = mounts(t);
-  l.ok("new", ".", "--name", "c");
+  l.ok("new", ".", "--name", "c", "--copy");
   l.ok("mount", "c", l.at);
   assert.match(mountTable(), new RegExp(`127\\.0\\.0\\.1:/c/\\S+ on ${l.at} \\(nfs`));
   const at = (p) => join(l.at, p);
@@ -487,4 +477,72 @@ test("share shows a checkout to another machine, and the server refuses its writ
   assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
   assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
+});
+
+const BIG = {
+  "node_modules/p/i.js": "1\n",
+  "node_modules/p/cert.pem": "public\n",
+  ".gitignore": "node_modules/\ndata/\n",
+};
+
+test("new mounts a Git folder without copying anything, and --copy copies", (t) => {
+  const l = mounts(t, { ...FILES, ...BIG });
+  l.put("data/big", "0123456789\n");
+  l.ok("new", ".", "--name", "c", "--with", "data");
+  assert.match(mountTable(), new RegExp(` on ${l.work} `));
+  // Nothing was copied: not the files, not the packages, not what was asked for.
+  const upper = join(l.root, "state", "c", "upper");
+  assert.ok(!existsSync(join(upper, "a")));
+  assert.ok(!existsSync(join(upper, "data/big")));
+  assert.ok(!existsSync(join(upper, "node_modules/p")));
+  assert.deepEqual(readdirSync(join(l.work, "node_modules/p")).sort(), ["cert.pem", "i.js"]);
+  assert.equal(readFileSync(join(l.work, "data/big"), "utf8"), "0123456789\n");
+
+  // What is written there stays in the checkout.
+  writeFileSync(join(l.work, "node_modules/p/i.js"), "2\n");
+  writeFileSync(join(l.work, "node_modules/p/new.js"), "n\n");
+  rmSync(join(l.work, "node_modules/p/cert.pem"));
+  renameSync(join(l.work, "data"), join(l.work, "data2"));
+  assert.equal(l.has("node_modules/p/i.js"), "1\n");
+  assert.equal(l.has("node_modules/p/cert.pem"), "public\n");
+  assert.equal(l.has("data/big"), "0123456789\n");
+  assert.deepEqual(readdirSync(join(l.work, "node_modules/p")).sort(), ["i.js", "new.js"]);
+  assert.equal(readFileSync(join(l.work, "data2/big"), "utf8"), "0123456789\n");
+  assert.ok(!existsSync(join(l.work, "data")));
+  rmSync(join(l.work, "node_modules"), { recursive: true });
+  assert.ok(!existsSync(join(l.work, "node_modules")));
+  assert.equal(l.has("node_modules/p/i.js"), "1\n");
+
+  l.ok("new", ".", "--name", "d", "--copy");
+  const copy = join(l.root, "work", "d");
+  assert.ok(!mountTable().includes(` on ${copy} `));
+  assert.equal(readFileSync(join(copy, "node_modules/p/i.js"), "utf8"), "1\n");
+  assert.equal(l.run("new", ".", "--copy", "--lazy").status, 2);
+});
+
+test("what a mounted checkout borrows keeps secrets and hidden paths out", (t) => {
+  const l = mounts(t, { ...FILES, ...BIG, ".checkout-rules": "hidden *.bin\n" });
+  l.put("node_modules/p/x.bin", "b");
+  l.put("data/.env", "KEY=1\n");
+  l.put("data/ok", "ok\n");
+  l.ok("new", ".", "--name", "c", "--with", "data");
+  assert.deepEqual(readdirSync(join(l.work, "node_modules/p")), ["i.js"]);
+  assert.deepEqual(readdirSync(join(l.work, "data")), ["ok"]);
+  assert.throws(() => readFileSync(join(l.work, "data/.env")), /ENOENT/);
+});
+
+test("a folder without Git opens as a copy, and so does one that cannot be mounted", (t) => {
+  const plain = mounts(t, FILES, false);
+  plain.ok("new", ".", "--name", "c");
+  assert.ok(!mountTable().includes(` on ${plain.work} `));
+  assert.equal(readFileSync(join(plain.work, "a"), "utf8"), "hello\n");
+
+  // The path of this state folder is too long for the server's socket.
+  const l = mounts(t);
+  l.env.CHECKOUTS_STATE = join(l.root, "s".repeat(100));
+  const made = l.run("new", ".", "--name", "c");
+  assert.equal(made.status, 0, made.stderr);
+  assert.match(made.stderr, /copying the files instead/);
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\n");
+  assert.equal(l.run("new", ".", "--name", "d", "--lazy").status, 1);
 });

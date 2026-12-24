@@ -45,13 +45,13 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         },
         .Link { host, remote_bin } => p.link(host, remote_bin)?,
         .Unlink { host } => p.unlink(host)?,
-        .New { dir, name, rev, with, from, take, rule, lazy } => {
+        .New { dir, name, rev, with, from, take, rule, lazy, copy } => {
             if p.linked(dir)? is .Some(found) {
                 let r = p.open_linked(found.0, found.1, name.clone())?
                 say(if c.json { "{\"checkout\":${std.json.encode(listed(r, false))}}" } else { "${r.name}  <-  ${r.source}\n  ${r.path}" })?
                 return 0
             }
-            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone(), lazy })?
+            let made = p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone(), lazy }, copy)?
             let r = made.record
             if c.json {
                 say("{\"checkout\":${std.json.encode(listed(r, false))},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
@@ -119,14 +119,15 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let made = p.fork(r, name, at)?
             say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
         },
-        .Run { dir, rev, with, name, take, rule, keep, on, lazy, words } => {
+        .Run { dir, rev, with, name, take, rule, keep, on, lazy, copy, words } => {
             if words.is_empty() { fail Refused { why: "say what to run: checkout run -- COMMAND" } }
             // From here on, being stopped must not leave the checkout behind.
             let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
             defer { let _ = try std.sys.Signals.close(move watch) }
             let made = match p.linked(dir)? {
                 .Some(found) => p.open_linked(found.0, found.1, name.clone())?,
-                .None => p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone(), lazy })?.record,
+                // Another machine gets all the files, so nothing is gained by a mount.
+                .None => p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone(), lazy }, copy || (on.is_some() && !lazy))?.record,
             }
             if on is .Some(host) { return p.run_on(made, host, words, keep, watch)? }
             let code = try attend(words, made.path, watch)

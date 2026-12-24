@@ -252,6 +252,8 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             if n.kind != FILE { return 22 }
             let data = std.bytes.Bytes.new()
             if n.disk.is_empty() {
+                // A linked one asks the other machine for each, so only what is wanted.
+                if !x.linked { s.cache.ahead(x, path)? }
                 let all = s.cache.content(x.store, n.oid)?
                 if at < all.len() { data.push_bytes(all.view_of()[at..std.num.min(all.len(), at + want)]) }
             } else if want > 0 && at < n.size {

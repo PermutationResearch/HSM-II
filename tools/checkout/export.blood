@@ -14,9 +14,12 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
     let x = Export.empty(what, p.own_folder(r), p.store(what))
     if r.lazy {
         let listing = p.listing_file(what)
-        let rows = if kind_of(listing) is .Some(_) { read(listing)? } else { x.listed(r.below)? }
+        x.linked = kind_of(listing) is .Some(_)
+        let rows = if x.linked { read(listing)? } else { x.listed(r.below)? }
         x.add_rows(rows, r.created)?
         x.gone_file = p.gone_file(what)
+        x.borrowed = r.borrowed.clone()
+        x.rules = r.rules.clone()
         for path in gone_paths(x.gone_file)? { x.gone.insert(path.clone(), true) }
     }
     x

@@ -3,7 +3,7 @@
 Private copies of a folder for agents to work in, with a merge back. It does
 what we use `ovnfs` for.
 
-    checkout new . --name fix-dates    open a copy in ~/agent-checkouts/fix-dates
+    checkout new . --name fix-dates    open a checkout in ~/agent-checkouts/fix-dates
     checkout diff fix-dates --patch    see what was changed in it
     checkout tree fix-dates            save its files as a Git tree; prints the store and id
     checkout apply fix-dates           merge that into the folder
@@ -24,9 +24,15 @@ what we use `ovnfs` for.
 
 ## How it works
 
-- **Copies share storage.** Files are cloned with macOS `clonefile`, so a copy
-  uses new space only for what is changed in it. A copy needs no background
-  service and no mount. The folder and the checkouts must be on one APFS disk.
+- **A checkout of a Git folder is a mount.** Nothing is copied when it opens:
+  the files are read from Git, and package folders from the folder itself, when
+  first used. What is written goes to a private folder. A small server of ours
+  runs for this; see "Mounted checkouts".
+- **`--copy` copies instead**, with macOS `clonefile`, so a copy uses new space
+  only for what is changed in it. It needs no server and no mount. The folder
+  and the checkouts must be on one APFS disk. A folder without Git is always
+  copied, and so is one that cannot be mounted (you are told why). `--lazy`
+  fails in that case instead.
 - **You get the files as they are**, with edits not yet committed, and package
   folders such as `node_modules`. Other ignored files stay behind unless you ask
   for them: `--with target`.
@@ -155,19 +161,19 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.
 
-## Lazy checkouts
+## Mounted checkouts
 
-    checkout new . --name big --lazy
-    checkout run --lazy -- npm test
+    checkout new . --name big              mounted, if the folder has Git
+    checkout new . --name big --copy       a copy on disk
+    checkout run -- npm test               in a mounted one, then removed
 
-`new --lazy` gives a mounted checkout without copying the source's files. It
-takes a Git tree of the folder as it is, which reads only what changed since
-Git last looked, and the server reads each file from Git when it is first used.
-What is written goes to a private folder in the state folder. `diff`, `apply`,
-`snap`, `fork` and `rm` work on it; `diff` reads only what was written.
+`diff`, `apply`, `snap`, `fork` and `rm` work on both kinds; on a mounted one
+`diff` reads only what was written. What differs:
 
-- Package folders and ignored files you ask for are cloned into the private
-  folder when it opens, as a plain `new` does.
+- Package folders, and ignored files brought with `--with` or a `local` rule, are
+  **the folder's own until the checkout writes them**: an install run in the
+  folder afterwards shows in the checkout. A copy keeps them as they were. Writes
+  in a checkout never reach the folder either way. `--take` always copies.
 - `serve stop` and a restart of the Mac unmount it; the next command that names
   it mounts it again. Until then its folder is empty.
 - `git status` run inside it reads every file once, since Git cannot tell that
@@ -212,8 +218,8 @@ checkout's folder (`tools/microvm`).
     checkout version --json
 
 `subscribe` prints each event from the moment it starts until Ctrl-C: `new`,
-`fork`, `snap`, `drop`, `apply`, `rm`, `send`, `pull` and `push`. There is no
-daemon: the commands append to `events.jsonl` beside the records, and it follows
+`fork`, `snap`, `drop`, `apply`, `rm`, `send`, `pull` and `push`. No server is needed
+for this: the commands append to `events.jsonl` beside the records, and it follows
 that file. Checkouts go to `~/agent-checkouts` and records to
 `~/.local/state/checkouts`. `--mount` and `--state` change that, then
 `CHECKOUTS_DIR` and `CHECKOUTS_STATE`, then `mount:` and `state:` lines in
@@ -251,13 +257,24 @@ applied nor in a snapshot.
 
 ## Speed
 
-On this repository (13,156 files and 13 package folders holding some 100,000
-more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s. Files are cloned
-several at once. Most of the rest of `new` is macOS cloning the package folders.
-`rm` moves the checkout aside and a process of its own deletes it, 13 to 18 s
-here; the next `rm` finishes one that was cut off. One earlier run each: `diff`
-0.2 s, `apply --dry-run` 0.4 s. `ovnfs new` took 1.7 s, since it copies nothing
-until a file is read.
+A Git repository of 20,001 tracked files (80 MB) and 60,000 package files (240 MB),
+made for this, on an 8-CPU Linux machine with ext4, medians of three runs:
+
+|                              | mounted | `--copy` |
+| ---------------------------- | ------- | -------- |
+| `new`                        | 0.22 s  | 1.8 s    |
+| `diff`                       | 0.06 s  | 0.03 s   |
+| `rm`                         | 0.14 s  | 0.03 s   |
+| read all tracked files, once | 5.2 s   | 0.4 s    |
+| the same again               | 1.5 s   | 0.4 s    |
+| first `git status` inside    | 2.0 s   |          |
+
+`rm` of a copy leaves the deleting to a process of its own. Linux copies the data,
+where macOS shares it, so a copy on a Mac may well be quicker than here, and
+**the mounted way has not been measured on a Mac**. For copies, on this
+repository on a Mac (13,156 files and 13 package folders holding some 100,000
+more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
+1.7 s.
 
 ## Tests
 

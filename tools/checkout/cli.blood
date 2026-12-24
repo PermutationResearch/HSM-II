@@ -29,8 +29,10 @@ pub enum Command {
         take: Vec<str>,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
         rule: Vec<str>,
-        /// Mount it instead of copying the files; each is read when first used.
+        @cli.Command(help: "Mount it, and fail if that cannot be done; this is how a Git folder opens")
         lazy: bool,
+        @cli.Command(help: "Copy the files up front, with no mount")
+        copy: bool,
     },
     /// Show which class a path gets, and which rule decided.
     Explain {
@@ -96,8 +98,10 @@ pub enum Command {
         keep: bool,
         @cli.Command(help: "Run it on another machine, over ssh", value_name: "HOST")
         on: Option<str>,
-        /// Run it in a mounted checkout, as `new --lazy` makes.
+        @cli.Command(help: "Run in a mounted checkout, and fail if that cannot be done")
         lazy: bool,
+        @cli.Command(help: "Run in a copy of the files, with no mount")
+        copy: bool,
         @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
         words: Vec<str>,
     },

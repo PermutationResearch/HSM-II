@@ -16,6 +16,18 @@ import { dirname, join, resolve } from "node:path";
 
 export const BIN = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "checkout");
 
+export const mountTable = () => execFileSync("/sbin/mount", { encoding: "utf8" });
+
+/** Stops the server of a lab and takes away what is still mounted in it. */
+function unmountAll(root, env) {
+  spawnSync(BIN, ["serve", "stop"], { env });
+  for (const line of mountTable().split("\n")) {
+    const at = line.split(" on ")[1]?.split(" (")[0];
+    if (at?.startsWith(root)) spawnSync("/sbin/umount", ["-f", at]);
+  }
+  assert.ok(!mountTable().includes(root), "still mounted: not removing the folders");
+}
+
 /** A repository with `files` committed, and places of its own for checkouts. */
 export function lab(t, files = {}, git = true) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".checkout-test-")));
@@ -23,6 +35,7 @@ export function lab(t, files = {}, git = true) {
   const cleanup = [];
   t.after(() => {
     for (const undo of cleanup.reverse()) undo();
+    unmountAll(root, env);
     rmSync(root, { recursive: true, force: true });
   });
   const src = join(root, "src");

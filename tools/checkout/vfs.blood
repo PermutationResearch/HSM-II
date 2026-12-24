@@ -35,13 +35,19 @@ pub struct Export {
     /// Paths of what is below that were removed, and the file they are kept in.
     pub gone: Map<str, bool>
     pub gone_file: str
+    /// Folders and files below that are read from disk, and the rules that
+    /// keep paths in them out.
+    /// Blobs not fetched yet are on another machine.
+    pub linked: bool
+    pub borrowed: Vec<Borrow>
+    pub rules: Vec<Rule>
     /// Node ids, which file handles hold, both ways.
     pub paths: Vec<str>
     pub ids: Map<str, u64>
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", paths: [""], ids: Map.new() }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new() }
 }
 
 pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
@@ -96,9 +102,28 @@ priv fn Export.under(e: Export, path: str) -> Option<Node> needs { Disk } {
     .None
 }
 
+/// Where a borrowed `path` is on disk, and whether paths in it can be hidden.
+priv fn Export.source(e: Export, path: str) -> Option<(str, bool)> {
+    for b in e.borrowed {
+        if path == b.path { return .Some((b.from.clone(), b.hide)) }
+        if path.starts_with("${b.path}/") { return .Some(("${b.from}${path[b.path.len()..path.len()]}", b.hide)) }
+    }
+    .None
+}
+
+/// The borrowed node at `path`, if there is one that may be shown.
+pub fn Export.lent(e: Export, path: str) -> Option<Node> needs { Disk } {
+    if e.hidden(path) { return .None }
+    let at = e.source(path) ?? return .None
+    let found = on_disk(at.0, false) ?? return .None
+    if at.1 && class_of(e.rules, path, found.kind == DIR) == "hidden" { return .None }
+    .Some(found.clone())
+}
+
 pub fn Export.find(e: Export, path: str) -> Option<Node> needs { Disk } {
     if !e.upper.is_empty() && on_disk(join(e.upper, path), true) is .Some(n) { return .Some(n.clone()) }
     if path.is_empty() { return .Some(Node { kind: DIR, mode: 493, size: 0, mtime: 0, ctime: 0, disk: "", oid: "", own: false }) }
+    if e.source(path).is_some() { return e.lent(path) }
     e.under(path)
 }
 
@@ -111,6 +136,16 @@ pub fn Export.names(e: Export, dir: str) -> Vec<str> needs { Disk } {
         for name in names.to_owned() {
             if !seen.contains(name) && !e.hidden(join(dir, name)) { out.push(name.clone()); seen.insert(name.clone(), true) }
         }
+    }
+    // What is borrowed here, and what a borrowed folder holds.
+    for b in e.borrowed {
+        let name = std.path.file_name(b.path) ?? continue
+        if parent_of(b.path) == dir && !seen.contains(name) && e.lent(b.path).is_some() { out.push(name.clone()); seen.insert(name.clone(), true) }
+    }
+    if e.source(dir) is .Some(at) {
+        let held: Vec<str> = []
+        add_listed(at.0, mut held, mut seen)
+        for name in held { if e.lent(join(dir, name)).is_some() { out.push(name.clone()) } }
     }
     out.sort()
     out
