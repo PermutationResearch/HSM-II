@@ -11,14 +11,14 @@ interpreter differ from stock Lua. Each question asks about one of them, so
 memory of Lua does not help. Two changes add a new string, which a search can
 find. The other four change only code.
 
-| Question | Changed function | Asks for |
-| --- | --- | --- |
-| q1 | `str_rep` | the repetition count it refuses |
-| q2 | `math_abs` | `math.abs(-5)` |
-| q3 | `str_upper` | `string.upper('jeep')` |
-| q4 | `tconcat` | `table.concat({1, 2, 3})` |
-| q5 | `luaV_idiv` (inlined into `luaV_execute` too) | the integer `//` by zero message |
-| q6 | `luaB_select` | `select('#', 'a', 'b', 'c')` |
+| Question | Changed function                              | Asks for                         |
+| -------- | --------------------------------------------- | -------------------------------- |
+| q1       | `str_rep`                                     | the repetition count it refuses  |
+| q2       | `math_abs`                                    | `math.abs(-5)`                   |
+| q3       | `str_upper`                                   | `string.upper('jeep')`           |
+| q4       | `tconcat`                                     | `table.concat({1, 2, 3})`        |
+| q5       | `luaV_idiv` (inlined into `luaV_execute` too) | the integer `//` by zero message |
+| q6       | `luaB_select`                                 | `select('#', 'a', 'b', 'c')`     |
 
 Each answer has two parts. **where** is an address inside a function that
 contains the changed behaviour, checked against the unstripped build's symbol
@@ -59,12 +59,12 @@ Eight agents, two per cell, each in its own folder with the target and one
 task file. Models are given by their `opus` and `haiku` aliases. Every run
 scored 6/6 on where and on what.
 
-| Run | Plain tokens | Plain time | Zword tokens | Zword time |
-| --- | --- | --- | --- | --- |
-| Opus 1 | 101k | 65 s | 92k | 46 s |
-| Opus 2 | 93k | 34 s | 93k | 41 s |
-| Haiku 1 | 112k | 84 s | 116k | 112 s |
-| Haiku 2 | 112k | 86 s | 107k | 78 s |
+| Run     | Plain tokens | Plain time | Zword tokens | Zword time |
+| ------- | ------------ | ---------- | ------------ | ---------- |
+| Opus 1  | 101k         | 65 s       | 92k          | 46 s       |
+| Opus 2  | 93k          | 34 s       | 93k          | 41 s       |
+| Haiku 1 | 112k         | 84 s       | 116k         | 112 s      |
+| Haiku 2 | 112k         | 86 s       | 107k         | 78 s       |
 
 Zword made no difference that two runs per cell can show. The set is too easy.
 Every changed function is a library function, and Lua's registration tables pair
@@ -83,14 +83,14 @@ none adds a string. To reach the code, an agent must follow calls or data from
 something it can find. Every value is still taken from running the modified
 interpreter.
 
-| Question | Change | Functions that hold the changed code |
-| --- | --- | --- |
-| q1 | hexadecimal digits multiply by 17 | `luaO_str2num` |
-| q2 | the `\t` escape gives a vertical tab | `llex` |
-| q3 | `<` and `<=` compare only 3 leading characters | `l_strcmp`, `luaV_lessthan`, `luaV_lessequal`, `luaV_execute` |
-| q4 | integral floats print with a comma | `luaO_tostring`, `addnum2buff` |
-| q5 | `%d` matches hexadecimal digits | `match_class` |
-| q6 | negative string positions are off by one | `str_byte`, `gmatch`, `str_sub`, `str_unpack`, `str_find_aux` |
+| Question | Change                                         | Functions that hold the changed code                          |
+| -------- | ---------------------------------------------- | ------------------------------------------------------------- |
+| q1       | hexadecimal digits multiply by 17              | `luaO_str2num`                                                |
+| q2       | the `\t` escape gives a vertical tab           | `llex`                                                        |
+| q3       | `<` and `<=` compare only 3 leading characters | `l_strcmp`, `luaV_lessthan`, `luaV_lessequal`, `luaV_execute` |
+| q4       | integral floats print with a comma             | `luaO_tostring`, `addnum2buff`                                |
+| q5       | `%d` matches hexadecimal digits                | `match_class`                                                 |
+| q6       | negative string positions are off by one       | `str_byte`, `gmatch`, `str_sub`, `str_unpack`, `str_find_aux` |
 
 The compiler inlines small functions into their callers, so a change can land in
 several functions. For this set, the builder compiles the changed source file
@@ -109,12 +109,12 @@ reading the comparison code.
 
 Same setup as the library set: eight agents, two per cell, fresh folders.
 
-| Run | Plain score | Plain tokens | Plain time | Zword score | Zword tokens | Zword time |
-| --- | --- | --- | --- | --- | --- | --- |
-| Opus 1 | 6/6 | 117k | 91 s | 5/6 | 114k | 95 s |
-| Opus 2 | 6/6 | 110k | 85 s | 6/6 | 121k | 114 s |
-| Haiku 1 | 6/6 | 157k | 216 s | 4/6 | 153k | 214 s |
-| Haiku 2 | 6/6 | 160k | 238 s | 6/6 | 163k | 232 s |
+| Run     | Plain score | Plain tokens | Plain time | Zword score | Zword tokens | Zword time |
+| ------- | ----------- | ------------ | ---------- | ----------- | ------------ | ---------- |
+| Opus 1  | 6/6         | 117k         | 91 s       | 5/6         | 114k         | 95 s       |
+| Opus 2  | 6/6         | 110k         | 85 s       | 6/6         | 121k         | 114 s      |
+| Haiku 1 | 6/6         | 157k         | 216 s      | 4/6         | 153k         | 214 s      |
+| Haiku 2 | 6/6         | 160k         | 238 s      | 6/6         | 163k         | 232 s      |
 
 Scores count questions right on both where and what. The two Zword misses:
 Opus 1 gave q5's address in `singlematch`, the caller that dispatches to

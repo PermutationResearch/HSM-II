@@ -27,13 +27,13 @@ Six training and six validation functions inform search. The 50 test functions c
 
 The solver only sees assembly mnemonics and operands, optional pseudocode and the output contract. It returns a single JSON rule with an 80-token generation limit at temperature zero and seed 42. The benchmark omits prediction and citation fields from the earlier suite. Different output budgets, prompts and task populations make direct comparisons to the ten-case experiment inappropriate.
 
-| Switch | Off | On |
-|---|---|---|
-| Zword | Assembly only | Same assembly plus inferred C on the initial call |
-| Normalization | Interpreter initially binds only x | Bind x0 to x at entry when the submitted rule mentions x0 |
-| Repair | One attempt | At most one retry after an execution failure or selected constant check |
-| GEPA | Initial policy | Selected policy after four GEPA proposals |
-| Autoresearch | Keep incoming policy | Four candidate changes starting at the incoming policy |
+| Switch        | Off                                | On                                                                      |
+| ------------- | ---------------------------------- | ----------------------------------------------------------------------- |
+| Zword         | Assembly only                      | Same assembly plus inferred C on the initial call                       |
+| Normalization | Interpreter initially binds only x | Bind x0 to x at entry when the submitted rule mentions x0               |
+| Repair        | One attempt                        | At most one retry after an execution failure or selected constant check |
+| GEPA          | Initial policy                     | Selected policy after four GEPA proposals                               |
+| Autoresearch  | Keep incoming policy               | Four candidate changes starting at the incoming policy                  |
 
 All 32 combinations are evaluated per model and task. Normalization is an execution adapter, so both sides start from exactly the same answer. It only binds x0. Other names such as w0 must be assigned by the submitted rule. Repair receives the earlier answer and its interpreter diagnostic. The optional constant check uses evaluated outputs alone. The grader withholds expected values, mismatch counts and exact-recovery status until the attempt is final. A failed revision preserves a runnable first submission. A runnable revision replaces it even if the original was more accurate. Rules run in the bounded integer interpreter.
 

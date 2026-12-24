@@ -32,6 +32,11 @@ const localSuites = new Map([
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
+  ["node:scripts:srt", "macOS and the real sandbox: npm ci --ignore-scripts --prefix tools/srt"],
+  [
+    "bun:tools/omp-extensions/tests/sandbox-real",
+    "macOS and the real sandbox: bun install --frozen-lockfile in tools/omp-extensions",
+  ],
 ]);
 // Forwarding Node's test-child marker makes nested `node --test` skip its files
 // and return success. Each selected suite must start a real runner.
@@ -209,7 +214,6 @@ function inventory(root) {
 
   // Keep infrastructure-specific fixtures in the full matrix without
   // requiring every ordinary script shard to start pgvector or build Rust.
-  // The srt suite starts a real sandbox, which these runners do not install.
   const nativeScripts = new Map([
     ["scripts/handbook-approval-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
@@ -235,12 +239,9 @@ function inventory(root) {
       cwd: ".",
       args: ["--test", ...files],
       inputs: files,
-      ...(directory === "scripts:srt" && { profile: "scenario" }),
       requirements: {
         notes: [
-          directory === "scripts:srt"
-            ? "Run on macOS after: npm ci --ignore-scripts --prefix tools/srt"
-            : "Node 24; individual tests may require installed product dependencies and local toolchains",
+          "Node 24; individual tests may require installed product dependencies and local toolchains",
         ],
       },
     });
@@ -390,7 +391,7 @@ function inventory(root) {
     });
   }
 
-  // Like node:scripts:srt, this starts a real sandbox.
+  // Split from its siblings so that localSuites can keep only this file local.
   const ompSandbox = "tools/omp-extensions/tests/sandbox-real.test.ts";
   if (canonical.includes(ompSandbox)) {
     suites.push({
@@ -398,12 +399,11 @@ function inventory(root) {
       kind: "bun",
       runner: "bun",
       cwd: "tools/omp-extensions",
-      profile: "scenario",
       args: ["test", "./tests/sandbox-real.test.ts"],
       inputs: [ompSandbox],
       requirements: {
         manifest: "tools/omp-extensions/package.json",
-        notes: ["Run on macOS after: bun install --frozen-lockfile in tools/omp-extensions"],
+        notes: [],
       },
     });
   }

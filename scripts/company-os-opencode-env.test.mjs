@@ -14,7 +14,10 @@ function fixture(t, { version = "2.1.0" } = {}) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const bin = join(home, "bin");
   mkdirSync(bin);
-  for (const [name, body] of [["opencode", `echo ${version}`], ["node", "exit 0"]]) {
+  for (const [name, body] of [
+    ["opencode", `echo ${version}`],
+    ["node", "exit 0"],
+  ]) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   }
@@ -26,7 +29,7 @@ function load({ home, bin }, environment = {}) {
     "set -euo pipefail",
     `ROOT=${JSON.stringify(root)}`,
     `source ${JSON.stringify(helper)}`,
-    "printf '%s\\n' \"$HSM_LLM_PROVIDER_ORDER\" \"$HSM_VENDOR_CLI_OPENCODE_BIN\" \"$HSM_EXECUTOR\" \"${HSM_OPENCODE_DATA_HOME-}\"",
+    'printf \'%s\\n\' "$HSM_LLM_PROVIDER_ORDER" "$HSM_VENDOR_CLI_OPENCODE_BIN" "$HSM_EXECUTOR" "${HSM_OPENCODE_DATA_HOME-}"',
   ].join("\n");
   return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
     cwd: root,

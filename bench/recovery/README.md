@@ -70,12 +70,12 @@ subagents on the `opus` and `haiku` aliases. Each run gave one
 fresh agent one packet, one optional inline calculation and one submission.
 Scores count rules correct on all 4,096 inputs.
 
-| Model | Set | Runs per condition | Assembly only | With Zword |
-| --- | --- | ---: | --- | --- |
-| Opus | zerolang | 1 | 4/4 | 4/4 |
-| Opus | handwritten | 1 | 4/4 | 4/4 |
-| Haiku | zerolang | 2 | 4/4, 4/4 | 4/4, 4/4 |
-| Haiku | handwritten | 2 | 0/4, 4/4 | 4/4, 4/4 |
+| Model | Set         | Runs per condition | Assembly only | With Zword |
+| ----- | ----------- | -----------------: | ------------- | ---------- |
+| Opus  | zerolang    |                  1 | 4/4           | 4/4        |
+| Opus  | handwritten |                  1 | 4/4           | 4/4        |
+| Haiku | zerolang    |                  2 | 4/4, 4/4      | 4/4, 4/4   |
+| Haiku | handwritten |                  2 | 0/4, 4/4      | 4/4, 4/4   |
 
 - Zword's pseudocode changed no score. Every run predicted all four query
   outputs. Each model recovered all eight routines from the assembly alone.
@@ -98,18 +98,17 @@ explaining a behaviour in a stripped binary with thousands of functions.
 
 ## Hard benchmark
 
-The hard suite compiles 16 original functions for unsigned inputs 0 through
-4095. The builder runs each function on every input and rejects any disagreement
+The hard suite compiles 16 original functions for unsigned inputs 0 through 4095. The builder runs each function on every input and rejects any disagreement
 with an independently written arithmetic rule. Each condition receives the same
 assembly, addresses, bytes and query. Assisted packets add Zword's status and
 inferred C. The agent never has to execute the compiled library.
 
-| Probes | Main difficulty |
-| --- | --- |
-| 01–04 | Signed rounding, saturation, ties and conditional pricing |
-| 05–08 | Loop limits, carry, truncation and changing rates |
-| 09–12 | Reflections, early exit, hysteresis and rolling state |
-| 13–16 | Three prior procedures composed with intermediate rounding, threshold conditions and a median |
+| Probes | Main difficulty                                                                               |
+| ------ | --------------------------------------------------------------------------------------------- |
+| 01–04  | Signed rounding, saturation, ties and conditional pricing                                     |
+| 05–08  | Loop limits, carry, truncation and changing rates                                             |
+| 09–12  | Reflections, early exit, hysteresis and rolling state                                         |
+| 13–16  | Three prior procedures composed with intermediate rounding, threshold conditions and a median |
 
 The fourth batch extends the first twelve. It raises the syntax allowance
 from 700 to 1,400 nodes for both conditions. It reuses the earlier arithmetic

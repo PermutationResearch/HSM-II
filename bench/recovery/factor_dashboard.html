@@ -1,123 +1,506 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Function recovery · HSM-II</title>
-<style>
-:root{--ink:#17282d;--mid:#4c6065;--border:#c8d2cf;--gain:#076c59;--loss:#a03828;--paper:#f8f9f5;--accent:#174e72}
-body{margin:0 auto;max-width:1060px;padding:34px 5vw 80px;background:var(--paper);color:var(--ink);font:16px/1.52 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}
-header,.bar,.selectors{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px}
-header{border-bottom:2px solid var(--ink);padding-bottom:18px}
-header span,th,small{font:600 12px/1.6 ui-monospace,Menlo,monospace;color:var(--mid);text-transform:uppercase;letter-spacing:.05em}
-header span{color:var(--ink)}
-h1{font-size:clamp(34px,5vw,54px);line-height:1.05;letter-spacing:-.045em;margin:36px 0 10px}
-h2{margin:38px 0 8px;font-size:24px;letter-spacing:-.025em}
-h3{margin:10px 0 5px;font-size:18px}
-p{color:var(--mid);max-width:84ch;margin:.4em 0 1.3em}
-select{border:1px solid var(--mid);background:white;color:var(--ink);font:inherit;font-size:15px;max-width:100%;padding:9px;border-radius:4px}
-select:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-.wrap{overflow:auto}
-table{border-collapse:collapse;white-space:nowrap;width:100%;font-variant-numeric:tabular-nums}
-td,th{padding:11px 10px;border-bottom:1px solid var(--border);text-align:right}
-td:first-child,th:first-child{text-align:left;padding-left:0}
-th{background:var(--paper)}
-th:first-child,td:first-child{position:sticky;left:0;background:var(--paper);z-index:2}
-.up{color:var(--gain)}.down{color:var(--loss)}
-.change{position:relative;width:29%;min-width:170px;height:22px;background:linear-gradient(90deg,transparent 49.8%,#9eaead 49.8%,#9eaead 50.2%,transparent 50.2%)}
-.change i,.change b{position:absolute;top:49%;height:2px;background:currentColor}
-.change b{border-radius:50%;width:11px;height:11px;top:calc(50% - 5px);transform:translateX(-50%)}
-.selectors{background:#e7ede9;padding:18px;justify-content:flex-start}
-label{font-size:14px;display:grid;gap:4px;font-weight:550}
-#paired{margin-top:14px;padding-bottom:8px;border-bottom:1px solid var(--border);font-weight:600}
-#delta{display:grid;grid-template-columns:1fr 1fr;gap:22px}
-#delta p{margin:0;font-size:15px}
-details{margin-top:23px}summary{font-weight:600;color:var(--accent);cursor:pointer}
-footer{margin-top:40px;border-top:2px solid var(--ink);padding-top:12px}
-@media(max-width:620px){body{padding:22px 4vw;font-size:15px}.selectors label{width:100%}#delta{grid-template-columns:1fr;gap:4px}td,th{padding:10px 7px}.change{min-width:114px}header select{width:100%}}
-</style>
-<header><span>HSM-II &nbsp; / &nbsp; Recovery lab</span><select id="model" aria-label="Model"></select></header>
-<main>
-<h1>What changed on unseen tasks?</h1>
-<p id="intro"></p>
-<h2>Average effect of each switch</h2>
-<p>Each comparison changes one switch and holds the other four fixed. Points show changes in exact recovery, in percentage points. The lines show 95% bootstrap intervals across tasks within the five groups.</p>
-<div class="wrap"><table><thead><tr><th>Switch</th><th>Change</th><th style="text-align:center">− &nbsp; &nbsp; 0 &nbsp; &nbsp; +</th><th>95% interval</th><th>Gains</th><th>Losses</th></tr></thead><tbody id="effects"></tbody></table></div>
-<p id="note"></p>
-<h2>Compare two workflows</h2>
-<p>Select a starting workflow and a single change. Each side receives the same functions. Exact recovery requires matching all 4,096 outputs.</p>
-<div class="selectors">
-<label>Search<select id="arm"></select></label>
-<label>Evidence<select id="z"><option>Assembly</option><option>Assembly + Zword</option></select></label>
-<label>Bind x0 to x<select id="n"><option>Off</option><option>On</option></select></label>
-<label>Repair<select id="r"><option>Off</option><option>On</option></select></label>
-<label>Change<select id="switch"></select></label>
-</div>
-<p id="paired"></p>
-<div class="wrap"><table><thead><tr><th>Workflow</th><th>Exact</th><th>Wrong</th><th>Invalid</th><th>Retries</th><th>Tokens</th></tr></thead><tbody id="compare"></tbody></table></div>
-<div id="delta"><section><h3 class="up">Newly solved</h3><p id="gains"></p></section><section><h3 class="down">No longer solved</h3><p id="losses"></p></section></div>
-<h2>Search and retry controls</h2>
-<p>The blind retry uses the same failed answer and evidence as baseline repair but withholds the interpreter message. The longer autoresearch run has eight proposals, matching the combined search’s proposal budget.</p>
-<div class="wrap"><table><thead><tr><th>Comparison</th><th>Change</th><th>95% interval</th><th>Gains</th><th>Losses</th></tr></thead><tbody id="controls"></tbody></table></div>
-<details><summary>All 44 conditions</summary><div class="wrap"><table><thead><tr><th>Search</th><th>Zword</th><th>Alias</th><th>Repair</th><th>Exact</th><th>Invalid</th><th>Truncated</th><th>Retries</th><th>Tokens</th></tr></thead><tbody id="all"></tbody></table></div></details>
-<details><summary>Frozen policies and interpretation</summary><p>From left to right, enabled bits request an inline return expression, drop pseudocode on retry, flag constant output and give targeted repair advice. Matching policies share calls. The eight-proposal control and blind retry are excluded from the five main effects.</p><div id="policies"></div><p>Six training and six validation functions informed selection on Qwen2.5-Coder 7B. Qwen3 8B used the same frozen policies. Intervals describe sensitivity to this task sample. They exclude model-seed and search variance. Individual task pairs are correlated. Token counts include input and output for all requests a workflow would use on its own.</p></details>
-<h2>Exploratory register replay</h2>
-<p>After seeing 7B errors, we bound w0 to the input before executing the same saved first attempts. Only the x0 switch was specified in advance. Each cell counts exact recoveries without retries for baseline and autoresearch.</p>
-<div class="wrap"><table><thead><tr><th>Instruction</th><th>Evidence</th><th>Raw</th><th>x0</th><th>w0</th><th>Both</th></tr></thead><tbody id="aliases"></tbody></table></div>
-</main><footer><small>Local Ollama inference · native ARM64 · Zword 0.2.3</small></footer>
-<script type="application/json" id="data">__DATA__</script>
-<script>
-const {results,tasks,frozen}=JSON.parse(document.querySelector('#data').textContent);
-const $=id=>document.getElementById(id);
-const names={base:'Baseline',gepa:'GEPA',auto:'Autoresearch',both:'GEPA + autoresearch',matched:'Autoresearch × 8',blind:'Blind retry'};
-const arms=['base','gepa','auto','both'], factors=['Zword','Normalization','Repair','GEPA','Autoresearch'];
-function row(id,values){
- const tr=$(id).insertRow();
- values.forEach(v=>tr.insertCell().textContent=v);return tr;
-}
-const sign=x=>x>0?'up':x<0?'down':'';
-const num=x=>(x>0?'+':'')+Number(x.toFixed(2));
-const interval=e=>num(e.lo)+' to '+num(e.hi);
-const current=()=>results[$('model').value];
-function compare(){
- const a=['arm','z','n','r'].map(k=>$(k).selectedIndex),b=a.slice(),i=$('switch').selectedIndex;
- if(i<3)b[i+1]^=1;else b[0]^=i===3?1:2;
- const pick=([j,z,n,r])=>current().scores.find(s=>s.arm===arms[j]&&s.z===z&&s.n===n&&s.r===r);
- const from=pick(a),to=pick(b);
- $('compare').replaceChildren();
- [from,to].forEach((s,j)=>row('compare',[j?'Changed':'Starting',s.exact+'/'+s.tasks,s.tasks-s.invalid-s.exact,s.invalid,s.retries,s.tokens.toLocaleString()]));
- const adds=(x,y)=>x.solved.filter(n=>!y.solved.includes(n)).map(n=>tasks[n][0]).join(', ')||'None';
- $('gains').textContent=adds(to,from);$('losses').textContent=adds(from,to);
- const on=i<3?b[i+1]:b[0]&(i===3?1:2);
- $('paired').textContent=factors[i]+' '+(on?'on':'off')+' · '+num(to.exact-from.exact)+' exact recoveries';
-}
-function render(){
- const d=current(),ee=d.effects.filter(e=>factors.includes(e.factor));
- $('intro').textContent=Object.keys(tasks).length+' fresh functions · 32 crossed conditions · 12 controls · '+d.calls+' distinct test calls for this model.';
- ['effects','all','controls','aliases'].forEach(id=>$(id).replaceChildren());
- for(const e of d.bindings)row('aliases',[names[e.arm],e.z?'With Zword':'Assembly',e.raw,e.x0,e.w0,e.both]);
- const span=Math.max(1,...ee.flatMap(e=>[Math.abs(e.lo),Math.abs(e.hi),Math.abs(e.pp)]))*1.1;
- const pos=x=>50+50*x/span;
- for(const e of ee){
-  const tr=row('effects',[e.factor,num(e.pp)+' pp','',interval(e),e.gains,e.losses]);
-  tr.cells[1].className=sign(e.pp);
-  const c=tr.cells[2];c.className='change '+sign(e.pp);
-  const l=document.createElement('i'),p=document.createElement('b');
-  l.style.left=pos(e.lo)+'%';l.style.width=(pos(e.hi)-pos(e.lo))+'%';p.style.left=pos(e.pp)+'%';c.append(l,p);
- }
- $('note').textContent=ee[0].pairs+' paired comparisons per switch. Each task contributes 16 settings. Repeated calls are counted once in the inference total.';
- for(const e of d.effects.filter(e=>!factors.includes(e.factor))){
-  const title=e.factor.split(' to ').map(s=>names[s]||s).join(' → ');
-  row('controls',[title,num(e.pp)+' pp',interval(e),e.gains,e.losses]);
- }
- for(const s of d.scores)row('all',[names[s.arm],...[s.z,s.n,s.r].map(v=>v?'On':'Off'),s.exact,s.invalid,s.truncated,s.retries,s.tokens.toLocaleString()]);
- compare();
-}
-Object.keys(results).forEach(m=>$('model').add(new Option(m,m)));
-arms.forEach(a=>$('arm').add(new Option(names[a],a)));
-factors.forEach(f=>$('switch').add(new Option(f,f)));
-for(const [key,value] of Object.entries(frozen.arms)){
- const p=document.createElement('p');p.textContent=names[key]+' · '+value;$('policies').append(p);
-}
-$('model').onchange=render;
-document.querySelectorAll('.selectors select').forEach(s=>s.onchange=compare);
-render();
-</script></html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Function recovery · HSM-II</title>
+  <style>
+    :root {
+      --ink: #17282d;
+      --mid: #4c6065;
+      --border: #c8d2cf;
+      --gain: #076c59;
+      --loss: #a03828;
+      --paper: #f8f9f5;
+      --accent: #174e72;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 1060px;
+      padding: 34px 5vw 80px;
+      background: var(--paper);
+      color: var(--ink);
+      font:
+        16px/1.52 -apple-system,
+        BlinkMacSystemFont,
+        "Helvetica Neue",
+        sans-serif;
+    }
+    header,
+    .bar,
+    .selectors {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+    header {
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 18px;
+    }
+    header span,
+    th,
+    small {
+      font:
+        600 12px/1.6 ui-monospace,
+        Menlo,
+        monospace;
+      color: var(--mid);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    header span {
+      color: var(--ink);
+    }
+    h1 {
+      font-size: clamp(34px, 5vw, 54px);
+      line-height: 1.05;
+      letter-spacing: -0.045em;
+      margin: 36px 0 10px;
+    }
+    h2 {
+      margin: 38px 0 8px;
+      font-size: 24px;
+      letter-spacing: -0.025em;
+    }
+    h3 {
+      margin: 10px 0 5px;
+      font-size: 18px;
+    }
+    p {
+      color: var(--mid);
+      max-width: 84ch;
+      margin: 0.4em 0 1.3em;
+    }
+    select {
+      border: 1px solid var(--mid);
+      background: white;
+      color: var(--ink);
+      font: inherit;
+      font-size: 15px;
+      max-width: 100%;
+      padding: 9px;
+      border-radius: 4px;
+    }
+    select:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .wrap {
+      overflow: auto;
+    }
+    table {
+      border-collapse: collapse;
+      white-space: nowrap;
+      width: 100%;
+      font-variant-numeric: tabular-nums;
+    }
+    td,
+    th {
+      padding: 11px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+    }
+    td:first-child,
+    th:first-child {
+      text-align: left;
+      padding-left: 0;
+    }
+    th {
+      background: var(--paper);
+    }
+    th:first-child,
+    td:first-child {
+      position: sticky;
+      left: 0;
+      background: var(--paper);
+      z-index: 2;
+    }
+    .up {
+      color: var(--gain);
+    }
+    .down {
+      color: var(--loss);
+    }
+    .change {
+      position: relative;
+      width: 29%;
+      min-width: 170px;
+      height: 22px;
+      background: linear-gradient(
+        90deg,
+        transparent 49.8%,
+        #9eaead 49.8%,
+        #9eaead 50.2%,
+        transparent 50.2%
+      );
+    }
+    .change i,
+    .change b {
+      position: absolute;
+      top: 49%;
+      height: 2px;
+      background: currentColor;
+    }
+    .change b {
+      border-radius: 50%;
+      width: 11px;
+      height: 11px;
+      top: calc(50% - 5px);
+      transform: translateX(-50%);
+    }
+    .selectors {
+      background: #e7ede9;
+      padding: 18px;
+      justify-content: flex-start;
+    }
+    label {
+      font-size: 14px;
+      display: grid;
+      gap: 4px;
+      font-weight: 550;
+    }
+    #paired {
+      margin-top: 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      font-weight: 600;
+    }
+    #delta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 22px;
+    }
+    #delta p {
+      margin: 0;
+      font-size: 15px;
+    }
+    details {
+      margin-top: 23px;
+    }
+    summary {
+      font-weight: 600;
+      color: var(--accent);
+      cursor: pointer;
+    }
+    footer {
+      margin-top: 40px;
+      border-top: 2px solid var(--ink);
+      padding-top: 12px;
+    }
+    @media (max-width: 620px) {
+      body {
+        padding: 22px 4vw;
+        font-size: 15px;
+      }
+      .selectors label {
+        width: 100%;
+      }
+      #delta {
+        grid-template-columns: 1fr;
+        gap: 4px;
+      }
+      td,
+      th {
+        padding: 10px 7px;
+      }
+      .change {
+        min-width: 114px;
+      }
+      header select {
+        width: 100%;
+      }
+    }
+  </style>
+  <header>
+    <span>HSM-II &nbsp; / &nbsp; Recovery lab</span
+    ><select id="model" aria-label="Model"></select>
+  </header>
+  <main>
+    <h1>What changed on unseen tasks?</h1>
+    <p id="intro"></p>
+    <h2>Average effect of each switch</h2>
+    <p>
+      Each comparison changes one switch and holds the other four fixed. Points show changes in
+      exact recovery, in percentage points. The lines show 95% bootstrap intervals across tasks
+      within the five groups.
+    </p>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Switch</th>
+            <th>Change</th>
+            <th style="text-align: center">− &nbsp; &nbsp; 0 &nbsp; &nbsp; +</th>
+            <th>95% interval</th>
+            <th>Gains</th>
+            <th>Losses</th>
+          </tr>
+        </thead>
+        <tbody id="effects"></tbody>
+      </table>
+    </div>
+    <p id="note"></p>
+    <h2>Compare two workflows</h2>
+    <p>
+      Select a starting workflow and a single change. Each side receives the same functions. Exact
+      recovery requires matching all 4,096 outputs.
+    </p>
+    <div class="selectors">
+      <label>Search<select id="arm"></select></label>
+      <label
+        >Evidence<select id="z">
+          <option>Assembly</option>
+          <option>Assembly + Zword</option>
+        </select></label
+      >
+      <label
+        >Bind x0 to x<select id="n">
+          <option>Off</option>
+          <option>On</option>
+        </select></label
+      >
+      <label
+        >Repair<select id="r">
+          <option>Off</option>
+          <option>On</option>
+        </select></label
+      >
+      <label>Change<select id="switch"></select></label>
+    </div>
+    <p id="paired"></p>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Workflow</th>
+            <th>Exact</th>
+            <th>Wrong</th>
+            <th>Invalid</th>
+            <th>Retries</th>
+            <th>Tokens</th>
+          </tr>
+        </thead>
+        <tbody id="compare"></tbody>
+      </table>
+    </div>
+    <div id="delta">
+      <section>
+        <h3 class="up">Newly solved</h3>
+        <p id="gains"></p>
+      </section>
+      <section>
+        <h3 class="down">No longer solved</h3>
+        <p id="losses"></p>
+      </section>
+    </div>
+    <h2>Search and retry controls</h2>
+    <p>
+      The blind retry uses the same failed answer and evidence as baseline repair but withholds the
+      interpreter message. The longer autoresearch run has eight proposals, matching the combined
+      search’s proposal budget.
+    </p>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Comparison</th>
+            <th>Change</th>
+            <th>95% interval</th>
+            <th>Gains</th>
+            <th>Losses</th>
+          </tr>
+        </thead>
+        <tbody id="controls"></tbody>
+      </table>
+    </div>
+    <details>
+      <summary>All 44 conditions</summary>
+      <div class="wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Search</th>
+              <th>Zword</th>
+              <th>Alias</th>
+              <th>Repair</th>
+              <th>Exact</th>
+              <th>Invalid</th>
+              <th>Truncated</th>
+              <th>Retries</th>
+              <th>Tokens</th>
+            </tr>
+          </thead>
+          <tbody id="all"></tbody>
+        </table>
+      </div>
+    </details>
+    <details>
+      <summary>Frozen policies and interpretation</summary>
+      <p>
+        From left to right, enabled bits request an inline return expression, drop pseudocode on
+        retry, flag constant output and give targeted repair advice. Matching policies share calls.
+        The eight-proposal control and blind retry are excluded from the five main effects.
+      </p>
+      <div id="policies"></div>
+      <p>
+        Six training and six validation functions informed selection on Qwen2.5-Coder 7B. Qwen3 8B
+        used the same frozen policies. Intervals describe sensitivity to this task sample. They
+        exclude model-seed and search variance. Individual task pairs are correlated. Token counts
+        include input and output for all requests a workflow would use on its own.
+      </p>
+    </details>
+    <h2>Exploratory register replay</h2>
+    <p>
+      After seeing 7B errors, we bound w0 to the input before executing the same saved first
+      attempts. Only the x0 switch was specified in advance. Each cell counts exact recoveries
+      without retries for baseline and autoresearch.
+    </p>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Instruction</th>
+            <th>Evidence</th>
+            <th>Raw</th>
+            <th>x0</th>
+            <th>w0</th>
+            <th>Both</th>
+          </tr>
+        </thead>
+        <tbody id="aliases"></tbody>
+      </table>
+    </div>
+  </main>
+  <footer><small>Local Ollama inference · native ARM64 · Zword 0.2.3</small></footer>
+  <script type="application/json" id="data">
+    __DATA__
+  </script>
+  <script>
+    const { results, tasks, frozen } = JSON.parse(document.querySelector("#data").textContent);
+    const $ = (id) => document.getElementById(id);
+    const names = {
+      base: "Baseline",
+      gepa: "GEPA",
+      auto: "Autoresearch",
+      both: "GEPA + autoresearch",
+      matched: "Autoresearch × 8",
+      blind: "Blind retry",
+    };
+    const arms = ["base", "gepa", "auto", "both"],
+      factors = ["Zword", "Normalization", "Repair", "GEPA", "Autoresearch"];
+    function row(id, values) {
+      const tr = $(id).insertRow();
+      values.forEach((v) => (tr.insertCell().textContent = v));
+      return tr;
+    }
+    const sign = (x) => (x > 0 ? "up" : x < 0 ? "down" : "");
+    const num = (x) => (x > 0 ? "+" : "") + Number(x.toFixed(2));
+    const interval = (e) => num(e.lo) + " to " + num(e.hi);
+    const current = () => results[$("model").value];
+    function compare() {
+      const a = ["arm", "z", "n", "r"].map((k) => $(k).selectedIndex),
+        b = a.slice(),
+        i = $("switch").selectedIndex;
+      if (i < 3) b[i + 1] ^= 1;
+      else b[0] ^= i === 3 ? 1 : 2;
+      const pick = ([j, z, n, r]) =>
+        current().scores.find((s) => s.arm === arms[j] && s.z === z && s.n === n && s.r === r);
+      const from = pick(a),
+        to = pick(b);
+      $("compare").replaceChildren();
+      [from, to].forEach((s, j) =>
+        row("compare", [
+          j ? "Changed" : "Starting",
+          s.exact + "/" + s.tasks,
+          s.tasks - s.invalid - s.exact,
+          s.invalid,
+          s.retries,
+          s.tokens.toLocaleString(),
+        ]),
+      );
+      const adds = (x, y) =>
+        x.solved
+          .filter((n) => !y.solved.includes(n))
+          .map((n) => tasks[n][0])
+          .join(", ") || "None";
+      $("gains").textContent = adds(to, from);
+      $("losses").textContent = adds(from, to);
+      const on = i < 3 ? b[i + 1] : b[0] & (i === 3 ? 1 : 2);
+      $("paired").textContent =
+        factors[i] +
+        " " +
+        (on ? "on" : "off") +
+        " · " +
+        num(to.exact - from.exact) +
+        " exact recoveries";
+    }
+    function render() {
+      const d = current(),
+        ee = d.effects.filter((e) => factors.includes(e.factor));
+      $("intro").textContent =
+        Object.keys(tasks).length +
+        " fresh functions · 32 crossed conditions · 12 controls · " +
+        d.calls +
+        " distinct test calls for this model.";
+      ["effects", "all", "controls", "aliases"].forEach((id) => $(id).replaceChildren());
+      for (const e of d.bindings)
+        row("aliases", [names[e.arm], e.z ? "With Zword" : "Assembly", e.raw, e.x0, e.w0, e.both]);
+      const span =
+        Math.max(1, ...ee.flatMap((e) => [Math.abs(e.lo), Math.abs(e.hi), Math.abs(e.pp)])) * 1.1;
+      const pos = (x) => 50 + (50 * x) / span;
+      for (const e of ee) {
+        const tr = row("effects", [
+          e.factor,
+          num(e.pp) + " pp",
+          "",
+          interval(e),
+          e.gains,
+          e.losses,
+        ]);
+        tr.cells[1].className = sign(e.pp);
+        const c = tr.cells[2];
+        c.className = "change " + sign(e.pp);
+        const l = document.createElement("i"),
+          p = document.createElement("b");
+        l.style.left = pos(e.lo) + "%";
+        l.style.width = pos(e.hi) - pos(e.lo) + "%";
+        p.style.left = pos(e.pp) + "%";
+        c.append(l, p);
+      }
+      $("note").textContent =
+        ee[0].pairs +
+        " paired comparisons per switch. Each task contributes 16 settings. Repeated calls are counted once in the inference total.";
+      for (const e of d.effects.filter((e) => !factors.includes(e.factor))) {
+        const title = e.factor
+          .split(" to ")
+          .map((s) => names[s] || s)
+          .join(" → ");
+        row("controls", [title, num(e.pp) + " pp", interval(e), e.gains, e.losses]);
+      }
+      for (const s of d.scores)
+        row("all", [
+          names[s.arm],
+          ...[s.z, s.n, s.r].map((v) => (v ? "On" : "Off")),
+          s.exact,
+          s.invalid,
+          s.truncated,
+          s.retries,
+          s.tokens.toLocaleString(),
+        ]);
+      compare();
+    }
+    Object.keys(results).forEach((m) => $("model").add(new Option(m, m)));
+    arms.forEach((a) => $("arm").add(new Option(names[a], a)));
+    factors.forEach((f) => $("switch").add(new Option(f, f)));
+    for (const [key, value] of Object.entries(frozen.arms)) {
+      const p = document.createElement("p");
+      p.textContent = names[key] + " · " + value;
+      $("policies").append(p);
+    }
+    $("model").onchange = render;
+    document.querySelectorAll(".selectors select").forEach((s) => (s.onchange = compare));
+    render();
+  </script>
+</html>
