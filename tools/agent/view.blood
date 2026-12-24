@@ -82,6 +82,13 @@ pub fn columns() -> u64 needs { std.sys.Tty } {
     match size { .Ok(s) if s.cols > 0 => s.cols.to_u64(), _ => 80 }
 }
 
+pub fn screen_rows() -> u64 needs { std.sys.Tty } {
+    let tty: std.os.Fd = std.os.from_raw(1i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let size = try std.sys.Tty.winsize(tty)
+    match size { .Ok(s) if s.rows > 0 => s.rows.to_u64(), _ => 24 }
+}
+
 /// Starts on a new answer.
 pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.

@@ -3,7 +3,7 @@ namespace agent
 // What the chat itself does for its extensions.
 
 /// Writes down where the chat stands, for the `ctx` of the modules.
-pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine } {
+pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine, std.sys.Tty } {
     if ext_registry(t.mind.desk).is_null() && !Addons.on() { return }
     let all: Vec<str> = []
     let far = Outside.none()
@@ -16,7 +16,7 @@ pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine } {
     for c in ORDERS { commands.push("{\"name\":${std.json.encode(c.0[1..c.0.len()])},\"description\":${std.json.encode(c.1)},\"source\":\"builtin\"}") }
     for s in t.skills { commands.push("{\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.about)},\"source\":\"skill\"}") }
     let provider = if t.kept.engine is .Local { match (try choose(t.mind.model, t.mind.url)) { .Ok(c) => c.place.name.clone(), .Err(_) => "" } } else { "" }
-    let state = "{\"cwd\":${std.json.encode(t.kept.root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":$idle,\"model\":${std.json.encode(t.kept.model)},\"provider\":${std.json.encode(provider)},\"thinking\":${std.json.encode(t.kept.think)},\"sessionId\":${std.json.encode(t.name)},\"sessionName\":${std.json.encode(t.kept.title)},\"contextWindow\":${t.mind.room},\"contextTokens\":${t.mind.used()},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"allTools\":[${std.text.join(all, ",")}],\"commands\":[${std.text.join(commands, ",")}]}"
+    let state = "{\"cwd\":${std.json.encode(t.kept.root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":$idle,\"columns\":${if screen { columns() } else { 80 }},\"rows\":${if screen { screen_rows() } else { 24 }},\"planning\":${t.shop.looking},\"model\":${std.json.encode(t.kept.model)},\"provider\":${std.json.encode(provider)},\"thinking\":${std.json.encode(t.kept.think)},\"sessionId\":${std.json.encode(t.name)},\"sessionName\":${std.json.encode(t.kept.title)},\"contextWindow\":${t.mind.room},\"contextTokens\":${t.mind.used()},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"allTools\":[${std.text.join(all, ",")}],\"commands\":[${std.text.join(commands, ",")}]}"
     let _ = try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "ext-state.json"), state)
 }
 
@@ -129,7 +129,7 @@ pub fn Talk.ext_stop(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, s
 }
 
 /// What was typed, as the extensions want it; none if one of them dealt with it.
-pub fn Talk.ext_input(t: Talk, text: str, v: View) -> Option<str> needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.ext_input(t: Talk, text: str, v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if !ext_hears(t.mind.desk, "input") { return .Some(text.clone()) }
     t.ext_note(v.screen, false)
     let r = ext_emit(t.mind.desk, "input", "{\"text\":${std.json.encode(text)},\"source\":\"${if v.screen { "interactive" } else { "rpc" }}\"}")?

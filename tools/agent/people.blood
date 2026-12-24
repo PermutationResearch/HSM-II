@@ -16,6 +16,9 @@ pub struct Ask {
     /// For `custom`, what a module drew, and which drawing of it.
     pub lines: Vec<str> = []
     pub frame: u64 = 0
+    /// Drawn on the alternate screen, and which reports of the mouse it wants.
+    pub alt: bool = false
+    pub mouse: str = ""
 }
 
 /// Whoever is there to answer. In a chat that is the person at the terminal,
@@ -189,8 +192,33 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
 /// Ctrl-] stops it; every other key is for the job.
 /// Draws the lines of a module and gives back the next keys typed, or none for
 /// Ctrl-C. A module may draw anew while we wait, or be done.
+/// A row a module drew: its colours stay, anything else that steers the
+/// terminal goes.
+priv fn inked(line: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    let k: u64 = 0
+    while k + 1 < line.len() {
+        if !(line.byte(k) == 27 && line.byte(k + 1) == 91) { k += 1; continue }
+        let to = k + 2
+        while to < line.len() && (line.byte(to) == 59 || line.byte(to) >= 48 && line.byte(to) <= 57) { to += 1 }
+        if to >= line.len() || line.byte(to) != 109 { k += 1; continue }
+        out.push(plain(line[from..k]))
+        out.push(line[k..to + 1])
+        from = to + 1
+        k = to + 1
+    }
+    out.push(plain(line[from..line.len()]))
+    out
+}
+
 priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.os.Libc, Addons } {
-    let lines: Vec<str> = [plain(l) for l in q.lines]
+    let lines: Vec<str> = [inked(l) for l in q.lines]
+    let mouse = match q.mouse { "click" => "\x1b[?1000h\x1b[?1006h", "drag" => "\x1b[?1002h\x1b[?1006h", "any" => "\x1b[?1003h\x1b[?1006h", _ => "" }
+    let open = "${if q.alt { "\x1b[?1049h\x1b[H" } else { "" }}$mouse"
+    let shut = "${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt { "\x1b[?1049l" } else { "" }}"
+    if !open.is_empty() { let _ = try std.sys.Stdio.write_out(open) }
+    defer { if !shut.is_empty() { let _ = try std.sys.Stdio.write_out(shut) } }
     let got: Option<str> = .None
     while true {
         if (try std.sys.Stdio.write_out("\r\x1b[J${std.text.join(lines, "\r\n")}\r\n")) is .Err(_) { break }
@@ -208,7 +236,7 @@ priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.os.Libc, Add
                     if !(e.kind is .TimedOut) { break }
                     if ext_poll("", q.frame) is .Some(m) {
                         lines = []
-                        for l in parts_of(dig(m, ["lines"])) { lines.push(plain(l.as_str() ?? "")) }
+                        for l in parts_of(dig(m, ["lines"])) { lines.push(inked(l.as_str() ?? "")) }
                         fresh = true
                         // Done without a key: an empty one lets the module end.
                         if (dig(m, ["over"]).as_bool() ?? false) { got = .Some(""); fresh = false; break }

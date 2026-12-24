@@ -366,22 +366,55 @@ priv fn shorten(mut messages: Vec<str>) {
 pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
     let c = m.choice()?
     if c.place.stream { return ext_post(m.desk, c.place.name, c.model, messages, tools, seconds)? }
-    let body = m.body_for(c, messages, tools, false)
+    let body: str = m.body_for(c, messages, tools, false)
+    if ext_hears(m.desk, "before_provider_request") {
+        let r = ext_emit(m.desk, "before_provider_request", "{\"payload\":$body}")?
+        if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
+    }
     let keys = c.place.keys()?
     let k: u64 = 0
+    // Modules that hear of retries get ours in place of curl's, which are silent.
+    let heard = ext_hears(m.desk, "auto_retry_start") || ext_hears(m.desk, "auto_retry_end")
+    let tries: u64 = 0
     while true {
         let from = std.sys.Clock.wall().ns
-        let got = try m.post_once(c, body, keys[k], seconds)
-        if got is .Err(e) { note_failure(c, std.sys.Clock.wall().ns - from); if used_up(e.why) { tell_used_up(keys[k], e.why) } }
+        let got = try m.post_once(c, body, keys[k], seconds, if heard { "0" } else { "4" })
+        ext_responded(m.desk)?
+        if got is .Err(e) {
+            note_failure(c, std.sys.Clock.wall().ns - from)
+            if used_up(e.why) {
+                tell_used_up(keys[k], e.why)
+                ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
+            }
+        }
         if got is .Err(e) && k + 1 < keys.len() && used_up(e.why) { k += 1; continue }
+        if got is .Err(e) && heard && tries < TRIES && transient(e.why) {
+            tries += 1
+            ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":$TRIES,\"delayMs\":${500 << tries.to_i64()},\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
+            std.sys.Clock.sleep(std.time.millis(500 << tries.to_i64()))
+            continue
+        }
+        if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":${got is .Ok(_)},\"attempt\":$tries}")? }
         let a = whole_answer(c.place.tongue, c.model, got?)?
+        if ext_hears(m.desk, "message_start") || ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_end") {
+            let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
+            ext_tell(m.desk, "message_start", "{\"message\":$message}")?
+            ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(a.said)}}}")?
+            ext_tell(m.desk, "message_end", "{\"message\":$message}")?
+        }
         note_usage(c, a.usage, std.sys.Clock.wall().ns - from, 0)
         return a
     }
     fail Failed { why: "no answer" }
 }
 
-priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+/// A failure worth another try.
+priv fn transient(why: str) -> bool {
+    for x in ["error: 429", "error: 500", "error: 502", "error: 503", "error: 504"] { if why.contains(x) { return true } }
+    busy(why)
+}
+
+priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64, retries: str) -> str needs { Machine } fails { Failed } {
     let data = std.path.join(m.desk, "request.json")
     let config = std.path.join(m.desk, "curl")
     let answer = std.path.join(m.desk, "answer.json")
@@ -390,7 +423,8 @@ priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64) ->
         std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n${c.place.signs(key)}")?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "--fail-with-body", "--retry", retries.clone(), "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
+    if ext_hears(m.desk, "after_provider_response") { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, std.path.join(m.desk, "response.headers")) }
     let went = try listen(cmd, seconds + 5)
     // It may hold the server's key.
     try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }

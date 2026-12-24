@@ -183,7 +183,7 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
         if kind == "custom" {
             let lines: Vec<str> = []
             for l in parts_of(dig(m, ["lines"])) { lines.push(l.as_str() ?? "") }
-            let key = Person.ask(Ask { kind: "custom", text: "", lines, frame: id })
+            let key = Person.ask(Ask { kind: "custom", text: "", lines, frame: id, alt: dig(m, ["alt"]).as_bool() ?? false, mouse: text_at(m, "mouse") })
             let _ = Addons.send("{\"type\":\"reply\",\"ask\":$id,\"value\":${match key { .Some(s) => std.json.encode(s), .None => "null" }}}")
             return
         }
@@ -209,6 +209,7 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
         "entry" => append(std.path.join(desk, "ext-entries.jsonl"), "${text_at(m, "entry")}\n")?,
         "active" => put_desk(desk, "ext-active.json", text_at(m, "names")),
         "approval" => Addons.note("approval ${text_at(m, "id")}", text_at(m, "answer")),
+        "plan" => Addons.note("plan ${text_at(m, "id")}", m.encode()),
         "later" => if text_at(m, "what") == "abort" { Addons.note("abort", "yes") } else { append(std.path.join(desk, "ext-later"), "${m.encode()}\n")? },
         "say_user" => {
             if (dig(m, ["steer"]).as_bool() ?? true) { append(std.path.join(desk, "mail-${std.sys.Clock.wall().ns}"), text_at(m, "content"))? } else { ext_add(desk, "next", text_at(m, "content"))? }
@@ -275,7 +276,8 @@ pub fn ext_emit(desk: str, name: str, event: str) -> std.json.Value needs { Mach
     match got {
         .Some(v) => v.clone(),
         .None => {
-            if name == "tool_call" { fail Failed { why: "Not done: an extension guards tool calls, and the extensions are not running; /restart starts them again" } }
+            // What a module may forbid or hide does not pass without it.
+            if name == "tool_call" || name == "tool_result" || name == "before_subagent_spawn" || name == "before_provider_request" { fail Failed { why: "Not done: an extension checks $name, and the extensions are not running; /restart starts them again" } }
             std.json.Value.Null
         },
     }
@@ -437,7 +439,7 @@ priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine }
     let before = dig(known, [root.clone()])
     let mark = folder_mark(root, there)
     if text_at(before, "mark") == mark && !again { return if dig(before, ["yes"]).as_bool() ?? false { there } else { [] } }
-    if !Person.there() { return [] }
+    if !Person.there() { Addons.note("untrusted", std.text.join(there, ", ")); return [] }
     let list: str = ""
     for f in there { for e in std.sys.Fs.list(f) ?? [] { list.push("\n  ${std.path.join(f, e.name)}") } }
     let said = Person.ask(Ask { kind: "ask", text: "This project has extensions. They run with your rights, not with the limits of the tools:$list", choices: ["load them", "leave them out"] }) ?? return []
@@ -465,7 +467,7 @@ priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Ma
 
 /// Bun, or else a Node that can read TypeScript.
 priv fn ext_runtime() -> Vec<str> needs { Machine } fails { Failed } {
-    if std.sys.which("bun", .BinaryOnly) is .Some(bun) { return [bun.clone()] }
+    if std.sys.which("bun", .BinaryOnly) is .Some(bun) { return [bun.clone(), "--no-install"] }
     if std.sys.which("node", .BinaryOnly) is .Some(node) {
         let cmd = std.sys.command(node)
         std.sys.arg(mut cmd, "--version")
@@ -509,6 +511,7 @@ pub fn ext_load(desk: str, root: str, given: [str], flags: [str], screen: bool, 
     let list: Vec<str> = [std.json.encode(s) for s in sources]
     let reg = ext_start(desk, root, list, set, screen, "")?
     keep_load(desk, sources, set, reg)
+    for x in ext_named(desk, "failed") { ext_say(desk, "! ${x.as_str() ?? ""} did not load: if it guards tool calls, that guard is NOT in force")? }
     Addons.note("sign", sign)
     Addons.note("registry", reg)
     reg
@@ -520,6 +523,7 @@ priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: b
     Addons.stop()
     let words = ext_runtime()?
     let script = std.path.join(desk, "ext-host.mjs")
+    put_desk(desk, "ext-tui.mjs", TUI_HOST)
     try { std.sys.Fs.write_atomic(script, EXT_HOST)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $script: ${kind.message()}" } }
     let cmd = std.sys.command(words[0])
     for a in words[1..words.len()] { std.sys.arg(mut cmd, a) }
@@ -575,8 +579,46 @@ pub fn ext_join(desk: str, from: str, root: str, agent: str) needs { Machine } f
         ext_say(desk, "! ${e.why}")?
         return
     }
+    // One that loaded for the chat and does not now may be what guards.
+    let had: Vec<str> = [x.as_str() ?? "" for x in parts_of(dig(v, ["registry", "failed"]))]
+    for x in ext_named(desk, "failed") {
+        if had.contains(x.as_str() ?? "") { continue }
+        Addons.stop()
+        put_desk(desk, "ext.json", dig(v, ["registry"]).encode())
+        ext_say(desk, "! ${x.as_str() ?? ""} did not load here; what it guards is refused")?
+        return
+    }
     Addons.note("desk", desk)
     let _ = ext_emit(desk, "session_start", "{}")?
+}
+
+/// Paths as given on the command line, made whole, for a later `resume`.
+pub fn ext_paths(given: [str]) -> Vec<str> needs { Machine } {
+    let here = std.sys.Fs.resolve(".") ?? "."
+    [own_path(e, here) for e in given]
+}
+
+/// What a run would go without: modules that did not load, or that nobody has
+/// said yes to. Empty if all is there.
+pub fn ext_missing(desk: str) -> str needs { Machine } {
+    let out: Vec<str> = [x.as_str() ?? "" for x in ext_named(desk, "failed")]
+    let untrusted = Addons.noted("untrusted")
+    if !untrusted.is_empty() { out.push("$untrusted (not trusted yet; a chat in the project asks)") }
+    std.text.join(out, ", ")
+}
+
+/// Tells those that listen what the model server answered with.
+pub fn ext_responded(desk: str) needs { Machine } fails { Failed } {
+    let at = std.path.join(desk, "response.headers")
+    let text = file_text(at) ?? return
+    let _ = try std.sys.Fs.remove(at)
+    let status: str = "0"
+    let headers: Vec<str> = []
+    for line in std.text.lines(text) {
+        if line.starts_with("HTTP/") { status = std.text.split(std.text.trim(line), " ")[1].clone(); headers = [] }
+        else if (try std.text.find(line, ":")) is .Ok(k) { headers.push("${std.json.encode(std.text.lower(line[0..k]))}:${std.json.encode(std.text.trim(line[k + 1..line.len()]))}") }
+    }
+    ext_tell(desk, "after_provider_response", "{\"status\":${std.num.parse_u64(status) ?? 0},\"headers\":{${std.text.join(headers, ",")}}}")?
 }
 
 /// The end of work that joined.
