@@ -91,6 +91,9 @@ priv fn merged_ranges(given_ranges: [(u64, u64)]) -> Vec<(u64, u64)> {
 
 pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<ReadCall>("read", input)?
+    if (try std.text.find(a.path, "?q=")) is .Ok(at) && s.run(["/bin/test", "-e", a.path.clone()], 10)?.code != 0 && !a.path.contains("://") {
+        return s.asked_about(a.path[0..at].clone(), a.path[at + 3..a.path.len()].clone())?
+    }
     let p = Selected { path: a.path.clone(), ranges: [] }
     // A file of that very name is read as it is.
     if s.run(["/bin/test", "-e", a.path.clone()], 10)?.code != 0 { p = picked(a.path) }

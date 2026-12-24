@@ -218,6 +218,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 }
                 v.result(c.function.name, text)?
             }
+            if !me.sees { text = s.described(text) }
             answers.push(tool_message(c.id, text, me.sees, mut pictures))
             if !me.editor.is_empty() && one_of(["edit", "write", "apply_patch"], c.function.name) { me.model = me.editor.clone() }
         }
@@ -343,7 +344,8 @@ pub fn Mind.sum_up_alone(m: Mind, mut messages: Vec<str>, mut v: View) -> bool n
 pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let c = m.choice()?
     if c.place.stream { return ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)? }
-    let body: str = m.body_for(c, messages, tools, true)
+    let (sent, linked) = m.outgoing(c, messages)
+    let body: str = m.body_for(c, sent, tools, true)
     if ext_hears(m.desk, "before_provider_request") {
         let r = ext_emit(m.desk, "before_provider_request", "{\"payload\":$body}")?
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
@@ -376,6 +378,7 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
                     tell_used_up(keys[k], e.why)
                     ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
                 }
+                if linked && start_unfetched(e.why) { body = m.body_for(c, messages, tools, true); linked = false; continue }
                 if spent + 1 < keys.len() && used_up(e.why) {
                     spent += 1
                     k = (k + 1) % keys.len()

@@ -1390,3 +1390,21 @@ with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
 passes to the next when it is used up. `dry-balance` shows that spread.
+
+## Pictures
+
+`read photo.png?q=what does the sign say` answers about the picture: the model of
+`modelRoles.vision`, else the default, else the one you talk to
+(`images.questionRouting: "active"` for that one only;
+`images.questionTimeoutMs`). `images.describeForTextModels` gives a model that
+cannot see a description instead, `images.noAutoResize` sends files at their own
+size, and beyond what a provider takes the oldest pictures are left out, in steps
+of `images.evictionStep` percent.
+
+`images.urls.enabled` sends an address in place of the picture. Backends
+(`images.urls.backends`): `command` (`images.urls.command`, `{file}`, `{mime}`,
+`{ext}`; its last printed address is used), `direct` (our own server on
+`images.urls.bindHost`, named by `publicBaseUrl`, for `ttlHours`) and `ssh` (a
+reverse tunnel to `sshTarget`:`sshRemotePort`). Anyone with such an address can
+see the picture. Where no backend works, or the provider cannot fetch it, the
+picture goes in the request. `agent images status|doctor|probe|purge`.

@@ -1,0 +1,306 @@
+namespace agent
+
+// Pictures on their way to a model: questions about one (`read x.png?q=...`),
+// words for a model that cannot see, the oldest left out when there are too
+// many, and addresses in place of the picture itself (`images.urls.*`).
+
+priv const START_PORT: str = "7467"
+
+priv fn start_image(set: Settings, key: str) -> std.json.Value { set.part("images", key) ?? std.json.Value.Null }
+
+priv fn start_image_word(set: Settings, key: str, usual: str) -> str { start_image(set, key).as_str() ?? usual.clone() }
+
+/// The model that answers about a picture, or why none can.
+priv fn start_looker(s: Shop, set: Settings) -> str needs { Machine } fails { Failed } {
+    let active = s.helpers.model.clone()
+    let named: Vec<str> = if start_image_word(set, "questionRouting", "auto") == "active" { [active.clone()] } else { [set.role("vision"), set.role("default"), active.clone()] }
+    for m in named {
+        let got = try choose(m, s.helpers.url)
+        if got is .Ok(c) && c.place.pictures { return m.clone() }
+    }
+    fail Failed { why: "no model that reads pictures: name one as modelRoles.vision" }
+}
+
+/// What a model that reads pictures answers about this one.
+priv fn Shop.start_seen(s: Shop, mime: str, data: str, question: str) -> str needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let ms = start_image(set, "questionTimeoutMs").as_f64() ?? 120_000.0
+    let a = aside("look", s.root, .Local, start_looker(s, set)?, s.helpers.url, s.helpers.me)?
+    let asked = "{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:$mime;base64,$data\"}},{\"type\":\"text\",\"text\":${std.json.encode(question)}}]}"
+    let got = try a.mind.post([asked], "", if ms <= 0.0 { 3_600 } else { std.num.max((ms / 1_000.0).to_u64(), 1) })
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    let answer = got?
+    std.text.trim(answer.said)
+}
+
+/// `read FILE?q=QUESTION`: the answer about the picture, not the picture.
+pub fn Shop.asked_about(s: Shop, path: str, question: str) -> str needs { Machine } fails { Failed } {
+    let whole = s.read_any(path)?
+    let p = picture_in(whole) ?? fail Failed { why: "?q= asks about a picture, and $path is none" }
+    s.start_seen(p.0, p.1, question)?
+}
+
+/// For a model that cannot see: words in place of a picture, where asked for.
+pub fn Shop.described(s: Shop, text: str) -> str needs { Machine } {
+    let p = picture_in(text) ?? return text.clone()
+    if !knob_on(s.root, "images", "describeForTextModels", false) { return text.clone() }
+    let got = try s.start_seen(p.0, p.1, "Describe this picture for someone who cannot see it: what it shows, and every word in it.")
+    match got { .Ok(words) => "[you cannot see pictures; this is what the picture shows]\n$words", .Err(_) => text.clone() }
+}
+
+/// The most pictures a request of this kind takes.
+priv fn start_most(c: Choice) -> u64 { match c.place.tongue { .Claude => 100, .Gemini => 3_000, _ => 500 } }
+
+/// Leaves out the oldest pictures when there are more than the provider takes,
+/// in steps, so that the cached beginning is not rewritten at each new one.
+priv fn start_evicted(mut messages: Vec<str>, most: u64, percent: f64) {
+    let held: u64 = 0
+    for m in messages { if m.contains("\"type\":\"image_url\"") { held += 1 } }
+    if held <= most { return }
+    let step = std.num.max((most.to_f64() * percent / 100.0).to_u64(), 1)
+    let drop = std.num.min((held - most + step - 1) / step * step, held)
+    for k in 0..messages.len() {
+        if drop == 0 { break }
+        if !messages[k].contains("\"type\":\"image_url\"") { continue }
+        messages[k] = "{\"role\":\"user\",\"content\":\"[an earlier picture was left out: more than the model takes]\"}"
+        drop -= 1
+    }
+}
+
+priv fn start_blobs() -> str needs { std.sys.Env } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "blobs") }
+
+priv fn start_ttl(set: Settings) -> f64 { start_image(set, "urls.ttlHours").as_f64() ?? 24.0 }
+
+priv fn start_backends(set: Settings) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in parts_of(start_image(set, "urls.backends")) { if x.as_str() is .Some(s) { out.push(s.clone()) } }
+    if out.is_empty() {
+        if !start_image_word(set, "urls.command", "").is_empty() { out.push("command") } else { out.push("direct") }
+    }
+    out
+}
+
+/// Whether the process a file names still runs.
+priv fn start_running(mark: str) -> bool needs { Machine } {
+    let pid = std.num.parse_i64(std.sys.Fs.read_text(mark) ?? "0") ?? 0
+    pid > 0 && Posix.alive(pid.to_i32())
+}
+
+priv fn start_left(words: [str], mark: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command(words[0])
+    for k in 1..words.len() { std.sys.arg(mut cmd, words[k]) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    let pid = "${child.pid()}"
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot leave the server running" } },
+    }
+    std.sys.Fs.write_atomic(mark, pid)?
+}
+
+/// One of our own servers of pictures, and for `ssh` the tunnel to it.
+priv fn start_serving(set: Settings, backend: str, me: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let folder = start_blobs()
+    let public = std.text.trim_matches(start_image_word(set, "urls.publicBaseUrl", ""), "/")
+    let host: str = if backend == "ssh" { "127.0.0.1" } else { start_image_word(set, "urls.bindHost", "127.0.0.1") }
+    let target = start_image_word(set, "urls.sshTarget", "")
+    let far = start_image(set, "urls.sshRemotePort").as_u64() ?? 0
+    if backend == "ssh" && (public.is_empty() || target.is_empty() || far == 0 || target.starts_with("-")) { fail Failed { why: "the ssh backend needs images.urls.publicBaseUrl, sshTarget and sshRemotePort" } }
+    let mark = std.path.join(folder, "server")
+    if !start_running(mark) {
+        start_left([me.clone(), "images", "serve", "--bind", "$host:$START_PORT", "--ttl", "${start_ttl(set)}"], mark)?
+        std.sys.Clock.sleep(std.time.millis(300))
+    }
+    let tunnel = std.path.join(folder, "tunnel")
+    if backend == "ssh" && !start_running(tunnel) {
+        start_left(["/usr/bin/ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-R", "$far:127.0.0.1:$START_PORT", target.clone()], tunnel)?
+    }
+    if public.is_empty() { "http://$host:$START_PORT" } else { public.clone() }
+}
+
+priv fn start_filled(word: str, file: str, mime: str, ext: str) -> str { std.text.replace(std.text.replace(std.text.replace(word, "{file}", file), "{mime}", mime), "{ext}", ext) }
+
+/// The address the last line of a command that uploads gives.
+priv fn start_uploaded(template: str, file: str, mime: str, ext: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let words = [w.clone() for w in std.text.split(template, " ") if !w.is_empty()]
+    if words.is_empty() { fail Failed { why: "images.urls.command is empty" } }
+    let cmd = std.sys.command(start_filled(words[0], file, mime, ext))
+    for k in 1..words.len() { std.sys.arg(mut cmd, start_filled(words[k], file, mime, ext)) }
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "images.urls.command: ${clip(std.text.trim(ran.note), 300)}" } }
+    let found: str = ""
+    for w in std.text.split(std.text.replace(ran.text, "\n", " "), " ") {
+        let t = std.text.trim(w)
+        if t.starts_with("https://") || t.starts_with("http://") { found = t.clone() }
+    }
+    if found.is_empty() { fail Failed { why: "images.urls.command printed no address" } }
+    found
+}
+
+/// An address for a picture, by the first backend that gives one.
+priv fn start_address(set: Settings, mime: str, data: str, me: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let ext: str = match mime { "image/png" => "png", "image/gif" => "gif", "image/webp" => "webp", _ => "jpg" }
+    let name = "${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(data)))[0..32]}.$ext"
+    let folder = std.path.join(start_blobs(), "files")
+    std.sys.Fs.make_dir_all(folder)?
+    let file = std.path.join(folder, name)
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? fail Failed { why: "the picture is not base64" }
+    // Written again each time it is sent: its serving time counts from then.
+    std.sys.Fs.write_atomic(file, raw)?
+    let why: str = "no backend"
+    for backend in start_backends(set) {
+        try { return start_by(set, backend, file, name, mime, ext, me)? } catch {
+            Failed { why: said } => why = said.clone(),
+            std.sys.IoError { kind, .. } => why = kind.message(),
+        }
+    }
+    fail Failed { why }
+}
+
+priv fn start_by(set: Settings, backend: str, file: str, name: str, mime: str, ext: str, me: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    match backend.clone() {
+        "command" => {
+            let kept = "$file.url"
+            let had = std.text.trim(std.sys.Fs.read_text(kept) ?? "")
+            if !had.is_empty() { return had.clone() }
+            let url = start_uploaded(start_image_word(set, "urls.command", ""), file, mime, ext)?
+            std.sys.Fs.write_atomic(kept, url)?
+            url
+        },
+        "direct" | "ssh" => "${start_serving(set, backend, me)?}/$name",
+        _ => fail Failed { why: "the backend $backend is not built: command, direct or ssh" },
+    }
+}
+
+/// A message with its pictures as addresses, where that works.
+priv fn start_linked(set: Settings, message: str, me: str) -> str needs { Machine } {
+    let at = std.text.find(message, "\"url\":\"data:") ?? return message.clone()
+    let from = at + 7
+    let rest = message[from..message.len()].clone()
+    let end = std.text.find(rest, "\"") ?? return message.clone()
+    let data = rest[0..end].clone()
+    let semi = std.text.find(data, ";base64,") ?? return message.clone()
+    // Where no backend gives one, the picture goes in the request as before.
+    try { "${message[0..from]}${start_address(set, data[5..semi], data[semi + 8..data.len()], me)?}${rest[end..rest.len()]}" } catch {
+        Failed { .. } => message.clone(),
+        std.sys.IoError { .. } => message.clone(),
+    }
+}
+
+/// The messages as they go to a model, and whether any picture went as an
+/// address.
+pub fn Mind.outgoing(m: Mind, c: Choice, messages: [str]) -> (Vec<str>, bool) needs { Machine } {
+    let all: Vec<str> = [x.clone() for x in messages]
+    let read = try settings(".", "")
+    let .Ok(set) = read else { return (all, false) }
+    start_evicted(mut all, start_most(c), start_image(set, "evictionStep").as_f64() ?? 10.0)
+    // Gemini takes no address of ours.
+    if !(start_image(set, "urls.enabled").as_bool() ?? false) || c.place.tongue is .Gemini { return (all, false) }
+    let linked = false
+    for k in 0..all.len() {
+        if !all[k].contains("\"url\":\"data:") { continue }
+        let less = start_linked(set, all[k], m.me)
+        if less != all[k] { linked = true; all[k] = less }
+    }
+    (all, linked)
+}
+
+/// Whether a failure is a provider that could not fetch a picture's address.
+pub fn start_unfetched(why: str) -> bool {
+    let low = std.text.lower(why)
+    low.contains("url") || low.contains("fetch") || low.contains("download")
+}
+
+/// Serves the pictures kept here by their names, until it is ended.
+pub struct Blobs { folder: str, ttl: f64 }
+
+pub fn Blobs.serve(b: Blobs, mut c: Caller) needs { Serving } {
+    let read: std.Result<(), Wrong> = try c.read()
+    if read is .Err(w) { c.answer(w.status, "{}"); return }
+    let name = if c.path.len() > 1 { c.path[1..c.path.len()].clone() } else { "" }
+    let fine = !name.is_empty() && !name.ends_with(".url")
+    for i in 0..name.len() { let x = name.byte(i); if !(x >= 48 && x <= 57 || x >= 97 && x <= 122 || x == 46) { fine = false } }
+    let path = std.path.join(b.folder, name)
+    let seen = try std.sys.Fs.stat(path)
+    let fresh = match seen { .Ok(s) => b.ttl <= 0.0 || (std.sys.Clock.wall().ns - s.modified.ns).to_f64() < b.ttl * 3_600_000_000_000.0, .Err(_) => false }
+    if !fine || !fresh || c.method != "GET" && c.method != "HEAD" { c.answer(404, "{}"); return }
+    let body = std.bytes.Bytes.new()
+    let _ = try { let fd = std.sys.Fs.open(path, .Read)?; defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.read_at(fd, 0, 33_554_432, mut body)? } catch { std.sys.IoError { .. } => {} }
+    let kind: str = if name.ends_with(".png") { "image/png" } else if name.ends_with(".gif") { "image/gif" } else if name.ends_with(".webp") { "image/webp" } else { "image/jpeg" }
+    c.begin(200, kind, ["Content-Length: ${body.len()}", "X-Content-Type-Options: nosniff"])
+    if c.method == "GET" { c.send(body.view_of()) }
+}
+
+/// What `agent images` was asked for.
+pub struct StartImages { pub what: str, pub json: bool, pub apply: bool, pub all: bool, pub dir: str, pub timeout: u64, pub bind: str, pub ttl: f64, pub me: str }
+
+priv fn start_kept(set: Settings, all: bool) -> Vec<str> needs { Machine } {
+    let folder = std.path.join(start_blobs(), "files")
+    let line = std.sys.Clock.wall().ns - (start_ttl(set) * 3_600_000_000_000.0).to_i64()
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if e.name.ends_with(".url") { continue }
+        let path = std.path.join(folder, e.name)
+        let old = match (try std.sys.Fs.stat(path)) { .Ok(s) => start_ttl(set) > 0.0 && s.modified.ns < line, .Err(_) => false }
+        if all || old { out.push(path) }
+    }
+    out
+}
+
+pub fn start_images_command(i: StartImages) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    if i.what == "serve" {
+        let folder = std.path.join(start_blobs(), "files")
+        std.sys.Fs.make_dir_all(folder)?
+        stand("images", i.bind, .Blobs(Blobs { folder, ttl: i.ttl }), false)?
+        return 0
+    }
+    let set = settings(std.sys.Fs.resolve(if i.dir.is_empty() { "." } else { i.dir })?, "")?
+    let on = start_image(set, "urls.enabled").as_bool() ?? false
+    let backends = start_backends(set)
+    match i.what {
+        "" | "status" => {
+            let held = start_kept(set, true).len()
+            let old = start_kept(set, false).len()
+            if i.json { std.sys.Stdio.write_out("{\"enabled\":$on,\"backends\":[${std.text.join([std.json.encode(b) for b in backends], ",")}],\"kept\":$held,\"expired\":$old}\n")? } else {
+                std.sys.Stdio.write_out("publishing ${if on { "on" } else { "off (images.urls.enabled)" }}; backends ${std.text.join(backends, ", ")}; $held pictures kept, $old past their time\n")?
+            }
+        },
+        "doctor" => {
+            let bad: u8 = 0
+            for b in backends {
+                let need: str = match "$b" {
+                    "command" => if start_image_word(set, "urls.command", "").is_empty() { "set images.urls.command" } else { "" },
+                    "direct" => if start_image_word(set, "urls.publicBaseUrl", "").is_empty() && start_image_word(set, "urls.bindHost", "127.0.0.1") == "127.0.0.1" { "a provider cannot reach 127.0.0.1: set images.urls.publicBaseUrl or bindHost" } else { "" },
+                    "ssh" => if start_image_word(set, "urls.publicBaseUrl", "").is_empty() || start_image_word(set, "urls.sshTarget", "").is_empty() || start_image(set, "urls.sshRemotePort").as_u64() is .None { "set images.urls.publicBaseUrl, sshTarget and sshRemotePort" } else { "" },
+                    _ => "not built: command, direct or ssh",
+                }
+                if !need.is_empty() { bad = 1 }
+                std.sys.Stdio.write_out("${plain(b)}: ${if need.is_empty() { "ready" } else { need }}\n")?
+            }
+            return bad
+        },
+        "probe" => {
+            let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            let url = start_address(set, "image/png", dot, i.me)?
+            let cmd = std.sys.command("/usr/bin/curl")
+            for a in ["-sS", "--fail", "-o", "/dev/null", "--max-time", "${std.num.max(i.timeout, 1)}", "--", url.clone()] { std.sys.arg(mut cmd, a) }
+            let ran = talk(cmd, "")?
+            if i.json { std.sys.Stdio.write_out("{\"url\":${std.json.encode(url)},\"reached\":${ran.code == 0}}\n")? } else {
+                std.sys.Stdio.write_out("${plain(url)}  ${if ran.code == 0 { "reached from this computer" } else { "not reached" }}\n")?
+            }
+            return if ran.code == 0 { 0 } else { 1 }
+        },
+        "purge" => {
+            let gone = start_kept(set, i.all)
+            for path in gone {
+                if i.apply { std.sys.Fs.remove(path)?; let _ = try std.sys.Fs.remove("$path.url") }
+            }
+            if i.json { std.sys.Stdio.write_out("{\"removed\":${if i.apply { gone.len() } else { 0 }},\"found\":${gone.len()}}\n")? } else {
+                std.sys.Stdio.write_out("${gone.len()} pictures ${if i.apply { "removed" } else { "would be removed (--apply does it)" }}\n")?
+            }
+        },
+        _ => fail Failed { why: "images status, doctor, probe or purge" },
+    }
+    0
+}

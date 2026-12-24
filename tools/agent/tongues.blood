@@ -45,6 +45,7 @@ priv fn pictures_of(content: std.json.Value) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for p in parts_of(content) {
         let url = text_at(dig(p, ["image_url"]), "url")
+        if url.starts_with("http://") || url.starts_with("https://") { out.push(("url", url.clone())); continue }
         let semi = std.text.find(url, ";base64,") ?? continue
         if url.starts_with("data:") { out.push((url[5..semi].clone(), url[semi + 8..url.len()].clone())) }
     }
@@ -115,7 +116,7 @@ priv fn claude_messages(messages: [str], model: str, plain_one: bool) -> (str, s
                 rows.put("user", "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(marked(s.to, mark))},\"content\":${std.json.encode(if text.is_empty() { "[no output]" } else { text })}$failed}")
             },
             "user" => {
-                for p in pictures_of(s.content) { rows.put("user", "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${p.0}\",\"data\":\"${p.1}\"}}") }
+                for p in pictures_of(s.content) { rows.put("user", if p.0 == "url" { "{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":${std.json.encode(p.1)}}}" } else { "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${p.0}\",\"data\":\"${p.1}\"}}" }) }
                 let text = text_of(s.content)
                 if !std.text.trim(text).is_empty() { rows.put("user", "{\"type\":\"text\",\"text\":${std.json.encode(text)}}") }
             },
@@ -194,7 +195,7 @@ priv fn replies_body(c: Choice, messages: [str], tools: str, live: bool) -> str 
             "tool" => rows.push("{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(marked(s.to, mark))},\"output\":${std.json.encode(text_of(s.content))}}"),
             "user" => {
                 let parts: Vec<str> = []
-                for p in pictures_of(s.content) { parts.push("{\"type\":\"input_image\",\"image_url\":\"data:${p.0};base64,${p.1}\"}") }
+                for p in pictures_of(s.content) { parts.push("{\"type\":\"input_image\",\"image_url\":\"${if p.0 == "url" { p.1.clone() } else { "data:${p.0};base64,${p.1}" }}\"}") }
                 let text = text_of(s.content)
                 if !text.is_empty() { parts.push("{\"type\":\"input_text\",\"text\":${std.json.encode(text)}}") }
                 rows.push("{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}")
