@@ -15,6 +15,28 @@ priv fn unpacked(words: Vec<str>) needs { std.sys.Process } fails { Refused, std
     if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "tar: ${std.text.trim(ran.stderr)}" } }
 }
 
+/// A snapshot without the memory: what is on a machine's own disk, as an image.
+/// Machines start afresh from it, and it can be published.
+pub fn snapshot_disk(name: str, as_name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
+    let to = named(images(), as_name)?
+    if there(to) || there(std.path.join(snapshots(), as_name)) { fail Refused { why: "there is a snapshot $as_name already" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    keep_disk(name, std.path.join(whole, "disk"), me)?
+    let image = Image { of: "the disk of $name", key: "${std.sys.Clock.wall().ns}", env: k.env.clone(), folder: k.place.clone(), user: k.user.clone(), entry: [], command: k.command.clone() }
+    std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
+    // A team's stays its own.
+    let t = template_info(as_name)
+    t.team = current_team()
+    note_template(as_name, t)?
+    place(whole, to)?
+}
+
 /// Sends an image of the operator's to the store.
 pub fn publish(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let st = the_store()?

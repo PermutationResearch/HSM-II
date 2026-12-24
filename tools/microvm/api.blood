@@ -420,7 +420,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
         "fork" => return fork_reply(s, id, ask, life)?,
         "snapshots" => {
             let name = match ask.name { .Some(n) => snapshot_name(n), .None => new_id("snap") }
-            snapshot(id, name, s.me)?
+            if ask.memory ?? true { snapshot(id, name, s.me)? } else { snapshot_disk(id, name, s.me)? }
             return json_reply(201u16, Snapshot { snapshotID: name.clone(), names: [name.clone()] })
         },
         _ => fail missing("there is no such address"),

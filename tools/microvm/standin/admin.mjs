@@ -1098,6 +1098,21 @@ await step(
   },
   90_000,
 );
+await step("a snapshot of the disk alone is an image", async () => {
+  const from = await Sandbox.create("base", { timeoutMs: 60_000 });
+  const path = `/sandboxes/${from.sandboxId}`;
+  const kept = await api("POST", `${path}/snapshots`, user, { name: "disk-only", memory: false });
+  assert.equal(kept.status, 201, kept.text);
+  const home = process.env.MICROVM_HOME;
+  execSync(`sudo test -f ${home}/images/disk-only/disk -a ! -e ${home}/snapshots/disk-only`);
+  const next = await Sandbox.create("disk-only", { timeoutMs: 60_000 });
+  assert.equal((await next.commands.run("echo afresh")).stdout, "afresh\n");
+  await assert.rejects(async () => cli("snapshot", from.sandboxId, "disk-only", "--disk-only"));
+  cli("snapshot", from.sandboxId, "disk-too", "--disk-only");
+  assert.match(cli("images"), /disk-too {2}the disk of/);
+  await next.kill();
+  await from.kill();
+});
 await step("the server starts anew and finds its sandboxes", async () => {
   await box.files.write("/tmp/kept", "still here");
   execSync("sudo pkill -f '[m]icrovm serve'");

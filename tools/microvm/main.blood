@@ -248,7 +248,14 @@ priv enum Command {
     /// Let a paused machine go on.
     Resume { @cli.Command(positional: true) name: str },
     /// Save a machine as it is now, to make others from. It runs on.
-    Snapshot { @cli.Command(positional: true) name: str, @cli.Command(positional: true) snapshot: str },
+    Snapshot {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        snapshot: str,
+        @cli.Command(help: "Keep the disk only, as an image that machines start afresh from")
+        disk_only: bool,
+    },
     /// Throw a machine away.
     Stop { @cli.Command(positional: true) name: str },
     /// Throw a snapshot away.
@@ -455,7 +462,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Pause { name, disk_only } => if disk_only { pause_disk(name, me)? } else { pause(name)? },
         .Resume { name } => go_on(name, me)?,
-        .Snapshot { name, snapshot: as_name } => snapshot(name, as_name, me)?,
+        .Snapshot { name, snapshot: as_name, disk_only } => if disk_only { snapshot_disk(name, as_name, me)? } else { snapshot(name, as_name, me)? },
         .Stop { name } => stop(name)?,
         .Forget { snapshot: gone } => forget(gone)?,
         .Hold { name } => hold(name)?,

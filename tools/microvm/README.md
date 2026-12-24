@@ -107,6 +107,10 @@ A machine with a mounted bucket cannot be forked, or copied from its snapshot.
     microvm stop build
     microvm forget ready
 
+`microvm snapshot build base-2 --disk-only`, or the API's snapshot with
+`memory: false`, keeps a machine's own disk as an image: machines start afresh
+from it, and unlike a saved machine it can be published.
+
 What a command leaves running goes on after it, through a pause and in copies.
 Up to 63 commands run at once. A command is stopped when its time is up or when
 nobody waits for it any more. `--detach` starts one that nobody has to wait for:

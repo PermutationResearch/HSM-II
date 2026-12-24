@@ -338,7 +338,7 @@ priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str) nee
 }
 
 /// Copies a machine's disk as it is now to `to`.
-priv fn keep_disk(machine: str, to: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+pub fn keep_disk(machine: str, to: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if exec(machine, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
     if there(to) { std.sys.Fs.remove(to)? }
     if !Machine.clone(std.bytes.of_str(std.path.join(std.path.join(machines(), machine), "disk")), std.bytes.of_str(to)) { fail Refused { why: "cannot copy the machine's disk to $to" } }
