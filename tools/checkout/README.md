@@ -402,14 +402,25 @@ checkout's folder (`tools/microvm`).
 
 Members then go by their names: `attach --to`, `send`, `pull`, `push`,
 `run --on`, `share` and `new NAME:CHECKOUT` take them, before any `ssh` host of
-the same name. Two members need not reach each other, only the relay.
+the same name. Two members need not reach each other, only the relay. A member
+needs no Remote Login and no `ssh` setup: the mesh runs an `sshd` of its own and
+connects with a key of its own, so `send` leaves a linked checkout there as it
+does on any machine. It does use the OpenSSH programs that macOS and Linux have.
+
+Two members behind routers connect to each other directly when the routers let
+them (**hole punching**). The relay tells each where it sees the other, both
+connect there at once, and the relay is out of the way. Some routers give a new
+port to each destination; then nothing connects in 1.5 seconds, what passes goes
+through the relay, and that pair is not tried again for ten minutes.
+`mesh/log` in the state folder says which way was taken. It has been tried
+between two networks behind address translation made for the test on Linux, not
+across real home routers, and it is IPv4 only.
 
 `--direct ADDRESS:PORT`, on `setup` or `join`, says where other members reach
 this machine itself. A member that gave one is connected to there first, relay
-or not, and by the relay only if that does not answer within a second. There is
-no finding of addresses and no hole punching: you give the address. With
+or not, and by the relay only if that does not answer within a second. With
 `--relay off` there is no relay at all, so every member needs one. No relay is
-hosted for you, as `ovnfs` hosts one: run your own.
+hosted for you, as `ovnfs` hosts one: run your own, which does the same work.
 
 - Each member runs an `sshd` of its own, as you, on 127.0.0.1 and on the
   `--direct` address if you gave one, which others on that network can then try.
@@ -470,8 +481,8 @@ are.
 
 ## Not carried over from ovnfs
 
-- A hosted relay: you run `checkout mesh relay` yourself. Two members connect
-  directly only where one was given an address the other reaches (`--direct`).
+- A hosted relay: you run `checkout mesh relay` yourself, which does the same
+  work for your own machines.
 - `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
 - No releases are published: `update` takes them from where you put them.
