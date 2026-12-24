@@ -44,14 +44,16 @@ pub struct Export {
     /// Node ids, which file handles hold, both ways.
     pub paths: Vec<str>
     pub ids: Map<str, u64>
-    /// Files named `._` that the source tracks, where there is no tree to say,
-    /// and paths removed since this began, whose `._` file may still come.
+    /// Files named `._` that the source tracks, where there is no tree to say.
     pub kept: Map<str, bool>
+    /// Paths removed or renamed away, whose `._` file may still be there or
+    /// come, and the file those that had one are kept in; empty for none.
     pub dropped: Map<str, bool>
+    pub dropped_file: str
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), kept: Map.new(), dropped: Map.new() }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), kept: Map.new(), dropped: Map.new(), dropped_file: "" }
 }
 
 pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
@@ -192,7 +194,12 @@ priv fn add_listed(path: str, mut out: Vec<str>, mut seen: Map<str, bool>) needs
 pub fn Export.remember_gone(mut e: Export, path: str) needs { Disk } fails { std.sys.IoError } {
     if e.gone.contains(path) { return }
     e.gone.insert(path.clone(), true)
-    let fd = std.sys.Fs.open(e.gone_file, .ReadWriteCreateNoFollow)?
+    add_path(e.gone_file, path)?
+}
+
+/// Adds a path to a list kept in a file, each ended by a zero byte.
+pub fn add_path(file: str, path: str) needs { Disk } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     let end = std.sys.Fs.size(fd)?
     let line = std.bytes.Bytes.new()

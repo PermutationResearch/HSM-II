@@ -799,6 +799,10 @@ test(
 );
 
 const nfsOnly = { skip: !existsSync("/sbin/mount_nfs") };
+// macOS makes and moves these files itself, and answers from a cache of names
+// when a program writes one: they are written by hand only elsewhere.
+const onMac = process.platform === "darwin";
+const byHand = { skip: nfsOnly.skip || onMac };
 
 /** A lab whose source tracks a `._` file of its own, with checkout `c`. */
 function sided(t) {
@@ -811,7 +815,7 @@ function sided(t) {
   return l;
 }
 
-test("the ._ files of macOS work by name and are not files of the checkout", nfsOnly, (t) => {
+test("the ._ files of macOS work by name and are not files of the checkout", byHand, (t) => {
   const l = sided(t);
   const at = (p) => join(l.work, p);
   const make = (p, what = DOUBLE) => writeFileSync(at(p), what);
@@ -832,15 +836,32 @@ test("the ._ files of macOS work by name and are not files of the checkout", nfs
   assert.ok(readFileSync(at("n/._new.txt")).equals(DOUBLE));
   assert.doesNotMatch(l.ok("diff", "c"), /\._(new|d)\b/);
 
+  // macOS renames `X` and then `._X`: between the two the latter has no `X`,
+  // and must be where it was left, still not shown.
   renameSync(at("n/new.txt"), at("n/two.txt"));
-  assert.ok(readFileSync(at("n/._two.txt")).equals(DOUBLE), "the ._ file stayed behind");
-  assert.ok(!existsSync(at("n/._new.txt")));
+  assert.deepEqual(list("n"), ["two.txt"]);
+  renameSync(at("n/._new.txt"), at("n/._two.txt"));
+  assert.ok(readFileSync(at("n/._two.txt")).equals(DOUBLE));
+  // Over a file that has one of its own, which is the client's to remove.
+  make("n/other", "o\n");
+  make("n/._other");
+  make("n/plain", "p\n");
+  renameSync(at("n/plain"), at("n/other"));
+  assert.ok(existsSync(at("n/._other")), "a rename removed a ._ file");
+  // A client that never moves it leaves it behind, not shown.
+  renameSync(at("n/other"), at("n/three"));
+  assert.deepEqual(list("n"), ["three", "two.txt"]);
+  // Still known after the server starts again, and not carried on.
+  l.ok("serve", "stop");
   l.ok("snap", "c");
+  assert.deepEqual(list("n"), ["three", "two.txt"]);
   l.ok("fork", "c", "e");
   assert.equal(readFileSync(join(l.root, "work/e/n/two.txt"), "utf8"), "n\n");
   assert.ok(!existsSync(join(l.root, "work/e/n/._two.txt")), "the fork has it");
+  assert.ok(!existsSync(join(l.root, "work/e/n/._other")));
   assert.ok(!existsSync(join(l.root, "work/e/._d")));
   assert.ok(existsSync(join(l.root, "work/e/._a")));
+  rmSync(at("n/three"));
 
   rmSync(at("n/two.txt"));
   assert.ok(!existsSync(at("n/._two.txt")), "the ._ file was left");
@@ -864,8 +885,9 @@ test("git packs, repacks and checks in a mount with ._ files beside its packs", 
     return r.stdout;
   };
   const pack = join(l.work, ".git/objects/pack");
-  // As macOS does beside every file a program writes.
+  // As macOS does beside every file a program writes, and does itself here.
   const beside = (dir) => {
+    if (onMac) return;
     for (const name of readdirSync(dir)) {
       if (!name.startsWith("._")) writeFileSync(join(dir, `._${name}`), DOUBLE);
     }
@@ -902,4 +924,44 @@ test("smb does not list the ._ files a Mac writes there", { skip: !hasSmb }, asy
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /\._a\s/);
   assert.ok(readFileSync(join(l.root, "back")).equals(DOUBLE));
+});
+
+test("extended attributes stay with a file that is moved or copied", { skip: !onMac }, (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c");
+  const sh = (line) => {
+    const r = spawnSync("/bin/sh", ["-c", line], { cwd: l.work, encoding: "utf8" });
+    assert.equal(r.status, 0, `${line}: ${r.stderr}`);
+    return r.stdout;
+  };
+  // Each file's attributes of ours, without what the system adds.
+  const ours = (file) =>
+    sh(`/usr/bin/xattr ${file}`)
+      .split("\n")
+      .filter((n) => n.startsWith("user."));
+  const value = (name, file) => sh(`/usr/bin/xattr -p ${name} ${file}`).trim();
+  sh("echo hi > q && /usr/bin/xattr -w user.k v q && mv q r");
+  assert.equal(value("user.k", "r"), "v");
+  sh("cp r s");
+  assert.equal(value("user.k", "s"), "v");
+  sh("rm r s");
+  sh("echo hi > f && /usr/bin/xattr -w user.k v f");
+  sh("echo old > g && /usr/bin/xattr -w user.old w g && mv f g");
+  assert.deepEqual(ours("g"), ["user.k"]);
+  sh("echo 1 > p && /usr/bin/xattr -w user.k v p && echo 2 > o && mv o p");
+  assert.deepEqual(ours("p"), []);
+  sh("mkdir m && echo in > m/x && /usr/bin/xattr -w user.k d m");
+  sh("/usr/bin/xattr -w user.k x m/x && mv m n");
+  assert.equal(value("user.k", "n"), "d");
+  assert.equal(value("user.k", "n/x"), "x");
+  assert.deepEqual(
+    sh("ls -A")
+      .split("\n")
+      .filter((n) => n.startsWith("._")),
+    [],
+  );
+  // A fork has the files without them, as ovnfs's has.
+  l.ok("fork", "c", "e");
+  const forked = spawnSync("/usr/bin/xattr", [join(l.root, "work/e/g")], { encoding: "utf8" });
+  assert.doesNotMatch(forked.stdout, /user\./);
 });

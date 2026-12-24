@@ -12,6 +12,8 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
     }
     let r = p.record(what)?
     let x = Export.empty(what, p.own_folder(r), p.store(what))
+    x.dropped_file = std.path.join(std.path.join(p.state, what), "dropped")
+    for path in gone_paths(x.dropped_file)? { x.dropped.insert(path.clone(), true) }
     if !r.lazy {
         for path in items(Repo { store: x.store.clone(), tree: "/" }.git(["ls-tree", "-r", "-z", "--name-only", r.base.clone()])?) {
             if (std.path.file_name(path) ?? "").starts_with("._") { x.kept.insert(path.clone(), true) }
