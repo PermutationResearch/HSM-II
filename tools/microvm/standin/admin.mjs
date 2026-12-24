@@ -2,7 +2,7 @@
 // own housekeeping.
 import assert from "node:assert/strict";
 import { execFile, execSync } from "node:child_process";
-import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
@@ -980,10 +980,22 @@ const objectStore = async () => {
       const name = decodeURIComponent(q.url.split("?")[0].slice("/bucket/".length));
       if (url.searchParams.get("list-type")) {
         const prefix = url.searchParams.get("prefix");
-        const all = [...held].filter(([k]) => k.startsWith(prefix)).sort();
+        let all = [...held].filter(([k]) => k.startsWith(prefix)).sort();
+        // With a delimiter, what is further down is named by its folder alone.
+        const folders = new Set();
+        if (url.searchParams.get("delimiter") === "/") {
+          all = all.filter(([k]) => {
+            const slash = k.indexOf("/", prefix.length);
+            if (slash >= 0) folders.add(k.slice(0, slash + 1));
+            return slash < 0;
+          });
+        }
         const one = ([k, v]) =>
-          `<Contents><Key>${k.replaceAll("&", "&amp;")}</Key><ETag>&quot;${createHash("md5").update(v).digest("hex")}&quot;</ETag><Size>${v.length}</Size></Contents>`;
-        return a.end(`<ListBucketResult>${all.map(one).join("")}</ListBucketResult>`);
+          `<Contents><Key>${k.replaceAll("&", "&amp;")}</Key><LastModified>2026-01-02T03:04:05.000Z</LastModified><ETag>&quot;${createHash("md5").update(v).digest("hex")}&quot;</ETag><Size>${v.length}</Size></Contents>`;
+        const under = (k) => `<CommonPrefixes><Prefix>${k}</Prefix></CommonPrefixes>`;
+        return a.end(
+          `<ListBucketResult>${all.map(one).join("")}${[...folders].map(under).join("")}</ListBucketResult>`,
+        );
       }
       const upload = url.searchParams.get("uploadId");
       if (q.method === "POST" && url.searchParams.has("uploads")) {
@@ -1013,7 +1025,14 @@ const objectStore = async () => {
       if (q.method === "PUT") held.set(name, Buffer.concat(body));
       else if (q.method === "DELETE") held.delete(name);
       else if (!held.has(name)) return a.writeHead(404).end();
-      else return a.end(held.get(name));
+      else {
+        const whole = held.get(name);
+        const [, from, to] = q.headers.range?.match(/bytes=(\d+)-(\d+)/) ?? [];
+        if (from === undefined) return a.end(whole);
+        seen.push(`RANGE ${name} ${from}-${to}`);
+        if (Number(from) >= whole.length) return a.writeHead(416).end();
+        return a.writeHead(206).end(whole.subarray(Number(from), Number(to) + 1));
+      }
       a.end();
     });
   });
@@ -1134,57 +1153,113 @@ await step(
   90_000,
 );
 await step(
-  "volumes and mounted buckets of an object store",
+  "volumes and buckets of an object store are folders, fetched as they are read",
   async () => {
     const store = await objectStore();
     await restart(`${store.env} MICROVM_VOLUME_STORE=s3://bucket/vols`);
-    const home = process.env.MICROVM_HOME;
-    const sh = (words) => execSync(`sudo sh -c '${words}'`, { encoding: "utf8" });
     const text = (key) => store.held.get(key)?.toString();
-    // A volume is what is under its prefix: what another Mac put there is in it.
-    store.held.set("vols/local/cloud-data/from/cloud.txt", Buffer.from("cloud"));
-    store.held.set("vols/local/cloud-data/../../escape", Buffer.from("no"));
+    const put = (key, value) => store.held.set(`vols/local/cloud-data/${key}`, Buffer.from(value));
+    put("from/cloud.txt", "cloud");
+    const big = randomBytes(9 * 1024 * 1024);
+    put("big", big);
+    put("../../escape", "no");
     const volume = await Volume.create("cloud-data");
     assert.equal(await volume.readFile("/from/cloud.txt"), "cloud");
     await volume.writeFile("/made.txt", "here");
     assert.equal(text("vols/local/cloud-data/made.txt"), "here");
-    // What a machine writes goes up when it stops. Its folder is what it shares.
+
+    store.seen.length = 0;
     const holder = await Sandbox.create("base", {
-      timeoutMs: 60_000,
+      timeoutMs: 120_000,
       volumeMounts: { "/data": volume },
     });
-    const dir = `${home}/volumes/cloud-data`;
-    sh(
-      `echo -n from-the-guest >${dir}/guest.txt; rm ${dir}/made.txt; ln -s /etc/hostname ${dir}/link`,
+    const run = async (words) =>
+      (
+        await holder.commands.run(words).catch((e) => {
+          throw new Error(`${words}: ${e.stderr}`);
+        })
+      ).stdout;
+    const got = () => store.seen.filter((s) => s.includes("/big"));
+    // Nothing of a file is fetched before it is read, and then only what is.
+    assert.equal(
+      await run("stat -c %s /data/big; ls /data"),
+      `${big.length}\nbig\nfrom\nmade.txt\n`,
     );
-    assert.equal(text("vols/local/cloud-data/guest.txt"), undefined);
-    await holder.kill();
+    assert.deepEqual(got(), []);
+    const hash = createHash("sha256")
+      .update(big.subarray(5 << 20, (5 << 20) + 4096))
+      .digest("hex");
+    assert.equal(
+      await run("dd if=/data/big bs=4096 skip=1280 count=1 status=none | sha256sum"),
+      `${hash}  -\n`,
+    );
+    assert.ok(
+      got().some((s) => s.startsWith("RANGE ") && !s.includes(" 0-")),
+      got().join(),
+    );
+    assert.ok(!got().some((s) => s.startsWith("RANGE ") && s.includes(" 0-")), got().join());
+    const whole = createHash("sha256").update(big).digest("hex");
+    assert.equal(await run("sha256sum </data/big"), `${whole}  -\n`);
+    // What another writes is seen by the machine that runs.
+    put("late.txt", "later");
+    await pause(1500);
+    assert.equal(await run("cat /data/late.txt /data/from/cloud.txt"), "latercloud");
+    // What the machine writes is in the store once the file is closed.
+    await run("printf from-the-guest >/data/guest.txt");
     assert.equal(text("vols/local/cloud-data/guest.txt"), "from-the-guest");
+    await run("printf +more >>/data/guest.txt && rm /data/made.txt");
+    assert.equal(text("vols/local/cloud-data/guest.txt"), "from-the-guest+more");
     assert.equal(text("vols/local/cloud-data/made.txt"), undefined);
-    assert.equal(text("vols/local/cloud-data/link"), undefined);
-    assert.equal(text("vols/local/cloud-data/from/cloud.txt"), "cloud");
+    assert.equal(await volume.readFile("/guest.txt"), "from-the-guest+more");
+    // Folders: an empty one is kept by an object that stands for it.
+    await run("mkdir /data/d && printf a >/data/d/f && mv /data/d/f /data/d/g");
+    assert.equal(text("vols/local/cloud-data/d/g"), "a");
+    assert.equal(text("vols/local/cloud-data/d/f"), undefined);
+    await run("rm /data/d/g");
+    assert.equal(await run("ls -d /data/d && ls /data/d"), "/data/d\n");
+    await run("rmdir /data/d");
+    assert.ok(![...store.held.keys()].some((k) => k.startsWith("vols/local/cloud-data/d/")));
+    // `mv` of a folder copies it, file by file.
+    await run("mkdir /data/e && printf b >/data/e/f && mv /data/e /data/h");
+    assert.equal(text("vols/local/cloud-data/h/f"), "b");
+    assert.equal(text("vols/local/cloud-data/e/f"), undefined);
+    await assert.rejects(holder.commands.run("ln -s /etc/hostname /data/link"));
+    await assert.rejects(Volume.destroy(volume.volumeId), /has the volume/);
+    // After a pause it is mounted again.
+    await holder.pause();
+    const back = await Sandbox.connect(holder.sandboxId);
+    assert.equal((await back.commands.run("cat /data/guest.txt")).stdout, "from-the-guest+more");
+    await back.kill();
     await Volume.destroy(volume.volumeId);
     assert.ok(![...store.held.keys()].some((k) => k.startsWith("vols/local/cloud-data/from")));
 
-    const mount = async (mode, headers = user) =>
+    const mount = (mode, headers = user) =>
       api("POST", "/sandboxes", headers, {
         templateID: "base",
         timeout: 60,
         vmonS3Mounts: [{ bucket: "bucket", prefix: `${mode}-set`, path: "/mnt/set", mode }],
       });
-    const folder = () => sh(`ls -d ${home}/mounts/*[0-9]`).trim();
     for (const mode of ["ro", "overlay", "writeback"]) {
       store.held.set(`${mode}-set/in.txt`, Buffer.from("in"));
       const made = await mount(mode);
       assert.equal(made.status, 201, made.text);
-      const at = folder();
-      assert.equal(sh(`cat ${at}/in.txt`), "in");
-      const about = sh(`cat ${home}/machines/${made.json.sandboxID}/about.json`);
-      assert.match(about, mode === "ro" ? /"rw":false/ : /"rw":true/);
-      sh(`echo -n out >${at}/out.txt`);
-      assert.equal((await api("DELETE", `/sandboxes/${made.json.sandboxID}`)).status, 204);
-      assert.equal(text(`${mode}-set/out.txt`), mode === "writeback" ? "out" : undefined, mode);
-      assert.equal(sh(`ls ${home}/mounts`), "", mode);
+      const box = await Sandbox.connect(made.json.sandboxID);
+      const sh = async (words) => (await box.commands.run(words)).stdout;
+      assert.equal(await sh("cat /mnt/set/in.txt"), "in");
+      if (mode === "ro") {
+        await assert.rejects(sh("printf out >/mnt/set/out.txt"), /exit status/);
+        await assert.rejects(sh("rm /mnt/set/in.txt"), /exit status/);
+      } else {
+        await sh("printf out >/mnt/set/out.txt && rm /mnt/set/in.txt");
+        assert.equal(await sh("ls /mnt/set && cat /mnt/set/out.txt"), "out.txt\nout");
+        await box.pause();
+        await Sandbox.connect(made.json.sandboxID);
+        assert.equal(await sh("ls /mnt/set && cat /mnt/set/out.txt"), "out.txt\nout");
+      }
+      const written = mode === "writeback";
+      assert.equal(text(`${mode}-set/out.txt`), written ? "out" : undefined, mode);
+      assert.equal(text(`${mode}-set/in.txt`), written ? undefined : "in", mode);
+      await box.kill();
     }
     // The keys are the operator's, so a team cannot.
     const team = { "X-API-KEY": cli("team", "key", cli("team", "create", "mounters"), "ci") };

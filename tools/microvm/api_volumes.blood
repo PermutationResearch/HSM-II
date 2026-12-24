@@ -147,7 +147,7 @@ priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if path.is_empty() { fail wrong("path is needed") }
     // In an object store, a volume that no machine can write to is brought up to
     // date first, and a change is sent at once.
-    let store = if in_use(name, "") { "" } else { volume_store(name) }
+    let store = volume_store(name)
     if !store.is_empty() { bring_down(store, volume_dir(name)?)? }
     let at = inside_volume(name, path)?
     let what = seg[2].clone()

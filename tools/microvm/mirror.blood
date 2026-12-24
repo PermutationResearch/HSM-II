@@ -1,7 +1,7 @@
-/// A folder that stands for a prefix of an object store. It is brought up to
-/// date before a machine gets it, and what changed is sent back when the machine
-/// is done. Both happen only while no machine can write in the folder, so a link
-/// in it cannot be swapped under us; links are neither followed nor sent.
+/// A folder that stands for a volume in an object store, for the server's own
+/// calls on its files; a machine has the volume mounted (remote.blood). It is
+/// brought up to date before a call, and what changed is sent after it. Only the
+/// server writes in the folder, and links are neither followed nor sent.
 ///
 /// Beside the folder, where no machine sees it, a list says what each file was
 /// when both sides last agreed: that tells which side has changed since.
@@ -135,38 +135,9 @@ pub fn volume_store(name: str) -> str needs { std.sys.Env } {
     "${if at.ends_with("/") { at[0..at.len() - 1u64].clone() } else { at }}/${if team.is_empty() { "local" } else { team }}/$name"
 }
 
-/// Whether a machine that runs has the volume, and so may be writing to it.
-pub fn in_use(name: str, but: str) -> bool needs { Stay } {
-    for l in listed() {
-        if l.state != "running" || l.name == but { continue }
-        let k = kind_in(std.path.join(machines(), l.name)) ?? continue
-        for s in k.shares { if s.volume == name { return true } }
-    }
-    false
-}
-
-/// After a machine has stopped or paused: sends back what it wrote.
-pub fn send_shares(k: Kind, name: str, dir: str, over: bool) needs { Stay } {
-    for s in k.shares {
-        let sent = !(!s.keep.is_empty() && (s.volume.is_empty() || !in_use(s.volume, name))) || try {
-            send_up(s.keep, s.folder)?
-            true
-        } catch {
-            Refused { why } => { log_line(dir, "error", "what was written to ${s.at} did not reach ${s.keep}, and is kept in ${s.folder}: $why"); false },
-            std.sys.IoError { .. } => { log_line(dir, "error", "what was written to ${s.at} did not reach ${s.keep}, and is kept in ${s.folder}"); false },
-        }
-        // A bucket's folder was made for this machine alone.
-        if over && s.mounted && sent {
-            let _ = try std.sys.Fs.remove_tree(s.folder)
-            let _ = try std.sys.Fs.remove("${s.folder}.held")
-        }
-    }
-}
-
-/// s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw], as a folder of its own that
-/// holds what the bucket does. Only the operator's machines have these, as
-/// they are reached with the operator's keys.
-pub fn bucket_share(text: str) -> Share needs { Stay } fails { Refused, std.sys.IoError } {
+/// s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw]. Only the operator's machines
+/// have these, as they are reached with the operator's keys.
+pub fn bucket_mount(text: str) -> RemoteMount needs { std.sys.Env } fails { Refused } {
     if !current_team().is_empty() { fail Refused { why: "a team cannot mount a bucket, as the keys are the operator's" } }
     let mode = "ro"
     let rest = text.clone()
@@ -174,12 +145,9 @@ pub fn bucket_share(text: str) -> Share needs { Stay } fails { Refused, std.sys.
     let colon = std.text.rfind(rest, ":/") ?? fail Refused { why: "write --bucket as s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw], not $text" }
     let at = rest[0..colon].clone()
     let _ = store_of(at)?
-    let top = std.path.join(home(), "mounts")
-    if !there(top) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(top, 448)? }
-    let folder = std.path.join(top, "${std.sys.Clock.wall().ns}")
-    std.sys.Fs.create_dir_mode(folder, 493)?
-    bring_down(at, folder)?
-    Share { folder: std.sys.Fs.resolve(folder)?, at: rest[colon + 1u64..rest.len()].clone(), rw: mode != "ro", keep: if mode == "rw" { at.clone() } else { "" }, mounted: true }
+    let place = rest[colon + 1u64..rest.len()].clone()
+    if !plain_name(place) { fail Refused { why: "the place of a bucket is a path such as /mnt/set, not $place" } }
+    RemoteMount { store: at, at: place, mode: if mode == "rw" { "writeback" } else { mode } }
 }
 
 test "names that stay inside" {

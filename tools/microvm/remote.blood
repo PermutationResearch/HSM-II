@@ -1,0 +1,424 @@
+/// The host end of a bucket that is a folder of a machine. One process for each,
+/// for as long as the machine runs: the guest's file system asks it for one
+/// thing at a time, and it asks the object store, with the keys, which so stay
+/// here. Nothing is fetched before a program asks for it.
+namespace microvm
+
+/// A prefix of an object store at a place in a machine.
+@derive(std.Json)
+pub struct RemoteMount {
+    pub store: str
+    pub at: str
+    /// "ro"; "writeback", which sends what is written; or "overlay", which keeps
+    /// it for this machine alone.
+    pub mode: str = "ro"
+    /// The name of the volume this is, if it is one.
+    pub volume: str = ""
+}
+
+/// How long a listing is believed, and how much is fetched at once.
+priv const LISTED_FOR: i64 = 1_000_000_000i64
+priv const BLOCK: u64 = 4_194_304u64
+
+/// What differs from the store: files that were written, by the place of their
+/// copy here; and in an overlay, what was removed and the folders that were made.
+@derive(std.Json)
+priv struct Layer {
+    files: std.Map<str, str> = std.Map.new()
+    gone: std.Map<str, bool> = std.Map.new()
+    folders: std.Map<str, bool> = std.Map.new()
+    next: u64 = 0u64
+}
+
+priv struct Live {
+    st: Store
+    mode: str
+    /// Where the copies of written files are.
+    keep: str
+    work: str
+    layer: Layer = Layer {}
+    /// Written and not yet sent.
+    dirty: std.Map<str, bool> = std.Map.new()
+    /// The last folder that was listed, and when.
+    listed_in: str = ""
+    listed_at: i64 = 0i64
+    listed: Vec<StoreItem> = []
+    /// The last part of an object that was fetched.
+    block_of: str = ""
+    block_at: u64 = 0u64
+    block: Vec<u8> = []
+}
+
+/// The answer to one question: what the system calls the error, or 0, and what
+/// comes with it.
+priv struct GuestAnswer { error: u32 = 0u32, body: Vec<u8> = [] }
+
+priv fn no(error: u32) -> GuestAnswer { GuestAnswer { error } }
+
+priv fn folder_of(path: str) -> str {
+    let i = std.text.rfind(path, "/") ?? return ""
+    path[0..i].clone()
+}
+priv fn name_of_path(path: str) -> str {
+    let i = std.text.rfind(path, "/") ?? return path.clone()
+    path[i + 1u64..path.len()].clone()
+}
+
+/// What is in a folder: the store's, with what differs from it.
+priv fn holds(mut l: Live, folder: str) -> Vec<StoreItem> needs { Stay } fails { Refused, std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns
+    if l.listed_at == 0i64 || l.listed_in != folder || now - l.listed_at > LISTED_FOR {
+        l.listed = level(l.st, if folder.is_empty() { "" } else { "$folder/" }, l.work)?
+        l.listed_in = folder.clone()
+        l.listed_at = now
+    }
+    let out: Vec<StoreItem> = []
+    let seen: std.Map<str, bool> = std.Map.new()
+    for k in l.layer.files.keys_view() {
+        if folder_of(k) != folder { continue }
+        let file = l.layer.files.get_cloned(k) ?? continue
+        let s = std.sys.Fs.stat(file)?
+        seen.insert(name_of_path(k), true)
+        out.push(StoreItem { name: name_of_path(k), size: s.len, mtime: (s.modified.ns / 1_000_000_000).to_u64() })
+    }
+    for k in l.layer.folders.keys_view() {
+        if folder_of(k) != folder || seen.contains(name_of_path(k)) { continue }
+        seen.insert(name_of_path(k), true)
+        out.push(StoreItem { name: name_of_path(k), folder: true })
+    }
+    for i in l.listed {
+        // A folder's own marker, and names that no folder can have.
+        if i.name.is_empty() || i.name == "." || i.name == ".." || seen.contains(i.name) { continue }
+        if l.layer.gone.contains(if folder.is_empty() { i.name.clone() } else { "$folder/${i.name}" }) { continue }
+        seen.insert(i.name.clone(), true)
+        out.push(StoreItem { name: i.name.clone(), folder: i.folder, size: i.size, mtime: i.mtime, tag: i.tag.clone() })
+    }
+    out
+}
+
+priv fn find_item(mut l: Live, path: str) -> Option<StoreItem> needs { Stay } fails { Refused, std.sys.IoError } {
+    if path.is_empty() { return .Some(StoreItem { name: "", folder: true }) }
+    let name = name_of_path(path)
+    for i in holds(mut l, folder_of(path))? { if i.name == name { return .Some(StoreItem { name: i.name.clone(), folder: i.folder, size: i.size, mtime: i.mtime, tag: i.tag.clone() }) } }
+    .None
+}
+
+/// A new file of our own to keep what is written in.
+priv fn new_copy(mut l: Live) -> str needs { Stay } {
+    l.layer.next += 1u64
+    let file = std.path.join(l.keep, "f${l.layer.next}")
+    let _ = try std.sys.Fs.remove(file)
+    make_file(file)
+    file
+}
+
+/// The copy of a file that is about to be written to, fetched first unless it is
+/// to be emptied. None when there is no such file.
+priv fn staged(mut l: Live, path: str, empty: bool) -> Option<str> needs { Stay } fails { Refused, std.sys.IoError } {
+    if l.layer.files.get_cloned(path) is .Some(f) { return .Some(f) }
+    let item = find_item(mut l, path)? ?? return .None
+    if item.folder { return .None }
+    let file = new_copy(mut l)
+    if !empty && !fetch_object(l.st, path, file, l.work)? { return .None }
+    l.layer.files.insert(path.clone(), file.clone())
+    .Some(file)
+}
+
+/// Sends a written file to the store.
+priv fn send_file_of(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if l.mode != "writeback" || !l.dirty.contains(path) { return }
+    let file = l.layer.files.get_cloned(path) ?? return
+    put_object(l.st, path, file, l.work)?
+    let _ = l.dirty.remove(path)
+    l.listed_at = 0i64
+    l.block_of = ""
+}
+
+/// Forgets the copy of a file that the store has as it is.
+priv fn drop_copy(mut l: Live, path: str) needs { Stay } {
+    if l.mode != "writeback" || l.dirty.contains(path) { return }
+    if l.layer.files.remove(path) is .Some(file) { let _ = try std.sys.Fs.remove(file) }
+    l.listed_at = 0i64
+}
+
+/// Takes a file away. A folder that had nothing else stays, by an object that
+/// stands for it, as an empty one would.
+priv fn take_away(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let _ = l.dirty.remove(path)
+    let _ = l.layer.files.remove(path)
+    l.listed_at = 0i64
+    l.block_of = ""
+    let folder = folder_of(path)
+    if l.mode == "writeback" {
+        delete_object(l.st, path, l.work)?
+        if !folder.is_empty() && holds(mut l, folder)?.is_empty() { mark_folder(mut l, folder)? }
+    } else {
+        l.layer.gone.insert(path.clone(), true)
+        if !folder.is_empty() { l.layer.folders.insert(folder.clone(), true) }
+    }
+}
+
+priv fn mark_folder(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let empty = new_copy(mut l)
+    put_object(l.st, "$path/", empty, l.work)?
+    let _ = try std.sys.Fs.remove(empty)
+    l.listed_at = 0i64
+}
+
+priv fn number_le(n: u64, width: u64, mut out: Vec<u8>) { for i in 0..width { out.push(((n >> (8u64 * i)) & 255u64).to_u8()) } }
+
+priv fn item_bytes(i: StoreItem, mut out: Vec<u8>) {
+    out.push(if i.folder { 100u8 } else { 102u8 })
+    number_le(i.size, 8u64, mut out)
+    number_le(i.mtime, 8u64, mut out)
+}
+
+priv fn local_read(file: str, at: u64, n: u64) -> Vec<u8> needs { Stay } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    let into = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, at, n, mut into)
+    std.sys.Fs.close(move fd)?
+    let _ = read?
+    let out: Vec<u8> = []
+    out.push_bytes(into.view_of())
+    out
+}
+
+priv fn read_of(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    if l.layer.files.get_cloned(path) is .Some(file) { return GuestAnswer { body: local_read(file, at, n)? } }
+    let item = find_item(mut l, path)? ?? return no(2u32)
+    if at >= item.size { return GuestAnswer {} }
+    let want = std.num.min(n, item.size - at)
+    // The object's tag is part of the block's name, so that a new one is fetched.
+    let of = "${item.tag} $path"
+    if l.block_of != of || at < l.block_at || at + want > l.block_at + l.block.len() {
+        l.block = read_range(l.st, path, at, std.num.max(want, std.num.min(BLOCK, item.size - at)), l.work)?
+        l.block_of = of
+        l.block_at = at
+    }
+    let out: Vec<u8> = []
+    let from = at - l.block_at
+    out.push_bytes(l.block[from..std.num.min(l.block.len(), from + want)])
+    GuestAnswer { body: out }
+}
+
+priv fn write_of(mut l: Live, path: str, at: u64, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    if l.mode == "ro" { return no(30u32) }
+    let file = staged(mut l, path, false)? ?? return no(2u32)
+    let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
+    let went = try std.sys.Fs.write_at(fd, at, data)
+    std.sys.Fs.close(move fd)?
+    if !(went is .Ok(n) && n == data.len()) { return no(28u32) }
+    l.dirty.insert(path.clone(), true)
+    GuestAnswer {}
+}
+
+priv fn resize(mut l: Live, path: str, size: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    if l.mode == "ro" { return no(30u32) }
+    let file = staged(mut l, path, size == 0u64)? ?? return no(2u32)
+    let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
+    let went = try std.os.ftruncate(mut fd, size)
+    std.sys.Fs.close(move fd)?
+    if went is .Err(_) { return no(27u32) }
+    l.dirty.insert(path.clone(), true)
+    send_file_of(mut l, path)?
+    GuestAnswer {}
+}
+
+priv fn rename_of(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    let item = find_item(mut l, from)? ?? return no(2u32)
+    // A folder would be one request for each of its files; `mv` then copies it.
+    if item.folder { return no(18u32) }
+    if find_item(mut l, to)? is .Some(i) && i.folder { return no(21u32) }
+    let file = staged(mut l, from, false)? ?? return no(2u32)
+    let _ = l.layer.files.remove(from)
+    l.layer.files.insert(to.clone(), file.clone())
+    let _ = l.layer.gone.remove(to)
+    l.dirty.insert(to.clone(), true)
+    send_file_of(mut l, to)?
+    take_away(mut l, from)?
+    drop_copy(mut l, to)
+    GuestAnswer {}
+}
+
+/// Answers one question of the guest's file system.
+priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    let changes = what == 99u8 || what == 109u8 || what == 117u8 || what == 100u8 || what == 110u8
+    if changes && l.mode == "ro" { return no(30u32) }
+    // s: what is at this path
+    if what == 115u8 {
+        let item = find_item(mut l, path)? ?? return no(2u32)
+        let out: Vec<u8> = []
+        item_bytes(item, mut out)
+        return GuestAnswer { body: out }
+    }
+    // l: what is in this folder
+    if what == 108u8 {
+        let out: Vec<u8> = []
+        for i in holds(mut l, path)? {
+            item_bytes(StoreItem { name: "", folder: i.folder, size: i.size, mtime: i.mtime }, mut out)
+            out.push_bytes(std.bytes.of_str(i.name))
+            out.push(0u8)
+        }
+        return GuestAnswer { body: out }
+    }
+    // r, w, t: read, write, set the size
+    if what == 114u8 { return read_of(mut l, path, at, size)? }
+    if what == 119u8 { return write_of(mut l, path, at, data)? }
+    if what == 116u8 { return resize(mut l, path, at)? }
+    // c: a new file
+    if what == 99u8 {
+        let _ = l.layer.gone.remove(path)
+        l.layer.files.insert(path.clone(), new_copy(mut l))
+        l.dirty.insert(path.clone(), true)
+        return GuestAnswer {}
+    }
+    // f: a file is closed, or is to be safe; z: nobody has it open any more
+    if what == 102u8 || what == 122u8 {
+        send_file_of(mut l, path)?
+        if what == 122u8 { drop_copy(mut l, path) }
+        return GuestAnswer {}
+    }
+    // u: remove a file
+    if what == 117u8 {
+        let item = find_item(mut l, path)? ?? return no(2u32)
+        if item.folder { return no(21u32) }
+        take_away(mut l, path)?
+        return GuestAnswer {}
+    }
+    // m, d: make and remove a folder
+    if what == 109u8 {
+        if find_item(mut l, path)? is .Some(_) { return no(17u32) }
+        let _ = l.layer.gone.remove(path)
+        if l.mode == "writeback" { mark_folder(mut l, path)? } else { l.layer.folders.insert(path.clone(), true) }
+        return GuestAnswer {}
+    }
+    if what == 100u8 {
+        let item = find_item(mut l, path)? ?? return no(2u32)
+        if !item.folder { return no(20u32) }
+        if !holds(mut l, path)?.is_empty() { return no(39u32) }
+        if l.mode == "writeback" { delete_object(l.st, "$path/", l.work)? } else { l.layer.gone.insert(path.clone(), true); let _ = l.layer.folders.remove(path) }
+        l.listed_at = 0i64
+        return GuestAnswer {}
+    }
+    // n: a new name
+    if what == 110u8 { return rename_of(mut l, path, other)? }
+    no(38u32)
+}
+
+priv fn word_end(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() && b[i] != 0u8 { i += 1u64 }
+    i
+}
+
+/// Takes one question apart and answers it. A store that fails is an error of
+/// input and output in the machine, and a line in its log.
+priv fn answered_question(mut l: Live, dir: str, q: [u8]) -> Vec<u8> needs { Stay } {
+    let said = GuestAnswer { error: 5u32 }
+    if q.len() >= 15u64 {
+        let at = number(q[1u64..9u64])
+        let size = number(q[9u64..13u64])
+        let a = word_end(q, 13u64)
+        let b = word_end(q, a + 1u64)
+        let path = std.text.from_utf8_lossy(q[13u64..a])
+        let other = std.text.from_utf8_lossy(q[a + 1u64..b])
+        try { said = told(mut l, q[0], at, size, path, other, q[b + 1u64..q.len()])? } catch {
+            Refused { why } => log_line(dir, "error", "${l.st.bucket}: $why"),
+            std.sys.IoError { kind, path } => log_line(dir, "error", "${l.st.bucket}: $path: ${kind.message()}"),
+        }
+        // In an overlay what differs has to last as long as the machine.
+        if l.mode == "overlay" { let _ = try std.sys.Fs.write_atomic(std.path.join(l.keep, "layer.json"), std.bytes.of_str(std.json.encode(l.layer))) }
+    }
+    let out: Vec<u8> = []
+    number_le(said.body.len() + 4u64, 4u64, mut out)
+    number_le(said.error.to_u64(), 4u64, mut out)
+    out.push_bytes(said.body.view_of())
+    out
+}
+
+priv fn mark_of(dir: str, index: u64) -> str { std.path.join(dir, "mounted-$index") }
+
+/// Serves one mount of a machine until the machine stops or pauses.
+pub fn serve_mount(name: str, index: u64, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if index >= k.remote.len() { fail Refused { why: "$name has no such mount" } }
+    let m = k.remote[index].clone()
+    let why = ""
+    try { serve_live(name, dir, m, mark_of(dir, index), me)? } catch {
+        Refused { why: said } => why = said.clone(),
+        std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+    }
+    // Who waits for the mount reads why there is none.
+    if !why.is_empty() && !there(mark_of(dir, index)) && there(dir) { std.sys.Fs.write_atomic(mark_of(dir, index), std.bytes.of_str(why))? }
+}
+
+priv fn serve_live(name: str, dir: str, m: RemoteMount, mark: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let keep = if m.mode == "overlay" { "$mark.layer" } else { work.clone() }
+    if !there(keep) { std.sys.Fs.create_dir_mode(keep, 448)? }
+    let l = Live { st: store_of(m.store)?, mode: m.mode.clone(), keep, work: work.clone() }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(l.keep, "layer.json"))
+    if read is .Some(text) {
+        let made = try std.json.decode<Layer>(text)
+        if made is .Ok(x) { l.layer = x.clone() }
+    }
+    let o = Order { words: ["\x01mount", m.at.clone(), if m.mode == "ro" { "1" } else { "0" }, "${Machine.user()}"], folder: "/", user: "root", quiet: true }
+    let c = command_in(name, move o, me)?
+    defer { leave(c.line) }
+    let came = std.bytes.Bytes.new()
+    let back = std.bytes.Bytes.new()
+    let said = ""
+    while !c.over {
+        while next_piece(mut c)? is .Some(f) {
+            if f.kind == OUT { came.push_bytes(f.body.view_of()) } else { said = "$said${std.text.from_utf8_lossy(f.body.view_of())}" }
+        }
+        while came.len() >= 4u64 {
+            let n = number(came.view_of()[0u64..4u64])
+            if came.len() < 4u64 + n { break }
+            if n >= 1u64 && came.view_of()[4] == 33u8 {
+                std.sys.Fs.write_atomic(mark, [])?
+                back.push_bytes([4u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+            } else {
+                let answer = answered_question(mut l, dir, came.view_of()[4u64..4u64 + n])
+                back.push_bytes(answer.view_of())
+            }
+            came.consume(4u64 + n)
+        }
+        while !back.is_empty() && c.ahead < AHEAD - 65_536 {
+            let n = std.num.min(back.len(), 32_768u64)
+            let _ = give_input(mut c, back.view_of()[0u64..n])
+            back.consume(n)
+        }
+        if wait([c.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(c.line, mut c.box) && c.box.at >= c.box.held.len() { break }
+    }
+    // What a program had written and not closed still goes.
+    let left: Vec<str> = []
+    for k in l.dirty.keys_view() { left.push(k.clone()) }
+    for path in left { send_file_of(mut l, path)? }
+    if c.over && !said.is_empty() { fail Refused { why: std.text.trim(said) } }
+}
+
+/// Starts the process of one mount and waits until the folder is there.
+pub fn mount_up(dir: str, name: str, index: u64, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let mark = mark_of(dir, index)
+    let _ = try std.sys.Fs.remove(mark)
+    alone(me, ["mount", name.clone(), "$index"])?
+    for _ in 0..600 {
+        let read: Option<str> = try std.sys.Fs.read_text(mark)
+        if read is .Some(why) {
+            if why.is_empty() { return }
+            fail Refused { why: "the bucket cannot be mounted: $why" }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Refused { why: "the bucket was not mounted within half a minute" }
+}
+
+/// All mounts of a machine, after it started or went on.
+pub fn mounts_up(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let k = kind_in(dir) ?? return
+    for i in 0..k.remote.len() { mount_up(dir, name, i, me)? }
+}

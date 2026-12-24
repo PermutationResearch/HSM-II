@@ -140,8 +140,6 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let _ = try std.sys.Net.close(move door)
     let _ = try std.sys.Net.close(move control)
     for p in [at, beside] { let _ = try std.sys.Fs.remove(p) }
-    // The machine can write no more.
-    send_shares(k, name, dir, ended is .Over)
     if ended is .Over && there(dir) { std.sys.Fs.remove_tree(dir)? }
 }
 
@@ -232,7 +230,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
             }
             if who_has(peers.view_of(), f.channel) is .Some(i) {
                 say_to(mut peers[i], f.kind, f.body.view_of())
-                if f.kind == EXIT { peers[i].leaving = !peers[i].control; peers[i].channel = 0u8; if h.kind.once { over = true } }
+                if f.kind == EXIT { peers[i].leaving = !peers[i].control; peers[i].channel = 0u8; if h.kind.once && !peers[i].quiet { over = true } }
                 continue
             }
             for i in 0..doing.jobs.len() {
@@ -360,7 +358,6 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
             // Nobody may find a machine that is no longer there, so it goes before the answer.
             let _ = try std.sys.Fs.remove(std.path.join(h.dir, "line"))
             Machine.end()
-            send_shares(h.kind, h.name, h.dir, e is .Over)
             if e is .Paused { log_line(h.dir, "info", "the machine was paused") }
             if !h.kind.quiet && !h.kind.once { emit(if e is .Paused { "sandbox.lifecycle.paused" } else { "sandbox.lifecycle.killed" }, h.name, life_in(h.dir).template, reason) }
             if e is .Over { let _ = try std.sys.Fs.remove_tree(h.dir) }

@@ -12,10 +12,6 @@ pub struct Share {
     pub rw: bool = false
     /// The name of the volume this is, if it is one.
     pub volume: str = ""
-    /// Where in an object store what is written here goes back to.
-    pub keep: str = ""
-    /// The folder was made for this machine, from a bucket.
-    pub mounted: bool = false
 }
 
 /// How a machine was made. A saved one can only go on with exactly this.
@@ -23,6 +19,8 @@ pub struct Share {
 pub struct Kind {
     /// The first is the project's, at /work.
     pub shares: Vec<Share> = []
+    /// Buckets and volumes of an object store that are folders in it.
+    pub remote: Vec<RemoteMount> = []
     pub disk: str = ""
     /// The disk is the machine's own copy, and keeps what is written to it.
     pub own_disk: bool = false
@@ -152,6 +150,11 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
         if there(rules) && !there(std.path.join(dir, "egress.json")) { std.sys.Fs.write_atomic(std.path.join(dir, "egress.json"), std.sys.Fs.read(rules)?)? }
     }
     raise(dir, name, me)?
+    let mounted = false
+    // A machine without what it was to have goes again.
+    defer { if !mounted { if call(std.path.join(dir, "line")) is .Some(line) { let _ = try { request(line, DROP, [])?; true } catch { Refused { .. } => false } } } }
+    mounts_up(dir, name, me)?
+    mounted = true
 }
 
 /// Starts the keeper of a machine and waits for it.
@@ -204,6 +207,11 @@ priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys
     if call(std.path.join(dir, "line")) is .Some(line) { return line }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name has ended without being paused, such as by a restart of the Mac; throw it away with: microvm stop $name" } }
     raise(dir, name, me)?
+    // One that cannot be mounted again does not keep the machine from going on.
+    try { mounts_up(dir, name, me)? } catch {
+        Refused { why } => log_line(dir, "error", why),
+        std.sys.IoError { kind, path } => log_line(dir, "error", "$path: ${kind.message()}"),
+    }
     call(std.path.join(dir, "line")) ?? fail Refused { why: "$name did not go on" }
 }
 
@@ -254,8 +262,6 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     defer { let _ = try std.sys.Fs.close(move held) }
     let k = kind_in(dir) ?? Kind {}
     if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
-        // Paused: what it wrote to a bucket was sent then; its folder goes now.
-        send_shares(k, name, dir, true)
         if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }

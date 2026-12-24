@@ -1158,6 +1158,234 @@ static int metrics(void) {
   return !whole(1, out, n);
 }
 
+// A bucket as a folder ---------------------------------------------------------
+
+// A file system whose files are elsewhere (FUSE): what the kernel asks of it
+// goes to the host on our output, one question at a time, and the answer comes on
+// our input. The host has the keys and does the work, so nothing of a bucket is
+// in here until a program asks for it.
+
+enum { PIECE = 1 << 17, NODES = 1 << 16 };
+
+// What the kernel knows by number. The first is the folder itself, whose name is empty.
+static char *node_path[NODES];
+static unsigned long node_held[NODES];
+
+static unsigned u32_at(const byte *b) { unsigned v; memcpy(&v, b, 4); return v; }
+static unsigned long u64_at(const byte *b) { unsigned long v; memcpy(&v, b, 8); return v; }
+static void set32(byte *b, unsigned v) { memcpy(b, &v, 4); }
+static void set64(byte *b, unsigned long v) { memcpy(b, &v, 8); }
+
+// Sends a question and waits for its answer: 0 or what the system calls the
+// error, and in `said` what came with it, which the caller frees.
+static int ask(char what, unsigned long at, unsigned size, const char *path, const char *other, const void *data, unsigned n, byte **said, unsigned *said_n) {
+  size_t a = strlen(path) + 1, b = strlen(other) + 1;
+  byte head[17];
+  set32(head, 13 + a + b + n);
+  head[4] = what;
+  set64(head + 5, at);
+  set32(head + 13, size);
+  if (!whole(1, (char *)head, 17) || !whole(1, path, a) || !whole(1, other, b) || !whole(1, data, n)) _exit(1);
+  byte back[8];
+  if (!fill(0, (char *)back, 8)) _exit(0);
+  unsigned len = u32_at(back) - 4;
+  byte *body = malloc(len + 1);
+  if (!body || !fill(0, (char *)body, len)) _exit(1);
+  if (said) *said = body, *said_n = len; else free(body);
+  return u32_at(back + 4);
+}
+
+static long node_of(const char *path) {
+  long free_at = -1;
+  for (long i = 1; i < NODES; i++) {
+    if (!node_path[i]) { if (free_at < 0) free_at = i; continue; }
+    if (!strcmp(node_path[i], path)) return i;
+  }
+  if (free_at < 0) return -1;
+  node_path[free_at] = malloc(strlen(path) + 1);
+  memcpy(node_path[free_at], path, strlen(path) + 1);
+  node_held[free_at] = 0;
+  return free_at;
+}
+
+static void forget(unsigned long node, unsigned long times) {
+  if (node < 2 || node >= NODES || !node_path[node]) return;
+  node_held[node] -= times < node_held[node] ? times : node_held[node];
+  if (!node_held[node]) free(node_path[node]), node_path[node] = 0;
+}
+
+// The kernel's `struct fuse_attr`, from the host's kind, size and time.
+static void attributes(byte *to, unsigned long node, const byte *of, unsigned owner) {
+  int folder = of[0] == 'd';
+  unsigned long size = folder ? 4096 : u64_at(of + 1), when = u64_at(of + 9);
+  memset(to, 0, 88);
+  set64(to, node);
+  set64(to + 8, size);
+  set64(to + 16, (size + 511) / 512);
+  set64(to + 24, when), set64(to + 32, when), set64(to + 40, when);
+  set32(to + 60, folder ? 0040755 : 0100644);
+  set32(to + 64, folder ? 2 : 1);
+  set32(to + 68, owner), set32(to + 72, owner);
+  set32(to + 80, 4096);
+}
+
+static void answer_kernel(int fuse, unsigned long unique, int error, const void *body, unsigned n) {
+  static byte out[16 + PIECE];
+  set32(out, 16 + n);
+  set32(out + 4, -error);
+  set64(out + 8, unique);
+  memcpy(out + 16, body, n);
+  write(fuse, out, 16 + n);
+}
+
+// `struct fuse_entry_out` for a path that the host says is there; nothing is
+// kept by the kernel, so that what others change is seen.
+static int entry_of(const char *path, unsigned owner, byte *out) {
+  byte *said;
+  unsigned n;
+  int e = ask('s', 0, 0, path, "", 0, 0, &said, &n);
+  if (!e && n >= 17) {
+    long node = node_of(path);
+    if (node < 0) e = 12;
+    else {
+      node_held[node]++;
+      memset(out, 0, 40);
+      set64(out, node);
+      attributes(out + 40, node, said, owner);
+    }
+  }
+  free(said);
+  return e;
+}
+
+static int join_path(char *to, const char *folder, const char *name) {
+  size_t a = strlen(folder), b = strlen(name);
+  if (a + b + 2 > 4096) return 0;
+  memcpy(to, folder, a);
+  if (a) to[a++] = '/';
+  memcpy(to + a, name, b + 1);
+  return 1;
+}
+
+// What `opendir` kept: how long, and the host's list of kind, size, time and name.
+struct listing { unsigned n; byte *all; };
+
+static unsigned entries(const struct listing *l, unsigned long from, byte *out, unsigned cap) {
+  unsigned used = 0;
+  unsigned long i = 0;
+  for (unsigned at = 0; at + 17 < l->n; i++) {
+    const char *name = (const char *)l->all + at + 17;
+    unsigned len = strlen(name), size = (24 + len + 7) & ~7u;
+    if (i >= from) {
+      if (used + size > cap) break;
+      memset(out + used, 0, size);
+      set64(out + used, i + 2);
+      set64(out + used + 8, i + 1);
+      set32(out + used + 16, len);
+      set32(out + used + 20, l->all[at] == 'd' ? 4 : 8);
+      memcpy(out + used + 24, name, len);
+      used += size;
+    }
+    at += 18 + len;
+  }
+  return used;
+}
+
+static int mounted_bucket(const char *place, int read_only, unsigned owner) {
+  static byte in[PIECE + 4096], out[PIECE];
+  static char path[4096], to[4096], options[96];
+  umount2(place, 2); // what an earlier one left
+  folders_to(place);
+  int fuse = open("/dev/fuse", RDWR | CLOEXEC);
+  if (fuse < 0) return failed("open", "/dev/fuse");
+  snprintf(options, sizeof options, "fd=%u,rootmode=40000,user_id=0,group_id=0,allow_other", fuse);
+  if (mount("bucket", place, "fuse.microvm", MS_NOSUID | MS_NODEV | (read_only ? MS_RDONLY : 0), options)) return failed("mount", place);
+  node_path[1] = "";
+  ask('!', 0, 0, "", "", 0, 0, 0, 0);
+  for (;;) {
+    long got = read(fuse, in, sizeof in - 1);
+    if (got < 0 && (*__errno_location() == 4 /* interrupted */ || *__errno_location() == 2 /* taken back */)) continue;
+    if (got < 40) return 0; // unmounted
+    in[got] = 0;
+    unsigned what = u32_at(in + 4), n = 0;
+    unsigned long unique = u64_at(in + 8), node = u64_at(in + 16);
+    byte *body = in + 40;
+    const char *here = node < NODES && node_path[node] ? node_path[node] : 0;
+    int e = 0;
+    byte *said = 0;
+    unsigned said_n = 0;
+    memset(out, 0, 256);
+    if (what == 2) { forget(node, u64_at(body)); continue; }
+    if (what == 42) { for (unsigned i = 0; i < u32_at(body); i++) forget(u64_at(body + 8 + 16 * i), u64_at(body + 16 + 16 * i)); continue; }
+    if (what == 36) continue; // interrupt: the question is under way and will be answered
+    if (what == 26) { // init
+      set32(out, 7);
+      set32(out + 4, u32_at(body + 4) < 31 ? u32_at(body + 4) : 31);
+      set32(out + 8, PIECE);
+      set32(out + 12, u32_at(body + 12) & 1); // reads side by side
+      set32(out + 20, PIECE); // the most in one write
+      set32(out + 24, 1);
+      n = 64;
+    } else if (!here) e = 2;
+    else if (what == 1) { // lookup
+      if (!join_path(path, here, (char *)body)) e = 36; else e = entry_of(path, owner, out), n = 128;
+    } else if (what == 3 || what == 4) { // getattr, setattr
+      // Only a new size is kept; a store knows nothing of modes, owners or times.
+      if (what == 4 && u32_at(body) & 8) e = ask('t', u64_at(body + 16), 0, here, "", 0, 0, 0, 0);
+      if (!e) e = ask('s', 0, 0, here, "", 0, 0, &said, &said_n);
+      if (!e && said_n >= 17) attributes(out + 16, node, said, owner), n = 104;
+    } else if (what == 27) { // opendir
+      struct listing *l = malloc(sizeof *l);
+      e = ask('l', 0, 0, here, "", 0, 0, &l->all, &l->n);
+      if (e) free(l->all), free(l); else set64(out, (unsigned long)l), n = 16;
+    } else if (what == 28) { // readdir
+      unsigned cap = u32_at(body + 16);
+      n = entries((struct listing *)u64_at(body), u64_at(body + 8), out, cap < sizeof out ? cap : sizeof out);
+    } else if (what == 29) { // releasedir
+      struct listing *l = (struct listing *)u64_at(body);
+      free(l->all), free(l);
+    } else if (what == 14) n = 16; // open: all is asked of the host by name
+    else if (what == 15) { // read
+      unsigned want = u32_at(body + 16);
+      e = ask('r', u64_at(body + 8), want < PIECE ? want : PIECE, here, "", 0, 0, &said, &said_n);
+      if (!e) { n = said_n < PIECE ? said_n : PIECE; memcpy(out, said, n); }
+    } else if (what == 16) { // write
+      unsigned size = u32_at(body + 16);
+      e = ask('w', u64_at(body + 8), 0, here, "", body + 40, size, 0, 0);
+      set32(out, size), n = 8;
+    } else if (what == 25 || what == 20) e = ask('f', 0, 0, here, "", 0, 0, 0, 0); // flush, fsync
+    else if (what == 18) e = ask('z', 0, 0, here, "", 0, 0, 0, 0); // release
+    else if (what == 35) { // create
+      if (!join_path(path, here, (char *)body + 16)) e = 36;
+      else if (!(e = ask('c', 0, 0, path, "", 0, 0, 0, 0))) e = entry_of(path, owner, out), n = 144;
+    } else if (what == 9) { // mkdir
+      if (!join_path(path, here, (char *)body + 8)) e = 36;
+      else if (!(e = ask('m', 0, 0, path, "", 0, 0, 0, 0))) e = entry_of(path, owner, out), n = 128;
+    } else if (what == 10 || what == 11) { // unlink, rmdir
+      if (!join_path(path, here, (char *)body)) e = 36; else e = ask(what == 10 ? 'u' : 'd', 0, 0, path, "", 0, 0, 0, 0);
+    } else if (what == 12 || what == 45) { // rename
+      unsigned long into = u64_at(body);
+      const char *old = (char *)body + (what == 12 ? 8 : 16), *new = old + strlen(old) + 1;
+      if (what == 45 && u32_at(body + 8)) e = 22;
+      else if (into >= NODES || !node_path[into] || !join_path(path, here, old) || !join_path(to, node_path[into], new)) e = 2;
+      else if (!(e = ask('n', 0, 0, path, to, 0, 0, 0, 0))) {
+        // The kernel keeps the file's number under its new name.
+        long moved = node_of(path);
+        if (moved > 0) { free(node_path[moved]); node_path[moved] = malloc(strlen(to) + 1); memcpy(node_path[moved], to, strlen(to) + 1); }
+      }
+    } else if (what == 17) { // statfs: a store has no size
+      set64(out, 1ul << 30), set64(out + 8, 1ul << 30), set64(out + 16, 1ul << 30);
+      set64(out + 24, 1 << 20), set64(out + 32, 1 << 20);
+      set32(out + 40, 4096), set32(out + 44, 255), set32(out + 48, 4096);
+      n = 80;
+    } else if (what == 38) return 0; // destroy
+    else if (what == 5 || what == 6 || what == 8 || what == 13) e = 1; // no links or devices in a store
+    else e = 38;
+    free(said);
+    answer_kernel(fuse, unique, e, out, e ? 0 : n);
+  }
+}
+
 static int ourselves(char **w) {
   static char path[4400];
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
@@ -1167,6 +1395,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
   if (!strcmp(w[0], "\1egress")) return egress();
+  if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));
   if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]));
   if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
   if (!strncmp(w[0], "\1file-", 6)) return files(w[0] + 6, w + 1);
@@ -1181,6 +1410,7 @@ enum { CHANNELS = 65, ROOM = 1 << 18, TERMINAL = 2 };
 
 struct channel {
   int used, child, in, out, err, over, code, held, last; // `last`: no more input comes
+  int ours; // run by the host for its own use, and waited for by it
   char *input;
   unsigned at, len;
 };
@@ -1261,6 +1491,7 @@ static void start(int id, char *body, unsigned n) {
   }
   close(in[0]); close(out[1]); close(err[1]); close(tty);
   memset(c, 0, sizeof *c);
+  c->ours = (flags & (32 | 4)) == 32;
   c->used = 1; c->child = child; c->in = in[1]; c->out = out[0]; c->err = err[0];
   c->input = malloc(ROOM);
 }
@@ -1304,6 +1535,23 @@ static void finish(int id) {
   tell('x', id, &code, 1);
 }
 
+// After a pause, and in a copy, the host end of what the host ran for itself is
+// gone. Those end now, or they would hold their channels for good.
+static void drop_ours(void) {
+  for (int i = 0; i < CHANNELS; i++) {
+    struct channel *c = &all[i];
+    if (!c->used || !c->ours) continue;
+    int how;
+    kill(-c->child, KILL);
+    waitpid(c->child, &how, 0);
+    if (c->in >= 0 && c->in != c->out) close(c->in);
+    close(c->out);
+    close(c->err);
+    free(c->input);
+    c->used = 0;
+  }
+}
+
 static void listen_to_host(void) {
   byte head[6];
   if (!fill(line, (char *)head, 6)) end();
@@ -1314,6 +1562,7 @@ static void listen_to_host(void) {
   struct channel *c = id < CHANNELS ? &all[id] : 0;
   if (head[0] == 'r') return start(id, words, n);
   if (head[0] == 'w' && n == 46) {
+    drop_ours();
     const char *trouble = wake((byte *)words);
     if (trouble) tell('f', 0, trouble, strlen(trouble)); else tell('y', 0, 0, 0);
     return;

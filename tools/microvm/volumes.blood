@@ -31,12 +31,14 @@ pub fn volume_share(text: str) -> Share needs { Stay } fails { Refused, std.sys.
     let name = s.folder.clone()
     s.folder = full(volume_dir(name)?)?
     s.volume = name
-    let store = volume_store(s.volume)
-    if !store.is_empty() {
-        if !in_use(s.volume, "") { bring_down(store, s.folder)? }
-        if s.rw { s.keep = store }
-    }
     s
+}
+
+/// A volume in an object store is not a folder of the Mac: it is mounted.
+pub fn volume_mount(share: Share) -> Option<RemoteMount> needs { std.sys.Env } {
+    let store = volume_store(share.volume)
+    if store.is_empty() { return .None }
+    .Some(RemoteMount { store, at: share.at.clone(), mode: if share.rw { "writeback" } else { "ro" }, volume: share.volume.clone() })
 }
 
 /// A volume that a machine has, running or paused, stays.
@@ -46,6 +48,7 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
         if l.state == "snapshot" { continue }
         let k = kind_in(std.path.join(machines(), l.name)) ?? continue
         for s in k.shares { if s.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
+        for m in k.remote { if m.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
     }
     // In an object store, the volume is what is under its prefix.
     let store = volume_store(name)

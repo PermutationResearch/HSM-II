@@ -52,8 +52,8 @@ priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, he
     for a in ["-sSg", "--path-as-is", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
     if !heads.is_empty() { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, heads.clone()) }
     // A form or a list of parts is posted as it is; `--upload-file` would add the
-    // file's name to an address that ends in `/`.
-    if method == "POST" {
+    // file's name to an address that ends in `/`, as a folder's marker does.
+    if method == "POST" || url.ends_with("/") {
         if from.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Content-Length: 0") } else { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$from") }
     } else if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
     std.sys.arg(mut cmd, "-X")
@@ -193,10 +193,16 @@ priv fn signed_headers(k: Keys, method: str, host: str, path: str, query: str) -
 }
 
 priv fn request_of(st: Store, method: str, key: str, query: str, from: str, into: str, work: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    request_with(st, method, key, query, from, into, work, [])?
+}
+
+/// The same with headers of its own, which need no signature.
+priv fn request_with(st: Store, method: str, key: str, query: str, from: str, into: str, work: str, more: Vec<str>) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
     let after = std.text.split_once(st.at, "://") ?? fail Refused { why: "MICROVM_S3_ENDPOINT is not an address" }
     let host = (std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before.clone()
     let path = if key.is_empty() { "/${st.bucket}" } else { "/${st.bucket}/${uri_part(key, true)}" }
     let headers = signed_headers(store_keys(st, work)?, method, host, path, query)
+    for h in more { headers.push(h.clone()) }
     asked(method, if query.is_empty() { "${st.at}$path" } else { "${st.at}$path?$query" }, headers, from, into, if method == "PUT" && !query.is_empty() { "$into.heads" } else { "" })?
 }
 
@@ -232,6 +238,58 @@ pub fn objects(st: Store, below: str, work: str) -> Vec<Object> needs { Stay } f
     }
     let _ = try std.sys.Fs.remove(into)
     out
+}
+
+/// A file or folder that is right in a folder of the bucket.
+pub struct StoreItem { pub name: str, pub folder: bool = false, pub size: u64 = 0u64, pub mtime: u64 = 0u64, pub tag: str = "" }
+
+priv fn seconds_of(text: str) -> u64 {
+    let read = try std.time.parse_rfc3339(text)
+    match read { .Ok(t) => (t.ns / 1_000_000_000).to_u64(), .Err(_) => 0u64 }
+}
+
+/// What is in `folder` (empty, or ending in `/`) and not further down.
+pub fn level(st: Store, folder: str, work: str) -> Vec<StoreItem> needs { Stay } fails { Refused, std.sys.IoError } {
+    let out: Vec<StoreItem> = []
+    let from = ""
+    let into = std.path.join(work, "listed")
+    let under = "${st.prefix}$folder"
+    while true {
+        let query = "delimiter=%2F&list-type=2&prefix=${uri_part(under, false)}"
+        if !from.is_empty() { query = "continuation-token=${uri_part(from, false)}&$query" }
+        let code = request_of(st, "GET", "", query, "", into, work)?
+        if code != 200u64 { fail Refused { why: "the bucket ${st.bucket} cannot be listed (status $code)" } }
+        let said = std.sys.Fs.read_text(into) ?? ""
+        for one in std.text.split(said, "<Contents>") {
+            let key = plain(between(one, "<Key>", "</Key>"))
+            if !key.starts_with(under) { continue }
+            out.push(StoreItem { name: key[under.len()..key.len()].clone(), size: std.num.parse_u64(between(one, "<Size>", "</Size>")) ?? 0u64, mtime: seconds_of(between(one, "<LastModified>", "</LastModified>")), tag: plain(between(one, "<ETag>", "</ETag>")) })
+        }
+        for one in std.text.split(said, "<CommonPrefixes>") {
+            let key = plain(between(one, "<Prefix>", "</Prefix>"))
+            if !key.starts_with(under) || key.len() <= under.len() + 1u64 { continue }
+            out.push(StoreItem { name: key[under.len()..key.len() - 1u64].clone(), folder: true })
+        }
+        from = plain(between(said, "<NextContinuationToken>", "</NextContinuationToken>"))
+        if from.is_empty() { break }
+    }
+    let _ = try std.sys.Fs.remove(into)
+    out
+}
+
+/// Up to `len` bytes of an object from `at`; fewer at its end.
+pub fn read_range(st: Store, key: str, at: u64, len: u64, work: str) -> Vec<u8> needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = std.path.join(work, "range")
+    let code = request_with(st, "GET", "${st.prefix}$key", "", "", into, work, ["Range: bytes=$at-${at + len - 1u64}"])?
+    if code == 416u64 { return [] }
+    if code != 206u64 && code != 200u64 { fail Refused { why: "$key cannot be read from ${st.bucket} (status $code)" } }
+    let got = std.sys.Fs.read(into)?
+    let _ = try std.sys.Fs.remove(into)
+    if code == 206u64 { return got }
+    // A store that sends it all.
+    let part: Vec<u8> = []
+    if at < got.len() { part.push_bytes(got[at..std.num.min(got.len(), at + len)]) }
+    part
 }
 
 /// Puts an object in `into`; false when there is none of that name.

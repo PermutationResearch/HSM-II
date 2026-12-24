@@ -86,16 +86,29 @@ Google.
 With `MICROVM_VOLUME_STORE` a volume is what lies under
 `PREFIX/TEAM/NAME/` (`local` is the operator). `--bucket`, or `vmonS3Mounts`
 when a sandbox is made (`[{"bucket", "prefix", "path", "mode"}]`), gives a
-machine a prefix at a path: `ro`, `overlay` (writable, thrown away) or
-`writeback` (`:rw`). The keys are the same as above and stay on the Mac, so
-teams may not mount buckets.
+machine a prefix at a path: `ro`, `overlay` (what is written stays with that
+machine and never reaches the bucket) or `writeback` (`:rw`). The keys are the
+same as above and stay on the Mac, so teams may not mount buckets.
 
-This is a copy, not a live mount: the whole prefix is fetched when a machine
-starts, and what changed is sent when the machine stops or pauses. Another
-writer's changes are seen by the next machine, not by a running one, and if both
-changed a file the later send wins. Links are not sent. A volume's files asked
-for through the API are synced at each request while no machine has the volume.
-A machine with a mounted bucket cannot be forked, or copied from its snapshot.
+Such a folder is a file system of the guest's own (FUSE) that asks a process on
+the Mac, one question at a time. Nothing is fetched before a program asks:
+folders are listed as they are read, files are read in parts of 4 MiB, and what
+others write is seen within a second or so. A written file is sent when it is
+closed or flushed, whole, as a store has no other way; the first write fetches
+it first. It is not a disk:
+
+- there are no links, devices, owners, modes or times of your own to set;
+- a folder cannot be renamed (`mv` then copies it, file by file), and a new
+  name for a file is a fetch and a send;
+- if two write one file, the later send wins;
+- what a program had written and not closed when the machine stopped is sent
+  then, as far as it got.
+
+A paused machine's mounts are made anew when it goes on, so a program that had a
+file open there has to open it again. A machine with an `overlay` bucket cannot
+be forked or copied from its snapshot; a copy of a `writeback` one may write
+only with `--rw`. A volume's files asked for through the API are fetched at each
+request and a change is sent at once.
 
 ## Machines that stay
 
