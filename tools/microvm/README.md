@@ -60,6 +60,21 @@ as a snapshot of the same name once the second command succeeds.
 
 A folder that contains your home folder is refused.
 
+### Templates in an object store
+
+    MICROVM_STORE=s3://bucket/fleet microvm publish app
+    MICROVM_STORE=s3://bucket/fleet microvm fetch app
+
+`publish` sends an image (not a saved machine, which opens only on its own Mac)
+to S3, or with `gs://` to Google's storage; `fetch` brings it back, and a server
+with `MICROVM_STORE` set fetches it when a sandbox first asks for that name. The
+keys are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`,
+or else what the cloud gives the machine microvm runs on (EC2's metadata
+service, or Google's). `AWS_REGION` and `MICROVM_S3_ENDPOINT` name another
+region or another S3. An image is sent in one request, so it may be 5 GiB packed.
+Only the operator's images are published. Tried against a stand-in for S3, not
+against Amazon or Google.
+
 ## Machines that stay
 
     microvm start build --dir CHECKOUT --rw --disk system.ext4

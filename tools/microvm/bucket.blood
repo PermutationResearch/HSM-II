@@ -1,0 +1,204 @@
+/// A bucket of an object store: Amazon S3 or one that speaks as it does, or
+/// Google's. The keys are the environment's, or else the ones the cloud gives
+/// the machine it runs on. They stay on the Mac.
+namespace microvm
+
+/// s3://BUCKET/PREFIX or gs://BUCKET/PREFIX.
+pub struct Store { pub at: str, pub bucket: str, pub prefix: str, pub google: bool }
+
+priv struct Keys { id: str = "", secret: str = "", session: str = "", bearer: str = "" }
+
+@derive(std.Json)
+priv struct Role { AccessKeyId: str = "", SecretAccessKey: str = "", Token: str = "" }
+@derive(std.Json)
+priv struct Given { access_token: str = "" }
+
+/// One thing in a bucket, under its name below the prefix.
+pub struct Object { pub key: str, pub tag: str, pub size: u64 }
+
+pub fn store_of(text: str) -> Store needs { std.sys.Env } fails { Refused } {
+    let google = text.starts_with("gs://")
+    if !(google || text.starts_with("s3://")) { fail Refused { why: "an object store is s3://BUCKET/PREFIX or gs://BUCKET/PREFIX, not $text" } }
+    let rest = text[5..text.len()].clone()
+    let p = std.text.split_once(rest, "/") ?? std.text.Pair { before: rest.clone(), after: "" }
+    if p.before.is_empty() { fail Refused { why: "$text names no bucket" } }
+    let prefix = p.after.clone()
+    if !prefix.is_empty() && !prefix.ends_with("/") { prefix = "$prefix/" }
+    let at = std.sys.Env.var("MICROVM_S3_ENDPOINT") ?? ""
+    if at.is_empty() { at = if google { "https://storage.googleapis.com" } else { "https://s3.${aws_region()}.amazonaws.com" } }
+    Store { at, bucket: p.before.clone(), prefix, google }
+}
+
+priv fn aws_region() -> str needs { std.sys.Env } {
+    let r = std.sys.Env.var("AWS_REGION") ?? ""
+    if r.is_empty() { "us-east-1" } else { r }
+}
+
+/// What curl reads from its input, where other programs cannot see it.
+priv fn secret_lines(headers: Vec<str>) -> str fails { Refused } {
+    let out = ""
+    for h in headers {
+        for b in std.bytes.of_str(h) { if b < 32u8 || b == 34u8 || b == 92u8 { fail Refused { why: "a key or token holds what none may" } } }
+        out = "${out}header = \"$h\"\n"
+    }
+    out
+}
+
+/// One request; says the status. `from` is sent, and what comes is put in `into`.
+priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sSg", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
+    if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
+    std.sys.arg(mut cmd, "-X")
+    std.sys.arg(mut cmd, method.clone())
+    std.sys.arg(mut cmd, url.clone())
+    let ran = with_input(cmd, secret_lines(headers)?)?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot reach $url: ${std.text.trim(ran.stderr)}" } }
+    std.num.parse_u64(std.text.trim(ran.stdout)) ?? 0u64
+}
+
+priv fn metadata_said(method: str, url: str, headers: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = std.path.join(work, "said")
+    let code = asked(method, url, headers, "", into)?
+    let said: Option<str> = try std.sys.Fs.read_text(into)
+    let _ = try std.sys.Fs.remove(into)
+    if code != 200u64 { fail Refused { why: "$url gives no keys (status $code)" } }
+    said ?? ""
+}
+
+/// Who we are: keys in the environment, or what the cloud gives this machine.
+priv fn store_keys(st: Store, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    let id = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
+    if !id.is_empty() { return Keys { id, secret: std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", session: std.sys.Env.var("AWS_SESSION_TOKEN") ?? "" } }
+    if st.google {
+        let host = std.sys.Env.var("GCE_METADATA_HOST") ?? "metadata.google.internal"
+        let said = metadata_said("GET", "http://$host/computeMetadata/v1/instance/service-accounts/default/token", ["Metadata-Flavor: Google"], work)?
+        let g = std.json.decode<Given>(said) ?? Given {}
+        if g.access_token.is_empty() { fail Refused { why: "Google's metadata gives no token" } }
+        return Keys { bearer: g.access_token.clone() }
+    }
+    let at = std.sys.Env.var("AWS_EC2_METADATA_SERVICE_ENDPOINT") ?? "http://169.254.169.254"
+    let session = std.text.trim(metadata_said("PUT", "$at/latest/api/token", ["X-aws-ec2-metadata-token-ttl-seconds: 300"], work)?)
+    let header: Vec<str> = ["X-aws-ec2-metadata-token: $session"]
+    let under = "$at/latest/meta-data/iam/security-credentials/"
+    let name = std.text.trim(metadata_said("GET", under, header, work)?)
+    let r = std.json.decode<Role>(metadata_said("GET", "$under$name", header, work)?) ?? Role {}
+    if r.AccessKeyId.is_empty() { fail Refused { why: "there are no keys: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" } }
+    Keys { id: r.AccessKeyId.clone(), secret: r.SecretAccessKey.clone(), session: r.Token.clone() }
+}
+
+/// As RFC 3986 writes a part of an address; `/` stays in a path.
+priv fn uri_part(text: str, path: bool) -> str {
+    let out: Vec<u8> = []
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for b in std.bytes.of_str(text) {
+        if std.text.is_ascii_alnum(b) || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8 || (path && b == 47u8) { out.push(b) } else {
+            out.push(37u8)
+            out.push(digits[(b >> 4u8).to_u64()])
+            out.push(digits[(b & 15u8).to_u64()])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn s3_mac(key: [u8], text: str) -> [u8; 32] {
+    let m = std.crypto.HmacSha256.new(key)
+    m.update(std.bytes.of_str(text))
+    m.finish()
+}
+
+/// The headers that sign a request (AWS Signature version 4). `query` is in the
+/// order of its names already.
+priv fn signed_headers(k: Keys, method: str, host: str, path: str, query: str) -> Vec<str> needs { std.sys.Env, std.sys.Clock } {
+    if !k.bearer.is_empty() { return ["Authorization: Bearer ${k.bearer}"] }
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: now_s() * 1_000_000_000 })
+    let date = "${std.text.replace(std.text.replace(at[0..19].clone(), "-", ""), ":", "")}Z"
+    let day = date[0..8].clone()
+    let names = "host;x-amz-content-sha256;x-amz-date"
+    let lines = "host:$host\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:$date\n"
+    if !k.session.is_empty() { names = "$names;x-amz-security-token"; lines = "${lines}x-amz-security-token:${k.session}\n" }
+    let request = "$method\n$path\n$query\n$lines\n$names\nUNSIGNED-PAYLOAD"
+    let scope = "$day/${aws_region()}/s3/aws4_request"
+    let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${hex_of(std.crypto.sha256(std.bytes.of_str(request)))}"
+    let first = s3_mac(std.bytes.of_str("AWS4${k.secret}"), day)
+    let second = s3_mac(first, aws_region())
+    let third = s3_mac(second, "s3")
+    let key = s3_mac(third, "aws4_request")
+    let out: Vec<str> = [
+        "Authorization: AWS4-HMAC-SHA256 Credential=${k.id}/$scope, SignedHeaders=$names, Signature=${hex_of(s3_mac(key, to_sign))}",
+        "x-amz-content-sha256: UNSIGNED-PAYLOAD", "x-amz-date: $date",
+    ]
+    if !k.session.is_empty() { out.push("x-amz-security-token: ${k.session}") }
+    out
+}
+
+priv fn request_of(st: Store, method: str, key: str, query: str, from: str, into: str, work: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    let after = std.text.split_once(st.at, "://") ?? fail Refused { why: "MICROVM_S3_ENDPOINT is not an address" }
+    let host = (std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before.clone()
+    let path = if key.is_empty() { "/${st.bucket}" } else { "/${st.bucket}/${uri_part(key, true)}" }
+    let headers = signed_headers(store_keys(st, work)?, method, host, path, query)
+    asked(method, if query.is_empty() { "${st.at}$path" } else { "${st.at}$path?$query" }, headers, from, into)?
+}
+
+priv fn between(text: str, open: str, close: str) -> str {
+    let p = std.text.split_once(text, open) ?? return ""
+    (std.text.split_once(p.after, close) ?? return "").before
+}
+
+priv fn plain(text: str) -> str {
+    let out = std.text.replace(std.text.replace(std.text.replace(std.text.replace(text, "&quot;", "\""), "&apos;", "'"), "&lt;", "<"), "&gt;", ">")
+    std.text.replace(out, "&amp;", "&")
+}
+
+/// All that is below the prefix and `below`.
+pub fn objects(st: Store, below: str, work: str) -> Vec<Object> needs { Stay } fails { Refused, std.sys.IoError } {
+    let out: Vec<Object> = []
+    let from = ""
+    let into = std.path.join(work, "listed")
+    let under = "${st.prefix}$below"
+    while true {
+        let query = "list-type=2&prefix=${uri_part(under, false)}"
+        if !from.is_empty() { query = "continuation-token=${uri_part(from, false)}&$query" }
+        let code = request_of(st, "GET", "", query, "", into, work)?
+        if code != 200u64 { fail Refused { why: "the bucket ${st.bucket} cannot be listed (status $code)" } }
+        let said = std.sys.Fs.read_text(into) ?? ""
+        for one in std.text.split(said, "<Contents>") {
+            let key = plain(between(one, "<Key>", "</Key>"))
+            if !key.starts_with(under) { continue }
+            out.push(Object { key: key[under.len()..key.len()].clone(), tag: plain(between(one, "<ETag>", "</ETag>")), size: std.num.parse_u64(between(one, "<Size>", "</Size>")) ?? 0u64 })
+        }
+        from = plain(between(said, "<NextContinuationToken>", "</NextContinuationToken>"))
+        if from.is_empty() { break }
+    }
+    let _ = try std.sys.Fs.remove(into)
+    out
+}
+
+/// Puts an object in `into`; false when there is none of that name.
+pub fn fetch_object(st: Store, key: str, into: str, work: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
+    let code = request_of(st, "GET", "${st.prefix}$key", "", "", into, work)?
+    if code == 200u64 { return true }
+    let _ = try std.sys.Fs.remove(into)
+    if code != 404u64 { fail Refused { why: "$key cannot be fetched from ${st.bucket} (status $code)" } }
+    false
+}
+
+pub fn put_object(st: Store, key: str, from: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(work, "put")
+    let code = request_of(st, "PUT", "${st.prefix}$key", "", from, said, work)?
+    let _ = try std.sys.Fs.remove(said)
+    if code != 200u64 { fail Refused { why: "$key cannot be put in ${st.bucket} (status $code)" } }
+}
+
+pub fn delete_object(st: Store, key: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(work, "deleted")
+    let code = request_of(st, "DELETE", "${st.prefix}$key", "", "", said, work)?
+    let _ = try std.sys.Fs.remove(said)
+    if code != 200u64 && code != 204u64 && code != 404u64 { fail Refused { why: "$key cannot be deleted from ${st.bucket} (status $code)" } }
+}
+
+test "addresses and listings" {
+    assert(uri_part("a b/c+d", true) == "a%20b/c%2Bd")
+    assert(uri_part("a/b", false) == "a%2Fb")
+    assert(plain("a &amp;lt; b") == "a &lt; b")
+}

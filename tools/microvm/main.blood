@@ -179,6 +179,16 @@ priv enum Command {
         @cli.Command(help: "The port on this Mac, by default the same; 0 for any free one", long: "as")
         own: Option<u16>,
     },
+    /// Send a template to the object store that MICROVM_STORE names.
+    Publish {
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// Bring a published template from the object store.
+    Fetch {
+        @cli.Command(positional: true)
+        name: str,
+    },
     /// Fetch an image from a registry.
     Pull {
         @cli.Command(positional: true)
@@ -420,6 +430,8 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             _ => fail Refused { why: "one side is NAME:/PATH, the other a path of this Mac" },
         },
         .Forward { name, port, own } => forward(name, port, own ?? port, me)?,
+        .Publish { name } => publish(name)?,
+        .Fetch { name } => if !fetch_published(name)? { fail Refused { why: "the store has no template $name" } },
         .Pull { image, name, size } => pull(image, name ?? name_from(image), size, me, "")?,
         .Build { dir, name, file, arg, target, size, fresh, start, ready } => {
             if (start is .Some(_)) != (ready is .Some(_)) { fail Refused { why: "--start and --ready go together" } }

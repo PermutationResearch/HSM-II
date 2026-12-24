@@ -280,7 +280,7 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
 priv fn quietly_stop(machine: str) needs { Stay } { let _ = try { stop(machine)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
 
 /// Puts a finished folder where it belongs, instead of one that is there.
-priv fn place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if there(to) { std.sys.Fs.remove_tree(to)? }
     std.sys.Fs.rename(from, to)?
 }

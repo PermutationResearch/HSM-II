@@ -231,10 +231,12 @@ priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } {
 }
 
 /// What a template name stands for: a snapshot, or else an image.
-priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fails { Wrong, Refused } {
+priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let real = usable_template(name)? ?? fail missing("there is no template $name")
     if good_name(real) && there(std.path.join(snapshots(), real)) { return (.Some(real), .None) }
     if good_name(real) && there(std.path.join(images(), real)) { return (.None, .Some(real)) }
+    // One that another Mac published is brought when it is first asked for.
+    if fetch_published(real)? { return (.None, .Some(real)) }
     fail missing(if builtin_recipe(real).is_empty() { "there is no template $name" } else { "there is no template $name yet; build it with: microvm template $name" })
 }
 

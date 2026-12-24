@@ -1,11 +1,12 @@
 // Who may do what: the operator, people who sign in and teams; and the server's
 // own housekeeping.
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execFile, execSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { promisify } from "node:util";
 import { Sandbox, Secret } from "e2b";
 import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
 
@@ -911,6 +912,127 @@ await step(
       s_.close();
       s_.closeAllConnections();
     }
+    await restart("");
+  },
+  90_000,
+);
+// An S3 that checks each request's signature, and a machine's metadata service.
+const objectStore = async () => {
+  const held = new Map();
+  const seen = [];
+  const hmac = (key, text) => createHmac("sha256", key).update(text).digest();
+  const keys = {
+    AccessKeyId: "ASIAFAKE",
+    SecretAccessKey: "made-up-secret",
+    Token: "made-up-session",
+  };
+  const signed = (q) => {
+    const auth = q.headers.authorization ?? "";
+    const [, names, sum] = auth.match(/SignedHeaders=([^,]+), Signature=(\w+)/) ?? [];
+    if (!names) return false;
+    const [path, query = ""] = q.url.split("?");
+    const lines = names.split(";").map((n) => `${n}:${q.headers[n]}\n`);
+    const request = [q.method, path, query, lines.join(""), names, "UNSIGNED-PAYLOAD"].join("\n");
+    const date = q.headers["x-amz-date"];
+    const scope = `${date.slice(0, 8)}/eu-west-3/s3/aws4_request`;
+    let key = "AWS4" + keys.SecretAccessKey;
+    for (const part of scope.split("/")) key = hmac(key, part);
+    const hash = createHash("sha256").update(request).digest("hex");
+    return hmac(key, `AWS4-HMAC-SHA256\n${date}\n${scope}\n${hash}`).toString("hex") === sum;
+  };
+  const server = createServer((q, a) => {
+    const body = [];
+    q.on("data", (d) => body.push(d));
+    q.on("end", () => {
+      seen.push(`${q.method} ${q.url}`);
+      if (q.url === "/latest/api/token") return a.end("imds-session");
+      if (q.url.startsWith("/latest/meta-data/")) {
+        if (q.headers["x-aws-ec2-metadata-token"] !== "imds-session") return a.writeHead(401).end();
+        return a.end(q.url.endsWith("/") ? "the-role" : JSON.stringify(keys));
+      }
+      if (q.url.startsWith("/computeMetadata/")) {
+        assert.equal(q.headers["metadata-flavor"], "Google");
+        return a.end(JSON.stringify({ access_token: "gcp-token" }));
+      }
+      const google = q.headers.authorization === "Bearer gcp-token";
+      if (!google && (!signed(q) || q.headers["x-amz-security-token"] !== keys.Token)) {
+        return a.writeHead(403).end();
+      }
+      const url = new URL(q.url, "http://s3");
+      const name = decodeURIComponent(url.pathname.slice("/bucket/".length));
+      if (url.searchParams.get("list-type")) {
+        const prefix = url.searchParams.get("prefix");
+        const all = [...held].filter(([k]) => k.startsWith(prefix)).sort();
+        const one = ([k, v]) =>
+          `<Contents><Key>${k.replaceAll("&", "&amp;")}</Key><ETag>&quot;${createHash("md5").update(v).digest("hex")}&quot;</ETag><Size>${v.length}</Size></Contents>`;
+        return a.end(`<ListBucketResult>${all.map(one).join("")}</ListBucketResult>`);
+      }
+      if (q.method === "PUT") held.set(name, Buffer.concat(body));
+      else if (q.method === "DELETE") held.delete(name);
+      else if (!held.has(name)) return a.writeHead(404).end();
+      else return a.end(held.get(name));
+      a.end();
+    });
+  });
+  await new Promise((done_) => server.listen(0, "127.0.0.1", done_));
+  const at = `http://127.0.0.1:${server.address().port}`;
+  const env = {
+    MICROVM_STORE: "s3://bucket/fleet",
+    MICROVM_S3_ENDPOINT: at,
+    AWS_REGION: "eu-west-3",
+    AWS_EC2_METADATA_SERVICE_ENDPOINT: at,
+  };
+  const words = Object.entries(env).map(([n, v]) => `${n}=${v}`);
+  // Not the blocking kind: the store answers from this process.
+  const run = async (...args) => {
+    const all = [
+      "env",
+      `MICROVM_HOME=${process.env.MICROVM_HOME}`,
+      ...words,
+      process.env.MICROVM_BIN,
+    ];
+    return (await promisify(execFile)("sudo", [...all, ...args])).stdout;
+  };
+  const close = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  return { held, seen, at, env: words.join(" "), run, close };
+};
+await step(
+  "templates published to an object store, and brought back",
+  async () => {
+    const store = await objectStore();
+    await ends(await build("shared-one", [{ type: "RUN", args: ["echo built"] }]));
+    await store.run("publish", "shared-one");
+    assert.deepEqual([...store.held.keys()], ["fleet/templates/shared-one.tar.gz"]);
+    assert.ok(store.seen.includes("PUT /latest/api/token"), "keys from the machine's metadata");
+    await store.run("images", "--remove", "shared-one");
+    await assert.rejects(Sandbox.create("shared-one"), /shared-one/);
+    await store.run("fetch", "shared-one");
+    assert.match(await store.run("images"), /shared-one/);
+    await assert.rejects(store.run("fetch", "never-published"), /no template/);
+    // The server brings it by itself when a sandbox asks for it.
+    await store.run("images", "--remove", "shared-one");
+    await restart(store.env);
+    const from = await Sandbox.create("shared-one", { timeoutMs: 60_000 });
+    assert.equal((await from.commands.run("echo here")).stdout, "here\n");
+    await from.kill();
+    // Google's, with the token its metadata gives.
+    const google = [`MICROVM_STORE=gs://bucket/g`, `MICROVM_S3_ENDPOINT=${store.at}`];
+    google.push(
+      `GCE_METADATA_HOST=${store.at.slice("http://".length)}`,
+      `MICROVM_HOME=${process.env.MICROVM_HOME}`,
+    );
+    await promisify(execFile)("sudo", [
+      "env",
+      ...google,
+      process.env.MICROVM_BIN,
+      "publish",
+      "shared-one",
+    ]);
+    assert.ok(store.held.has("g/templates/shared-one.tar.gz"));
+    store.close();
     await restart("");
   },
   90_000,

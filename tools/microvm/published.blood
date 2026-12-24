@@ -1,0 +1,46 @@
+/// Templates kept in an object store (MICROVM_STORE), so that another Mac can
+/// start from an image that one of them built.
+namespace microvm
+
+priv fn the_store() -> Store needs { std.sys.Env } fails { Refused } {
+    let at = std.sys.Env.var("MICROVM_STORE") ?? ""
+    if at.is_empty() { fail Refused { why: "set MICROVM_STORE=s3://BUCKET/PREFIX or gs://BUCKET/PREFIX" } }
+    store_of(at)?
+}
+
+priv fn unpacked(words: Vec<str>) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let tar = std.sys.command("/usr/bin/tar")
+    for w in words { std.sys.arg(mut tar, w) }
+    let ran = with_input(tar, "")?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "tar: ${std.text.trim(ran.stderr)}" } }
+}
+
+/// Sends an image of the operator's to the store.
+pub fn publish(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let st = the_store()?
+    let dir = named(images(), name)?
+    if !there(dir) { fail Refused { why: "there is no image $name" } }
+    if !template_info(name).team.is_empty() { fail Refused { why: "$name is a team's; only the operator's templates are published" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let packed = std.path.join(work, "template.tar.gz")
+    unpacked(["-czf", packed.clone(), "-C", dir.clone(), "about.json", "disk"])?
+    put_object(st, "templates/$name.tar.gz", packed, work)?
+}
+
+/// Brings one from the store; false when the store has none of that name, or
+/// no store is set.
+pub fn fetch_published(name: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
+    if (std.sys.Env.var("MICROVM_STORE") ?? "").is_empty() || !good_name(name) { return false }
+    let st = the_store()?
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let packed = std.path.join(work, "template.tar.gz")
+    if !fetch_object(st, "templates/$name.tar.gz", packed, work)? { return false }
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    // Only these two come out, whatever else the archive holds.
+    unpacked(["-xSzf", packed.clone(), "-C", whole.clone(), "about.json", "disk"])?
+    place(whole, named(images(), name)?)?
+    true
+}
