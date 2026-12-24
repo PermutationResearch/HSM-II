@@ -476,26 +476,6 @@ test("an answer must fit the schema", async (t) => {
   assert.match(bad.out, /not in the schema/);
 });
 
-test("GitHub is only looked at, and only with the web open", async (t) => {
-  const calls = [
-    ["github", { words: ["pr", "list"] }],
-    ["github", { words: ["pr", "merge", "3"] }],
-    ["github", { words: ["pr", "view", "3", "--web"] }],
-  ];
-  const l = await lab(t, [{ calls }, { say: "ok" }, { calls: [calls[0]] }, { say: "ok" }]);
-  const gh = join(l.root, "gh");
-  writeFileSync(gh, '#!/bin/sh\necho "gh $*"\n');
-  chmodSync(gh, 0o755);
-  l.env.GH_BIN = gh;
-  await l.pipe("go\n", "--web");
-  const [list, merge, web] = answers(l);
-  assert.equal(list.trim(), "gh pr list");
-  assert.match(merge, /only these are possible/);
-  assert.match(web, /no browser/);
-  await l.pipe("go\n");
-  assert.match(answers(l)[0], /Failed/);
-});
-
 test("a picture is made by the server of the settings", async (t) => {
   const png = Buffer.from("\x89PNG made", "latin1");
   let asked;

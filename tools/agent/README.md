@@ -213,6 +213,16 @@ note with it, and `?2 -- words` notes option 2 without choosing it. A terminal o
 kitty or iTerm draws the form's pictures from files and `data:` addresses; one
 elsewhere is not fetched.
 
+With `--web`, `github` and `gitlab` take omp's operations, through your own `gh`
+and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
+`github.cache`). Whatever writes on the server (create, update, push, note,
+resolve, retry) asks you each time, whatever the approval mode; `always` counts
+for that one only. To let one through without asking, name it in your own
+settings: `{"github": {"allow": ["pr_create"]}}`. A project's settings cannot.
+`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`,
+with git's hooks off; a push runs the hooks of your main checkout. They have been
+tried against stand-ins for `gh` and `glab`, not against a real forge.
+
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
 wall: a key it does not recognise goes to the model.

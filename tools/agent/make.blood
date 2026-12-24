@@ -1,34 +1,8 @@
 namespace agent
 
-pub const FORGE_TOOLS: str = r#",{"name":"github","description":"Look things up on GitHub with its program gh, for this repository or another with --repo. `words` are its words, such as [\"pr\",\"list\",\"--state\",\"all\"], [\"search\",\"issues\",\"crash\"], [\"run\",\"view\",\"123\",\"--log-failed\"]. It only looks: nothing can be posted or changed.","inputSchema":{"type":"object","required":["words"],"properties":{"words":{"type":"array","items":{"type":"string"}}}}},{"name":"gitlab","description":"The same for GitLab with its program glab, such as [\"mr\",\"list\"] or [\"ci\",\"view\"].","inputSchema":{"type":"object","required":["words"],"properties":{"words":{"type":"array","items":{"type":"string"}}}}},{"name":"make_picture","description":"Have a picture made from a description, and written to a PNG file.","inputSchema":{"type":"object","required":["about","path"],"properties":{"about":{"type":"string"},"path":{"type":"string"},"size":{"type":"string","description":"Such as 1024x1024"}}}}"#
+pub const PICTURE_TOOL: str = r#",{"name":"make_picture","description":"Have a picture made from a description, and written to a PNG file.","inputSchema":{"type":"object","required":["about","path"],"properties":{"about":{"type":"string"},"path":{"type":"string"},"size":{"type":"string","description":"Such as 1024x1024"}}}}"#
 
 pub const SPEAK_TOOL: str = r#",{"name":"make_speech","description":"Read a text aloud into an audio file (.m4a), with a voice of this computer.","inputSchema":{"type":"object","required":["text","path"],"properties":{"text":{"type":"string"},"path":{"type":"string"},"voice":{"type":"string"}}}}"#
-
-@derive(std.Json)
-priv struct ForgeCall { words: Vec<str> }
-
-/// What only looks. Everything else could post or change something.
-priv const LOOKS: [str; 31] = ["pr list", "pr view", "pr diff", "pr checks", "pr status", "issue list", "issue view", "issue status", "run list", "run view", "run watch", "workflow list", "workflow view", "release list", "release view", "repo view", "repo list", "label list", "search issues", "search prs", "search code", "search repos", "search commits", "mr list", "mr view", "mr diff", "ci list", "ci get", "ci status", "ci trace", "pipeline list"]
-
-pub fn Shop.forge(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
-    let a = given<ForgeCall>(name, input)?
-    let what = if a.words.len() > 1 { "${a.words[0]} ${a.words[1]}" } else { "" }
-    if !one_of(LOOKS, what) { fail Failed { why: "only these are possible: ${std.text.join([x.clone() for x in LOOKS], ", ")}" } }
-    for w in a.words { if w == "--web" || w == "-w" || w.starts_with("--web=") { fail Failed { why: "no browser is opened here" } } }
-    // Without its number it would ask, and nobody sees the question.
-    if what == "run watch" && a.words.len() < 3 { fail Failed { why: "say which run: its number is in `run list`" } }
-    let went = if name == "github" { s.hub(a.words)? } else { s.lab(a.words)? }
-    s.shown(if went.is_empty() { "[nothing]" } else { went }, SHOWN)?
-}
-
-priv fn Shop.lab(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
-    let cmd = std.sys.command(std.sys.Env.var("GLAB_BIN") ?? "glab")
-    for w in words { std.sys.arg(mut cmd, w) }
-    std.sys.in_dir(mut cmd, s.root)
-    let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run glab: ${kind.message()}" } }
-    if ran.code != 0 && ran.text.is_empty() { fail Failed { why: "glab: ${clip(std.text.trim(ran.note), 1_000)}" } }
-    ran.text
-}
 
 @derive(std.Json)
 priv struct PictureCall { about: str, path: str, size: str = "1024x1024" }
