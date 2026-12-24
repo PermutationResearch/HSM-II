@@ -368,23 +368,30 @@ finds faults is not measured.
 
 `computer` sees your screen and uses your mouse and keyboard: screenshot, click,
 move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
+It also reads the text on the screen with where it is (`ocr`), lists what
+programs tell screen readers and presses, focuses or fills those elements
+(`tree`, `act`), works with one window or display (`window`, `displays`), and
+types into a window that is behind (`background`).
+
 These are your real programs, outside every limit below, so it is off. Turn it on
-yourself with `agent config computer.enabled true`; a project cannot. Then each
-chat asks you before the first look, and `/computer off` closes it again.
-Somebody must be there to answer, so `run` never has it. `computer.max_width`
-(1280) is how wide the model sees the screen.
+yourself with `/computer on` or `agent config computer.enabled true`; a project
+cannot. Then each chat asks you before the first look, `/computer off` closes it
+again, and a notification says when the model starts. Somebody must be there to
+answer, so `run` never has it. `computer.max_width` (1280) is how wide the model
+sees the screen.
 
-On Linux it needs X11 with `xdotool`, ImageMagick (`import`) and, for the
-clipboard, `xclip`; Wayland is not supported. On a Mac it uses `screencapture`,
-`sips`, `osascript` and a small C program it compiles at first use (`xcode-select
+On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
+above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
+`xclip`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
+are no windows or displays there. On a Mac it uses `screencapture`, `sips`,
+`osascript` and two small programs it compiles at first use (`xcode-select
 --install`), and macOS must allow your terminal under Privacy & Security >
-Accessibility and Screen Recording. The Mac side is written but has not been
-compiled or run on a Mac.
+Accessibility and Screen Recording.
 
-Not there, compared with omp: the accessibility tree and acting through it,
-reading text off the screen (OCR), pictures of single windows or other displays,
-input to one window in the background, a sound and warning before it starts, and
-Windows.
+Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
+side, accessibility and Vision included, is written but has not been compiled or
+run on a Mac. Not there, compared with omp: Windows, and a click in a window that
+is behind (use `act`).
 
 ## Review
 
@@ -638,4 +645,5 @@ instructions.
 
 A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
 wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
-ImageMagick.
+ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
+Python, `dbus-daemon` and `xrandr`.
