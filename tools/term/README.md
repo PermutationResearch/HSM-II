@@ -34,10 +34,25 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   done, red stopped. Out of sight, the last three also come as a Mac
   notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
 - Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
-  pane or tab ends its program; closing the window or quitting does not, and the
-  next start shows each one in a tab. ⌘⇧T brings back those of a window closed
-  while others stayed open. Splits come back as tabs, and the quick terminal
-  still ends its program.
+  pane or tab ends its program; closing the window or quitting does not. The
+  quick terminal still ends its program.
+- The next start shows the same windows, tabs and splits, with their names and
+  sizes, and each pane shows the program it showed. A program that ended, say
+  because the Mac restarted, gives a new shell in the same folder.
+- ⌥⇧⌘T reopens the tab or window closed last. The programs of a closed tab have
+  ended, so it comes back with new shells in the same folders.
+- Sessions are sets of tabs under a name. ⇧⌘N starts one; the command list
+  switches, renames and locks them. The session you leave is written down and its
+  programs run on. A locked session cannot be closed.
+- Tabs are reordered by dragging them along the bar. A pane is moved by dragging
+  it with ⌘⌥: onto the middle of another the two change places, near an edge it
+  goes to that side, and onto the bar it gets a tab of its own. ⌥⇧⌘ with an arrow
+  swaps it with its neighbour.
+- Files dragged from the Finder onto a pane put their paths at its prompt.
+- Scripts and agents tell the running app what to do with `bterm ctl`: list,
+  open, split, focus, name, move and close tabs and panes, and type into them.
+  `bterm ctl --help` lists it all. The program is in the app at
+  `Contents/MacOS/bterm`.
 - The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
   those that need you first, with what their program said. ⌘⇧A goes straight to
   the next one that waits, stopped or is done.
@@ -51,10 +66,7 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 ## What Tern has and this does not
 
 Tabs down the side, control from a phone, and plugins. The browser belongs to
-the window, one each, and not to a tab or split. Scripts control the terminal's
-programs with [`keep`](../keep/README.md), but not its windows, tabs and splits.
-A split comes back as separate tabs after a restart of the app, where Tern keeps
-the layout.
+the window, one each, and not to a tab or split.
 
 ## Changing it
 

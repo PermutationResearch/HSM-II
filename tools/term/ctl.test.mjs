@@ -1,0 +1,292 @@
+// Runs the built app with no window on any screen and drives it with `bterm ctl`:
+//   tools/term/build.sh --test
+// or, after a build, BTERM="…/Blood Terminal.app/Contents/MacOS/bterm" node --test ctl.test.mjs
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+
+const BTERM =
+  process.env.BTERM ??
+  path.join(
+    process.env.HSM_TERM_WORK ?? path.join(import.meta.dirname, "build"),
+    "Blood Terminal.app/Contents/MacOS/bterm",
+  );
+const KEEP = path.join(path.dirname(BTERM), "keep");
+const skip = !existsSync(BTERM) && `no built app at ${BTERM}`;
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+async function until(what, says, ms = 10_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const got = await what();
+    if (got) return got;
+    assert.ok(Date.now() < end, `${says} did not happen`);
+    await sleep(50);
+  }
+}
+
+/** One person's machine: its own home, state and kept programs. */
+function machine(t) {
+  // Socket paths are short on macOS, so BT_TEST_TMP has to be a short path too.
+  const root = mkdtempSync(path.join(process.env.BT_TEST_TMP ?? "/tmp", "bt-"));
+  const env = {
+    HOME: root,
+    PATH: process.env.PATH,
+    SHELL: "/bin/sh",
+    PS1: "$ ",
+    PWD: root,
+    XDG_CONFIG_HOME: path.join(root, "config"),
+    HSM_TERM_DIR: path.join(root, "state"),
+    HSM_KEEP_DIR: path.join(root, "keep"),
+  };
+  const m = { root, env, app: undefined, log: "" };
+  m.ctl = (...words) =>
+    spawnSync(BTERM, ["ctl", ...words], { env, cwd: root, encoding: "utf8", timeout: 30_000 });
+  /** A command that has to work, and what it said. */
+  m.ok = (...words) => {
+    const r = m.ctl(...words);
+    assert.equal(r.status, 0, `ctl ${words.join(" ")}: ${r.stderr}${m.log}`);
+    return r.stdout.trim();
+  };
+  m.panes = () => JSON.parse(m.ok("ls", "--json"));
+  m.pane = (id) => m.panes().find((p) => `${p.window}.${p.pane}` === id);
+  m.screen = (kept) => execFileSync(KEEP, ["show", kept, "--all"], { env, encoding: "utf8" });
+  m.kept = () =>
+    JSON.parse(execFileSync(KEEP, ["list", "--json"], { env, encoding: "utf8", timeout: 20_000 }));
+  m.start = async () => {
+    const app = spawn(BTERM, ["--headless"], { env, cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    for (const s of [app.stdout, app.stderr]) s.on("data", (d) => (m.log += d));
+    m.app = app;
+    await until(() => m.ctl("ls").status === 0, `the app's answer ${m.log}`);
+    // The first shell is there once keep knows it.
+    await until(() => m.kept().length > 0, "the first shell");
+    return app;
+  };
+  m.stop = async () => {
+    if (!m.app || m.app.exitCode !== null || m.app.signalCode !== null) return;
+    const gone = new Promise((done) => m.app.once("close", done));
+    m.ctl("quit");
+    const late = setTimeout(() => m.app.kill("SIGKILL"), 8000);
+    await gone;
+    clearTimeout(late);
+  };
+  t.after(async () => {
+    await m.stop();
+    if (existsSync(env.HSM_KEEP_DIR))
+      for (const k of m.kept()) spawnSync(KEEP, ["end", k.name], { env });
+    rmSync(root, { recursive: true, force: true });
+  });
+  return m;
+}
+
+/** Waits until the shell in a pane has its prompt and shows `text`. */
+const shows = (m, id, text) =>
+  until(() => {
+    const p = m.pane(id);
+    return (
+      p && p.kept && m.kept().some((k) => k.name === p.kept) && m.screen(p.kept).includes(text)
+    );
+  }, `${text} in pane ${id}`);
+
+async function run(m, id, line, expected) {
+  await shows(m, id, "$");
+  m.ok("type", id, line, "--enter");
+  await shows(m, id, expected);
+}
+
+test("panes and tabs are opened, named, moved and closed from a shell", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  assert.equal(m.panes().length, 1);
+  const one = "1.1";
+  const two = m.ok("split", "right");
+  const three = m.ok("split", "down", two);
+  let [a, b, c] = [one, two, three].map((id) => m.pane(id));
+  assert.ok(a.x < b.x && b.x === c.x && b.y < c.y, "one left, two over three on the right");
+  assert.ok(c.focused);
+
+  m.ok("focus", one);
+  assert.ok(m.pane(one).focused);
+  m.ok("rename-tab", "work");
+  assert.equal(m.pane(one).tab_name, "work");
+
+  // Swapping with the neighbour changes places, and the keyboard goes along.
+  m.ok("move-pane", "right");
+  assert.ok(m.pane(one).x > a.x && m.pane(one).focused, "went to the right-hand side");
+
+  m.ok("drop-pane", one, two, "left");
+  [a, b] = [one, two].map((id) => m.pane(id));
+  assert.ok(a.x < b.x && a.y === b.y, "dropped on the left edge");
+
+  m.ok("break-pane", one);
+  assert.equal(m.pane(one).tab, 2);
+  m.ok("move-tab", "2", "1");
+  assert.equal(m.pane(one).tab, 1);
+  m.ok("select-tab", "2");
+  m.ok("focus", two);
+  m.ok("join-pane", "1");
+  assert.equal(m.pane(two).tab, m.pane(one).tab);
+  m.ok("do", "previous_used_tab");
+
+  const other = m.ok("new-tab", "--dir", "/usr");
+  await until(() => m.pane(other).cwd === "/usr", "the new tab's folder");
+  m.ok("close-pane", other);
+  assert.equal(m.pane(other), undefined);
+  assert.equal(m.ctl("focus", other).status, 1);
+  assert.match(m.ctl("do", "nothing_of_the_kind").stderr, /not an action/);
+});
+
+test("layout, names, sizes and programs come back after the app restarts", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("rename-tab", "work");
+  const two = m.ok("split", "right");
+  const three = m.ok("split", "down");
+  m.ok("do", "resize_split:left");
+  m.ok("new-tab");
+  m.ok("rename-tab", "logs");
+  m.ok("select-tab", "1");
+  await run(m, two, "a=42; echo set$a", "set42");
+  await until(() => m.panes().every((p) => p.kept), "kept names");
+  const place = (p) => [p.tab, p.tab_name, p.x, p.y, p.w, p.h, p.kept, p.focused];
+  const before = m.panes().map(place);
+  await m.stop();
+  assert.ok(existsSync(path.join(m.env.HSM_TERM_DIR, "layout.json")));
+  assert.equal(m.kept().length, 4, "quitting ends no program");
+
+  await m.start();
+  assert.deepEqual(m.panes().map(place), before);
+  // The same shell, with what it had and what it showed.
+  const again = m.panes().find((p) => p.kept === before[1][6]);
+  await run(m, `${again.window}.${again.pane}`, "echo still$a", "still42");
+  assert.ok(m.screen(again.kept).includes("set42"));
+  assert.ok(three);
+});
+
+test(
+  "after the machine restarts the same splits come back with new shells",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    m.ok("new-tab", "--dir", "/usr");
+    const two = m.ok("split", "right");
+    await until(() => m.pane(two).cwd === "/usr", "the folder");
+    const place = (p) => [p.tab, p.x, p.y, p.w, p.h, p.cwd];
+    const before = m.panes().map(place);
+    await m.stop();
+    for (const k of m.kept()) execFileSync(KEEP, ["end", k.name], { env: m.env });
+    await until(() => m.kept().length === 0, "the end of the programs");
+
+    await m.start();
+    assert.deepEqual(m.panes().map(place), before);
+  },
+);
+
+test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("new-tab", "--dir", "/usr");
+  m.ok("rename-tab", "gone");
+  m.ok("split", "down");
+  const place = (p) => [p.tab, p.tab_name, p.x, p.y, p.w, p.h, p.cwd];
+  await until(() => m.panes().every((p) => p.cwd), "folders");
+  const before = m
+    .panes()
+    .filter((p) => p.tab === 2)
+    .map(place);
+  m.ok("close-tab", "2");
+  assert.equal(m.panes().length, 1);
+  await until(() => m.kept().length === 1, "the end of its programs");
+  m.ok("reopen");
+  assert.deepEqual(
+    m
+      .panes()
+      .filter((p) => p.tab === 2)
+      .map(place),
+    before,
+  );
+  assert.match(m.ctl("reopen").stderr, /nothing was closed/);
+});
+
+test("sessions keep their tabs and programs while another is shown", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("rename-tab", "first");
+  await run(m, "1.1", "b=7; echo main$b", "main7");
+  const main = m.pane("1.1").kept;
+
+  m.ok("session", "new", "side");
+  let panes = m.panes();
+  assert.deepEqual(
+    panes.map((p) => p.session),
+    ["side"],
+  );
+  assert.notEqual(panes[0].kept, main);
+  assert.ok(
+    m.kept().some((k) => k.name === main),
+    "the programs of the other session run on",
+  );
+  assert.match(m.ok("session", "list"), /side \*[\s\S]*main {2}1 tabs, not shown/);
+
+  // A restart shows what was shown, and does not take the other session's programs.
+  await m.stop();
+  await m.start();
+  assert.deepEqual(
+    m.panes().map((p) => p.session),
+    ["side"],
+  );
+
+  m.ok("session", "switch", "main");
+  panes = m.panes();
+  assert.deepEqual(
+    panes.map((p) => [p.session, p.tab_name, p.kept]),
+    [["main", "first", main]],
+  );
+  await run(m, `${panes[0].window}.${panes[0].pane}`, "echo back$b", "back7");
+
+  m.ok("session", "switch", "side");
+  m.ok("session", "rename", "aside");
+  m.ok("session", "lock");
+  assert.match(m.ctl("session", "close").stderr, /locked/);
+  m.ok("session", "unlock");
+  const side = m.panes()[0].kept;
+  m.ok("session", "close");
+  assert.deepEqual(
+    m.panes().map((p) => p.session),
+    ["main"],
+  );
+  await until(() => !m.kept().some((k) => k.name === side), "the end of its program");
+  assert.doesNotMatch(m.ok("session", "list"), /aside/);
+});
+
+test("a tab moves to a new window and back, with its program", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const two = m.ok("new-tab");
+  await run(m, two, "c=5; echo moved$c", "moved5");
+  const kept = m.pane(two).kept;
+  m.ok("move-tab-window", "2");
+  let moved = m.panes().find((p) => p.kept === kept);
+  assert.equal(moved.window, 2);
+  assert.equal(m.panes().length, 2);
+  await run(m, `2.${moved.pane}`, "echo here$c", "here5");
+
+  m.ok("move-tab-window", "--window", "1");
+  moved = m.panes().find((p) => p.kept === kept);
+  assert.equal(moved.window, 1);
+  assert.equal(new Set(m.panes().map((p) => p.window)).size, 1);
+});
+
+test("dropped paths land at the prompt, each as one word", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("type", "1.1", "printf '[%s]' ");
+  m.ok("drop", "/tmp/a b", "/tmp/it's");
+  m.ok("type", "1.1", "", "--enter");
+  await shows(m, "1.1", "[/tmp/a b][/tmp/it's]");
+});
