@@ -1172,3 +1172,27 @@ test("a kept program that asks for it is started again after a restart", { skip 
   assert.equal(keep("at-login", "off").status, 0);
   assert.equal(keep("at-login", "status").stdout, "off\n");
 });
+
+test("a command the agent proposes waits on the line until Enter", { skip }, async (t) => {
+  const m = machine(t);
+  const bin = path.join(m.root, "proposer");
+  writeFileSync(
+    bin,
+    "#!/bin/sh\necho 'It counts.'\necho '```sh'\necho 'echo propo\"\"sed-42'\necho '```'\n",
+  );
+  chmodSync(bin, 0o755);
+  m.env.CODE_AGENT_BIN = bin;
+  await m.start();
+  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
+    if (!existsSync(shell)) continue;
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await sleep(1500);
+    m.ok("type", tab, "? count-it", "--enter");
+    await shows(m, tab, "It counts.");
+    await sleep(1000);
+    assert.ok(!m.screen(m.pane(tab).kept).includes("proposed-42"), `${shell} ran it unasked`);
+    m.ok("type", tab, "", "--enter");
+    await shows(m, tab, "proposed-42");
+  }
+});

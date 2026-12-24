@@ -16,7 +16,16 @@ priv struct BtNotice {
 priv const BT_NOTICES: u64 = 200u64
 /// Added to the shell integration: `? how do I …` asks the agent.
 priv const BT_ASK_LINE: str = r##"
-__bt_ask() { "${CODE_AGENT_BIN:-code-agent}" ask "$*"; }
+# The answer is printed as it comes; a command it ends with waits to be accepted.
+__bt_ask() {
+  local out cmd sh=bash; [[ -n "$ZSH_VERSION" ]] && sh=zsh; out=$(mktemp) || return
+  "${CODE_AGENT_BIN:-code-agent}" ask "$*
+(If a $sh command would do it, end with that command alone in a \`\`\` block.)" | tee "$out"
+  cmd=$(awk '/^```/{n++; if(n==1){buf=""} else {last=buf; n=0} next} n==1{buf=buf (buf==""?"":"\n") $0} END{printf "%s", last}' "$out"); rm -f "$out"
+  [[ -n "$cmd" ]] || return 0
+  if [[ -n "$ZSH_VERSION" ]]; then print -z -- "$cmd"
+  elif read -r -e -i "$cmd" -p 'run: ' cmd; then history -s "$cmd"; eval "$cmd"; fi
+}
 if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
 # A bar while the line is typed; the chosen cursor while the command runs.
 __bt_bar() { printf '\033[6 q'; }
@@ -27,7 +36,14 @@ else PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__bt_bar"; PS0="${PS0-}"
 
 /// The same two things for fish, which reads its own language.
 priv const BT_ASK_FISH: str = r##"
-function '?'; set -l agent "$CODE_AGENT_BIN"; test -n "$agent"; or set agent code-agent; "$agent" ask "$argv"; end
+function '?'
+  set -l agent "$CODE_AGENT_BIN"; test -n "$agent"; or set agent code-agent
+  set -l out (mktemp)
+  "$agent" ask "$argv
+(If a fish command would do it, end with that command alone in a ``` block.)" | tee $out
+  set -l cmd (awk '/^```/{n++; if(n==1){buf=""} else {last=buf; n=0} next} n==1{buf=buf (buf==""?"":"\n") $0} END{printf "%s", last}' $out | string collect); rm -f $out
+  test -n "$cmd"; and commandline -r -- $cmd
+end
 function __bt_bar --on-event fish_prompt; printf '\e[6 q'; end
 function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 "##

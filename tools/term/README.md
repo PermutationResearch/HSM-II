@@ -126,7 +126,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   "Insert Path…" picks a file and types it, quoted, at the prompt.
 - "Waiting Cards", "Mission Control", "Parked Panes" and "Agent Job Cards" are
   `look cards`.
-- At a zsh or bash prompt, `? how do I …` asks the agent.
+- At a zsh, bash or fish prompt, `? how do I …` asks the agent. A command its
+  answer ends with waits on the line: Enter runs it, or change it first. bash
+  older than 4 (the one macOS ships) only prints it.
 - `file_links = "editor"` opens a clicked path in `$EDITOR` at its line and
   column.
 - "Picture in Picture" floats the pane in a small window above the others
