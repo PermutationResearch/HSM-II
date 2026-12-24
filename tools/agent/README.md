@@ -187,23 +187,25 @@ limit of a helper: limits on time and money stay.
 A helper of `--engine local` works in the loop of a chat: it retries, falls back,
 sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 
-| Key                                                                                                       | What it does                                                                              |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit          |
-| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                    |
-| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off           |
-| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
-| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
-| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
-| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                            |
-| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                  |
-| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)   |
-| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                  |
-| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
-| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
-| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
-| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                |
-| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                  |
+| Key                                                                                                       | What it does                                                                                                |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit                            |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                                      |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off                             |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                                   |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                                              |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them                          |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                                              |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                                    |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)                     |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                                    |
+| `speculative_launch`                                                                                      | A helper that only reads starts while its call is still coming (not under hooks, modules or an asking mode) |
+| `worker_threads`                                                                                          | Accepted; changes nothing, as each helper is a program of its own                                           |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                                        |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                                   |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over                   |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                                  |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                                    |
 
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
@@ -223,17 +225,28 @@ can use them.
 
 ### Summing up (`compaction`)
 
-| Key                           | What it does                                                                                                                 |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `method_order`                | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary |
-| `remote_streaming_v2_enabled` | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                          |
-| `handoff_timeout_seconds`     | How long `handoff` may take (0: no limit)                                                                                    |
-| `async_enabled`               | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                            |
-| `auto_continue`               | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                             |
+| Key                               | What it does                                                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                    |
+| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                             |
+| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                       |
+| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
+| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
+| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
 600 seconds without it.
+
+### Limits of a server (`retry.usage_aware_fallback`)
+
+Off unless set. What is left of a key's limits is read from the headers of the
+answers (`x-ratelimit-*`, `anthropic-ratelimit-*`), and OpenRouter is asked at
+its `/key` address. At `usage_reserve_pct` (10) percent the next stored key is
+taken; with none, `usage_reserve_policy` says: `confirm` asks, where there is
+someone to ask, and goes on with another model; `auto` does not ask;
+`fail-closed` refuses. omp also reads the usage reports of coding plans, which
+are private to their vendors.
 
 ### Tools
 

@@ -238,6 +238,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     t.keep()?
     if !unloaded.is_empty() { append(std.path.join(t.mind.desk, "ext-say"), "! $unloaded\n! no extension is loaded: nothing they would guard is guarded\n")? }
     t.memory_opens()
+    if t.set.value("task", "worker_threads") is .Some(_) { append(std.path.join(t.mind.desk, "ext-say"), "task.worker_threads changes nothing: each helper is a program of its own\n")? }
     t
 }
 

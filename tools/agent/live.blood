@@ -58,6 +58,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     if me.fallen() is .Some(other) { me.model = other }
     me.others = me.chain_of(m.others)?
     let pruned_from: u64 = 0
+    s.drop_launched()
+    if s.may_launch_early() { me.early = .Some(s.clone()) }
     if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
     if shorten(mut messages) { me.save_talk(messages)? }
     if me.changed_orders(messages) is .Some(note) {
@@ -129,6 +131,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let a = match got {
             .Ok(x) => x,
             .Err(e) => {
+                s.drop_launched()
                 // Nothing was answered, so the question can be asked again.
                 if !unsaved.is_empty() && messages[messages.len() - 1] == asked { messages.truncate(messages.len() - 1) }
                 fail e
@@ -307,6 +310,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             }
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(step.note)}}")
         }
+        s.drop_launched()
         append(kept, "$unsaved${std.text.join(more, "\n")}\n")?
         unsaved = ""
         for x in more { messages.push(x.clone()) }
@@ -319,6 +323,12 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(more)
         }
         me.look_ahead(messages)?
+        if me.window_asked() && me.new_window(mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
+        if me.window_reminder(s.root) is .Some(note) {
+            let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
+            append(kept, "$more\n")?
+            messages.push(more)
+        }
         if me.how.room.on && me.how.room.mid_turn && me.used() > me.room && !me.promote(v)? && me.make_room(s, mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
@@ -418,8 +428,16 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
     let signed = false
     if c.place.tongue is .Claude { for x in messages { if x.contains("\"signature\"") { signed = true } } }
     while true {
+        if m.how.retry.usage_aware {
+            let found = m.key_with_room(c, keys[0..keys.len()], k)
+            match found.0 {
+                .Some(at) => k = at,
+                .None => m.at_the_reserve(c, found.1, walk && m.how.retry.models, v)?,
+            }
+        }
         let from = std.sys.Clock.wall().ns
         let got = try m.stream_once(c, body, keys[k], look.clone(), mut v)
+        m.note_headroom(c, keys[k])
         let wait = m.asked_to_wait()
         ext_responded(m.desk)?
         match got {
@@ -551,6 +569,10 @@ pub fn Mind.start_take(m: Mind, mut a: Answer, mut e: Ear, piece: str, heard: bo
         a.start_looked = a.said.len() + a.thought.len()
         if going_round(a.thought) || c.answers && going_round(a.said) { a.circled = 1 } else if c.headers && e.tongue is .Gemini && a.calls.is_empty() && only_planning(a.thought) { a.circled = 2 }
         if a.circled > 0 { a.whole = true; a.calls = [] }
+    }
+    if m.early is .Some(shop) && piece.contains("}") {
+        for c in a.calls { shop.launch_early(c.function.name, c.function.arguments) }
+        for c in e.building() { shop.launch_early(c.0, c.1) }
     }
     // An edit that cannot be made is stopped before it is all written.
     if look is .Some(shop) && !a.calls.is_empty() && (piece.contains("\\n") || piece.contains("\"")) {

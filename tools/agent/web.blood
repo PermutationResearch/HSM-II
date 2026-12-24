@@ -135,6 +135,7 @@ pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fai
         "security" => s.security_read(rest)?,
         "skill" => { let at = std.text.find(rest, "/") ?? rest.len(); knows_of(s.root).skill_text(rest[0..at].clone(), if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" })? },
         "memory" => s.memory_page(rest)?,
+        "history" => s.history_page(rest)?,
         "notes" => std.sys.Fs.read_text(std.path.join(s.desk(), "notes.md")) ?? "[no notes]",
         "issue" | "pr" | "mr" => {
             if !s.web { fail Failed { why: NO_WEB.clone() } }

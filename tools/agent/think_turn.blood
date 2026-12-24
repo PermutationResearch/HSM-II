@@ -47,6 +47,8 @@ pub fn Compacting.prune_saves(c: Compacting, mut messages: Vec<str>) -> bool {
 /// not have are passed over.
 pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let endpoint_failed = false
+    // With notes-backed windows there is nothing to sum up.
+    if s.window_offer() != "" && m.new_window(mut messages, mut v)? { return true }
     for method in m.how.room.methods {
         if method == "shake" {
             let used = m.used()
