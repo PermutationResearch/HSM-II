@@ -439,3 +439,44 @@ test("grep, glob and ls --idle leave a lazy checkout unmounted", (t) => {
   assert.equal(l.ok("ls", "--idle", "1h"), "");
   assert.ok(!mountTable().includes(l.work), "searching mounted it");
 });
+
+test("share shows a checkout to another machine, and the server refuses its writes", async (t) => {
+  const l = await linked(t);
+  l.ok("new", ".", "--name", "c");
+  const share = async (...extra) => {
+    const at = l.far(`seen${extra.join("")}`);
+    const child = spawn(BIN, ["share", "c", `box:${at}`, ...extra], {
+      cwd: l.src,
+      env: l.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    l.cleanup.push(() => child.kill());
+    let said = "";
+    child.stderr.on("data", (d) => (said += d));
+    const ended = new Promise((done) => child.on("exit", done));
+    await new Promise((done, failed) => {
+      child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+      child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+    });
+    return { at, stop: () => (child.stdin.end(), ended) };
+  };
+  const ro = await share();
+  assert.equal(readFileSync(join(ro.at, "d/b"), "utf8"), "two\n");
+  assert.throws(() => writeFileSync(join(ro.at, "a"), "x"), /EROFS/);
+  assert.equal(await ro.stop(), 0);
+  const rw = await share("--rw");
+  writeFileSync(join(rw.at, "a"), "written there\n");
+  assert.equal(l.ok("diff", "c"), "M\ta");
+  assert.equal(await rw.stop(), 0);
+
+  // Not only the mount option: a client that asks to write is refused too.
+  const { port } = JSON.parse(l.ok("--json", "serve", "status"));
+  writeFileSync(join(l.root, "state", "serve", "tickets", "abc"), "ro:c");
+  mkdirSync(l.at);
+  const options = `vers=3,tcp,port=${port},mountport=${port},noresvport,locallocks,soft,retrycnt=0`;
+  execFileSync("/sbin/mount_nfs", ["-o", options, "127.0.0.1:/c/abc", l.at]);
+  assert.equal(l.read("a"), "written there\n");
+  assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
+  assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
+});

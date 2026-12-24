@@ -24,6 +24,8 @@ pub struct Node {
 /// A plain checkout is all folder, a snapshot all tree, a lazy checkout both.
 pub struct Export {
     pub name: str
+    /// Nothing is changed, whatever the one who mounted asks for.
+    pub read_only: bool
     /// The writable folder; empty if nothing can be written.
     pub upper: str
     /// The Git store the blobs are in.
@@ -39,8 +41,10 @@ pub struct Export {
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", paths: [""], ids: Map.new() }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", paths: [""], ids: Map.new() }
 }
+
+pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
 
 pub fn join(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else if name.is_empty() { dir.clone() } else { "$dir/$name" } }
 

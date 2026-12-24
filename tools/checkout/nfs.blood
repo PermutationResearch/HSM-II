@@ -192,7 +192,7 @@ priv fn Share.call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mu
     // For a failure: the folders whose attributes go with it.
     let code: u32 = 0
     try {
-        if x.upper.is_empty() && (proc == 2 || proc == 7 || (proc >= 8 && proc <= 15)) { code = ROFS }
+        if x.closed() && (proc == 2 || proc == 7 || (proc >= 8 && proc <= 15)) { code = ROFS }
         else if x.find(path) is .None { code = STALE }
         else { code = s.run_call(mut x, e, proc, path, mut a, mut out)? }
     } catch {
@@ -235,7 +235,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             put_u32(mut out, 0)
             put_post(mut out, s, mut x, e, path)
             // Read, lookup and execute; the rest only where something can be written.
-            put_u32(mut out, wanted & (if x.upper.is_empty() { 35 } else { 63 }))
+            put_u32(mut out, wanted & (if x.closed() { 35 } else { 63 }))
         },
         5 => {
             let n = x.find(path) ?? return STALE

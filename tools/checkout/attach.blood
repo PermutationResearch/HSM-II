@@ -5,7 +5,7 @@ namespace checkout
 // written here.
 
 /// Mounts `HOST[:PATH]` from this server until we are stopped or our input ends.
-pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>) needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
+pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>, read_only: bool) needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
     let parts = std.text.split(to, ":")
     let host = parts[0].clone()
     check_host(host)?
@@ -20,9 +20,9 @@ pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>) n
     let port = p.start()?.port
     // Any free port there will do; ssh says so if this one is taken.
     let there_port = (20000 + random_u64()? % 40000).to_u16()
-    let ticket = p.ticket(r.name)?
+    let ticket = p.ticket(if read_only { "ro:${r.name}" } else { r.name.clone() })?
     let d = quote(path)
-    let script = "d=$d; mkdir -p \"$$d\" || exit 3; [ -z \"$$(ls -A \"$$d\")\" ] || { echo \"$$d is not empty\" >&2; exit 3; }; /sbin/mount_nfs -o ${mount_options(there_port, false)} 127.0.0.1:/${r.name}/$ticket \"$$d\" || exit 3; trap '/sbin/umount \"$$d\" 2>/dev/null || /sbin/umount -f \"$$d\"' EXIT; trap 'exit 0' HUP INT TERM; echo mounted; cat >/dev/null"
+    let script = "d=$d; mkdir -p \"$$d\" || exit 3; [ -z \"$$(ls -A \"$$d\")\" ] || { echo \"$$d is not empty\" >&2; exit 3; }; /sbin/mount_nfs -o ${mount_options(there_port, read_only)} 127.0.0.1:/${r.name}/$ticket \"$$d\" || exit 3; trap '/sbin/umount \"$$d\" 2>/dev/null || /sbin/umount -f \"$$d\"' EXIT; trap 'exit 0' HUP INT TERM; echo mounted; cat >/dev/null"
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     std.sys.Stdio.eprintln("${r.name} at $host:$path, until stopped")

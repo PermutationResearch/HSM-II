@@ -94,8 +94,10 @@ priv fn Share.mount_request(mut s: Share, p: Places, path: str, mut out: std.byt
         try {
             let what = std.sys.Fs.read_text(ticket)?
             std.sys.Fs.remove(ticket)?
-            if what == parts[0] {
-                let x = p.export(what)?
+            // A ticket for `ro:NAME` gives NAME and takes no changes.
+            if what == parts[0] || what == "ro:${parts[0]}" {
+                let x = p.export(parts[0])?
+                x.read_only = what != parts[0]
                 s.next += 1
                 let id = s.next
                 put_u32(mut out, 0)

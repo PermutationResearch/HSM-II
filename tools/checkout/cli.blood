@@ -212,6 +212,15 @@ pub enum Command {
     Subscribe,
     /// Print the version and the Blood it was built with.
     Version,
+    /// Show a checkout to another machine until stopped, read-only unless `--rw`.
+    Share {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true, value_name: "HOST[:PATH]")
+        to: str,
+        @cli.Command(help: "Let it write too")
+        rw: bool,
+    },
     /// Link a machine, or list the linked ones and their checkouts.
     Link {
         @cli.Command(positional: true)

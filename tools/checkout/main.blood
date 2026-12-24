@@ -39,6 +39,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Mount { what, dir } => say(p.mount(what, dir)?)?,
         .Unmount { dir } => p.unmount(dir)?,
         .Subscribe => p.subscribe()?,
+        .Share { checkout, to, rw } => {
+            let _ = p.record(checkout)?
+            p.attach_there(checkout, to, .None, !rw)?
+        },
         .Link { host } => p.link(host)?,
         .Unlink { host } => p.unlink(host)?,
         .New { dir, name, rev, with, from, take, rule, lazy } => {
@@ -168,7 +172,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let within = if words.len() == 2 { words[0].clone() } else { "." }
             p.send(within, words[words.len() - 1], name, c.json)?
         },
-        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name)? } else { p.send(within, to, name, c.json)? },
+        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
         .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,

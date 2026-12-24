@@ -197,6 +197,13 @@ machine mounts from it with `mount_nfs`, so it must be a Mac, and needs no
 it is unmounted when the command ends. While it is attached, programs on that
 machine can reach the server's port.
 
+    checkout share fix-dates me@box           show it there, read-only, until stopped
+    checkout share fix-dates me@box --rw      and let it write
+
+`share` is `attach --lazy` for a checkout you have, and the server itself
+refuses changes unless `--rw`. A virtual machine needs neither: give it the
+checkout's folder (`tools/microvm`).
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -230,8 +237,8 @@ are.
 ## Not carried over from ovnfs
 
 - A mesh of machines and its relay: `link` and `send` need only `ssh`.
-- `share`, and serving over SMB (NFS does what a Mac needs). A VM can be given
-  the checkout's folder (`tools/microvm`).
+- Serving over SMB: NFS does what a Mac needs. `share` does not offer the
+  `remote-fs` socket of ovnfs's own virtual machines.
 - FUSE and WinFsp: a Mac has neither, so these stay open.
 - `update`: there are no releases to fetch. Build it again.
 - Linux and Windows: copies are macOS `clonefile`.
