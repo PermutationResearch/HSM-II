@@ -457,6 +457,7 @@
       "src/company_os/company_resilience/**",
       "src/company_os/self_improvement.rs",
       "src/company_os/self_improvement/**",
+      "crates/company-os-run-diagnostics/src/**",
       "src/company_os/trace*.rs",
       "src/company_os/trace_skill_promotion/**",
       "src/company_os/observed_si_cycle.rs",
