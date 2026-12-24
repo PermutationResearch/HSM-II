@@ -191,7 +191,9 @@ files come over the link as before (`upstream.log` there says why). With
 `serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
-`serve stop` unmounts everything. `serve restart` replaces the server under the
+`serve stop` unmounts everything. A FUSE mount ends with its server, so where one
+is in use, `stop` and `restart` refuse the first time and force when asked again,
+as ovnfs does. `serve restart` replaces the server under the
 mounts, and they stay. **So does a server that was killed**: the next one takes
 its port and answers the same file handles, so an NFS mount stays where it is
 and a file open in it stays open; what reads or writes meanwhile waits. If the
@@ -215,14 +217,18 @@ systemd user unit on Linux, that keeps `checkout serve keep` running; that
 starts the server whenever it finds it gone. `serve stop` still stops it, until
 the next command that starts it. Reading a mount in the seconds before the
 server is back can wait until the old mount gives up. Run `install` again after
-moving the program. Tried with stand-ins for `launchctl` and `systemctl`, not
-with the real ones.
+moving the program. Tried with a real `systemd --user` on Linux; on a Mac only
+with a stand-in for `launchctl`.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
-instead, lazy checkouts included, and `--proto` chooses. `attach --lazy` and
-`share HOST` still need `mount_nfs` on the other machine, so it has to be a Mac;
-`send` works with either.
+instead, lazy checkouts included, and `--proto` chooses. `--proto nfs` there
+runs `mount -t nfs`, which only root may.
+
+`--proto smb` mounts through SMB (see below), with a server of its own for each
+mount that ends when it is unmounted: by `mount_smbfs` on a Mac, and by
+`mount -t cifs`, as root, on Linux. Neither has been tried with the real program:
+the test puts a stand-in for `mount_smbfs` that reads the share.
 
 With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
@@ -405,8 +411,10 @@ connection each, so reuse connections (`ControlMaster`) if there are many.
 `apply` does not work on it, having no folder here: `push` and `pull` do.
 
 `attach --lazy` forwards a port there to this server with `ssh -R`, and the other
-machine mounts from it with `mount_nfs`, so it must be a Mac, and needs no
-`checkout`. It reads files as it uses them, what it writes is written here, and
+machine mounts from it. A Mac does that with its `mount_nfs` and needs no
+`checkout`. A Linux with no `mount_nfs` mounts by FUSE, with `checkout` there
+(put there as `send` does) passing what its kernel asks to this server; that
+mount ends when the server here restarts. It reads files as it uses them, what it writes is written here, and
 it is unmounted when the command ends. While it is attached, programs on that
 machine can reach the server's port. A change made through `attach` can take up
 to 5 s to show in the checkout's own mount here, which keeps what it read for
@@ -527,6 +535,8 @@ are.
   work for your own machines.
 - `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
+- NFSv4.0: ovnfs answers it too, for clients other than its own mounts, which
+  are NFSv3 as ours are.
 - No releases are published: `update` takes them from where you put them.
 - On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
   a copy copies the data, where macOS shares it.

@@ -107,9 +107,9 @@ priv const PROGRAM: str = "$$(command -v checkout || echo \"$$HOME/.local/bin/ch
 
 /// Puts this program on a machine that has no `checkout`, if it is one this
 /// program runs on; else says what to do there. True if it has one now.
-priv fn run_there(program: str) -> str { if program.is_empty() { PROGRAM.clone() } else { quote(program) } }
+pub fn run_there(program: str) -> str { if program.is_empty() { PROGRAM.clone() } else { quote(program) } }
 
-priv fn Places.install(p: Places, host: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.install(p: Places, host: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let found = std.text.trim(p.answer(host, "if command -v checkout >/dev/null 2>&1 || [ -x \"$$HOME/.local/bin/checkout\" ]; then echo has; else uname -sm; fi")?)
     if found == "has" { return true }
     let here = run_for(["uname", "-sm"]) ?? fail Refused { why: "uname does not run here" }
