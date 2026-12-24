@@ -295,9 +295,12 @@ pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool
         .Gemini => gemini_body(c, messages, tools),
     }
     if !m.extra.is_empty() { body = with_more(body, std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null) }
-    let out = with_more(body, c.more)
+    for_cloud(c, with_more(body, c.more))
+}
+
+pub fn for_cloud(c: Choice, out: str) -> str {
     // Google names the model in the address, and wants the version in here.
-    if c.place.cloud is .Google && c.place.tongue is .Claude { with_more(out, std.json.Value.parse("{\"model\":null,\"anthropic_version\":\"2026-10-21\"}") ?? std.json.Value.Null) } else { out }
+    if c.place.cloud is .Google && c.place.tongue is .Claude { with_more(out, std.json.Value.parse("{\"model\":null,\"anthropic_version\":\"2026-10-21\"}") ?? std.json.Value.Null) } else { out.clone() }
 }
 
 /// Where such a request goes.

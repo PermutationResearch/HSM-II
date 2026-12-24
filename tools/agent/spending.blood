@@ -32,14 +32,14 @@ pub fn Mind.money(m: Mind, u: Usage) -> str needs { Machine } {
 }
 
 @derive(std.Json)
-priv struct Spent { at: i64 = 0, place: str = "", model: str = "", sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, cost: f64 = 0.0, priced: bool = false }
+priv struct Spent { at: i64 = 0, place: str = "", model: str = "", sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, cost: f64 = 0.0, priced: bool = false, who: str = "" }
 
 priv fn spent_file() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "usage.jsonl") }
 
 /// Remembers what one request used, never what was said.
 pub fn note_usage(c: Choice, u: Usage, ns: i64) needs { Machine } {
     let cost = cost_of(c, u)
-    let line = Spent { at: std.sys.Clock.wall().ns / 1_000_000_000, place: c.place.name.clone(), model: c.model.clone(), sent: u.prompt_tokens, cached: u.prompt_cache_hit_tokens, got: u.completion_tokens, seconds: ns.to_f64() / 1_000_000_000.0, cost: cost ?? 0.0, priced: cost is .Some(_) }
+    let line = Spent { at: std.sys.Clock.wall().ns / 1_000_000_000, place: c.place.name.clone(), model: c.model.clone(), sent: u.prompt_tokens, cached: u.prompt_cache_hit_tokens, got: u.completion_tokens, seconds: ns.to_f64() / 1_000_000_000.0, cost: cost ?? 0.0, priced: cost is .Some(_), who: c.who.clone() }
     let _ = try append(spent_file(), "${std.json.encode(line)}\n")
 }
 
@@ -68,8 +68,27 @@ priv fn short(n: u64) -> str {
 
 priv fn padded(text: str, wide: u64) -> str { if text.len() >= wide { text.clone() } else { "$text${std.text.repeat(" ", wide - text.len())}" } }
 
+/// What was used, by model and by the gateway's client.
+pub fn stats_json(days: u64) -> str needs { Machine } {
+    let from = std.sys.Clock.wall().ns / 1_000_000_000 - days.to_i64() * 86_400
+    let sums: Vec<Sum> = []
+    for line in std.text.lines(std.sys.Fs.read_text(spent_file()) ?? "") {
+        let read = try std.json.decode<Spent>(line)
+        let .Ok(x) = read else { continue }
+        if x.at >= from { put_in(mut sums, "${x.place}/${x.model}\n${x.who}", x) }
+    }
+    let rows: Vec<str> = []
+    for s in sums {
+        let cut = std.text.find(s.name, "\n") ?? s.name.len()
+        let who = s.name[cut + 1..s.name.len()].clone()
+        rows.push("{\"model\":${std.json.encode(s.name[0..cut])}${if who.is_empty() { "" } else { ",\"client\":${std.json.encode(who)}" }},\"requests\":${s.times},\"in\":${s.sent},\"cached\":${s.cached},\"out\":${s.got},\"seconds\":${std.text.fmt_f64_fixed(s.seconds, 1)},\"dollars\":${if s.priced { std.text.fmt_f64_fixed(s.cost, 6) } else { "null" }}}")
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
 /// `agent stats`: what the servers were asked, by model and by day.
 pub fn stats(days: u64, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if json { std.sys.Stdio.write_out("${stats_json(days)}\n")?; return 0 }
     let from = std.sys.Clock.wall().ns / 1_000_000_000 - days.to_i64() * 86_400
     let models: Vec<Sum> = []
     let dates: Vec<Sum> = []
@@ -79,12 +98,6 @@ pub fn stats(days: u64, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails
         if x.at < from { continue }
         put_in(mut models, "${x.place}/${x.model}", x)
         put_in(mut dates, day_of(x.at), x)
-    }
-    if json {
-        let rows: Vec<str> = []
-        for s in models { rows.push("{\"model\":${std.json.encode(s.name)},\"requests\":${s.times},\"in\":${s.sent},\"cached\":${s.cached},\"out\":${s.got},\"seconds\":${std.text.fmt_f64_fixed(s.seconds, 1)},\"dollars\":${if s.priced { std.text.fmt_f64_fixed(s.cost, 6) } else { "null" }}}") }
-        std.sys.Stdio.write_out("[${std.text.join(rows, ",")}]\n")?
-        return 0
     }
     if models.is_empty() { std.sys.Stdio.eprintln("nothing was asked in the last $days days"); return 0 }
     for all in [models, dates] {

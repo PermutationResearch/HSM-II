@@ -137,6 +137,8 @@ pub struct Choice {
     room: u64 = 0
     /// How many times the usual price.
     dear: f64 = 1.0
+    /// The client of the gateway who asked.
+    who: str = ""
 }
 
 /// What `named` stands for: a name from `models` in the settings, or
@@ -208,8 +210,8 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     }
     if !ours {
         if out.is_empty() { let k = secret_get("agent-chat", host); if !k.is_empty() { out.push(sound_key(k)?) } }
-        for a in p.accounts { let k = secret_get("agent-chat", "$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
     }
+    for a in p.accounts { let k = secret_get("agent-chat", "$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
     if out.is_empty() {
         if !ours { fail Failed { why: "no key for $host. Store one with\n  agent key add ${p.name}\nor set ${if p.env.is_empty() || p.common { "AGENT_API_KEY" } else { p.env.clone() }}" } }
         out.push("")
@@ -239,14 +241,15 @@ priv struct Offers { data: Vec<Offer> = [], models: Vec<Offer> = [] }
 priv struct Offer { id: str = "", name: str = "" }
 
 /// The models of a server.
-pub fn Provider.offered(p: Provider, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } {
+pub fn Provider.offered(p: Provider, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } { p.offered_with(p.keys()?[0], seconds)? }
+
+pub fn Provider.offered_with(p: Provider, key: str, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } {
     if !(p.cloud is .Nobody) { fail Failed { why: "a cloud does not list its models here; name one, such as ${p.name}/claude-opus-5-5" } }
     let cmd = std.sys.command("/usr/bin/curl")
     let more = match p.tongue { .Claude => "?limit=1000", .Gemini => "?pageSize=1000", _ => "" }
     for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", "${p.url}/models$more"] { std.sys.arg(mut cmd, a) }
-    let ran = try { talk(cmd, p.signs(p.keys()?[0]))? } catch {
+    let ran = try { talk(cmd, p.signs(key))? } catch {
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" },
-        Failed { why } => fail Failed { why },
     }
     let read = try std.json.decode<Offers>(ran.text)
     let .Ok(o) = read else { fail Failed { why: "the server did not list its models: ${clip(if ran.text.is_empty() { ran.note } else { ran.text }, 300)}" } }

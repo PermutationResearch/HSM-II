@@ -320,6 +320,20 @@ priv enum Command {
         @cli.Command(positional: true, help: "A name for one more key, used when the first is used up")
         account: str = "",
     },
+    /// Lets other programs use our models without a key: serve, stdio, token, status, check.
+    Gateway {
+        @cli.Command(positional: true)
+        what: str = "serve",
+        @cli.Command(help: "Where it listens")
+        bind: str = "127.0.0.1:4000",
+        @cli.Command(help: "A file of more tokens, each for some models and accounts")
+        clients: str = "",
+        @cli.Command(help: "Every program on this computer may ask, without a token")
+        no_auth: bool = false,
+        @cli.Command(help: "Make a new token")
+        regenerate: bool = false,
+        json: bool = false,
+    },
     /// What the servers were asked for, by model and by day.
     Stats {
         days: u64 = 30,
@@ -467,6 +481,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Hand { folder } => run_hand(folder, me)?,
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
+        .Gateway { what, bind, clients, no_auth, regenerate, json } => gateway(what, bind, clients, no_auth, regenerate, json, me)?,
         .Stats { days, json } => stats(days, json)?,
         .Bench { models, prompt, times, url } => bench(models, url, prompt, std.num.clamp(times, 1, 100), me)?,
         .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
@@ -487,7 +502,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } | .Gateway { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)
