@@ -84,8 +84,12 @@ await step("the operator drains and stops everything", async () => {
   await seen("#node", "draining");
   await page.click("#drain");
   await seen("#node", "ready");
-  await page.click("#kill-all");
+  const team = (name) => page.locator("#teams li", { hasText: name });
+  await seen("#teams li", "local: 1 running");
+  await team("local").getByRole("button", { name: "Stop its sandboxes" }).click();
   await page.locator("#none").waitFor();
+  await team("acme").getByRole("button", { name: "Delete team" }).click();
+  await team("acme").waitFor({ state: "detached" });
 });
 assert.deepEqual(errors, []);
 await browser.close();

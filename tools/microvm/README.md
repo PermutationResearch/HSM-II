@@ -142,7 +142,8 @@ Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes
 (all, by state or by metadata), starts, pauses, resumes and stops them, sets
 when one ends, and shows each one's use, log, a plain terminal and its files,
 which can be looked at, added, renamed and deleted. With the operator's key it
-also drains this Mac and stops every sandbox.
+also drains this Mac, and lists the teams, stops their sandboxes and deletes
+them.
 
 A sandbox is a machine, so `microvm list` shows it too. Its template is an image
 or a snapshot of that name. A sandbox from an image sees no folder of the Mac and

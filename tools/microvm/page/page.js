@@ -64,6 +64,34 @@ async function showNode() {
   $("node").textContent = `This Mac is ${node.status}, with ${node.sandboxCount} running.`;
   $("drain").textContent = node.status === "draining" ? "Start new sandboxes again" : "Drain";
   $("drain").dataset.to = node.status === "draining" ? "ready" : "draining";
+  await showTeams();
+}
+
+async function showTeams() {
+  const teams = await asOperator("GET", "/admin/teams");
+  const counts = await asOperator("GET", "/admin/sandboxes/running-counts");
+  $("teams").replaceChildren(
+    ...teams.map((t) => {
+      const id = t.teamID;
+      const running = counts.find((c) => c.teamID === id)?.runningSandboxCount ?? 0;
+      const item = make("li", `${t.name}: ${running} running `);
+      const act = (text, question, run) =>
+        item.append(
+          make("button", text, () => {
+            if (confirm(question)) doing(run);
+          }),
+        );
+      act("Stop its sandboxes", `Stop every sandbox of ${t.name}?`, () =>
+        asOperator("POST", `/admin/teams/${id}/sandboxes/kill`),
+      );
+      if (!t.isDefault) {
+        act("Delete team", `Delete ${t.name} and all it has?`, () =>
+          asOperator("DELETE", `/admin/teams/${id}`),
+        );
+      }
+      return item;
+    }),
+  );
 }
 
 function row(s) {
@@ -408,10 +436,6 @@ $("admin-form").addEventListener("submit", (e) => {
 $("drain").addEventListener("click", () =>
   doing(() => asOperator("POST", "/nodes/local", { status: $("drain").dataset.to })),
 );
-$("kill-all").addEventListener("click", () => {
-  if (confirm("Stop every sandbox?"))
-    doing(() => asOperator("POST", "/admin/teams/local/sandboxes/kill"));
-});
 
 if (key) begin();
 setInterval(() => {
