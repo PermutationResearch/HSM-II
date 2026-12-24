@@ -45,6 +45,7 @@ pub fn builtin_recipe(name: str) -> str {
         "code-interpreter-v1" => "FROM python:3.12-slim-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps && rm -rf /var/lib/apt/lists/*\nRUN pip install --no-cache-dir ipython numpy pandas matplotlib requests\nCOPY interpreter.py /opt/microvm/interpreter.py\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
         "desktop" => "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps xvfb x11vnc x11-utils fluxbox xterm novnc websockify && rm -rf /var/lib/apt/lists/*\nRUN mkdir -p /opt/microvm && printf '%s\\n' 'export DISPLAY=:0' 'Xvfb :0 -screen 0 1280x800x24 -nolisten tcp &' 'until xdpyinfo >/dev/null 2>&1; do sleep 0.2; done' 'fluxbox >/dev/null 2>&1 &' 'x11vnc -display :0 -forever -shared -nopw -localhost -rfbport 5900 -quiet &' 'exec websockify --web /usr/share/novnc 6080 localhost:5900' >/opt/microvm/desktop.sh\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\nENV DISPLAY=:0\n",
         "ubuntu-systemd" => "FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
+        "mcp-gateway" => "FROM debian:bookworm-slim\nCOPY mcp-gateway.b64 /tmp/mcp-gateway.b64\nRUN base64 -d /tmp/mcp-gateway.b64 | tar -xz -C /tmp && sh /tmp/mcp-gateway/install.sh && rm -r /tmp/mcp-gateway /tmp/mcp-gateway.b64\nUSER user\nWORKDIR /home/user\n",
         _ => "",
     }
 }
@@ -52,16 +53,25 @@ pub fn builtin_recipe(name: str) -> str {
 /// Builds one of the recipes above; `from` takes the place of its first image.
 pub fn build_builtin(name: str, from: str, me: str) needs { Stay, Door, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let recipe = builtin_recipe(name)
-    if recipe.is_empty() { fail Refused { why: "the templates known here are base, code-interpreter-v1, desktop and ubuntu-systemd" } }
+    if recipe.is_empty() { fail Refused { why: "the templates known here are base, code-interpreter-v1, desktop, ubuntu-systemd and mcp-gateway" } }
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let text = recipe
     if !from.is_empty() { text = "FROM $from${recipe[std.text.find(recipe, "\n") ?? 0u64..recipe.len()]}" }
     // What the code interpreter's recipe copies in.
     std.sys.Fs.write_atomic(std.path.join(work, "interpreter.py"), std.bytes.of_str(built_in(3i32)))?
+    // And the gateway's.
+    std.sys.Fs.write_atomic(std.path.join(work, "mcp-gateway.b64"), std.bytes.of_str(built_in(5i32)))?
     let file = std.path.join(work, "Dockerfile")
     std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
     build(Build { context: work.clone(), file, args: [], target: "", size: 8u64, fresh: false, me: me.clone() }, name)?
+    // A Docker engine and the servers it runs do not fit the usual 512 MiB.
+    if name == "mcp-gateway" {
+        let t = template_info(name)
+        t.cpuCount = 2u32
+        t.memoryMB = 2048u64
+        note_template(name, t)?
+    }
 }
 
 pub fn template_info(name: str) -> Template needs { Stay } {

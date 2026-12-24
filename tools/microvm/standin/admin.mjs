@@ -207,6 +207,15 @@ const serveIn = async (sandbox) => {
   await pause(700);
 };
 
+await step("a sandbox that asks for MCP, and the recipe of its gateway", async () => {
+  // The SDK then runs `mcp-gateway` in it; the server has only to make it.
+  const made = await api("POST", "/sandboxes", user, { templateID: "base", mcp: {} });
+  assert(made.status === 201, made.text);
+  await api("DELETE", `/sandboxes/${made.json.sandboxID}`);
+  const recipe = cli("template", "mcp-gateway", "--print");
+  assert(recipe.includes("sh /tmp/mcp-gateway/install.sh"), recipe);
+});
+
 await step("an upgraded line to a port of a sandbox", async () => {
   await serveIn(box);
   const line = request({

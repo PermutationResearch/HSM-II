@@ -382,15 +382,23 @@ program sets up the network and the folders first and goes on beside it, and
 takes commands once the init does, waiting at most 10 seconds. Other images have
 the guest program as their first process.
 
-Builds need the image in `FROM` and can use `RUN` only if it has a shell. Four
+Builds need the image in `FROM` and can use `RUN` only if it has a shell. Five
 templates are known:
 
     microvm template base                  Debian with bash, curl, git
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
     microvm template desktop               a screen with a window manager, by noVNC
     microvm template ubuntu-systemd        Ubuntu 24.04 that boots systemd
+    microvm template mcp-gateway           Docker and an MCP gateway on port 50005
 
-Both fetch from Docker Hub and the package servers. The second also has
+The last is what E2B's `Sandbox.create(mcp={...})` uses; the SDK starts the
+gateway with `mcp-gateway --config`. It needs a kernel of `kernel/build.sh`,
+which has what Docker asks for, and 2 CPUs and 2 GiB, which the template is
+given. The gateway is vibemon's (`template/mcp-gateway`, MIT).
+`kernel/try-template.sh` builds either of the last two for arm64 with Docker on a
+Linux machine and boots it in QEMU.
+
+All fetch from Docker Hub and the package servers. The second also has
 `template/interpreter.py` running in it on port 49999, which E2B's
 code-interpreter package talks to: contexts, what a cell prints and returns,
 charts and errors. It runs Python only. The interpreter has been tried with the

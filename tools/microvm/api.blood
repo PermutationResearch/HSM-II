@@ -100,7 +100,6 @@ priv struct NewSandbox {
     envVars: Option<std.Map<str, str>> = .None
     volumeMounts: Option<Vec<Mount>> = .None
     vmonS3Mounts: Option<Vec<BucketMount>> = .None
-    mcp: Option<std.json.Value> = .None
 }
 
 @derive(std.Json)
@@ -269,7 +268,6 @@ priv fn not_too_long(seconds: u64) needs { Stay } fails { Wrong } {
 
 priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NewSandbox = read_json(mut c)?
-    if ask.mcp is .Some(m) && !m.is_null() { fail wrong("this server has no MCP gateway") }
     if ask.templateID.is_empty() { fail wrong("templateID is needed") }
     if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
     team_has_room()?
