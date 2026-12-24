@@ -50,7 +50,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     if me.fallen() is .Some(other) { me.model = other }
     me.others = me.chain_of(m.others)?
     let pruned_from: u64 = 0
-    if me.how.room.on && me.used() > me.room { me.make_room(s, mut messages, mut v)? }
+    if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
     if shorten(mut messages) { me.save_talk(messages)? }
     if me.changed_orders(messages) is .Some(note) {
         append(kept, "$note\n")?

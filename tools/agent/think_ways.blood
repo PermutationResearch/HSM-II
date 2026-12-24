@@ -48,6 +48,8 @@ pub struct Compacting {
     pub supersede: bool = true
     /// The methods of an automatic pass, in order: shake, soft, handoff.
     pub methods: Vec<str> = []
+    /// The methods while a chat waits.
+    pub idle_methods: Vec<str> = []
     pub idle: bool = true
     pub idle_tokens: u64 = 200_000
     pub idle_seconds: u64 = 300
@@ -126,6 +128,7 @@ priv fn compacting(s: Settings) -> Compacting {
         models: if flag(s, "compaction", "model_thresholds_enabled", true) { object(s, "compaction", "model_thresholds") } else { std.json.Value.Null },
         keep: count_of(s, "compaction", "keep_recent_tokens", c.keep), most_summary: count_of(s, "compaction", "summary_max_tokens", c.most_summary), mid_turn: flag(s, "compaction", "mid_turn", c.mid_turn),
         drop_useless: flag(s, "compaction", "drop_useless", c.drop_useless), supersede: flag(s, "compaction", "supersede_reads", c.supersede),
+        idle_methods: match s.value("compaction", "idle_method_order") { .Some(_) => s.list("compaction", "idle_method_order"), .None => ["spotlight", "shake"] },
         methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["soft"] },
         idle: flag(s, "compaction", "idle_enabled", c.idle), idle_tokens: count_of(s, "compaction", "idle_threshold_tokens", c.idle_tokens),
         idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote),

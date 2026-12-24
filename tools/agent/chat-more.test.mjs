@@ -351,12 +351,12 @@ test("a second model looks at every change once", async (t) => {
   assert.ok(readdirSync(join(l.root, "state")).length > 0);
 });
 
-test("thoughts are shown when asked for", async (t) => {
+test("thoughts are shown, unless hidden", async (t) => {
   const l = await lab(t, [
     { think: "HIDDEN", say: "one" },
     { think: "MUSING on\n\u0007it", say: "two" },
   ]);
-  const r = await l.pipe("a\n/thoughts\nb\n");
+  const r = await l.pipe("/thoughts\na\n/thoughts\nb\n");
   assert.ok(!r.out.includes("HIDDEN"));
   assert.match(r.out, /MUSING on\nit\n[^]*two/);
 });

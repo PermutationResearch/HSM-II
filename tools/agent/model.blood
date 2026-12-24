@@ -292,7 +292,8 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
     let trouble = "it made $MOST_CALLS requests without finishing"
     let rounds = Rounds {}
     for round in 0..MOST_CALLS {
-        let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+        // Rounded up: a part of a second is still time.
+        let left = (until - std.sys.Clock.wall().ns + 999_999_999) / 1_000_000_000
         if left <= 0 { trouble = "out of time"; break }
         if cost > budget { trouble = "the budget is spent"; break }
         if over_budget(m.how.soft, round) { trouble = "it used half as many requests again as task.soft_request_budget allows"; break }
