@@ -1,7 +1,7 @@
 # checkout
 
 Private copies of a folder for agents to work in, with a merge back. It does
-the five things we used `ovnfs` for.
+what we use `ovnfs` for.
 
     checkout new . --name fix-dates    open a copy in ~/agent-checkouts/fix-dates
     checkout diff fix-dates --patch    see what was changed in it
@@ -9,6 +9,13 @@ the five things we used `ovnfs` for.
     checkout apply fix-dates           merge that into the folder
     checkout ls
     checkout rm fix-dates
+
+    checkout snap fix-dates -m "it works"         remember the files as they are now
+    checkout ls fix-dates                         list its snapshots
+    checkout diff fix-dates --since 1             what changed after snapshot 1
+    checkout fork fix-dates --at 1 --name other   a second checkout from there
+    checkout run -- npm test                      run in a copy, deleted afterwards
+    checkout apply fix-dates --branch dates       put its commits on a branch
 
     blood build -o checkout
 
@@ -30,10 +37,41 @@ the five things we used `ovnfs` for.
   go in the checkout, to be resolved there before `apply` runs again.
 - `apply` never carries package folders, ignored files, or `.beads`.
 
+## Snapshots and forks
+
+A snapshot holds the files that count as changes, and the commit the checkout
+stood on. A fork copies the whole checkout, with its snapshots. With `--at` those
+files and that commit are put back, while package folders and ignored files come
+along as they are now. Snapshots go when their checkout is deleted, so `rm` asks
+for `--force`.
+
+## Throwaway runs
+
+`run` gives the command our input and output, and ends with its exit code. The
+checkout is deleted whatever happens, unless you say `--keep`. Ctrl-C or `kill`
+ends the command first, and gives 130. The command is **not** confined: it can
+write elsewhere on the disk as you can. Use `code-agent` for programs you do not
+trust.
+
+## Landing commits
+
+`apply --branch NAME` puts the commits made in the checkout on a branch of the
+folder's repository. The files there and the branch checked out stay as they
+are.
+
+- An existing branch only moves forward, and never if it is checked out somewhere.
+- If any commit touches a secret (see `SECRETS`), nothing lands, even if a later
+  commit takes it out again.
+- Changes that were not committed are named, not landed.
+- Commits are copied to our own store and looked at there, so an agent's Git
+  settings are not run, and it cannot change the commits after the check.
+- For work to be committed, open the checkout with `--rev HEAD`. Otherwise it
+  also holds your own uncommitted edits, and `git commit -a` there takes them.
+
 ## Not carried over from ovnfs
 
-Snapshots and `fork`, checkouts on other machines, sharing with a microVM, and
-Windows. A repository inside the folder is left out and named when you open the
+Checkouts on other machines, sharing with a microVM, snapshots that outlive their
+checkout, and Windows. A repository inside the folder is left out and named when you open the
 checkout.
 
 `rm` deletes for good, so it asks for `--force` if changes were not applied.

@@ -1,7 +1,7 @@
 // Runs the built program on throwaway folders. Build first:
 //   blood build -o checkout && node --test cli.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -336,3 +336,211 @@ test("a deleted checkout leaves the disk, and so does one whose deletion was cut
   assert.deepEqual(readdirSync(join(l.root, "work")), []);
   l.ok("new", ".", "--name", "c");
 });
+
+/** Git in a checkout, as the agent there would use it. */
+const inside = (dir, ...a) =>
+  execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@example.com", ...a], {
+    cwd: dir,
+    encoding: "utf8",
+  }).trimEnd();
+const settled = async (done) => {
+  for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(done());
+};
+
+test("snapshots can be listed, compared with and forked from", (t) => {
+  const l = lab(t, { a: "1\n", b: "b\n", ".gitignore": "out/\n", "node_modules/m": "m" });
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "2\n");
+  l.edit("new/x", "x\n");
+  assert.equal(l.ok("snap", "c", "-m", "it works"), "1");
+  l.edit("a", "3\n");
+  l.edit("later", "l\n");
+  l.edit("out/log", "kept\n");
+  rmSync(join(l.work, "b"));
+  rmSync(join(l.work, "new"), { recursive: true });
+  assert.equal(l.ok("snap", "c"), "2");
+  assert.match(l.ok("ls", "c"), /^1  \S+  it works\n2  \S+/);
+  assert.deepEqual(l.ok("diff", "c", "--since", "1").split("\n"), [
+    "M\ta",
+    "D\tb",
+    "A\tlater",
+    "D\tnew/x",
+  ]);
+  assert.equal(l.ok("diff", "c", "--since", "2"), "");
+
+  l.ok("fork", "c", "--name", "now");
+  l.ok("fork", "c", "--name", "then", "--at", "1");
+  const at = (name, path) => {
+    const p = join(l.root, "work", name, path);
+    return existsSync(p) ? readFileSync(p, "utf8") : null;
+  };
+  const files = ["a", "b", "later", "new/x", "out/log", "node_modules/m"];
+  assert.deepEqual(
+    files.map((f) => at("now", f)),
+    ["3\n", null, "l\n", null, "kept\n", "m"],
+  );
+  assert.deepEqual(
+    files.map((f) => at("then", f)),
+    ["2\n", "b\n", null, "x\n", "kept\n", "m"],
+  );
+  writeFileSync(join(l.root, "work", "then", "a"), "4\n");
+  assert.equal(at("c", "a"), "3\n", "a fork is a copy, not the same files");
+  l.ok("apply", "then");
+  assert.deepEqual([l.has("a"), l.has("b"), l.has("new/x")], ["4\n", "b\n", "x\n"]);
+  assert.equal(l.ok("diff", "c").split("\n").length, 3, "the first is where it was");
+
+  assert.equal(l.run("fork", "c", "--name", "then").status, 1);
+  assert.equal(l.run("fork", "c", "--at", "9").status, 1);
+  assert.match(l.run("rm", "then").stderr, /snapshot/);
+  l.ok("rm", "then", "--force");
+  assert.equal(at("c", "a"), "3\n");
+});
+
+test("a fork that cannot be made leaves nothing behind", (t) => {
+  const l = lab(t, { a: "1\n", ".gitignore": "" });
+  l.ok("new", ".", "--name", "c");
+  l.ok("snap", "c");
+  // The snapshot has a file where an ignored folder is now.
+  rmSync(join(l.work, "a"));
+  l.edit(".gitignore", "a/\n");
+  l.edit("a/x", "x\n");
+  assert.equal(l.run("fork", "c", "--name", "d", "--at", "1").status, 1);
+  assert.deepEqual(readdirSync(join(l.root, "work")), ["c"]);
+  assert.ok(!readdirSync(join(l.root, "state")).some((n) => n.includes("d") && n !== "apply.lock"));
+});
+
+test("commits made in a checkout land on a branch, and the folder stays as it is", (t) => {
+  const l = lab(t, { a: "1\n", ".env": "KEY=1\n" });
+  l.put("mine", "not committed\n");
+  l.ok("new", ".", "--name", "c");
+  assert.match(l.run("apply", "c", "--branch", "x").stderr, /no commits/);
+  l.edit("a", "2\n");
+  inside(l.work, "commit", "-qm", "first", "a");
+  l.ok("snap", "c");
+  l.edit("a", "3\n");
+  inside(l.work, "commit", "-qm", "second", "a");
+  l.edit("b", "b\n");
+  const before = l.state();
+  const head = l.git("rev-parse", "HEAD");
+  assert.match(l.ok("apply", "c", "--branch", "x", "--dry-run"), /second\n.*first/);
+  assert.equal(l.git("branch", "--list", "x"), "");
+  const done = JSON.parse(l.ok("--json", "apply", "c", "--branch", "x"));
+  assert.equal(l.git("rev-parse", "x"), done.commit);
+  assert.equal(l.git("log", "--format=%s", `${head}..x`), "second\nfirst");
+  assert.deepEqual(done.not_committed, ["b"], "and not what was changed before it was opened");
+  assert.deepEqual(l.state(), before);
+  assert.equal(l.git("rev-parse", "HEAD"), head);
+
+  // A fork of the snapshot stands on the first commit, with a clean index.
+  l.ok("fork", "c", "--name", "d", "--at", "1");
+  const d = join(l.root, "work", "d");
+  assert.equal(inside(d, "log", "-1", "--format=%s"), "first");
+  assert.equal(inside(d, "diff", "--cached", "--name-only"), "");
+  assert.equal(inside(d, "diff", "--name-only"), ".env");
+  writeFileSync(join(d, "a"), "other\n");
+  inside(d, "commit", "-qm", "third", "a");
+  assert.equal(l.run("apply", "d", "--branch", "x").status, 1, "a branch only moves forward");
+  assert.equal(l.git("rev-parse", "x"), done.commit);
+  const mine = l.git("branch", "--show-current");
+  assert.equal(l.run("apply", "d", "--branch", mine).status, 1, "nor the one checked out");
+  assert.equal(l.git("rev-parse", "HEAD"), head);
+  l.ok("apply", "d", "--branch", "y");
+  assert.equal(l.run("apply", "d", "--branch", "--force").status, 2);
+
+  assert.match(l.run("rm", "c").stderr, /1 changed file/);
+  inside(l.work, "add", "b");
+  inside(l.work, "commit", "-qm", "rest");
+  l.ok("apply", "c", "--branch", "x");
+  assert.match(l.run("rm", "c").stderr, /snapshot/, "what landed counts as saved");
+});
+
+test("a commit with a secret does not land, even if a later one takes it out", (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c");
+  l.edit(".env", "KEY=1\n");
+  inside(l.work, "add", "-f", ".env");
+  inside(l.work, "commit", "-qm", "oops");
+  inside(l.work, "rm", "-q", ".env");
+  inside(l.work, "commit", "-qm", "undo");
+  assert.match(l.run("apply", "c", "--branch", "x").stderr, /\.env, which may be a secret/);
+  assert.equal(l.git("branch", "--list", "x"), "");
+});
+
+test("an agent's Git settings do not run when its commits land", (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "2\n");
+  inside(l.work, "commit", "-qam", "one");
+  const mark = join(l.root, "ran");
+  const bad = join(l.root, "bad.sh");
+  writeFileSync(bad, `#!/bin/sh\ntouch ${mark}\nexit 1\n`, { mode: 0o755 });
+  mkdirSync(join(l.root, "hooks"));
+  for (const h of ["reference-transaction", "post-checkout", "pre-push", "post-index-change"])
+    writeFileSync(join(l.root, "hooks", h), `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 });
+  writeFileSync(
+    join(l.work, ".git/config"),
+    `[core]\n\trepositoryformatversion = 1\n\tfsmonitor = ${bad}\n\thooksPath = ${join(l.root, "hooks")}\n\tsshCommand = ${bad}\n[uploadpack]\n\tpackObjectsHook = ${bad}\n[extensions]\n\tpartialClone = o\n[remote "o"]\n\turl = ext::${bad}\n\tpromisor = true\n[protocol "ext"]\n\tallow = always\n`,
+  );
+  l.ok("snap", "c");
+  l.ok("fork", "c", "--name", "d", "--at", "1");
+  l.ok("apply", "c", "--branch", "x");
+  // Now something is missing, which git would ask that remote for.
+  const blob = l.git("rev-parse", "x:a");
+  l.ok("new", ".", "--name", "e");
+  writeFileSync(join(l.root, "work/e/a"), "9\n");
+  inside(join(l.root, "work/e"), "commit", "-qam", "nine");
+  const gone = inside(join(l.root, "work/e"), "rev-parse", "HEAD:a");
+  writeFileSync(join(l.root, "work/e/.git/config"), readFileSync(join(l.work, ".git/config")));
+  rmSync(join(l.root, "work/e/.git/objects", gone.slice(0, 2), gone.slice(2)), { force: true });
+  assert.notEqual(l.run("apply", "e", "--branch", "z").status, 0);
+  assert.equal(l.git("branch", "--list", "z"), "");
+  assert.ok(blob && !existsSync(mark));
+});
+
+test("a throwaway run gives the command's answer and leaves nothing", async (t) => {
+  const l = lab(t, { a: "1\n" });
+  const before = l.state();
+  const r = spawnSync(BIN, ["run", "--", "sh", "-c", "cat; cat a; echo x > a; exit 7"], {
+    cwd: l.src,
+    env: l.env,
+    input: "typed\n",
+    encoding: "utf8",
+  });
+  assert.deepEqual([r.status, r.stdout], [7, "typed\n1\n"]);
+  assert.deepEqual(l.state(), before);
+  assert.equal(l.ok("ls"), "");
+  assert.equal(l.run("run", "--", "no-such-program").status, 2);
+  assert.equal(l.run("run").status, 2);
+  await settled(() => readdirSync(join(l.root, "work")).length === 0);
+  const kept = l.run("run", "--keep", "--", "sh", "-c", "echo y > a");
+  const dir = kept.stderr.match(/kept: (.*)/)[1];
+  assert.equal(readFileSync(join(dir, "a"), "utf8"), "y\n");
+});
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+  test(`${signal} ends a throwaway run, what it started, and its checkout`, async (t) => {
+    const l = lab(t, { a: "1\n" });
+    const pids = join(l.root, "pids");
+    const child = spawn(BIN, ["run", "--", "sh", "-c", `sleep 60 & echo $! $$ > ${pids}; wait`], {
+      cwd: l.src,
+      env: l.env,
+      stdio: "ignore",
+    });
+    await settled(() => existsSync(pids) && readFileSync(pids, "utf8").endsWith("\n"));
+    child.kill(signal);
+    const code = await new Promise((r) => child.on("exit", r));
+    assert.equal(code, 130);
+    const alive = (pid) => {
+      try {
+        process.kill(Number(pid), 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const both = readFileSync(pids, "utf8").trim().split(" ");
+    await settled(() => !both.some(alive));
+    await settled(() => readdirSync(join(l.root, "work")).length === 0);
+    assert.equal(l.ok("ls"), "");
+  });

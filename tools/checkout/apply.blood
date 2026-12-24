@@ -95,18 +95,21 @@ pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome nee
     out.written = real.changes(folder_now, merged.0)?
     real.check_room(out.written)?
     if dry { return out }
-    let gone = [c.path.clone() for c in out.written if c.kind == "D"]
-    let put = [c.path.clone() for c in out.written if c.kind != "D"]
-    for path in gone { real.take_away(path)? }
-    real.git(["read-tree", merged.0])?
-    if !put.is_empty() {
-        let went = try real.feed(["checkout-index", "-f", "-q", "-z", "--stdin"], put)
-        if went is .Err(e) { fail Refused { why: "stopped part way through writing to ${record.source}: ${e.why}. The files as they were are in tree $folder_now of ${real.store}" } }
-    }
+    let went = try real.become(out.written, merged.0)
+    if went is .Err(e) { fail Refused { why: "stopped part way through writing to ${record.source}: ${e.why}. The files as they were are in tree $folder_now of ${real.store}" } }
     record.base = theirs
     record.unresolved = []
     p.save(record)?
     out
+}
+
+/// Writes these changes to the folder, which makes it what `tree` holds.
+pub fn Repo.become(r: Repo, changes: Vec<Change>, tree: str) needs { Disk } fails { Refused } {
+    r.check_room(changes)?
+    for c in changes { if c.kind == "D" { r.take_away(c.path)? } }
+    r.git(["read-tree", tree.clone()])?
+    let put = [c.path.clone() for c in changes if c.kind != "D"]
+    if !put.is_empty() { let _ = r.feed(["checkout-index", "-f", "-q", "-z", "--stdin"], put)? }
 }
 
 /// Merges two trees: the result, and the paths that conflict.

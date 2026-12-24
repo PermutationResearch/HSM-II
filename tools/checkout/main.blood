@@ -27,6 +27,8 @@ priv enum Command {
         @cli.Command(short: "p", help: "The changed lines, not only the files")
         patch: bool,
         binary: bool,
+        @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
+        since: Option<u64>,
     },
     /// Save the files as they are now as a Git tree, and print its store and id.
     Tree {
@@ -41,8 +43,37 @@ priv enum Command {
         dry_run: bool,
         @cli.Command(help: "Where both sides changed a file that cannot be merged, use the checkout's")
         force: bool,
+        @cli.Command(help: "Put the commits made in the checkout on this branch instead, and leave the files alone")
+        branch: Option<str>,
     },
-    /// List the checkouts, of one folder or of all.
+    /// Remember the files as they are now, to fork from or compare with.
+    Snap {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "m", help: "What this moment is", default: "")
+        label: str,
+    },
+    /// Open a second checkout that starts where this one is.
+    Fork {
+        @cli.Command(positional: true)
+        from: str,
+        name: Option<str>,
+        @cli.Command(help: "Start from this snapshot, not from the files as they are", value_name: "SNAPSHOT")
+        at: Option<u64>,
+    },
+    /// Run a command in a checkout that is deleted afterwards.
+    Run {
+        dir: str = ".",
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
+        with: Vec<str>,
+        @cli.Command(help: "Do not delete the checkout")
+        keep: bool,
+        @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
+        words: Vec<str>,
+    },
+    /// List the checkouts, of one folder or of all, or the snapshots of one checkout.
     Ls {
         @cli.Command(positional: true)
         dir: Option<str>,
@@ -73,7 +104,13 @@ priv fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.p
 
 priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
 
-priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+/// The record goes last, so that a stopped removal can be repeated.
+priv fn Places.drop(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
+    discard(p.work, r.path)?
+    std.sys.Fs.remove_tree(std.path.join(p.state, r.name))?
+}
+
+priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
     let p = places()?
     match c.command {
         .New { dir, name, rev, with } => {
@@ -86,8 +123,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
                 if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
             }
         },
-        .Diff { name, patch, binary } => {
-            let r = p.find(name)?
+        .Diff { name, patch, binary, since } => {
+            let r = p.find(name)?.clone()
+            if since is .Some(id) { r.base = r.at(id)?.tree }
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if patch || binary { p.patch(r, binary)?; return 0 }
@@ -103,10 +141,20 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
             let tree = p.repo(r).snapshot()?
             say(if c.json { "{\"store\":${std.json.encode(store)},\"tree\":\"$tree\"}" } else { "$store $tree" })?
         },
-        .Apply { name, dry_run, force } => {
+        .Apply { name, dry_run, force, branch } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
+            if branch is .Some(b) {
+                if force { fail Refused { why: "--force has no meaning with --branch: a branch is only moved forward" } }
+                let done = p.land(r, b, dry_run)?
+                if c.json { say("{\"branch\":${std.json.encode(b)},\"commit\":\"${done.commit}\",\"commits\":${std.json.encode(done.commits)},\"not_committed\":${std.json.encode(done.loose)},\"dry_run\":$dry_run}")? }
+                else {
+                    say(std.text.join(done.commits, "\n"))?
+                    if !done.loose.is_empty() { std.sys.Stdio.eprintln("changed but not committed, so not on $b: ${std.text.join(done.loose, ", ")}") }
+                }
+                return 0
+            }
             let done = p.apply(r, dry_run, force)?
             let stuck = !done.marked.is_empty() || !done.clashing.is_empty()
             if c.json {
@@ -120,11 +168,42 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
             } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { say(lines_of(done.written))? }
             if stuck { return 1 }
         },
+        .Snap { name, label } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            let made = p.snap(r, label.clone())?
+            say(if c.json { std.json.encode(made) } else { "${made.id}" })?
+        },
+        .Fork { from, name, at } => {
+            let r = p.find(from)?
+            let lock = hold(std.path.join(p.state, "$from/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            let made = p.fork(r, name, at)?
+            say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
+        },
+        .Run { dir, rev, with, keep, words } => {
+            if words.is_empty() { fail Refused { why: "say what to run: checkout run -- COMMAND" } }
+            // From here on, being stopped must not leave the checkout behind.
+            let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+            defer { let _ = try std.sys.Signals.close(move watch) }
+            let made = p.open(Wish { dir: dir.clone(), name: .None, rev: rev.clone(), with: with.clone() })?.record
+            let code = try attend(words, made.path, watch)
+            if keep { std.sys.Stdio.eprintln("kept: ${made.path}") } else { p.drop(made)? }
+            let ended = code?
+            return if ended >= 0 && ended < 256 { ended.to_u8() } else { 255 }
+        },
         .Ls { dir } => {
+            // A plain name is a checkout, if there is one; a folder can be given as ./name.
+            if dir is .Some(d) && is_name(d) && kind_of(std.path.join(p.state, "$d/record.json")) is .Some(_) {
+                let snaps = p.find(d)?.snaps.clone()
+                if c.json { say("{\"snapshots\":${std.json.encode(snaps)}}")? } else { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? } }
+                return 0
+            }
             let only = match dir { .Some(d) => std.sys.Fs.resolve(d)?, .None => "" }
             let found: Vec<Listed> = []
             for e in std.sys.Fs.list(p.state)? {
-                if kind_of(std.path.join(p.state, "${e.name}/record.json")) is .None { continue }
+                if !is_name(e.name) || kind_of(std.path.join(p.state, "${e.name}/record.json")) is .None { continue }
                 let r = p.find(e.name)?
                 if only.is_empty() || r.source == only { found.push(listed(r, !p.work_done(r)?.1.is_empty())) }
             }
@@ -137,12 +216,11 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if !force {
-                let left = p.work_done(r)?.1.len()
+                let left = if r.landed.is_empty() { p.work_done(r)?.1.len() } else { p.loose(r, r.landed)?.len() }
                 if left > 0 { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
+                if !r.snaps.is_empty() { fail Refused { why: "$name has ${r.snaps.len()} snapshot(s), which go with it; --force deletes them for good", exit: 1 } }
             }
-            // The record goes last, so that a stopped removal can be repeated.
-            discard(p.work, r.path)?
-            std.sys.Fs.remove_tree(std.path.join(p.state, name))?
+            p.drop(r)?
         },
     }
     0

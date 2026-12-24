@@ -1,0 +1,154 @@
+namespace checkout
+
+/// The files of a checkout as they were at one moment.
+@derive(std.Json)
+pub struct Snap {
+    pub id: u64
+    pub label: str
+    pub tree: str
+    /// The commit the checkout stood on, or empty.
+    pub commit: str
+    pub created: str
+}
+
+pub fn Record.at(r: Record, id: u64) -> Snap fails { Refused } {
+    for s in r.snaps { if s.id == id { return s.clone() } }
+    fail Refused { why: "${r.name} has no snapshot $id; `checkout ls ${r.name}` lists them", exit: 1 }
+}
+
+/// Brings the commits made in the checkout into our own store, where the agent
+/// cannot change them any more, and gives the one it stands on.
+pub fn Places.commits(p: Places, r: Record) -> str needs { Disk } fails { Refused } {
+    if r.start.is_empty() { return "" }
+    let theirs = std.path.join(r.path, ".git")
+    // A file or link here could name some other repository.
+    if !(kind_of(theirs) is .Some(k) && k is .Dir) { fail Refused { why: "$theirs is not the folder this program made", exit: 1 } }
+    let ours = p.repo(r)
+    // Lets git see that nearly everything is here already.
+    ours.git(["update-ref", "refs/start", r.start.clone()])?
+    // Their settings may name a program for fetching what is missing.
+    ours.git(["-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack=GIT_NO_LAZY_FETCH=1 git-upload-pack", theirs, "+HEAD:refs/work"])?
+    std.text.trim(ours.git(["rev-parse", "refs/work"])?)
+}
+
+pub fn Places.snap(p: Places, r: Record, label: str) -> Snap needs { Disk } fails { Refused } {
+    let record = r.clone()
+    let commit = p.commits(record)?
+    let last = if record.snaps.is_empty() { 0 } else { record.snaps[record.snaps.len() - 1].id }
+    let made = Snap { id: last + 1, label: label.clone(), tree: p.repo(record).snapshot()?, commit, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    record.snaps.push(made.clone())
+    p.save(record)?
+    made
+}
+
+/// Opens a second checkout with the files of the first, or those of one of its
+/// snapshots. Packages and ignored files come along as they are now.
+pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) -> Record needs { Disk } fails { Refused } {
+    let from: Option<Snap> = match id { .Some(n) => .Some(r.at(n)?), .None => .None }
+    let name = match given { .Some(n) => n.clone(), .None => p.unused(r.name)? }
+    if !is_name(name) { fail Refused { why: "a name has letters, digits, dots, dashes and underscores: $name" } }
+    let own = std.path.join(p.state, name)
+    let record = r.clone()
+    record.name = name.clone()
+    record.path = std.path.join(p.work, name)
+    record.created = std.time.format_rfc3339(std.sys.Clock.wall())
+    if kind_of(own) is .Some(_) || kind_of(record.path) is .Some(_) { fail Refused { why: "there is a checkout $name already", exit: 1 } }
+    // Under a name no command accepts, until its record no longer names the first checkout.
+    let half = std.path.join(p.state, ".fork-$name")
+    clone(std.path.join(p.state, r.name), half)?
+    try {
+        write(std.path.join(half, "record.json"), std.json.encode(record))?
+        clone(r.path, record.path)?
+        if from is .Some(s) {
+            let repo = Repo { store: std.path.join(half, "git"), tree: record.path.clone() }
+            repo.become(repo.changes(repo.snapshot()?, s.tree)?, s.tree)?
+            if !s.commit.is_empty() {
+                let theirs = std.path.join(record.path, ".git")
+                Repo { store: repo.store.clone(), tree: repo.tree.clone(), index: std.path.join(theirs, "index") }.git(["read-tree", s.commit.clone()])?
+                write(std.path.join(theirs, "HEAD"), "${s.commit}\n")?
+            }
+        }
+        try { std.sys.Fs.rename(half, own)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $own: ${kind.message()}" } }
+    } catch {
+        Refused { why, exit } => {
+            let _ = try std.sys.Fs.remove_tree(half)
+            let _ = try std.sys.Fs.remove_tree(record.path)
+            fail Refused { why, exit }
+        },
+    }
+    record
+}
+
+pub struct Landed {
+    pub commit: str
+    /// One line for each commit, the newest first.
+    pub commits: Vec<str>
+    /// Changed in the checkout and in none of the commits.
+    pub loose: Vec<str>
+}
+
+/// Changes of the checkout that `commit` does not hold.
+pub fn Places.loose(p: Places, r: Record, commit: str) -> Vec<str> needs { Disk } fails { Refused } {
+    let done = p.work_done(r)?
+    let differs: Map<str, bool> = Map.new()
+    for c in p.repo(r).changes("$commit^{tree}", done.0)? { differs.insert(c.path.clone(), true) }
+    [c.path.clone() for c in done.1 if differs.contains(c.path)]
+}
+
+/// Puts the commits made in the checkout on a branch of the source repository.
+/// Its files, and the branch it has checked out, stay as they are.
+pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs { Disk } fails { Refused } {
+    if r.start.is_empty() { fail Refused { why: "${r.name} did not start from a commit, or was opened by an older version, so its commits cannot be told apart", exit: 1 } }
+    if ask(r.source, ["check-ref-format", "refs/heads/$branch"])? is .None || branch.starts_with("-") { fail Refused { why: "not a branch name: $branch" } }
+    let record = r.clone()
+    let ours = p.repo(record)
+    let commit = p.commits(record)?
+    let range = "${record.start}..$commit"
+    let commits = [line.clone() for line in std.text.lines(ours.git(["log", "--no-color", "--no-show-signature", "--format=%h %s", range.clone()])?) if !line.is_empty()]
+    if commits.is_empty() { fail Refused { why: "no commits were made in ${record.name}", exit: 1 } }
+    // Every commit is looked at: one that takes a secret out again still holds it.
+    for path in items(ours.git(["log", "--no-color", "--no-show-signature", "--format=", "--name-only", "--no-renames", "-m", "-z", range])?) {
+        if is_secret(path) { fail Refused { why: "a commit in ${record.name} changes $path, which may be a secret; nothing was landed", exit: 1 } }
+    }
+    let args: Vec<str> = ["-C", record.source.clone(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance"]
+    if dry { args.push("--dry-run") }
+    args.push(ours.store.clone())
+    // Without a plus, git only ever moves a branch forward.
+    args.push("refs/work:refs/heads/$branch")
+    let went = call(args, "", "", false)?
+    if went.0 != 0 { fail Refused { why: "$branch was not changed: ${std.text.trim(went.2)}", exit: 1 } }
+    let loose = p.loose(record, commit)?
+    if !dry {
+        record.landed = commit.clone()
+        p.save(record)?
+    }
+    Landed { commit, commits, loose }
+}
+
+/// Runs a command in the checkout with our own input and output, and gives its
+/// exit code. Being told to stop ends the command, not us: the caller has a
+/// checkout to clear away.
+pub fn attend(words: Vec<str>, dir: str, watch: view std.sys.SignalWatcher) -> i32 needs { Disk, std.sys.Signals, std.sys.Stdio } fails { Refused } {
+    let cmd = std.sys.command(words[0])
+    for k in 1..words.len() { std.sys.arg(mut cmd, words[k]) }
+    std.sys.in_dir(mut cmd, dir)
+    // At a keyboard the command must stay in our group, or it could not read it.
+    let alone = !std.sys.Stdio.is_tty(0)
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: alone, reset_sigpipe: true })?
+        let code: i32 = 130
+        while true {
+            let state = try child.try_wait()
+            if state is .Ok(.Some(exit)) {
+                code = match exit { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }
+                break
+            }
+            let got = try std.sys.Signals.wait(watch, .Some(20_000_000))
+            // Ctrl-C reached the command as well, and it may have its own answer.
+            if got is .Ok(.Some(sig)) && (alone || !(sig is .Int)) { break }
+        }
+        // Also ends what it left running.
+        child.abort()
+        code
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot run ${words[0]}: ${kind.message()}" } }
+}
