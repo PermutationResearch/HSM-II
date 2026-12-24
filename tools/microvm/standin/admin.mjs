@@ -191,6 +191,32 @@ await step("teams and people, from the command line", async () => {
   assert.match(cli("team", "list"), /blocked/);
   cli("team", "unblock", id);
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
+  cli("team", "limit", id, "vcpus=1", "hours=1");
+  const big = await api("POST", "/sandboxes", key, { templateID: "base" });
+  assert.match(big.text, /at most 1 CPUs/);
+  cli("team", "limit", id, "vcpus=0", "memory=64");
+  const hungry = await api("POST", "/sandboxes", key, { templateID: "base" });
+  assert.match(hungry.text, /at most 64 MB/);
+  cli("team", "limit", id, "memory=0");
+  const long = await api("POST", "/sandboxes", key, { templateID: "base", timeout: 3601 });
+  assert.match(long.text, /greater than 1 hours/);
+  const small = await api("POST", "/sandboxes", key, { templateID: "base", timeout: 60 });
+  assert.equal(small.status, 201, small.text);
+  const longer = `/sandboxes/${small.json.sandboxID}/timeout`;
+  assert.equal((await api("POST", longer, key, { timeout: 3601 })).status, 400);
+  assert.equal((await api("POST", longer, key, { timeout: 120 })).status, 204);
+  await api("DELETE", `/sandboxes/${small.json.sandboxID}`, key);
+  cli("team", "limit", id, "builds=1", "hours=0");
+  const first = await api("POST", "/v3/templates", key, { name: "slow1" });
+  const second = await api("POST", "/v3/templates", key, { name: "slow2" });
+  const go = (made, name) =>
+    api("POST", `/v2/templates/${name}/builds/${made.json.buildID}`, key, {
+      fromImage: "base",
+      steps: [{ type: "RUN", args: ["sleep 20"] }],
+    });
+  assert.equal((await go(first, "slow1")).status, 202);
+  assert.equal((await go(second, "slow2")).status, 429);
+  await api("POST", `/admin/teams/${id}/builds/cancel`, admin);
   cli("user", "create", "b@example.test");
   cli("user", "add", "b@example.test", id);
   assert.match(cli("user", "list"), /b@example\.test/);

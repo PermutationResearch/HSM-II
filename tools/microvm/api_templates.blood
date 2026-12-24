@@ -218,6 +218,15 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     let b = built(id)?
     if b.templateID != name { fail missing("$name has no build $id") }
     if b.status != "waiting" { fail Wrong { status: 409u16, why: "the build $id has been started already" } }
+    let most = team_of(current_team()).maxBuilds
+    if most > 0u64 {
+        let going = 0u64
+        for e in std.sys.Fs.list(std.path.join(home(), "builds")) ?? [] {
+            let other: Option<Built> = try built(e.name)
+            if other is .Some(o) && o.status == "building" { going += 1u64 }
+        }
+        if going >= most { fail Wrong { status: 429u16, why: "this team may have $most builds at once" } }
+    }
     let dir = std.path.join(std.path.join(home(), "builds"), id)
     let context = std.path.join(dir, "context")
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }

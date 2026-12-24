@@ -205,13 +205,16 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
     microvm team create NAME [MOST-SANDBOXES]    prints the team's id
     microvm team key ID NAME                     a key for it, printed once
     microvm team list, block ID, unblock ID, delete ID
+    microvm team limit ID vcpus=2 memory=2048 disk=8192 hours=24 builds=2 sandboxes=5
 
 A team has its own sandboxes, snapshots, volumes, secrets, events, webhooks and
 keys, in `MICROVM_HOME/t/ID`; the key of one opens nothing of another. The
 server's own key and the CLI are the operator's team, `local`
 (`MICROVM_HOME=.../t/ID microvm list` looks into another). Images and templates
 are kept once: what the operator made every team may use, what a team made only
-it may, unless it is public. Deleting a team stops its sandboxes and removes all
+it may, unless it is public. Names are one space for all teams, so a public
+template is named as the operator's are; there is nothing like vibemon's system
+teams to set. Deleting a team stops its sandboxes and removes all
 it had.
 
 ### Signing in
@@ -223,7 +226,7 @@ it had.
 sends the browser back with a token that holds for an hour and one for getting
 the next (`/auth/token`, `/auth/revoke`). The first opens the user's default
 team, or the one named in `X-Team-ID`. A sandbox's own token may read it and
-move its end; the operator may act for a team with `X-Admin-Token` and
+move its end, also from inside, at `http://self.microvm.internal`; the operator may act for a team with `X-Admin-Token` and
 `X-Team-ID`.
 
 Lists of sandboxes and snapshots come in parts with `limit` and `nextToken`.
@@ -247,7 +250,7 @@ templates are known:
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
 
 Both fetch from Docker Hub and the package servers. Not served: access
-tokens, clusters, filesystem freezing, TLS and HTTP/2.
+tokens, clusters, TLS and HTTP/2.
 
 `standin/` is for tests only: it runs the guest's first program as a plain
 process on Linux, so that the server can be tried where there is no Mac.

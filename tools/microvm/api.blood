@@ -225,6 +225,20 @@ priv fn team_has_room() needs { Stay } fails { Wrong } {
     if n >= most { fail Wrong { status: 429u16, why: "this team may have $most sandboxes at once" } }
 }
 
+/// Whether the team in use may have a sandbox this large.
+priv fn within_limits(cpus: u64, memory: u64, disk: u64) needs { Stay } fails { Wrong } {
+    let t = team_of(current_team())
+    if t.maxVcpus > 0u64 && cpus > t.maxVcpus { fail wrong("this team's sandboxes have at most ${t.maxVcpus} CPUs") }
+    if t.maxMemoryMB > 0u64 && memory > t.maxMemoryMB { fail wrong("this team's sandboxes have at most ${t.maxMemoryMB} MB of memory") }
+    if t.maxDiskMB > 0u64 && disk > t.maxDiskMB { fail wrong("this team's sandboxes have at most ${t.maxDiskMB} MB of disk") }
+}
+
+/// Whether it may live this long.
+priv fn not_too_long(seconds: u64) needs { Stay } fails { Wrong } {
+    let hours = team_of(current_team()).maxHours
+    if hours > 0u64 && seconds > hours * 3600u64 { fail wrong("Timeout cannot be greater than $hours hours") }
+}
+
 priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NewSandbox = read_json(mut c)?
     if ask.mcp is .Some(m) && !m.is_null() { fail wrong("this server has no MCP gateway") }
@@ -257,6 +271,9 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
     let k = kind_of(wish, s.me)?
     if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+    let disk: Option<std.sys.Stat> = if k.disk.is_empty() { .None } else { try std.sys.Fs.stat(k.disk) }
+    within_limits(k.cpus.to_u64(), k.memory, match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 })?
+    not_too_long(ask.timeout ?? 15u64)?
     // A snapshot's own rules hold where the request gives none.
     let own = match snapshot { .Some(n) => there(std.path.join(std.path.join(snapshots(), n), "egress.json")), .None => false }
     match rules {
@@ -346,6 +363,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if !post { fail missing("there is no such address") }
     let ask: Change = read_json(mut c)?
     if what == "fork" { team_has_room()? }
+    not_too_long(ask.timeout ?? ask.duration ?? 0u64)?
     match what {
         "timeout" => set_lifetime(id, ask.timeout ?? fail wrong("timeout is needed"), "")?,
         "refreshes" => extend(id, std.num.min(ask.duration ?? 15u64, 3600u64))?,

@@ -10,6 +10,13 @@ pub struct Team {
     pub blocked: bool = false
     /// The most sandboxes it may have at once; 0 for no limit.
     pub maxSandboxes: u64 = 0u64
+    /// And the most builds at once, and of each sandbox the most CPUs, memory,
+    /// disk and hours of life; 0 for no limit.
+    pub maxBuilds: u64 = 0u64
+    pub maxVcpus: u64 = 0u64
+    pub maxMemoryMB: u64 = 0u64
+    pub maxDiskMB: u64 = 0u64
+    pub maxHours: u64 = 0u64
     pub createdAt: str = ""
 }
 
@@ -66,6 +73,32 @@ pub fn add_team(name: str, most: u64) -> Team needs { Stay } fails { Refused, st
     all.push(t.clone())
     note_teams(all)?
     t
+}
+
+/// Sets limits given as NAME=NUMBER; the others stay as they are.
+pub fn limit_team(id: str, words: [str]) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all = teams()
+    for i in 0..all.len() {
+        if all[i].id != id { continue }
+        let t = all[i].clone()
+        for w in words {
+            let p = std.text.split_once(w, "=") ?? std.text.Pair { before: w.clone(), after: "" }
+            let n = std.num.parse_u64(p.after) ?? fail Refused { why: "a limit is NAME=NUMBER, not $w" }
+            match p.before {
+                "sandboxes" => t.maxSandboxes = n,
+                "builds" => t.maxBuilds = n,
+                "vcpus" => t.maxVcpus = n,
+                "memory" => t.maxMemoryMB = n,
+                "disk" => t.maxDiskMB = n,
+                "hours" => t.maxHours = n,
+                _ => fail Refused { why: "the limits are sandboxes, builds, vcpus, memory, disk and hours" },
+            }
+        }
+        all[i] = t
+        note_teams(all)?
+        return
+    }
+    fail Refused { why: "there is no team $id" }
 }
 
 pub fn block_team(id: str, blocked: bool) needs { Stay } fails { Refused, std.sys.IoError } {
