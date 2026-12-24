@@ -407,3 +407,18 @@ test("run --lazy runs a command in a mounted checkout and removes it", (t) => {
     [],
   );
 });
+
+test("writes outlive a killed server, and the next command mounts again", (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c", "--lazy");
+  writeFileSync(join(l.work, "new"), "kept\n");
+  writeFileSync(join(l.work, "a"), "changed\n");
+  const { pid } = JSON.parse(l.ok("--json", "serve", "status"));
+  process.kill(pid, "SIGKILL");
+  // Nothing was held in the server: diff reads it from the private folder.
+  assert.equal(l.ok("diff", "c"), "M\ta\nA\tnew");
+  assert.equal(readFileSync(join(l.work, "new"), "utf8"), "kept\n");
+  assert.notEqual(JSON.parse(l.ok("--json", "serve", "status")).pid, pid);
+  writeFileSync(join(l.work, "after"), "x\n");
+  assert.equal(l.ok("diff", "c"), "M\ta\nA\tafter\nA\tnew");
+});
