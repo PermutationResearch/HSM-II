@@ -74,6 +74,36 @@ priv enum Command {
         @cli.Command(help: "How much to think, in the engine's words, such as low or high")
         think: str = "",
     },
+    /// Look for security vulnerabilities with read-only helpers. Exits with 1 if it finds any.
+    Scan {
+        @cli.Command(positional: true, help: "The repository")
+        dir: str = ".",
+        @cli.Command(help: "Only the change from this Git revision to --head")
+        base: str = "",
+        head: str = "HEAD",
+        @cli.Command(help: "Only what is not committed")
+        working: bool = false,
+        @cli.Command(help: "Only these paths. May be repeated")
+        include: Vec<str> = [],
+        exclude: Vec<str> = [],
+        @cli.Command(help: "A file in the repository that says what matters. May be repeated")
+        knowledge: Vec<str> = [],
+        @cli.Command(help: "A folder outside the repository for the results too")
+        out: str = "",
+        @cli.Command(help: "Move what is in --out aside first")
+        archive: bool = false,
+        json: bool = false,
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        @cli.Command(help: "For our own use: go on with a started scan")
+        run: str = "",
+        owner: i64 = 0,
+    },
     /// Show the fault of a GitHub issue with a test, mend it, and prepare a pull request.
     Issue {
         @cli.Command(positional: true, help: "Its number, or its address")
@@ -425,6 +455,11 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         },
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
+        },
+        .Scan { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, run: started, owner } => {
+            let kind = if !base.is_empty() { "ref_diff" } else if working { "working_tree" } else if !include.is_empty() { "scoped_path" } else { "repository" }
+            let plan = ScanPlan { root: dir.clone(), target_kind: kind.clone(), include_paths: include.clone(), exclude_paths: exclude.clone(), base_revision: base.clone(), head_revision: head.clone(), knowledge_base_paths: knowledge.clone(), output_root: out.clone(), engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, minutes }
+            if started.is_empty() { scan_command(plan, started, json, archive, me)? } else { provide { Halt.Told(started.clone(), if owner > 0 { owner.to_i32() } else { Posix.pid() }) } { scan_command(plan, started, json, archive, me)? } }
         },
         .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, branch, template, resume } => {
             if !resume.is_empty() { return issue_again(resume, Limits { budget, minutes }, if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }, model, url, me)? }

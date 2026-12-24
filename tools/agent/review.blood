@@ -20,7 +20,7 @@ pub struct Judgement { pub correct: bool, explanation: str = "", findings: Vec<F
 
 /// Everything that differs from the base, new files too. Those are noted in a
 /// copy of the index, with a store of its own, since the folder may not be changed.
-priv const CHANGES: str = r#"set -eo pipefail
+pub const CHANGES: str = r#"set -eo pipefail
 base=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "there is no revision $1"; exit 3; }
 base=$(git merge-base "$base" HEAD)
 index=$(git rev-parse --git-path index)

@@ -301,6 +301,30 @@ between two calls stays until the `dialog` action. Tested on Linux with Chromium
 only. On a Mac, commands are kept off the browser's two ports by the sandbox;
 that rule is not tested.
 
+## Security scan
+
+`agent scan [DIR]` looks for vulnerabilities with the model as read-only
+helpers: they can read and run short scripts, change nothing, and have no
+network. `--working` scans what is not committed, `--base REV` the change up to
+`--head`, `--include`/`--exclude` a part, and `--knowledge FILE` says what
+matters. A second helper then checks each finding again and marks it validated,
+rejected or partial. A finding that names no real line of a file in scope is
+dropped and listed. Results are `findings.json`, `report.md`, `results.sarif`
+and `scan.json`, kept in the state folder and also in `--out DIR` outside the
+repository (`--archive` moves what is there). `--budget` (2 dollars) and
+`--minutes` (30) limit it. It exits with 0 for a completed scan with nothing
+left, 1 with findings, and 2 when it did not finish.
+
+With `agent config security.enabled true` the model has the same as a tool,
+`security_scan` (preflight, start, status, cancel, validate), and reads results
+at `security://scans`. A started scan goes on by itself and ends with the chat.
+
+Not there, compared with omp: Codex Security cloud scans, choosing among stored
+sign-ins, and pinning the program and settings in the plan. Large files (over
+400 kB) are left out and listed, and only so many files are reviewed; the rest
+are listed as deferred. It is tested with a stand-in model only, so how well a
+real model finds faults is not measured.
+
 ## Desktop
 
 `computer` sees your screen and uses your mouse and keyboard: screenshot, click,

@@ -132,6 +132,7 @@ pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fai
     let rest = path[kind.len() + 3..path.len()].clone()
     match kind {
         "http" | "https" => s.page(path)?,
+        "security" => s.security_read(rest)?,
         "skill" => { let at = std.text.find(rest, "/") ?? rest.len(); knows_of(s.root).skill_text(rest[0..at].clone(), if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" })? },
         "memory" => {
             let all = memories(s.root)
@@ -148,7 +149,7 @@ pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fai
             let words: Vec<str> = if what == "diff" || what == "checks" { ["pr", what, "$n"] } else { [kind.clone(), "view", "$n", "--comments"] }
             s.hub(words)?
         },
-        _ => fail Failed { why: "$kind:// is not known; there are https, issue, pr, skill, memory and notes" },
+        _ => fail Failed { why: "$kind:// is not known; there are https, issue, pr, skill, memory, notes and security" },
     }
 }
 
