@@ -708,3 +708,27 @@ test("smb gives a lazy checkout, and writes no snapshot", { skip: !hasSmb }, asy
   assert.match(snap("del a").stdout, /NT_STATUS_/);
   assert.equal(snap("get a again").status, 0);
 });
+
+test(
+  "ctl reaches a fuse mount, and it mounts again after the server dies",
+  { skip: !hasFuse },
+  (t) => {
+    const l = mounts(t);
+    l.ok("new", ".", "--name", "c", "--copy");
+    l.ok("mount", "c", l.at, "--proto", "fuse");
+    assert.equal(l.read("a"), "hello\n");
+    const status = () => JSON.parse(l.ok("--json", "ctl", "status"));
+    assert.deepEqual(status().exports, ["c"]);
+    l.ok("ctl", "limit", "1M");
+    assert.equal(status().limit, 1048576);
+    process.kill(status().pid, "SIGKILL");
+    assert.throws(() => l.read("a"), /ENOTCONN|ECONNABORTED|not connected/);
+    l.ok("unmount", l.at);
+    l.ok("mount", "c", l.at, "--proto", "fuse");
+    assert.equal(l.read("a"), "hello\n");
+    l.ok("ctl", "drop", "c");
+    assert.deepEqual(status().exports, []);
+    assert.throws(() => l.read("d/b"));
+    l.ok("unmount", l.at);
+  },
+);
