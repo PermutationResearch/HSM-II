@@ -190,6 +190,20 @@ to 5 seconds of writes, to files already closed too, unless `fsync`ed. A program
 that reads a mounted checkout's folder directly, not through the mount, may also
 see it up to 5 seconds late. `smb` writes through.
 
+## Sharing with a virtual machine (remote-fs)
+
+    checkout share c [--rw]      prints STATE/shares/c.sock and serves it until
+                                 stopped; read-only without --rw
+
+It speaks remote-fs version 1, what `ovnfs share` serves to a virtual machine's
+shared home (`--remote-fs home:SOCK[:rw]`), written from ovnfs's public source
+(MIT). Only your own user may connect. **Untried against a virtual machine**: the
+test speaks the frames itself. Unlike `ovnfs share` it stays in the foreground;
+`--kernel`, for ovnfs's own guest kernel driver, is not there.
+
+With a second argument, `share c HOST[:PATH]` shows the checkout to another
+machine over ssh, as before.
+
 ## SMB
 
     checkout smb fix-dates                        serves until you stop it
@@ -378,7 +392,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

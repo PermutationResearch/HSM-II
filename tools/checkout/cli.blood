@@ -230,12 +230,13 @@ pub enum Command {
     },
     /// Print the version and the Blood it was built with.
     Version,
-    /// Show a checkout to another machine until stopped, read-only unless `--rw`.
+    /// Show a checkout to another machine, or with no HOST serve it over
+    /// remote-fs on a Unix socket; until stopped, read-only unless `--rw`.
     Share {
         @cli.Command(positional: true)
         checkout: str,
         @cli.Command(positional: true, value_name: "HOST[:PATH]")
-        to: str,
+        to: Option<str>,
         @cli.Command(help: "Let it write too")
         rw: bool,
     },

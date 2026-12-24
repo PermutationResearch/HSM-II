@@ -50,7 +50,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Subscribe => p.subscribe()?,
         .Share { checkout, to, rw } => {
             let _ = p.record(checkout)?
-            p.attach_there(checkout, to, .None, !rw)?
+            match to {
+                .Some(there) => p.attach_there(checkout, there, .None, !rw)?,
+                .None => p.share_socket(checkout, rw)?,
+            }
         },
         .Mesh { action, arg, relay, name, listen } => p.mesh_command(action, arg, relay, name, listen, c.json)?,
         .Link { host, remote_bin } => p.link(host, remote_bin)?,
