@@ -3,6 +3,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  writeSync,
+  openSync,
+  fsyncSync,
+  closeSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -750,3 +754,77 @@ test("a first read of many folders gives every file its own content", (t) => {
     assert.equal(readFileSync(join(l.work, path), "utf8"), text, path);
   }
 });
+
+const sleep = (ms) => execFileSync("sleep", [String(ms / 1000)]);
+
+/** A server holding writes, with `c` mounted, and the disk file behind `name`. */
+function holding(t, proto) {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("serve", "start", "--write-memory", "8M");
+  l.ok("mount", "c", l.at, "--proto", proto);
+  const disk = (p) => readFileSync(join(l.work, p), "utf8");
+  const kill = () => process.kill(JSON.parse(l.ok("--json", "serve", "status")).pid, "SIGKILL");
+  return { l, disk, kill, at: (p) => join(l.at, p) };
+}
+
+test("held writes: fsync and close put them on disk, so a kill keeps them", (t) => {
+  const { l, disk, kill, at } = holding(t, "nfs");
+  const fd = openSync(at("synced"), "w");
+  writeSync(fd, "synced\n");
+  fsyncSync(fd);
+  writeFileSync(at("closed"), "closed\n");
+  kill();
+  assert.equal(disk("synced"), "synced\n");
+  assert.equal(disk("closed"), "closed\n");
+  closeSync(fd);
+  l.ok("unmount", l.at);
+});
+
+test(
+  "held writes wait in memory, then go out on time, on a command and on stop",
+  { skip: !hasFuse },
+  (t) => {
+    const { l, disk, at } = holding(t, "fuse");
+    const open = (name) => {
+      const fd = openSync(at(name), "w");
+      l.cleanup.push(() => closeSync(fd));
+      writeSync(fd, `${name}\n`);
+      return fd;
+    };
+    open("later");
+    assert.equal(disk("later"), "", "it was written through");
+    sleep(6000);
+    assert.equal(disk("later"), "later\n");
+    open("asked");
+    assert.equal(disk("asked"), "");
+    assert.match(l.ok("diff", "c"), /asked/);
+    assert.equal(disk("asked"), "asked\n", "a command did not get what was held");
+    // A file read through the mount shows what is held of it.
+    open("read");
+    assert.equal(readFileSync(at("read"), "utf8"), "read\n");
+    open("stopped");
+    l.ok("ctl", "stop");
+    assert.equal(disk("stopped"), "stopped\n");
+    l.ok("unmount", l.at);
+  },
+);
+
+test(
+  "held writes are lost if the server is killed before they are asked for",
+  { skip: !hasFuse },
+  (t) => {
+    const { l, disk, kill, at } = holding(t, "fuse");
+    const fd = openSync(at("held"), "w");
+    l.cleanup.push(() => closeSync(fd));
+    writeSync(fd, "held\n");
+    const sure = openSync(at("sure"), "w");
+    l.cleanup.push(() => closeSync(sure));
+    writeSync(sure, "sure\n");
+    fsyncSync(sure);
+    kill();
+    assert.equal(disk("sure"), "sure\n");
+    assert.equal(disk("held"), "");
+    l.ok("unmount", l.at);
+  },
+);

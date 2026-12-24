@@ -170,6 +170,26 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.
 
+## Holding small writes
+
+    checkout serve start --write-memory 64M     or CHECKOUTS_WRITE_MEMORY, or
+                                                `write_memory:` in the settings
+
+Writes to files of up to 4 MB are then held in the server's memory, which is
+what `ovnfs serve -memory` does. It is off unless you ask. They are written out:
+
+- on `fsync`, and by NFS also when the file is closed (NFS asks to commit both
+  the same way);
+- before anything looks at the file through a mount, and before any `checkout`
+  command;
+- 5 seconds after the first of them, and when the server is stopped.
+
+**A kill loses what is still held**: by NFS, writes to files not yet closed or
+synced, which the program writing them has not been told are safe; by FUSE, up
+to 5 seconds of writes, to files already closed too, unless `fsync`ed. A program
+that reads a mounted checkout's folder directly, not through the mount, may also
+see it up to 5 seconds late. `smb` writes through.
+
 ## SMB
 
     checkout smb fix-dates                        serves until you stop it

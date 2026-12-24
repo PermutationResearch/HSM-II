@@ -1,0 +1,62 @@
+namespace checkout
+
+// Small writes held in the server's memory and written out later, when the one
+// who wrote asks for them to be safe (`fsync`, and by NFS also `close`), before
+// anything looks at the file, after a while, and when the server stops. Off
+// unless a limit is given. What is still held is lost if the server is killed.
+
+/// Files longer than this are written through.
+priv const SMALL: u64 = 4194304
+
+/// The longest anything stays held.
+pub const HELD_FOR: i64 = 5_000_000_000
+
+pub struct Piece { pub at: u64, pub data: Vec<u8> }
+
+pub struct Unwritten {
+    pub limit: u64 = 0
+    pub bytes: u64 = 0
+    /// When the oldest of what is held arrived.
+    pub since: i64 = 0
+    /// What is held of each file on disk, in the order it came.
+    pub files: Map<str, Vec<Piece>>
+    /// How far the held writes of each reach.
+    pub ends: Map<str, u64>
+}
+
+pub fn Unwritten.none(limit: u64) -> Unwritten { Unwritten { limit, files: Map.new(), ends: Map.new() } }
+
+/// Holds a write to the file at `disk`; false if it is to be written now.
+pub fn Unwritten.keep(mut h: Unwritten, disk: str, at: u64, data: [u8]) -> bool needs { Disk, std.sys.Stdio } {
+    if h.limit == 0 || at + data.len() > SMALL || data.len() > h.limit {
+        h.flush(disk)
+        return false
+    }
+    if h.bytes + data.len() > h.limit { h.flush_all() }
+    if h.bytes == 0 { h.since = now_ns() }
+    let pieces = h.files.shift_remove(disk) ?? Vec.new<Piece>()
+    pieces.push(Piece { at, data: data.to_vec() })
+    h.files.insert(disk.clone(), pieces)
+    let reached: u64 = match h.ends.get_view(disk) { .Some(e) => e.to_owned(), .None => 0 }
+    let end = std.num.max(reached, at + data.len())
+    h.ends.insert(disk.clone(), end)
+    h.bytes += data.len()
+    true
+}
+
+/// Writes out what is held of the file at `disk`.
+pub fn Unwritten.flush(mut h: Unwritten, disk: str) needs { Disk, std.sys.Stdio } {
+    let pieces = h.files.shift_remove(disk) ?? return
+    let _ = h.ends.shift_remove(disk)
+    for piece in pieces { h.bytes -= piece.data.len() }
+    // The writer was told all was well, so a failure can only be logged.
+    let done: Option<()> = try {
+        let n = on_disk(disk, true) ?? return
+        for piece in pieces { write_file(n, piece.at, piece.data.view_of(), .None)? }
+    }
+    if done is .None { std.sys.Stdio.eprintln("could not write out what was held of $disk") }
+}
+
+pub fn Unwritten.flush_all(mut h: Unwritten) needs { Disk, std.sys.Stdio } {
+    for disk in h.files.keys_view().to_vec() { h.flush(disk) }
+}

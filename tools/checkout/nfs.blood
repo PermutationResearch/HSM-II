@@ -163,7 +163,7 @@ pub fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: st
 }
 
 /// Answers one NFS call. `a` holds the arguments, `out` gets the result.
-pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk } fails { Garbled } {
+pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk, std.sys.Stdio } fails { Garbled } {
     if proc == 0 { return }
     let found = read_handle(s, mut a)?
     let e: u32 = match found { .Some(h) => h.0, .None => 0 }
@@ -172,6 +172,10 @@ pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) 
     let id: u64 = match found { .Some(h) => h.1, .None => 0 }
     if id == 0 || id > x.paths.len() { stale(mut out, proc) } else {
         let path = x.paths[id - 1].clone()
+        // Held writes go out before anything else looks: all of them where
+        // names move or a folder is listed with attributes.
+        if proc == 13 || proc == 14 || proc == 17 { s.cache.held.flush_all() }
+        else if proc != 7 && !x.upper.is_empty() { s.cache.held.flush(join(x.upper, path)) }
         s.call(mut x, e, proc, path, mut a, mut out)?
     }
     s.exports.insert(e, move x)
@@ -187,7 +191,7 @@ priv fn failure_words(proc: u32) -> u64 {
     match proc { 1 => 0, 2 => 2, 7 => 2, 8 => 2, 9 => 2, 10 => 2, 11 => 2, 12 => 2, 13 => 2, 14 => 4, 15 => 3, 21 => 2, _ => 1 }
 }
 
-priv fn Share.call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk } fails { Garbled } {
+priv fn Share.call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk, std.sys.Stdio } fails { Garbled } {
     let mark = out.len()
     // For a failure: the folders whose attributes go with it.
     let code: u32 = 0
@@ -208,7 +212,7 @@ priv fn Share.call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mu
     }
 }
 
-priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk } fails { Garbled, Refused, std.sys.IoError, std.os.Errno } {
+priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio } fails { Garbled, Refused, std.sys.IoError, std.os.Errno } {
     match proc {
         1 => {
             let n = x.find(path) ?? return STALE
@@ -224,6 +228,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
         3 => {
             let name = a.text()?
             let to = if name == "." { path.clone() } else if name == ".." { parent_of(path) } else if plain(name) { join(path, name) } else { return 2 }
+            if !x.upper.is_empty() { s.cache.held.flush(join(x.upper, to)) }
             if x.find(to) is .None { return 2 }
             put_u32(mut out, 0)
             put_handle(mut out, s, e, x.node_id(to))
@@ -272,21 +277,33 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
         7 => {
             let at = a.u64()?
             let _ = a.u32()?
-            let _ = a.u32()?
+            // Whether it must be on disk before we answer.
+            let now = a.u32()? != 0
             let data = a.opaque()?
             x.own(path, mut s.cache)?
             let n = x.find(path) ?? return STALE
             if n.kind != FILE { return 22 }
-            write_file(n, at, data.view_of(), .None)?
+            let held = !now && s.cache.held.keep(n.disk, at, data.view_of())
+            if !held {
+                s.cache.held.flush(n.disk)
+                write_file(n, at, data.view_of(), .None)?
+            }
             put_u32(mut out, 0)
-            put_wcc(mut out, s, mut x, e, path)
+            put_bool(mut out, false)
+            put_bool(mut out, true)
+            // What is held counts in the length.
+            let after = x.find(path) ?? return STALE
+            let reached: u64 = match s.cache.held.ends.get_view(n.disk) { .Some(end) => end.to_owned(), .None => 0 }
+            after.size = std.num.max(after.size, reached)
+            put_attr(mut out, s, e, x.node_id(path), after)
             put_u32(mut out, data.len().to_u32())
-            // Written through: there is nothing to commit later.
-            put_u32(mut out, 2)
+            // Held, the client keeps it too until it asks to commit; else done.
+            put_u32(mut out, if held { 0 } else { 2 })
             put_u64(mut out, s.nonce)
         },
         8 | 9 | 10 => {
             let name = a.text()?
+            if !x.upper.is_empty() && plain(name) { s.cache.held.flush(join(x.upper, join(path, name))) }
             let made: str = ""
             if proc == 8 {
                 let how = a.u32()?
@@ -315,6 +332,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
         12 | 13 => {
             let name = a.text()?
             if !plain(name) { return 22 }
+            if !x.upper.is_empty() { s.cache.held.flush(join(x.upper, join(path, name))) }
             x.erase(join(path, name), proc == 13)?
             put_u32(mut out, 0)
             put_wcc(mut out, s, mut x, e, path)

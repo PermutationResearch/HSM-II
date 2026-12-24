@@ -28,11 +28,15 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         return 0
     }
     let p = places(c.mount, c.state)?
+    // What the server holds of small writes has to be in the folders before
+    // anything here reads them.
+    if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) { let _ = p.control("flush") }
     match c.command {
         .Version => {},
         .Update { check } => p.update(check)?,
-        .Serve { action, memory } => {
+        .Serve { action, memory, write_memory } => {
             let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
+            if write_memory is .Some(m) { p.write_memory = size_of(m)? }
             return p.serve_command(action, limit, c.json)?
         },
         .Status => { return p.serve_command("status", p.memory, c.json)? },

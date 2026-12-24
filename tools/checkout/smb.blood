@@ -777,7 +777,7 @@ pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll,
     let cache_dir = std.path.join(dir, "smb-${Mac.getpid()}")
     folder(cache_dir)?
     defer { let _ = try std.sys.Fs.remove_tree(cache_dir) }
-    let s = Smb { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone() }, password: random_name()?, share: what.replace(":", "-") }
+    let s = Smb { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-") }
     let tcp = std.sys.Net.listen(address(listen)?, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move tcp)
     let port = std.sys.Net.local_port(tcp)?

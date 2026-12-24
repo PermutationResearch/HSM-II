@@ -21,7 +21,7 @@ pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails {
     if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
     let log = std.path.join(dir, "log")
     let cmd = std.sys.command(program()?)
-    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "run", "--memory", "$limit"] { std.sys.arg(mut cmd, a) }
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "run", "--memory", "$limit", "--write-memory", "${p.write_memory}"] { std.sys.arg(mut cmd, a) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
     match child.detach() {
         .Ok(_) => {},

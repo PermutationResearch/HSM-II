@@ -193,7 +193,17 @@ priv fn open_reply(handle: u64, mut out: std.bytes.Bytes) {
 }
 
 /// Does one request on `path`; `body` follows the header. Gives 0 or an errno.
-priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: [u8], mut out: std.bytes.Bytes) -> i32 needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: [u8], mut out: std.bytes.Bytes) -> i32 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError, std.os.Errno } {
+    // Held writes go out before anything else looks at the file: all of them
+    // where names move. Closing a file asks for nothing.
+    if opcode == 10 || opcode == 11 || opcode == 12 || opcode == 45 { cache.held.flush_all() }
+    else if !f.x.upper.is_empty() && opcode != 16 && opcode != 18 && opcode != 25 && opcode != 30 && opcode != 34 {
+        cache.held.flush(join(f.x.upper, path))
+        if opcode == 1 || opcode == 8 || opcode == 35 {
+            let name = name_at(body, if opcode == 1 { 0 } else { 16 }).0
+            if plain(name) { cache.held.flush(join(f.x.upper, join(path, name))) }
+        }
+    }
     let changes = opcode == 4 || opcode == 6 || (opcode >= 8 && opcode <= 13) || opcode == 16 || opcode == 35 || opcode == 45
     if changes && f.x.closed() { return EROFS }
     match opcode {
@@ -291,7 +301,7 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
             f.x.own(path, mut cache)?
             let n = f.x.find(path) ?? return ENOENT
             if n.kind != FILE || 40 + size > body.len() { return EINVAL }
-            write_file(n, at, body[40..40 + size], .None)?
+            if !cache.held.keep(n.disk, at, body[40..40 + size]) { write_file(n, at, body[40..40 + size], .None)? }
             add32(mut out, size.to_u32())
             add32(mut out, 0)
         },
@@ -362,7 +372,7 @@ priv fn Fused.path_of(f: Fused, id: u64) -> Option<str> {
 }
 
 /// The reply to one request, or nothing where none is due.
-priv fn Fused.answer(mut f: Fused, mut cache: Cache, request: [u8]) -> Option<std.bytes.Bytes> needs { Disk } {
+priv fn Fused.answer(mut f: Fused, mut cache: Cache, request: [u8]) -> Option<std.bytes.Bytes> needs { Disk, std.sys.Stdio } {
     let opcode = word32(request, 4)
     let unique = word64(request, 8)
     let id = word64(request, 16)

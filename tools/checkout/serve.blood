@@ -116,7 +116,7 @@ priv fn Share.mount_request(mut s: Share, p: Places, path: str, mut out: std.byt
 pub struct Status { pub port: u16, pub pid: u64, pub exports: Vec<str>, pub cached: u64, pub limit: u64 }
 
 /// One control line; false ends the server.
-priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, port: u16) -> (str, bool) needs { Disk } {
+priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, port: u16) -> (str, bool) needs { Disk, std.sys.Stdio } {
     let words = std.text.split(std.text.trim(line), " ")
     if words[0] == "status" {
         let names: Vec<str> = []
@@ -124,6 +124,11 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
         for fd in devices.keys_view() { if devices.get_view(fd) is .Some(f) { names.push(f.x.name.clone()) } }
         return (std.json.encode(Status { port, pid: Mac.getpid().to_i64().to_u64(), exports: names, cached: s.cache.bytes, limit: s.cache.limit }), true)
     }
+    // Commands that read a checkout's folder ask for what is held first, and
+    // nothing stays held past a change to the server. Asking how it is changes
+    // nothing.
+    if words[0] != "status" { s.cache.held.flush_all() }
+    if words[0] == "flush" { return ("ok", true) }
     if words[0] == "stop" { return ("ok", false) }
     if words[0] == "limit" && words.len() == 2 {
         let n: Option<u64> = try std.num.parse_u64(words[1])
@@ -181,7 +186,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     defer std.sys.Net.close_quiet(move unix)
     let share = Share {
         exports: Map.new(), next: 0, nonce: random_u64()?, uid: Mac.getuid(), gid: Mac.getgid(),
-        cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache") },
+        cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache"), held: Unwritten.none(p.write_memory) },
         tickets: std.path.join(dir, "tickets"), state: p.state.clone(),
     }
     let poll = std.sys.Poll.open()?
@@ -196,7 +201,10 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let running = true
     while running {
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
+        // While something is held, wake in time to write it out.
+        let waited: Option<u64> = if share.cache.held.bytes == 0 { .None } else { .Some(std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64()) }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, waited)?
+        if share.cache.held.bytes > 0 && now_ns() - share.cache.held.since >= HELD_FOR { share.cache.held.flush_all() }
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == LISTEN || token == CONTROL {
@@ -261,6 +269,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
             }
         }
     }
+    share.cache.held.flush_all()
     for fd in conns.keys_view().to_vec() { close_fd(fd) }
     std.sys.Fs.remove(sock)?
 }

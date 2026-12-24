@@ -85,7 +85,7 @@ priv fn Export.hidden(e: Export, path: str) -> bool {
     false
 }
 
-priv fn on_disk(path: str, own: bool) -> Option<Node> needs { Disk } {
+pub fn on_disk(path: str, own: bool) -> Option<Node> needs { Disk } {
     let s = try std.sys.Fs.lstat(path)
     if s is .Ok(st) {
         let kind = match st.kind { .File => FILE, .Dir => DIR, .Symlink => LINK, .Other => 0 }

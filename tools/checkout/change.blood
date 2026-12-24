@@ -12,6 +12,7 @@ pub struct Cache {
     pub bytes: u64
     pub limit: u64
     pub dir: str
+    pub held: Unwritten
 }
 
 pub fn Cache.trim(mut c: Cache) {
