@@ -3,7 +3,8 @@
 //   blood build -o agent && node --test dsm.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
@@ -640,4 +641,90 @@ def load(path): return V()
   assert.match((await ida.call("dsm", { action: "get", id: handle })).text, new RegExp(id));
   await ida.call("dsm", { action: "close", id });
   assert.match((await ida.call("dsm", { action: "get", id: handle })).text, /expired/);
+});
+
+test("a saved database opens under its own program, and left edits save themselves", async (t) => {
+  // A stand-in: IDA is not here.
+  const s = server(t, [], { settings: { ida: { installDir: "ida" } } });
+  writeFileSync(join(s.src, "prog.i64"), "IDA2");
+  standIn(
+    join(s.src, "ida"),
+    "idat64",
+    'echo "IDA on $(for a in "$@"; do last=$a; done; echo $last): 0x10  gate" > out.txt',
+  );
+  const d = async (args) => {
+    const r = await s.call("dsm", { path: "prog.i64", ...args });
+    assert.equal(r.bad, false, r.text);
+    return r.text;
+  };
+  assert.match(await d({ action: "decompile", target: "gate" }), /IDA on program\.i64/);
+  const id = (await d({ action: "open" })).match(/edits take id (\S+)/)[1];
+  await d({ action: "rename", id, target: "gate", name: "door" });
+  await new Promise((r) => setTimeout(r, 10_500));
+  await d({ action: "close", id, save: false });
+  await d({ action: "open" });
+  assert.match(await d({ action: "get", id }), /door/);
+});
+
+test("Ghidra and Java are fetched after a yes, and only as their checksums say", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createHash } = await import("node:crypto");
+  const work = mkdtempSync(join(tmpdir(), "fetch-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  standIn(
+    join(work, "ghidra_9/support"),
+    "analyzeHeadless",
+    'for a in "$@"; do [ "${a%/out.c}" != "$a" ] && echo "int gate(void) { /* fetched, JAVA_HOME=${JAVA_HOME##*/} */ }" > "$a"; done',
+  );
+  standIn(join(work, "jdk-9/bin"), "java", "true");
+  execFileSync("tar", ["-czf", "g.tar.gz", "ghidra_9"], { cwd: work });
+  execFileSync("tar", ["-czf", "j.tar.gz", "jdk-9"], { cwd: work });
+  const sum = (f) =>
+    createHash("sha256")
+      .update(readFileSync(join(work, f)))
+      .digest("hex");
+  let wrong = true;
+  const web = createServer((req, res) => {
+    const at = `http://127.0.0.1:${web.address().port}`;
+    if (req.url.startsWith("/jdk"))
+      return res.end(
+        JSON.stringify([
+          { binary: { package: { link: `${at}/j.tar.gz`, checksum: sum("j.tar.gz") } } },
+        ]),
+      );
+    if (req.url === "/ghidra")
+      return res.end(
+        JSON.stringify({
+          assets: [
+            {
+              name: "g.zip",
+              browser_download_url: `${at}/g.tar.gz`,
+              digest: `sha256:${wrong ? "0".repeat(64) : sum("g.tar.gz")}`,
+            },
+          ],
+        }),
+      );
+    res.end(readFileSync(join(work, req.url.slice(1))));
+  });
+  await new Promise((r) => web.listen(0, "127.0.0.1", r));
+  t.after(() => web.close());
+  const at = `http://127.0.0.1:${web.address().port}`;
+  const s = server(t, ["--network", "all", "--answering"], {
+    settings: { ghidra: { download: true }, disassembler: { backend: "binutils" } },
+    env: {
+      AGENT_JDK_RELEASES: `${at}/jdk`,
+      AGENT_GHIDRA_RELEASES: `${at}/ghidra`,
+      JAVA_HOME: undefined,
+    },
+  });
+  built(s);
+  const ask = () => {
+    const call = s.call("dsm", { action: "decompile", path: "prog", target: "gate" });
+    return s.answer("y").then((question) => (assert.match(question, /download of Ghidra/), call));
+  };
+  const bad = await ask();
+  assert.ok(bad.bad && /checksum differs/.test(bad.text), bad.text);
+  wrong = false;
+  const good = await s.call("dsm", { action: "decompile", path: "prog", target: "gate" });
+  assert.match(good.text, /fetched, JAVA_HOME=jdk-9/, good.text);
 });

@@ -114,6 +114,17 @@ pub fn Places.loose(p: Places, r: Record, commit: str) -> Vec<str> needs { Disk 
     [c.path.clone() for c in done.1 if differs.contains(c.path)]
 }
 
+/// Refuses commits that hold what may not leave the checkout.
+pub fn Places.check_commits(p: Places, record: Record, commit: str) needs { Disk } fails { Refused } {
+    let ours = p.repo(record)
+    let range = "${record.start}..$commit"
+    // Every commit is looked at: one that takes a secret out again still holds it.
+    for path in items(ours.git(["log", "--no-color", "--no-show-signature", "--format=", "--name-only", "--no-renames", "-m", "-z", range])?) {
+        if is_secret(path) { fail Refused { why: "a commit in ${record.name} changes $path, which may be a secret; nothing was landed", exit: 1 } }
+        if class_of(record.rules, path, false) == "hidden" { fail Refused { why: "a commit in ${record.name} changes $path, which is hidden from it; nothing was landed", exit: 1 } }
+    }
+}
+
 /// Puts the commits made in the checkout on a branch of the source repository.
 /// Its files, and the branch it has checked out, stay as they are.
 pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs { Disk } fails { Refused } {
@@ -125,11 +136,7 @@ pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs
     let range = "${record.start}..$commit"
     let commits = [line.clone() for line in std.text.lines(ours.git(["log", "--no-color", "--no-show-signature", "--format=%h %s", range.clone()])?) if !line.is_empty()]
     if commits.is_empty() { fail Refused { why: "no commits were made in ${record.name}", exit: 1 } }
-    // Every commit is looked at: one that takes a secret out again still holds it.
-    for path in items(ours.git(["log", "--no-color", "--no-show-signature", "--format=", "--name-only", "--no-renames", "-m", "-z", range])?) {
-        if is_secret(path) { fail Refused { why: "a commit in ${record.name} changes $path, which may be a secret; nothing was landed", exit: 1 } }
-        if class_of(record.rules, path, false) == "hidden" { fail Refused { why: "a commit in ${record.name} changes $path, which is hidden from it; nothing was landed", exit: 1 } }
-    }
+    p.check_commits(record, commit)?
     let args: Vec<str> = ["-C", record.source.clone(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance"]
     if dry { args.push("--dry-run") }
     args.push(ours.store.clone())

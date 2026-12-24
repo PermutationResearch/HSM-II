@@ -356,7 +356,7 @@ priv fn Growing.json(g: Growing) -> std.json.Value {
 
 priv fn number_at(v: std.json.Value, key: str) -> u64 { dig(v, [key.clone()]).as_u64() ?? 0 }
 
-priv fn Answer.count_claude(mut a: Answer, u: std.json.Value) {
+pub fn Answer.count_claude(mut a: Answer, u: std.json.Value) {
     let cached = number_at(u, "cache_read_input_tokens")
     let whole = number_at(u, "input_tokens") + cached + number_at(u, "cache_creation_input_tokens")
     // The last event may tell only what went out.
@@ -400,7 +400,7 @@ priv fn declined(details: std.json.Value) -> str {
     "the model declined this${if kind.is_empty() { "" } else { " ($kind)" }}${if why.is_empty() { "" } else { ": $why" }}"
 }
 
-priv fn Answer.count_replies(mut a: Answer, u: std.json.Value) {
+pub fn Answer.count_replies(mut a: Answer, u: std.json.Value) {
     a.usage = Usage { prompt_tokens: number_at(u, "input_tokens"), completion_tokens: number_at(u, "output_tokens"), prompt_cache_hit_tokens: number_at(dig(u, ["input_tokens_details"]), "cached_tokens") }
 }
 

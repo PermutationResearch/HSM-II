@@ -58,7 +58,10 @@ test("the editor's words, kill ring, undo, jumps and rows", async (t) => {
 
 test("copying the line or the draft, pasting text, and drawing anew", async (t) => {
   const l = await lab(t, []);
-  const env = tool(l, "xclip", "printf 'from the clipboard'");
+  const env = {
+    ...tool(l, "xclip", "printf 'from the clipboard'"),
+    PBPASTE_BIN: join(l.root, "bin", "xclip"),
+  };
   const r = await l.type(
     [
       [PROMPT, "top" + NEW_LINE + "low" + ESC + "L" + ESC + "C"],
@@ -143,13 +146,16 @@ test("the list of chats pins and deletes, with its keys where keybindings.yml pu
     [PROMPT, "/resume\r"],
     ["Go to ·", ESC + "j"],
     ["Go to ·", ESC + "o"],
-    ["* ", ESC + "[3~"],
+    // Unpinned by the usual chord, Alt-Shift-K: the list comes back without a mark.
+    ["* ", ESC + "K"],
+    ["Go to ·", ESC + "[3~"],
     ["Delete ", ESC + "j"],
     ["yes, delete it", "\r"],
     ["Go to ·", ESC],
     [PROMPT, "\x04"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out.slice(r.out.lastIndexOf("Go to ·")), /\* /, "unpinned");
   assert.equal(
     l.state().length,
     before - 1,

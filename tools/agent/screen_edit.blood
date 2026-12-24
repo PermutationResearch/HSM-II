@@ -91,6 +91,7 @@ pub fn Line.keep(mut l: Line, was: str, at: u64) {
 }
 
 pub fn Line.press(mut l: Line, typed: str) -> Asked {
+    if !l.offered.is_empty() && l.choose_paste(typed) { return .Nothing }
     let name: str = typed.clone()
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }
     let yanked = l.yanked

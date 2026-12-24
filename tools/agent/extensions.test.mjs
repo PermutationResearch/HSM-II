@@ -1179,8 +1179,11 @@ test("helpers and runs tell of the request, the answer and a retry", async (t) =
   commit(l);
   const chat = await l.pipe("go\n", "--engine", "local", "--helpers", "1");
   assert.equal(chat.code, 0, chat.err + chat.out);
-  for (const line of ["response sub 529", "retry sub 1", "retried sub true", "delta sub helped"])
+  for (const line of ["response sub 529", "retry sub 1", "retried sub true"])
     assert.ok(log(l).includes(line), `${line}: ${log(l)}\n${chat.out}`);
+  // A helper's answer streams, as the chat's does.
+  const pieces = log(l).matchAll(/^delta sub (.*)$/gm);
+  assert.equal([...pieces].map((m) => m[1]).join(""), "helped");
   assert.equal(l.asked[2].body.extra_field, "added");
   const run = await agent(l, runIn(l));
   for (const line of ["response main 503", "retry main 1", "delta main ran"])

@@ -198,6 +198,9 @@ priv fn mount_here(p: Places, line: str, mut poll: std.sys.Poller, mut devices: 
     }
 }
 
+/// How often an idle server looks for its state folder.
+priv const LOOK_EVERY: u64 = 10_000_000_000
+
 /// The port of the server before, if it can be had again.
 priv fn same_door(before: Option<Before>) -> Option<std.os.Fd> needs { Disk } {
     let .Some(b) = before else { return .None }
@@ -272,9 +275,14 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let running = true
     while running {
-        // While something is held, wake in time to write it out.
-        let waited: Option<u64> = if share.cache.held.bytes == 0 { .None } else { .Some(std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64()) }
-        let _ = std.sys.Poll.wait(mut poll, mut ready, waited)?
+        // While something is held, wake in time to write it out; else now and
+        // then, to see that what we serve is still there.
+        let waited: u64 = if share.cache.held.bytes == 0 { LOOK_EVERY } else { std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64() }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(waited))?
+        if kind_of(p.state) is .None {
+            std.sys.Stdio.eprintln("${p.state} is gone; ending")
+            break
+        }
         if share.cache.held.bytes > 0 && now_ns() - share.cache.held.since >= HELD_FOR { share.cache.held.flush_all() }
         for i in 0..ready.len() {
             let token = ready[i].token.raw

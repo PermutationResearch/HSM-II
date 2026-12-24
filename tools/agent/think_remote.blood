@@ -11,12 +11,17 @@ pub fn Provider.compacts(p: Provider) -> bool {
 }
 
 /// The message that stands for `head` from now on, or nothing if this server
-/// cannot make one or did not.
+/// cannot make one or did not. What it cost is paid.
 pub fn Mind.sealed_summary(m: Mind, head: [str], how: str, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio } fails { Failed } {
     let c = m.choice()?
-    if !c.place.compacts() || old_claude(c.model) && c.place.tongue is .Claude { return .None }
-    // OpenAI takes no instructions for this.
-    if c.place.tongue is .Replies && !how.is_empty() { return .None }
+    if !m.seals(c, how) { return .None }
+    if c.place.tongue is .Replies && m.how.room.streamed {
+        let got = try m.seal_streamed(c, head)
+        match got {
+            .Ok(x) => return .Some(x),
+            .Err(e) => v.say("${DIM}the server could not sum up in the stream: ${plain(one_line(e.why, 300))}$OFF\n")?,
+        }
+    }
     let got = try m.seal(c, head, how)
     match got {
         .Ok(x) => .Some(x),
@@ -24,23 +29,165 @@ pub fn Mind.sealed_summary(m: Mind, head: [str], how: str, mut v: View) -> Optio
     }
 }
 
-priv fn Mind.seal(m: Mind, c: Choice, head: [str], how: str) -> str needs { Machine } fails { Failed } {
-    let key = c.place.keys()?[0]
+/// OpenAI takes no instructions for this.
+priv fn Mind.seals(m: Mind, c: Choice, how: str) -> bool { c.place.compacts() && !(old_claude(c.model) && c.place.tongue is .Claude) && !(c.place.tongue is .Replies && !how.is_empty()) }
+
+/// How long one of these may take: `retry.first_event_seconds` if set.
+priv fn Mind.seal_seconds(m: Mind) -> u64 { if m.how.retry.first_seconds > 0 { m.how.retry.first_seconds } else { 600 } }
+
+/// Where the maker is asked, and what.
+priv fn Mind.seal_request(m: Mind, c: Choice, head: [str], how: str) -> (str, str) needs { Machine } fails { Failed } {
     let sent = std.json.Value.parse(m.body_for(c, head, m.begun_tools(), false)) ?? std.json.Value.Null
     if c.place.tongue is .Claude {
         let asked = "{\"type\":\"summarize\"${if how.is_empty() { "" } else { ",\"instructions\":${std.json.encode(how)}" }}}"
-        let body = with_more(sent.encode(), std.json.Value.parse("{\"compaction\":$asked,\"max_tokens\":32000,\"fallbacks\":null}") ?? std.json.Value.Null)
-        let got = far_json(c.road(false), "POST", body, c.place.signs(key), 600)?
+        return (c.road(false), with_more(sent.encode(), std.json.Value.parse("{\"compaction\":$asked,\"max_tokens\":32000,\"fallbacks\":null}") ?? std.json.Value.Null))
+    }
+    ("${c.place.url}/responses/compact${c.place.query}", "{\"model\":${std.json.encode(c.model)},\"input\":${dig(sent, ["input"]).encode()}${if dig(sent, ["instructions"]) is .Null { "" } else { ",\"instructions\":${dig(sent, ["instructions"]).encode()}" }}}")
+}
+
+priv fn Mind.seal(m: Mind, c: Choice, head: [str], how: str) -> str needs { Machine } fails { Failed } {
+    let key = c.place.keys()?[0]
+    let request = m.seal_request(c, head, how)?
+    m.sealed_from(c, head, far_text(request.0, "POST", request.1, c.place.signs(key), m.seal_seconds())?)?
+}
+
+/// The block in the maker's answer.
+priv fn Mind.sealed_from(m: Mind, c: Choice, head: [str], answer: str) -> str needs { Machine } fails { Failed } {
+    let got = std.json.Value.parse(answer) ?? fail Failed { why: "no summary came back: ${one_line(answer, 200)}" }
+    let usage = dig(got, ["usage"])
+    // Claude counts what summing up took among the steps of the request.
+    let steps = parts_of(dig(usage, ["iterations"]))
+    if steps.len() == 0 { steps = [usage.clone()] }
+    for step in steps {
+        let a = Answer {}
+        if c.place.tongue is .Claude { a.count_claude(step) } else { a.count_replies(step) }
+        m.pay(a.usage)
+    }
+    if c.place.tongue is .Claude {
         let parts = parts_of(dig(got, ["content"]))
         if parts.len() == 0 || text_at(parts[0], "type") != "compaction" { fail Failed { why: "no summary came back (${text_at(got, "stop_reason")})" } }
         return sealed("anthropic", c.model, text_at(parts[0], "content"), parts[0].encode())
     }
-    let body = "{\"model\":${std.json.encode(c.model)},\"input\":${dig(sent, ["input"]).encode()}${if dig(sent, ["instructions"]) is .Null { "" } else { ",\"instructions\":${dig(sent, ["instructions"]).encode()}" }}}"
-    let got = far_json("${c.place.url}/responses/compact${c.place.query}", "POST", body, c.place.signs(key), 600)?
     let out = parts_of(dig(got, ["output"]))
     if out.len() == 0 { fail Failed { why: "no summary came back" } }
     // Another model cannot read what is sealed, and gets the words instead.
     sealed("responses", c.model, "[The talk so far:]\n${talk_as_text(head)}", std.text.join([x.encode() for x in out], ","))
+}
+
+/// OpenAI's newer form (`compaction.remote_streaming_v2_enabled`): the talk
+/// goes to the usual address with a `compaction_trigger` at its end. What was
+/// asked stays, up to `v2_retained_message_budget`, before the sealed block.
+priv fn Mind.seal_streamed(m: Mind, c: Choice, head: [str]) -> str needs { Machine } fails { Failed } {
+    let key = c.place.keys()?[0]
+    let sent = std.json.Value.parse(m.body_for(c, head, m.begun_tools(), true)) ?? std.json.Value.Null
+    let input = parts_of(dig(sent, ["input"]))
+    let items: Vec<str> = [x.encode() for x in input]
+    items.push("{\"type\":\"compaction_trigger\"}")
+    let body = with_more(sent.encode(), std.json.Value.parse("{\"input\":[${std.text.join(items, ",")}]}") ?? std.json.Value.Null)
+    let tries: u64 = 0
+    let text = ""
+    while true {
+        let got = try far_text(c.road(true), "POST", body, c.place.signs(key), m.seal_seconds())
+        match got {
+            .Ok(t) => { text = t.clone(); break },
+            .Err(e) => {
+                if tries >= 2 || !passing(e.why) || Halt.asked() { fail e }
+                tries += 1
+                let _ = pause_ms(backoff(m.how.retry.base_ms, tries))
+            },
+        }
+    }
+    let blocks: Vec<str> = []
+    for line in std.text.lines(text) {
+        if !line.starts_with("data:") { continue }
+        let v = std.json.Value.parse(std.text.trim(line[5..line.len()])) ?? continue
+        if text_at(v, "type") == "response.output_item.done" && text_at(dig(v, ["item"]), "type") == "compaction" { blocks.push(dig(v, ["item"]).encode()) }
+        if text_at(v, "type") == "response.completed" {
+            let a = Answer {}
+            a.count_replies(dig(v, ["response", "usage"]))
+            m.pay(a.usage)
+        }
+    }
+    if blocks.len() != 1 { fail Failed { why: "${blocks.len()} sealed blocks came back" } }
+    let kept: Vec<str> = []
+    let room = m.how.room.retained * 4
+    for k in 0..input.len() {
+        let x = input[input.len() - 1 - k].encode()
+        if text_at(input[input.len() - 1 - k], "role") != "user" { continue }
+        if x.len() > room { break }
+        room -= x.len()
+        kept.push(x)
+    }
+    kept.reverse()
+    kept.push(blocks[0].clone())
+    sealed("responses", c.model, "[The talk so far:]\n${talk_as_text(head)}", std.text.join(kept, ","))
+}
+
+@derive(std.Json)
+priv struct Ahead { upto: u64 = 0, mark: str = "", model: str = "" }
+
+priv fn mark_of(messages: [str]) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join([x.clone() for x in messages], "\n")))) }
+
+/// `compaction.async_enabled`: close to the threshold the maker's summary is
+/// asked for beside the talk, to be there when the threshold is reached.
+pub fn Mind.look_ahead(m: Mind, messages: [str]) needs { Machine } fails { Failed } {
+    let room = m.how.room.clone()
+    if !room.on || !room.ahead || !room.endpoint.is_empty() || room.methods.len() == 0 || room.methods[0] != "remote" { return }
+    let used = m.used()
+    if used * 10 < m.room * 8 || used > m.room || (std.sys.Fs.exists(std.path.join(m.desk, "ahead.json")) ?? false) { return }
+    let c = m.choice()?
+    if !m.seals(c, "") { return }
+    let cut = cut_at(messages, m.kept_of_last(messages))
+    if cut < 3 { return }
+    let head: Vec<str> = [x.clone() for x in messages[0..cut]]
+    let _ = shorten(mut head)
+    let key = c.place.keys()?[0]
+    let request = m.seal_request(c, head, "")?
+    let out = std.path.join(m.desk, "ahead.out")
+    for x in [out.clone(), "$out.done"] { let _ = try std.sys.Fs.remove(x) }
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "/usr/bin/curl -sS --fail-with-body --max-time \"$$3\" -K - -o \"$$1\" \"$$2\"; : > \"$$1.done\"", "sh", out.clone(), request.0.clone(), "${m.seal_seconds()}"] { std.sys.arg(mut cmd, a) }
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })
+    match move made {
+        .Err(_) => {},
+        .Ok(child) => {
+            let _ = try child.write_all(std.bytes.of_str(curl_words(request.1, c.place.signs(key))))
+            child.close_stdin()
+            match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) }
+            let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "ahead.json"), std.json.encode(Ahead { upto: cut, mark: mark_of(messages[1..cut]), model: c.model.clone() }))
+        },
+    }
+}
+
+/// Puts the summary that was asked ahead in the place of what it stands for.
+pub fn Mind.take_ahead(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio } fails { Failed } {
+    let at = std.path.join(m.desk, "ahead.json")
+    let note: Option<str> = try std.sys.Fs.read_text(at)
+    let .Some(text) = note else { return false }
+    let a = std.json.decode<Ahead>(text) ?? Ahead {}
+    let out = std.path.join(m.desk, "ahead.out")
+    let until = std.sys.Clock.wall().ns + (m.seal_seconds() + 5).to_i64() * 1_000_000_000
+    while !(std.sys.Fs.exists("$out.done") ?? false) && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(100)) }
+    let answer = file_text(out) ?? ""
+    for x in [at, out.clone(), "$out.done"] { let _ = try std.sys.Fs.remove(x) }
+    let c = m.choice()?
+    let fits = a.upto > 2 && a.upto <= messages.len() && a.model == c.model && mark_of(messages[1..a.upto]) == a.mark
+    // One that no longer fits was paid for all the same.
+    let head: Vec<str> = [x.clone() for x in messages[0..if fits { a.upto } else { 0 }]]
+    let got = try m.sealed_from(c, head, answer)
+    if !fits { return false }
+    match got {
+        .Err(e) => { v.say("${DIM}the server could not sum up ahead: ${plain(one_line(e.why, 300))}$OFF\n")?; false },
+        .Ok(block) => {
+            let new: Vec<str> = [messages[0].clone(), block.clone()]
+            for x in messages[a.upto..messages.len()] { new.push(x.clone()) }
+            unsign(mut new, 2)
+            m.write_talk(new)?
+            messages = new
+            m.summed_by("remote (the maker's own, asked ahead)", mut v)?
+            true
+        },
+    }
 }
 
 priv fn sealed(tongue: str, model: str, content: str, parts: str) -> str {

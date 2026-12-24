@@ -45,6 +45,25 @@ priv fn tern_until(program: str, pane: str, script: str, seconds: u64, what: str
     }
 }
 
+/// A key, as events the page is given: a pane takes none from outside. A
+/// character is also put in the field, and Enter sends its form.
+priv const TERN_PRESS: str = r#"(()=>{const parts=KEY.split('+');const key=parts.pop()||'+';
+const init={key,code:key.length===1?'Key'+key.toUpperCase():key,bubbles:true,cancelable:true,ctrlKey:parts.includes('Control'),shiftKey:parts.includes('Shift'),altKey:parts.includes('Alt'),metaKey:parts.includes('Meta')};
+const e=document.activeElement||document.body;const typed=()=>e.dispatchEvent(new Event('input',{bubbles:true}));
+if(e.dispatchEvent(new KeyboardEvent('keydown',init))&&!init.ctrlKey&&!init.metaKey){
+if(key.length===1&&'value' in e){e.value+=key;typed()}
+else if(key==='Backspace'&&'value' in e){e.value=e.value.slice(0,-1);typed()}
+else if(key==='Enter'){if(e.form)e.form.requestSubmit();else if(e.tagName==='BUTTON'||e.tagName==='A')e.click()}}
+e.dispatchEvent(new KeyboardEvent('keyup',init));return 'done'})()"#
+
+/// What the page has loaded, as the page itself counts it.
+priv const TERN_REQUESTS: str = r#"performance.getEntriesByType('navigation').concat(performance.getEntriesByType('resource')).map(r=>(r.initiatorType||r.entryType)+' '+(r.responseStatus||'')+' '+Math.round(r.duration)+'ms '+r.name).join('\n')"#
+
+/// The downloads the terminal has noted, a line each.
+priv fn tern_downloads(program: str) -> Vec<str> needs { Machine } fails { Failed } {
+    [l.clone() for l in std.text.lines(desk_run([program.clone(), "ctl", "browser", "log"])?) if l.starts_with("download ")]
+}
+
 /// The address and title of the tab a pane shows, from `browser ls`.
 priv fn tern_listed(program: str, pane: str) -> (str, str) needs { Machine } fails { Failed } {
     for line in std.text.lines(desk_run([program.clone(), "ctl", "browser", "ls"])?) {
@@ -130,6 +149,33 @@ pub fn Shop.tern_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         "value" => tern_eval(program, pane, tern_on(a, "return String(e.value)")?)?,
         "count" => tern_eval(program, pane, "String(document.querySelectorAll(${tern_element(a)?}).length)")?,
         "attr" => tern_eval(program, pane, tern_on(a, "return String(e.getAttribute(${std.json.encode(a.key)}))")?)?,
+        "press" => {
+            if a.key.is_empty() { fail Failed { why: "press needs key" } }
+            if !a.selector.is_empty() || a.id > 0 { let _ = tern_eval(program, pane, tern_on(a, "e.focus();return \"done\"")?)? }
+            tern_eval(program, pane, std.text.replace(TERN_PRESS, "KEY", std.json.encode(a.key)))?
+        },
+        "hover" => tern_eval(program, pane, tern_on(a, "for(const n of [\"pointerover\",\"pointerenter\",\"mouseover\",\"mouseenter\",\"mousemove\"])e.dispatchEvent(new MouseEvent(n,{bubbles:!n.endsWith(\"enter\")}));return \"done\"")?)?,
+        "dblclick" => tern_eval(program, pane, tern_on(a, "e.click();e.click();e.dispatchEvent(new MouseEvent(\"dblclick\",{bubbles:true}));return \"done\"")?)?,
+        "requests" => s.shown(tern_eval(program, pane, TERN_REQUESTS.clone())?, 30_000)?,
+        "downloads" => {
+            if !a.path.is_empty() {
+                // The terminal writes there, so it is a folder we may write.
+                let folder = s.download_folder(a.path)?
+                let _ = desk_run([program.clone(), "ctl", "browser", "downloads", folder])?
+            }
+            let done = tern_downloads(program)?
+            if done.is_empty() { "no downloads" } else { std.text.join(done, "\n") }
+        },
+        "wait_download" => {
+            let had = tern_downloads(program)?.len()
+            let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
+            loop {
+                let now = tern_downloads(program)?
+                if now.len() > had { return now[now.len() - 1].clone() }
+                if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "nothing was downloaded in time" } }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+        },
         "screenshot" => {
             if picture_kind(a, "png")?.0 != "png" { fail Failed { why: "Blood Terminal's browser takes png pictures only" } }
             let out = std.path.join(s.scratch, ".tern-${std.sys.Clock.wall().ns}.png")

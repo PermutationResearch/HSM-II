@@ -142,13 +142,14 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
      }
     }
     // The chosen line leaves what running jobs say at its end.
+    let rate: str = if t.set.yes("composer", "tokenRate") && t.tokens().3 > 0 { " · ${t.tokens().3} tok/s" } else { "" }
     if status_chosen(t.set) {
         let branch: str = if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
-        return "${t.status_line(branch, std.num.max(columns(), 20) - 9)}${t.running()}"
+        return "${t.status_line(branch, std.num.max(columns(), 20) - 9)}$rate${t.running()}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
     let cost = t.paid()
-    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
+    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}$rate${t.running()}"
 }
 
 /// The person's own keys: `{"chat": {"keys": {"alt-r": "/review"}}}`.

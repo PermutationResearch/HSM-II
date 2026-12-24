@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
+import { createHash } from "node:crypto";
 import { speak } from "./speakers.mjs";
 
 const put = (root, files) => {
@@ -993,26 +994,43 @@ for (const api of ["anthropic", "responses"]) {
   });
 }
 
-/** A maker's server that sums up: Claude by a block, OpenAI by its own address. */
-async function summing(t, api, steps) {
+/**
+ * A maker's server that sums up: Claude by a block, OpenAI in the stream or by
+ * its own address. `how.refuse` answers every such request with that status,
+ * or never ("hang"); `how.spent` is what summing up says it took.
+ */
+async function summing(t, api, steps, how = {}) {
   const asked = [];
+  let said = 0;
+  const usage = how.spent ? { input_tokens: how.spent, output_tokens: 0 } : undefined;
   const server = createServer(async (req, res) => {
     const text = (await req.setEncoding("utf8").toArray()).join("");
     const body = text ? JSON.parse(text) : null;
     if (req.method === "GET") return res.end('{"data":[]}');
-    asked.push({ url: req.url, beta: req.headers["anthropic-beta"] ?? "", body });
+    const streamed = body.input?.at(-1)?.type === "compaction_trigger";
+    const sums = req.url.endsWith("/responses/compact") || Boolean(body.compaction) || streamed;
+    asked.push({ url: req.url, beta: req.headers["anthropic-beta"] ?? "", body, sums });
+    if (sums && how.refuse === "hang") return;
+    if (sums && how.refuse) return res.writeHead(how.refuse).end('{"error":"NOT-THIS-ONE"}');
+    const sealed = { type: "compaction", encrypted_content: "SEALED-OPENAI" };
+    if (streamed) {
+      const item = { type: "response.output_item.done", item: sealed };
+      const end = { type: "response.completed", response: { usage } };
+      return res.end(`data: ${JSON.stringify(item)}\n\ndata: ${JSON.stringify(end)}\n\n`);
+    }
     if (req.url.endsWith("/responses/compact"))
-      return res.end(
-        JSON.stringify({ output: [{ type: "compaction", encrypted_content: "SEALED-OPENAI" }] }),
-      );
+      return res.end(JSON.stringify({ output: [sealed], usage }));
     if (body.compaction)
       return res.end(
         JSON.stringify({
           content: [{ type: "compaction", content: "SEALED-CLAUDE", signature: "sig" }],
           stop_reason: "compaction",
+          usage,
         }),
       );
-    res.end(speak[api](steps[asked.length - 1] ?? { say: "ok" }, asked.length, body.stream));
+    const step = steps[said++] ?? { say: "ok" };
+    if (step.slow) await new Promise((go) => setTimeout(go, step.slow));
+    res.end(speak[api](step, asked.length, body.stream));
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => {
@@ -1020,36 +1038,154 @@ async function summing(t, api, steps) {
     server.close();
   });
   const url = `http://127.0.0.1:${server.address().port}/v1`;
-  const provider = { url, api, key_env: "AGENT_API_KEY", remote_compaction: true };
+  const provider = { url, api, key_env: "AGENT_API_KEY", remote_compaction: true, ...how.provider };
   const config = {
     providers: { it: provider },
-    compaction: { threshold_tokens: 20, keep_recent_tokens: 1 },
+    ...how.config,
+    compaction: { threshold_tokens: 20, keep_recent_tokens: 1, ...how.compaction },
   };
   const l = await set(t, config, []);
   const model = api === "anthropic" ? "it/claude-opus-5-6" : "it/gpt-6.2";
-  return { ...l, asked, run: (input) => l.pipe(input, "--model", model) };
+  return { ...l, asked, run: (input, ...more) => l.pipe(input, "--model", model, ...more) };
 }
 
 test("Claude and OpenAI sum up a talk themselves, and what they sealed is sent back", async (t) => {
-  for (const [api, seal] of [
-    ["anthropic", "SEALED-CLAUDE"],
-    ["responses", "SEALED-OPENAI"],
+  for (const [api, streamed, seal] of [
+    ["anthropic", true, "SEALED-CLAUDE"],
+    ["responses", true, "SEALED-OPENAI"],
+    ["responses", false, "SEALED-OPENAI"],
   ]) {
-    const l = await summing(t, api, [{ say: "ONE" }, { say: "unused" }, { say: "TWO" }]);
-    const r = await l.run("a\nb\n");
+    const compaction = { remote_streaming_v2_enabled: streamed };
+    const l = await summing(t, api, [{ say: "ONE" }, { say: "TWO" }], { compaction });
+    const r = await l.run("a\nb\n/context\n");
     assert.equal(r.code, 0, r.err);
     assert.equal(l.asked.length, 3, r.out);
+    assert.match(r.out, /last summed up by remote \(the maker's own\)/);
+    const last = l.asked[2].body;
     if (api === "anthropic") {
       assert.deepEqual(l.asked[1].body.compaction, { type: "summarize" });
       assert.match(l.asked[2].beta, /compact-2026-09-04/);
-      const [block] = l.asked[2].body.messages[0].content;
+      const [block] = last.messages[0].content;
       assert.deepEqual(block, { type: "compaction", content: seal, signature: "sig" });
+    } else if (streamed) {
+      assert.match(l.asked[1].url, /\/responses$/);
+      // What was asked stays before the sealed block.
+      assert.equal(last.input[0].role, "user");
+      assert.equal(last.input[1].encrypted_content, seal);
     } else {
       assert.match(l.asked[1].url, /responses\/compact$/);
-      assert.equal(l.asked[2].body.input[0].encrypted_content, seal);
+      assert.equal(last.input[0].encrypted_content, seal);
     }
-    assert.doesNotMatch(JSON.stringify(l.asked[2].body), /"ONE"/);
+    assert.doesNotMatch(JSON.stringify(last), /"ONE"/);
   }
+});
+
+test("a maker that will not sum up leaves it to the next method, and the talk is whole", async (t) => {
+  for (const [api, refuse] of [
+    ["anthropic", 400],
+    ["anthropic", 404],
+    ["anthropic", 429],
+    ["anthropic", "hang"],
+    ["responses", 400],
+    ["responses", 404],
+    ["responses", 429],
+    ["responses", "hang"],
+  ]) {
+    const how = {
+      refuse,
+      compaction: { method_order: ["remote", "soft"] },
+      config: { retry: { first_event_seconds: 1, max_retries: 0, base_delay_ms: 1 } },
+    };
+    const steps = [{ say: "ONE" }, { say: "SOFT-SUMMARY" }, { say: "TWO" }];
+    const l = await summing(t, api, steps, how);
+    const r = await l.run("a\nb\n/context\n");
+    assert.equal(r.code, 0, `${api} ${refuse}: ${r.err}`);
+    assert.match(r.out, /could not sum up/);
+    assert.match(r.out, /last summed up by soft/);
+    const summary = l.asked.filter((a) => !a.sums)[1];
+    assert.match(JSON.stringify(summary.body), /"ONE"/, "the talk went in whole");
+    const last = JSON.stringify(l.asked.at(-1).body);
+    assert.match(last, /SOFT-SUMMARY/);
+    assert.match(r.out, /TWO/);
+  }
+});
+
+test("a server of one's own that fails hands on to the next method", async (t) => {
+  const compaction = { method_order: ["remote", "soft"], remote_endpoint: "http://127.0.0.1:9/" };
+  const steps = [{ say: "ONE" }, { say: "SOFT-SUMMARY" }, { say: "TWO" }];
+  const l = await summing(t, "responses", steps, { compaction });
+  const r = await l.run("a\nb\n/context\n");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /remote could not sum up/);
+  assert.match(r.out, /last summed up by soft/);
+  assert.match(JSON.stringify(l.asked.at(-1).body), /SOFT-SUMMARY/);
+});
+
+test("what the maker takes to sum up counts in the cost and against the money", async (t) => {
+  for (const [api, streamed] of [
+    ["anthropic", true],
+    ["responses", true],
+    ["responses", false],
+  ]) {
+    for (const spent of [0, 500]) {
+      // A dollar a token taken in.
+      const how = {
+        spent,
+        provider: { price: [1_000_000, 0] },
+        compaction: { remote_streaming_v2_enabled: streamed },
+      };
+      const l = await summing(t, api, [{ say: "ONE" }, { say: "TWO" }], how);
+      const r = await l.run("a\nb\nc\n", "--budget", "400");
+      assert.equal(/budget of this chat is spent/.test(r.out + r.err), spent > 0, r.out + r.err);
+    }
+  }
+});
+
+test("the maker's summary is asked ahead and used when the threshold is reached", async (t) => {
+  for (const [async_enabled, asked] of [
+    [true, true],
+    [false, false],
+  ]) {
+    const steps = [{ say: "ONE" }, { say: "TWO", input: 200 }, { say: "THREE" }];
+    const how = { compaction: { threshold_tokens: 120, async_enabled } };
+    const l = await summing(t, "responses", steps, how);
+    const r = await l.run("a\nb\nc\n/context\n");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(l.asked.filter((a) => a.sums).length, 1, r.out);
+    assert.equal(/asked ahead/.test(r.out), asked, r.out);
+    // Asked ahead, it was there before the second question.
+    assert.equal(l.asked[1].sums, asked);
+    const last = JSON.stringify(l.asked.at(-1).body);
+    assert.match(last, /SEALED-OPENAI/);
+    assert.equal(/TWO/.test(last), asked);
+  }
+});
+
+test("after an answer that outgrew the room, auto_continue has the model go on", async (t) => {
+  for (const [auto_continue, requests] of [
+    [true, 3],
+    [false, 1],
+  ]) {
+    const how = { compaction: { auto_continue } };
+    const l = await summing(t, "responses", [{ say: "ONE" }, { say: "DONE" }], how);
+    const r = await l.run("a\n");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(l.asked.length, requests, r.out);
+    if (auto_continue)
+      assert.match(JSON.stringify(l.asked.at(-1).body.input), /summed up to make room/);
+  }
+});
+
+test("a handoff that takes too long gives way", async (t) => {
+  const steps = [{ say: "ONE" }, { say: "LATE", slow: 3000 }, { say: "QUICK" }, { say: "TWO" }];
+  const compaction = { method_order: ["handoff", "soft"], handoff_timeout_seconds: 1 };
+  const config = { retry: { max_retries: 0 } };
+  const l = await summing(t, "responses", steps, { compaction, config });
+  const r = await l.run("a\nb\n/context\n");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /handoff could not sum up/);
+  assert.match(r.out, /last summed up by soft/);
+  assert.match(JSON.stringify(l.asked.at(-1).body), /QUICK/);
 });
 
 test("a watch rule speaks once, again after a gap, or only after the answer, as told", async (t) => {
@@ -1430,5 +1566,193 @@ test("omp's costlier choices are taken with one setting", async (t) => {
     const writer = await copying(t, config, written);
     await writer.pipe("a\n", "--helpers", "1", "--approve", "never");
     assert.equal(existsSync(join(writer.root, "work")), !omp);
+  }
+});
+
+const listing = ["todo", { op: "init", items: ["one"] }];
+
+test("the list of steps is offered, asked for and kept up as todo says", async (t) => {
+  const off = await set(t, { todo: { enabled: false } }, []);
+  await off.pipe("a\n");
+  assert.ok(!off.asked[0].body.tools.some((x) => x.function.name === "todo"));
+  const eager = await set(t, { todo: { eager: "always" } }, []);
+  await eager.pipe("a\nb\n");
+  assert.match(asks(eager.asked[0].body)[0], /Before anything else, write the list/);
+  assert.doesNotMatch(asks(eager.asked[1].body)[1], /Before anything else/);
+  const writes = Array.from({ length: 11 }, (_, k) => ({
+    calls: [["write", { path: `f${k}.txt`, content: "x" }]],
+  }));
+  for (const [nudges, told] of [
+    ["capped", true],
+    ["off", false],
+  ]) {
+    const todo = { reminders: true, remindersMax: 1, mid_run_nudges: nudges };
+    const l = await set(t, { todo }, [{ calls: [listing] }, ...writes, { say: "done" }]);
+    const r = await l.pipe("a\n", "--approve", "never");
+    const last = asks(l.asked[12].body).join("\n");
+    assert.equal(/has not changed for a while/.test(last), told);
+    // The list is left open: it is brought up once, and no more.
+    assert.match(r.out, /reminding \(1 of 1\)/);
+    assert.equal(l.asked.length, 14);
+  }
+});
+
+test("after enough work a lesson is written down in a turn of its own", async (t) => {
+  const work = [{ calls: [read("greet.txt"), read("greet.txt")] }, { say: "done" }];
+  const lesson = [{ calls: [["learn", { memory: "GREETINGS-ARE-SHORT" }]] }, { say: "noted" }];
+  const on = { autolearn: { enabled: true, auto_continue: true, min_tool_calls: 2 } };
+  const l = await set(t, on, [...work, ...lesson]);
+  await l.pipe("a\n");
+  assert.match(l.asked[0].body.messages[0].content, /write it down with `learn`/);
+  assert.deepEqual(
+    l.asked[2].body.tools.map((x) => x.function.name),
+    ["learn", "manage_skill"],
+  );
+  assert.match(content(l.asked[2].body), /greet\.txt/);
+  const next = await l.pipe("/memory view\n");
+  assert.match(next.out, /GREETINGS-ARE-SHORT/);
+  for (const autolearn of [
+    { enabled: true },
+    { enabled: true, auto_continue: true, min_tool_calls: 3 },
+  ]) {
+    const quiet = await set(t, { autolearn }, work);
+    await quiet.pipe("a\n");
+    assert.equal(quiet.asked.length, 2);
+  }
+});
+
+test("sharpshooter is the decision files, by its own settings", async (t) => {
+  const config = {
+    memory: { backend: "x", kind: "sharpshooter" },
+    models: { smol: "m-small" },
+    sharpshooter: { min_prompt_length: 4, interval_minutes: 0 },
+  };
+  const l = await set(t, config, [
+    { say: "ok" },
+    { say: '{"found":[{"kind":"style","text":"TABS"}]}' },
+  ]);
+  await l.pipe("use tabs\n");
+  for (let k = 0; l.asked.length < 3 && k < 100; k += 1)
+    await new Promise((r) => setTimeout(r, 100));
+  const looked = l.asked.find((a) => /You read one message/u.test(a.body.messages[0].content));
+  assert.equal(looked.body.model, "m-small");
+});
+
+/** What runs while the stand-in server holds an answer back. */
+const meanwhileRuns = (pattern, found) => () => {
+  execFileSync("sleep", ["1.5"]);
+  found.push(
+    spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" }).stdout.split("\n").filter(Boolean),
+  );
+};
+
+test("of helpers that wait, no more stay than max_idle_agents says", async (t) => {
+  for (const [task, there] of [
+    [{}, 2],
+    [{ max_idle_agents: 1 }, 1],
+  ]) {
+    const found = [];
+    const l = await set(t, { task }, [
+      { calls: [give({ what: "look", name: "stayer-a" }, { what: "see", name: "stayer-b" })] },
+      { say: "looked" },
+      { say: "seen" },
+      { say: "fine", meanwhile: meanwhileRuns("hand .*stayer", found) },
+    ]);
+    await l.pipe("a\n", "--helpers", "2", "--approve", "never");
+    assert.equal(found[0].length, there, JSON.stringify(found));
+  }
+});
+
+test("with prompt_cache_fanout the second helper waits for the first's first word", async (t) => {
+  for (const [prompt_cache_fanout, started] of [
+    [true, 0],
+    [false, 1],
+  ]) {
+    const found = [];
+    const config = { task: { prompt_cache_fanout } };
+    const l = await set(t, config, [
+      { calls: [give({ what: "look", name: "first-one" }, { what: "see", name: "later-one" })] },
+      { say: "looked", meanwhile: meanwhileRuns("hand .*later-one", found) },
+    ]);
+    await l.pipe("a\n", "--helpers", "2", "--approve", "never", "--model", "gpt-5.6");
+    assert.equal(found[0].length, started, JSON.stringify(found));
+  }
+});
+
+test("a helper has the language server unless enable_lsp says no", async (t) => {
+  for (const [task, has] of [
+    [{}, true],
+    [{ enable_lsp: false }, false],
+  ]) {
+    const l = await set(t, { task }, [{ calls: [give({ what: "look" })] }]);
+    await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+    assert.equal(
+      hired(l)[0].tools.some((x) => x.function.name === "lsp"),
+      has,
+    );
+  }
+});
+
+test("a kind of helper is held to the stored accounts of its pool", async (t) => {
+  const steps = [{ calls: [give({ what: "look" })] }];
+  const l = await lab(t, steps);
+  const providers = { it: { url: l.url, key_env: "AGENT_API_KEY" } };
+  const task = { agent_account_pools: { task: { it: ["work"] } } };
+  const account = createHash("sha256")
+    .update(`${new URL(l.url).host}#work`)
+    .digest("hex");
+  put(l.root, {
+    "config/config.json": JSON.stringify({ providers, task }),
+    [`home/.local/share/agent/secrets/agent-chat-${account}`]: "K-WORK",
+  });
+  l.env.HOME = join(l.root, "home");
+  await l.pipe("a\n", "--helpers", "1", "--approve", "never", "--model", "it/m");
+  assert.equal(l.asked[0].auth, "Bearer k-1");
+  assert.equal(l.asked[1].auth, "Bearer K-WORK");
+});
+
+test("a helper is asked beside its work how far it is", async (t) => {
+  const task = { completion_probe: true, completion_probe_seconds: 1 };
+  const l = await set(t, { task }, [
+    { calls: [give({ what: "look", name: "prober" })] },
+    { calls: [["bash", { command: "sleep 2" }]] },
+    { say: "40%" },
+    { say: "looked" },
+  ]);
+  await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.match(asks(l.asked[2].body).at(-1), /how far along is it/);
+  assert.doesNotMatch(content(l.asked[3].body), /how far along/);
+  const file = join(l.root, "state", l.state()[0], "crew", "prober", "estimate");
+  assert.equal(readFileSync(file, "utf8"), "40");
+});
+
+test("with cross_instance a chat writes a note to another chat", async (t) => {
+  const steps = [{ say: "first" }];
+  const l = await set(t, { task: { cross_instance: true } }, steps);
+  await l.pipe("a\n");
+  const other = l.state()[0];
+  const note = ["message", { to: `chat:${other}`, text: "HELLO-OVER" }];
+  steps.push({ calls: [note] }, { say: "sent it" });
+  await l.pipe("b\n", "--approve", "never");
+  const folder = join(l.root, "state", other);
+  const mail = readdirSync(folder).filter((n) => n.startsWith("mail-"));
+  assert.match(readFileSync(join(folder, mail[0]), "utf8"), /note from the chat [^]*HELLO-OVER/);
+  const plain = await set(t, {}, []);
+  await plain.pipe("a\n");
+  assert.ok(!plain.asked[0].body.tools.some((x) => x.function.name === "message"));
+});
+
+test("a judge slower than escalate_timeout_ms moves nothing", async (t) => {
+  for (const [wait, moved] of [
+    ["0", true],
+    ["2", false],
+  ]) {
+    const prewalk = { auto: "escalate", from: "big", auto_target: "cheap" };
+    const models = { judge: "weigher", big: "m-large", cheap: "m-small" };
+    const l = await set(t, { models, prewalk: { ...prewalk, escalate_timeout_ms: 1000 } }, [
+      { ...sure, meanwhile: () => execFileSync("sleep", [wait]) },
+    ]);
+    await l.pipe("big job\n", "--approve", "never");
+    assert.equal(l.asked[1].body.model, moved ? "m-large" : "m");
   }
 });

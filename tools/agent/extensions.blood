@@ -237,6 +237,7 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
         "approval" => Addons.note("approval ${text_at(m, "id")}", text_at(m, "answer")),
         "plan" => Addons.note("plan ${text_at(m, "id")}", m.encode()),
         "composer" => Addons.note("composer", if dig(m, ["on"]).as_bool() ?? false { "on" } else { "" }),
+        "shape" => Addons.note("composer_shape", text_at(m, "id")),
         "editor_set" => append(std.path.join(desk, "editor-set.jsonl"), "${m.encode()}\n")?,
         "suspend" => lend_terminal(dig(m, ["group"]).as_u64() ?? 0),
         "live_start" => live_start(desk, Addons.noted("chat"), Addons.noted("me"), m),

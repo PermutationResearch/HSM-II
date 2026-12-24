@@ -408,3 +408,118 @@ test("marks are drawn over a window, and a gesture takes a yes of its own", asyn
   );
   assert.ok(statSync(join(s.src, "viewer.jpg")).size > 100);
 });
+
+test("the person's Escape stops the input, and a key of theirs makes ours wait", async (t) => {
+  const d = await desktop(t);
+  const env = { ...process.env, ...d.env };
+  const { s, c } = computer(t, d);
+  const theirs = (key) => execFileSync("xdotool", ["key", key], { env });
+  await c({ action: "wait", seconds: 1 });
+  theirs("shift");
+  const began = Date.now();
+  await c({ action: "move", x: 50, y: 50 });
+  assert.ok(Date.now() - began > 3500, `${Date.now() - began} ms`);
+  const typing = s.call("computer", { action: "type", text: "word ".repeat(200) });
+  await new Promise((r) => setTimeout(r, 1500));
+  theirs("Escape");
+  const stopped = await typing;
+  assert.ok(stopped.bad && /UserIntervened/.test(stopped.text), stopped.text);
+  const after = await s.call("computer", { action: "screenshot" });
+  assert.ok(after.bad && /pressed Escape/.test(after.text), after.text);
+});
+
+test("a gesture stays held between steps, and a read-only run changes nothing", async (t) => {
+  const d = await desktop(t);
+  const env = { ...process.env, ...d.env };
+  const { s, c } = computer(t, d);
+  const window = (await c({ action: "windows" })).match(/^(\d+)/m)[1];
+  const asked = (args) => {
+    const call = s.call("computer", args);
+    return s.answer("y").then(() => call);
+  };
+  const acquired = await asked({ action: "control", op: "acquire", text: "test" });
+  assert.ok(!acquired.bad, acquired.text);
+  const held = await asked({
+    action: "gesture_start",
+    window,
+    steps: [
+      { op: "startDrag", x: 5, y: 5 },
+      { op: "holdKey", key: "shift" },
+    ],
+  });
+  assert.match(held.text, /^held: /, held.text);
+  const mask = () =>
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        "import ctypes as C\nx=C.CDLL('libX11.so.6');x.XOpenDisplay.restype=C.c_void_p\nd=x.XOpenDisplay(None);x.XDefaultRootWindow.argtypes=[C.c_void_p];x.XDefaultRootWindow.restype=C.c_ulong\nr,c=C.c_ulong(),C.c_ulong();i=[C.c_int() for _ in range(4)];m=C.c_uint()\nx.XQueryPointer.argtypes=[C.c_void_p,C.c_ulong]+[C.c_void_p]*7\nx.XQueryPointer(d,x.XDefaultRootWindow(d),C.byref(r),C.byref(c),*[C.byref(v) for v in i],C.byref(m));print(m.value & (1|256))",
+      ],
+      { env },
+    )
+      .toString()
+      .trim();
+  assert.equal(mask(), "257");
+  const more = await asked({
+    action: "gesture_advance",
+    steps: [{ op: "moveRelative", x: 10, y: 0 }],
+  });
+  assert.match(more.text, /made: move by/, more.text);
+  assert.match((await s.call("computer", { action: "gesture_finish" })).text, /finished/);
+  assert.equal(mask(), "0");
+  const script = "return `${args.word} ${(await computer.windows()).length > 0}`;";
+  assert.match(
+    await c({ action: "run", script, args: { word: "seen" }, read_only: true }),
+    /seen true/,
+  );
+  const refused = await s.call("computer", {
+    action: "run",
+    script: "await computer.click({x:1,y:1})",
+    read_only: true,
+  });
+  assert.ok(refused.bad && /read-only run may not click/.test(refused.text), refused.text);
+});
+
+test("what the desktop can do, the focused window and what changed are asked", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  assert.deepEqual(JSON.parse(await c({ action: "capabilities" })), {
+    platform: "x11",
+    capture: true,
+    input: true,
+    accessibility: true,
+    clipboard: true,
+    background_input: true,
+  });
+  assert.equal(JSON.parse(await c({ action: "features" })).gestures, true);
+  const first = (await c({ action: "windows" })).match(/^(\d+)/m)[1];
+  await c({ action: "focus", window: first });
+  assert.equal(JSON.parse(await c({ action: "focused_window" })).focused, true);
+  await c({ action: "tree_delta" });
+  assert.equal(await c({ action: "tree_delta" }), "nothing changed");
+  assert.equal(await c({ action: "close" }), "closed");
+});
+
+test("the tree is narrowed and walked, and keys are held with the mouse", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  const role = "menu item";
+  const found = (await c({ action: "find", role, limit: 1 })).split("\n");
+  assert.equal(found.length, 1, found.join("|"));
+  const id = found[0].match(/^\[([\d.]+)\]/)[1];
+  const up = await c({ action: "act", element: id, act: "parent" });
+  const parent = up.match(/^\[([\d.]+)\]/)[1];
+  assert.match(
+    await c({ action: "act", element: parent, act: "children" }),
+    new RegExp(`\\[${id}\\]`),
+  );
+  const shallow = await c({ action: "tree", depth: 1 });
+  assert.ok(
+    shallow.split("\n").every((l) => l.length - l.trimStart().length <= 2),
+    shallow,
+  );
+  assert.match(await c({ action: "hold", x: 40, y: 40, keys: "shift", seconds: 1 }), /held for 1/);
+  assert.match(await c({ action: "windows", seconds: 2 }), /^\d+ /);
+  assert.equal(await c({ action: "windows", app: "no-such-program" }), "");
+  assert.match(await c({ action: "scroll", x: 40, y: 40, dy: 250, pixels: true }), /./);
+});

@@ -160,6 +160,7 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   await settle(() => members(ann).every((m) => m.online), "bob did not come back");
 
   // `attach --lazy` mounts it there through the same way.
+  if (!existsSync("/sbin/mount_nfs")) return t.diagnostic("attach --lazy needs mount_nfs there");
   const seen = join(l.root, "bob/seen");
   const child = spawn(BIN, ["attach", "c", "--to", `bob:${seen}`, "--lazy"], {
     env: { ...l.env, ...ann.env },
@@ -175,7 +176,10 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   });
   assert.equal(readFileSync(join(seen, "a"), "utf8"), "two\n");
   writeFileSync(join(seen, "a"), "three\n");
-  assert.equal(readFileSync(join(ann.work("c"), "a"), "utf8"), "three\n");
+  // Ann's own mount of the checkout may hold on to the old text for 5 seconds.
+  const own = () => readFileSync(join(ann.work("c"), "a"), "utf8");
+  for (let i = 0; i < 150 && own() !== "three\n"; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(own(), "three\n");
   child.stdin.end();
   assert.equal(await ended, 0, said);
   assert.ok(!mountTable().includes(seen));

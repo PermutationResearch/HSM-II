@@ -86,6 +86,8 @@ pub fn Places.link_serve(p: Places, name: str, socket: str) needs { Disk, std.sy
         wait = std.num.min(wait * 2, 30)
     }
     if kind_of(here) is .Some(_) { std.sys.Fs.remove(here)? }
+    // The state folder itself is gone: nothing more to do from here.
+    if kind_of(p.state) is .None { return }
     // The checkout is gone: take the socket there away as well.
     try { p.there(host, "rm -f ${quote(socket)}")? } catch { Refused { .. } => {}, std.sys.IoError { .. } => {} }
 }

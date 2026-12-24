@@ -72,7 +72,7 @@ priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, target: str, mut pa
     let _ = c.ask("Runtime.enable")?
     let _ = c.ask("Runtime.addBinding", "{\"name\":\"__tab\"}")?
     c.calls = []
-    let id = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("$BEFORE${a.script}\n})();return out===undefined?'':typeof out==='string'?out:JSON.stringify(out)})()")},\"awaitPromise\":true,\"returnByValue\":true}")?
+    let id = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("${BEFORE}const args=${a.args.encode()};\n${a.script}\n})();return out===undefined?'':typeof out==='string'?out:JSON.stringify(out)})()")},\"awaitPromise\":true,\"returnByValue\":true}")?
     c.wanted = id
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     while c.got is .None {

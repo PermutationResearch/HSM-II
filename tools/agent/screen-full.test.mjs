@@ -173,6 +173,77 @@ test("keybindings.yml moves the keys of the window", async (t) => {
   assert.match(Buffer.from(copied, "base64").toString(), /^m in [^]*help/);
 });
 
+test("every other key of the window does its work from a chord of one's own", async (t) => {
+  const l = await lab(t, [{ say: rows.join("\n\n") }]);
+  settings(l, {});
+  const names = {
+    a: "lineDown",
+    s: "lineUp",
+    d: "halfPageDown",
+    f: "halfPageUp",
+    g: "pageDown",
+    h: "previousPrompt",
+    i: "nextPrompt",
+    j: "selectDown",
+    k: "selectUp",
+    l: "selectLineEnd",
+    m: "selectLineStart",
+    n: "selectRight",
+    o: "selectLeft",
+    r: "clearSelection",
+    y: "copySelection",
+    q: "top",
+    t: "bottom",
+  };
+  writeFileSync(
+    join(l.root, "config", "keybindings.yml"),
+    Object.entries(names)
+      .map(([key, name]) => `app.transcript.${name}: alt+${key}`)
+      .join("\n"),
+  );
+  const keys = (letters) => [...letters].map((x) => ESC + x).join("");
+  const steps = [
+    // The row at the top of the window, read by marking it: from the top,
+    "q",
+    "qaaaa",
+    "qaaaaaaaass",
+    "qd",
+    "qddf",
+    "qg",
+    // and from the bottom, by requests.
+    "th",
+    "qi",
+  ].map((moves) => moves + "ly");
+  // A mark's far end: three to the right and one back, down, up and to a line's start.
+  steps.push("qnnnnoy", "qjjjy", "qjjjkmy");
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ...steps.map((moves, at) => [at ? "copied" : "tokens", keys("r" + moves), at ? 0.3 : 1]),
+    // With the mark cleared there is nothing to copy.
+    ["copied", keys("ry") + "\x04", 0.5],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const copies = [...r.out.matchAll(/\x1b\]52;c;([A-Za-z0-9+/=]+)\x07/g)].map((m) =>
+    Buffer.from(m[1], "base64")
+      .toString()
+      .replace(/^m in .*/, "header"),
+  );
+  const head = "header\n/help\n› go\n";
+  assert.deepEqual(copies, [
+    "header",
+    "  row01",
+    "  row02",
+    "  row04",
+    "  row04",
+    "  row09",
+    "header",
+    "header",
+    "m i",
+    head,
+    head.slice(0, -4),
+  ]);
+});
+
 test("Esc ends a search where the window was, Shift-Enter steps down", async (t) => {
   const l = await lab(t, [{ say: rows.join("\n\n") }]);
   settings(l, {});
