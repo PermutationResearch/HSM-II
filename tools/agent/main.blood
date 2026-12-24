@@ -259,6 +259,12 @@ priv enum Command {
         more: Vec<str> = [],
         @cli.Command(help: "For add: put it in the place of one that is there")
         force: bool = false,
+        @cli.Command(help: "For features: which to turn on, with commas")
+        enable: str = "",
+        @cli.Command(help: "For features: which to turn off")
+        disable: str = "",
+        @cli.Command(help: "For doctor: mend what can be")
+        fix: bool = false,
         @cli.Command(help: "user (every project) or project (only this one)")
         scope: str = "",
         @cli.Command(help: "Only say what would be done")
@@ -751,7 +757,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
-        .Pack { what, from, more, force, scope, dry_run, dir } => pack(PackWords { what: what.clone(), from: from.clone(), more: more.clone(), force, scope: scope.clone(), dry: dry_run, root: dir.clone() })?,
+        .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir } => pack(PackWords { what: what.clone(), from: from.clone(), more: more.clone(), force, scope: scope.clone(), dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,
         .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
         .Skill { what, from, name } => manage_skills(what, from, name)?,
         .Ssh { what, host } => manage_hosts(what, host)?,

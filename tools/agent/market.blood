@@ -4,7 +4,7 @@ namespace agent
 // in the format Claude Code and omp use. What they bring is laid out as a pack.
 
 /// `agent pack` as it was called.
-pub struct PackWords { pub what: str, pub from: str, pub more: Vec<str> = [], pub force: bool = false, pub scope: str = "", pub dry: bool = false, pub root: str = "." }
+pub struct PackWords { pub what: str, pub from: str, pub more: Vec<str> = [], pub force: bool = false, pub scope: str = "", pub dry: bool = false, pub root: str = ".", pub enable: str = "", pub disable: str = "", pub fix: bool = false }
 
 /// Where a pack came from, kept in it.
 @derive(std.Json)
@@ -24,7 +24,7 @@ pub fn packs(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let seen: Vec<str> = []
     for folder in [packs_folder(root), packs_folder("")] {
         let here: Vec<str> = []
-        for e in std.sys.Fs.list(folder) ?? [] { if e.kind is .Dir && !e.hidden && !e.name.ends_with(".off") && !seen.contains(e.name) { here.push(e.name.clone()) } }
+        for e in std.sys.Fs.list(folder) ?? [] { if !e.hidden && !e.name.ends_with(".off") && !seen.contains(e.name) && (e.kind is .Dir || pack_state_in(folder, e.name).kind == "link") { here.push(e.name.clone()) } }
         here.sort()
         for n in here { out.push(std.path.join(folder, n)); seen.push(n.clone()) }
         if root.is_empty() { break }
@@ -90,7 +90,7 @@ priv fn quiet_git(words: [str]) needs { Machine } fails { Failed, std.sys.IoErro
 }
 
 /// A repository at a branch or tag, or at one commit.
-priv fn cloned(url: str, at: str, sha: str, to: str) needs { Machine } fails { Failed, std.sys.IoError } {
+pub fn cloned(url: str, at: str, sha: str, to: str) needs { Machine } fails { Failed, std.sys.IoError } {
     if !url.starts_with("https://") && !url.starts_with("ssh://") && !url.starts_with("git@") { fail Failed { why: "$url is no https or ssh address" } }
     if at.starts_with("-") { fail Failed { why: "$at is no branch" } }
     for k in 0..sha.len() { if !"0123456789abcdef".contains(sha[k..k + 1]) { fail Failed { why: "$sha is no commit" } } }
@@ -185,7 +185,7 @@ priv fn fetch_plugin(p: std.json.Value, market: str, to: str) needs { Machine } 
 
 /// Links that lead out of a pack are left out: the model would read what they
 /// point to.
-priv fn no_way_out(pack: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn no_way_out(pack: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let top = std.sys.Fs.resolve(pack)?
     let cmd = std.sys.command("/usr/bin/find")
     for a in [top.clone(), "-type", "l", "-print0"] { std.sys.arg(mut cmd, a) }
@@ -281,7 +281,7 @@ priv fn version_in(p: std.json.Value, pack: str) -> str needs { std.sys.Fs } {
 
 /// Whether `new` comes after `old`: by its numbers, or if it is no such version,
 /// as soon as it is another.
-priv fn comes_after(new: str, old: str) -> bool {
+pub fn comes_after(new: str, old: str) -> bool {
     let (a, b) = (numbers_of(new), numbers_of(old))
     let (.Some(x), .Some(y)) = (a, b) else { return new != old }
     for k in 0..3 { if x.0[k] != y.0[k] { return x.0[k] > y.0[k] } }
@@ -295,7 +295,7 @@ priv fn comes_after(new: str, old: str) -> bool {
     p.len() > q.len()
 }
 
-priv fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
+pub fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
     let bare = if version.starts_with("v") { version[1..version.len()].clone() } else { version.clone() }
     let whole = std.text.split(bare, "+")[0].clone()
     let at = place(whole, "-", 0) ?? whole.len()
@@ -306,8 +306,8 @@ priv fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
 }
 
 /// Says what of a pack will run with the person's rights, and what is not used.
-priv fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
-    for e in pack_extensions(at) { std.sys.Stdio.eprintln("extension that will run: ${plain(e)}") }
+pub fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
+    for e in pack_in_use(at) { std.sys.Stdio.eprintln("extension that will run: ${plain(e)}") }
     let v = std.json.Value.parse(file_text(std.path.join(at, "pack.json")) ?? "{}") ?? std.json.Value.Null
     for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }
     for w in names_in(dig(v, ["hooks"])) { for h in parts_of(dig(v, ["hooks", w.clone()])) { std.sys.Stdio.eprintln("hook $w runs: ${text_at(h, "run")}") } }
@@ -353,7 +353,7 @@ priv fn add_plugin(id: str, w: PackWords, folder: str, off: bool) needs { Machin
 }
 
 /// A pack that is there: its folder of packs, its name, and whether it is off.
-priv struct Added { folder: str, name: str, off: bool, project: bool, source: PackSource }
+priv struct Added { folder: str, name: str, off: bool, project: bool, source: PackSource, state: PackState }
 
 priv fn Added.at(a: Added) -> str { std.path.join(a.folder, "${a.name}${if a.off { ".off" } else { "" }}") }
 
@@ -362,10 +362,13 @@ priv fn added(root: str) -> Vec<Added> needs { std.sys.Fs, std.sys.Env } {
     for project in [true, false] {
         let folder = packs_folder(if project { root } else { "" })
         for e in std.sys.Fs.list(folder) ?? [] {
-            if !(e.kind is .Dir) || e.hidden { continue }
+            if e.hidden { continue }
             let off = e.name.ends_with(".off")
             let source = std.json.decode<PackSource>(file_text(std.path.join(folder, "${e.name}/.source.json")) ?? "{}") ?? PackSource {}
-            out.push(Added { folder: folder.clone(), name: if off { e.name[0..e.name.len() - 4].clone() } else { e.name.clone() }, off, project, source })
+            let name = if off { e.name[0..e.name.len() - 4].clone() } else { e.name.clone() }
+            let state = pack_state_in(folder, name)
+            if !(e.kind is .Dir) && state.kind != "link" { continue }
+            out.push(Added { folder: folder.clone(), name, off, project, source, state })
         }
     }
     out
@@ -375,7 +378,7 @@ priv fn added(root: str) -> Vec<Added> needs { std.sys.Fs, std.sys.Env } {
 priv fn meant_pack(name: str, w: PackWords) -> Added needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let some: Vec<Added> = []
     for a in added(w.root) {
-        if a.name != name && "${a.name}@${a.source.market}" != name { continue }
+        if a.name != name && "${a.name}@${a.source.market}" != name && a.state.name != name { continue }
         if !w.scope.is_empty() && a.project != (w.scope == "project") { continue }
         some.push(a.clone())
     }
@@ -457,11 +460,13 @@ pub fn pack(w: PackWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed,
         "list" => for a in added(w.root) {
             let has: Vec<str> = []
             for x in ["skills", "commands", "agents", "pack.json", "mcp.json"] { if std.sys.Fs.exists(std.path.join(a.at(), x)) ?? false { has.push(x.clone()) } }
-            std.sys.Stdio.write_out("${a.name}${if a.source.market.is_empty() { "" } else { "@${a.source.market} ${a.source.version}" }}  ${std.text.join(has, ", ")}${if a.project { "  this project" } else { "" }}${if a.off { "  off" } else { "" }}\n")?
+            let from = if !a.source.market.is_empty() { "${a.name}@${a.source.market} ${a.source.version}" } else if !a.state.kind.is_empty() { "${a.state.name} ${a.state.version}  ${a.state.kind}" } else { a.name.clone() }
+            std.sys.Stdio.write_out("$from  ${std.text.join(has, ", ")}${if a.project { "  this project" } else { "" }}${if a.off { "  off" } else { "" }}\n")?
         },
         "find" => for x in on_offer(std.text.join(words, " ")) { std.sys.Stdio.write_out("${plain(x.0)}  ${plain(x.1)}\n")? },
         "market" => return manage_markets(w.from, if w.more.is_empty() { "" } else { w.more[0].clone() })?,
         "add" => {
+            if w.from.starts_with("npm:") || w.from.starts_with("@") || git_spec(w.from) { pack_get(w.from, folder, w, PackState {}, false)?; return 0 }
             if w.from.contains("@") && !w.from.contains(":") && !w.from.contains("/") { add_plugin(w.from, w, folder, false)?; return 0 }
             let name = std.text.replace(std.path.file_name(std.text.trim_matches(w.from, "/")) ?? "", ".git", "")
             if name.is_empty() || name.starts_with(".") { fail Failed { why: "say what to add: PLUGIN@MARKETPLACE, a folder, or the address of a Git repository" } }
@@ -474,17 +479,44 @@ pub fn pack(w: PackWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed,
             tell_pack(to)
             std.sys.Stdio.eprintln("added $name to $to")
         },
+        "link" => {
+            if w.from.is_empty() { fail Failed { why: "say which folder" } }
+            pack_link(w.from, folder, w)?
+        },
+        "features" => pack_features(meant_pack(w.from, w)?.at(), w)?,
+        "config" => {
+            let a = meant_pack(w.from, w)?
+            pack_config(a.at(), if a.state.name.is_empty() { a.name.clone() } else { a.state.name.clone() }, w.more)?
+        },
+        "doctor" => {
+            let there: Vec<(str, str)> = []
+            for a in added(w.root) { there.push((a.at(), if a.state.name.is_empty() { a.name.clone() } else { a.state.name.clone() })) }
+            return pack_doctor(there, w.fix)?
+        },
         "remove" | "off" | "on" => {
             if w.from.is_empty() { fail Failed { why: "say which pack" } }
             let a = meant_pack(w.from, w)?
             if w.dry { std.sys.Stdio.eprintln("would do that to ${a.at()}"); return 0 }
-            if w.what == "remove" { std.sys.Fs.remove_tree(a.at())? } else {
+            if w.what == "remove" { pack_forget(a.at(), if a.state.name.is_empty() { a.name.clone() } else { a.state.name.clone() })? } else {
                 let was = a.at()
                 a.off = w.what == "off"
                 if a.at() != was { std.sys.Fs.rename(was, a.at())? }
             }
         },
         "upgrade" => {
+            if !w.from.is_empty() {
+                let mine: Vec<Added> = [a.clone() for a in added(w.root) if !a.state.kind.is_empty() && (a.name == w.from || a.state.name == w.from) && (w.scope.is_empty() || a.project == (w.scope == "project"))]
+                if mine.len() > 0 {
+                    for a in mine {
+                        if a.state.kind == "link" { fail Failed { why: "${a.state.name} is a linked folder; there is nothing to upgrade" } }
+                        let again = w.clone()
+                        again.force = true
+                        // The latest of npm; the same branch or tag of Git.
+                        pack_get(if a.state.kind == "npm" { "npm:${a.state.name}" } else { a.state.spec.clone() }, a.folder, again, a.state, a.off)?
+                    }
+                    return 0
+                }
+            }
             if w.dry { for x in outdated(w.root) { std.sys.Stdio.write_out("${x.0.name}@${x.0.source.market}${if x.0.project { " (this project)" } else { "" }}  ${x.0.source.version} -> ${x.1}\n")? }; return 0 }
             let wrong = update_markets("")?
             let all: Vec<Added> = []
@@ -500,7 +532,7 @@ pub fn pack(w: PackWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed,
             }
             return wrong
         },
-        _ => fail Failed { why: "it is agent pack list, find, add, remove, on, off, upgrade or market" },
+        _ => fail Failed { why: "it is agent pack list, find, add, link, remove, on, off, upgrade, features, config, doctor or market" },
     }
     0
 }
@@ -548,7 +580,7 @@ pub fn Talk.packs(t: Talk, rest: str, v: View) -> bool needs { Machine, std.sys.
     cmd.timeout_ns = 600_000_000_000
     let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot do that: ${kind.message()}" } }
     v.say("${plain("${ran.text}${ran.note}")}")?
-    let changes = ran.code == 0 && !words.is_empty() && one_of(["add", "remove", "on", "off", "upgrade"], words[0]) && !words.contains("--dry-run")
+    let changes = ran.code == 0 && !words.is_empty() && one_of(["add", "link", "remove", "on", "off", "upgrade", "features", "config"], words[0]) && !words.contains("--dry-run")
     // The chat starts anew with what there is now, and its servers.
     if changes { t.offer_servers(false)? }
     changes

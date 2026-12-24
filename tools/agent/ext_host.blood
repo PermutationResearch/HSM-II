@@ -203,6 +203,7 @@ const HOST = {
   Type,
   StringEnum,
   AssistantMessageEventStream,
+  getPluginSettings: async (name) => ({ ...(hello.settings?.[name] ?? {}) }),
   ...tui,
 };
 const NAMES = [
@@ -776,10 +777,13 @@ const load = async () => {
   const loaded = [];
   const failed = [];
   measure();
-  for (const source of hello.sources) {
+  Object.assign(process.env, hello.env ?? {});
+  for (const given of hello.sources) {
+    const kind = /^(tool|command):/.exec(given)?.[1] ?? "";
+    const source = kind ? given.slice(kind.length + 1) : given;
     let paths = [];
     try {
-      paths = expand(source);
+      paths = kind ? [source] : expand(source);
     } catch (error) {
       report(source, "finding it", error);
       failed.push(source);
@@ -793,7 +797,9 @@ const load = async () => {
         const module = await within(import(pathToFileURL(path).href));
         const factory = typeof module === "function" ? module : module.default;
         if (typeof factory !== "function") throw new Error("it has no default function");
-        await within(factory(api(path)));
+        if (kind === "tool") await customTools(factory, path);
+        else if (kind === "command") await customCommand(factory, path);
+        else await within(factory(api(path)));
         loaded.push(path);
       } catch (error) {
         report(path, "loading it", error);
@@ -817,6 +823,46 @@ const load = async () => {
   loading = false;
   told = true;
   return { ...registry(), loaded, failed };
+};
+
+// What a custom tool or command module is given.
+const hostFor = (path) => ({
+  ...api(path),
+  get cwd() {
+    return state().cwd;
+  },
+  get hasUI() {
+    return Boolean(state().hasUI);
+  },
+  ui,
+});
+
+/** A custom tool module: its factory gives a tool or several. */
+const customTools = async (factory, path) => {
+  const made = await within(factory(hostFor(path)));
+  for (const t of [made].flat()) {
+    if (!t?.name || typeof t.execute !== "function") throw new Error("a tool needs a name and execute");
+    if (tools.has(t.name)) throw new Error(`there is a tool ${t.name} already`);
+    // Their words come in another order than those of an extension's tool.
+    const def = { ...t, execute: (id, params, signal, update, ctx) => t.execute(id, params, update, ctx, signal) };
+    tools.set(t.name, { def, who: path });
+    if (t.onSession)
+      for (const [event, reason] of [["session_start", "start"], ["session_shutdown", "shutdown"]])
+        handlers.set(event, [...(handlers.get(event) ?? []), { fn: (e, ctx) => t.onSession({ reason }, ctx), who: path }]);
+  }
+};
+
+/** A command module: what its `execute` gives back is asked of the model. */
+const customCommand = async (factory, path) => {
+  const made = await within(factory(hostFor(path)));
+  for (const c of [made].flat()) {
+    if (!c?.name || typeof c.execute !== "function") throw new Error("a command needs a name and execute");
+    const handler = async (args, ctx) => {
+      const said = await c.execute(String(args).split(/\s+/).filter(Boolean), ctx);
+      if (typeof said === "string" && said) act("say_user", { content: said, steer: true });
+    };
+    commands.set(c.name, { description: c.description, handler, who: path });
+  }
 };
 
 // Conversation messages, as omp has them and as the model's server does.
