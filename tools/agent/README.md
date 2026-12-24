@@ -145,6 +145,22 @@ Parts of `config.json`, with what is done when they are unset.
 | `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
 | `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
 
+### Where the defaults differ from omp's
+
+Ours are kept where omp's would spend money or remove a limit unasked, and where
+memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
+`config.json` takes the first three of omp's.
+
+| Setting                | omp        | Here             |
+| ---------------------- | ---------- | ---------------- |
+| Thinking level         | `high`     | the server's own |
+| Todo reminders         | on         | off              |
+| Text verbosity         | `low`      | the server's own |
+| A helper's time limit  | none       | 30 minutes       |
+| Helpers' own checkouts | off        | on for writers   |
+| Memory                 | off        | plain memory on  |
+| Cache warming          | while idle | off              |
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;

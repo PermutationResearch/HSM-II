@@ -3,7 +3,7 @@
 // question.
 //   blood build -o agent && node --test think.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
@@ -1068,4 +1068,35 @@ test("a watch rule speaks once, again after a gap, or only after the answer, as 
     /a FORBIDDEN word[^]*was broken: STOP-IT/,
   );
   assert.equal((await asked({ disabled_rules: ["FORBIDDEN"] })).length, 2);
+});
+
+test("task settings shape how work is given out", async (t) => {
+  const give = (more) => ["crew", { action: "start", tasks: [{ what: "look", ...more }] }];
+  const config = {
+    task: { batch: false, enable_effort: true, max_effort: "medium", eager: "always" },
+  };
+  const l = await set(t, config, [{ calls: [give({ effort: "hi" })] }, { say: "FOUND" }]);
+  await l.pipe("a\n", "--helpers", "3");
+  const crew = l.asked[0].body.tools.find((x) => x.function.name === "crew").function;
+  assert.equal(crew.parameters.properties.tasks.maxItems, 1);
+  assert.match(crew.description, /every task of any size/);
+  assert.equal(l.asked[1].body.reasoning_effort, "medium");
+  const held = await set(t, { task: { isolation_apply: false } }, [
+    { calls: [give({ write: true })] },
+    { calls: [["write", { path: "made.txt", content: "x" }]] },
+    { say: "WROTE" },
+  ]);
+  await held.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.ok(!existsSync(join(held.src, "made.txt")));
+});
+
+test("omp's costlier choices are taken with one setting", async (t) => {
+  for (const [config, high] of [
+    [{}, false],
+    [{ defaults: { set: "omp" } }, true],
+  ]) {
+    const l = await set(t, config, []);
+    await l.pipe("a\n");
+    assert.equal(l.asked[0].body.reasoning_effort === "high", high);
+  }
 });
