@@ -25,6 +25,7 @@ test("the browser view", { skip: process.platform !== "darwin" }, async (t) => {
     "-o",
     bin,
     path.join(at, "web.m"),
+    path.join(at, "drop.m"),
     path.join(at, "web_test.m"),
   ]);
   const server = createServer((q, r) => {
