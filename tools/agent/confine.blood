@@ -255,12 +255,14 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
     cmd
 }
 
+/// Words as a shell reads them back.
+pub fn shell_line(words: [str]) -> str { std.text.join([ "'${std.text.replace(w, "'", "'\\''")}'" for w in words ], " ") }
+
 /// `script` gives a program a terminal. On Linux it wants one line for a shell.
 priv fn in_terminal(words: Vec<str>) -> Vec<str> {
     let out: Vec<str> = ["/usr/bin/script"]
     if std.os.linux() {
-        let line = std.text.join([ "'${std.text.replace(w, "'", "'\\''")}'" for w in words ], " ")
-        for a in ["-qefc", line, "/dev/null"] { out.push(a.clone()) }
+        for a in ["-qefc", shell_line(words), "/dev/null"] { out.push(a.clone()) }
     } else {
         for a in ["-q", "/dev/null"] { out.push(a.clone()) }
         for w in words { out.push(w.clone()) }

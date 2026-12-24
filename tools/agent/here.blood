@@ -174,3 +174,17 @@ priv fn speaker(text: str, to: str, voice: str) -> Vec<str> {
     if !voice.is_empty() { words.push("-v"); words.push(voice.clone()) }
     words
 }
+
+/// Runs a program and keeps what its terminal shows. Linux keeps the times in
+/// a second file.
+pub fn recorder(file: str, words: Vec<str>) -> Vec<str> {
+    if std.os.linux() { return ["/usr/bin/script", "-q", "-e", "-f", "--log-timing", "$file.times", "--log-out", file.clone(), "-c", shell_line(words)] }
+    let all: Vec<str> = ["/usr/bin/script", "-q", "-r", file.clone()]
+    for w in words { all.push(w.clone()) }
+    all
+}
+
+pub fn player(file: str) -> Vec<str> {
+    if std.os.linux() { return ["/usr/bin/scriptreplay", "--log-timing", "$file.times", "--log-out", file.clone()] }
+    ["/usr/bin/script", "-p", file.clone()]
+}
