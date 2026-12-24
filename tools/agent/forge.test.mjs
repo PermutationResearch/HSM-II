@@ -34,7 +34,13 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(words) + "\\n");
 const table = JSON.parse(fs.readFileSync(${JSON.stringify(join(l.root, `${name}.json`))}));
 const hit = table.find(([p]) => new RegExp(p).test(words.join(" ")));
 if (!hit) { process.stderr.write("no answer for: " + words.join(" ")); process.exit(1); }
-const [, out, code] = hit;
+let [p, out, code] = hit;
+// One answer after the other, the last one from then on.
+if (out && out.seq) {
+  const before = fs.readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n");
+  const n = before.filter((x) => new RegExp(p).test(JSON.parse(x).join(" "))).length;
+  out = out.seq[Math.min(n, out.seq.length) - 1];
+}
 (code ? process.stderr : process.stdout).write(typeof out === "string" ? out : JSON.stringify(out));
 process.exit(code ?? 0);
 `,
@@ -309,4 +315,212 @@ test("gitlab looks and, once allowed, remarks on a changed line", async (t) => {
   const post = glab().find((w) => w[2] === "POST" && w[3].endsWith("/discussions"));
   assert.ok(post.includes("body=@here") && post.includes("position[new_line]=2"));
   assert.equal(post[post.indexOf("body=@here") - 1], "--raw-field");
+});
+
+test("github: the repository, and a run watched until it ends", async (t) => {
+  const calls = [
+    ["github", { op: "repo_view", repo: "o/r" }],
+    ["github", { op: "run_watch", repo: "o/r", run: 5 }],
+    ["github", { op: "run_watch" }],
+  ];
+  const l = await lab(t, [{ calls }, { say: "ok" }]);
+  git(l.src, "add", "greet.txt");
+  git(l.src, "commit", "-qm", "one");
+  const run = (status, conclusion) => ({ id: 5, name: "CI", status, conclusion });
+  const job = { id: 9, name: "test", status: "completed", conclusion: "success", steps: [] };
+  const log = standIn(l, "gh", [
+    ["repo view o/r", { nameWithOwner: "o/r", description: "A thing", url: "u" }],
+    ["repo view --json nameWithOwner", { nameWithOwner: "o/r" }],
+    ["actions/runs/5/jobs", { jobs: [job] }],
+    ["actions/runs/5$", { seq: [run("in_progress"), run("completed", "success")] }],
+    ["actions/runs -f head_sha=", { workflow_runs: [run("completed", "success")] }],
+  ]);
+  await l.pipe("go\n", "--web");
+  const [about, watched, commit] = answers(l);
+  assert.match(about, /# o\/r\nA thing/);
+  assert.match(watched, /^# Succeeded\nRun 5 CI: success/);
+  assert.match(commit, /^# Succeeded\nRun 5 CI: success/);
+  const sent = log().map((w) => w.join(" "));
+  assert.equal(sent.filter((x) => x.endsWith("actions/runs/5")).length, 2);
+  const head = git(l.src, "rev-parse", "HEAD");
+  // A commit's runs are looked at again, in case more appear.
+  assert.equal(sent.filter((x) => x.includes(`head_sha=${head}`)).length, 2);
+});
+
+test("a pull request from a fork is fetched from the fork", async (t) => {
+  const l = await lab(t, [{ calls: [["github", { op: "pr_checkout", pr: 8 }]] }, { say: "ok" }]);
+  const origin = join(l.root, "origin.git");
+  const fork = join(l.root, "fork.git");
+  git(l.root, "init", "-q", "--bare", origin);
+  git(l.root, "init", "-q", "--bare", fork);
+  git(l.src, "checkout", "-qb", "main");
+  git(l.src, "add", "greet.txt");
+  git(l.src, "commit", "-qm", "one");
+  git(l.src, "remote", "add", "origin", origin);
+  git(l.src, "push", "-q", "origin", "main");
+  git(l.src, "push", "-q", fork, "main:patch");
+  git(l.src, "config", `url.${fork}.insteadOf`, "https://github.com/ann/fork.git");
+  standIn(l, "gh", [
+    [
+      "pr view 8",
+      {
+        number: 8,
+        headRefName: "patch",
+        url: "https://github.com/o/r/pull/8",
+        isCrossRepository: true,
+        maintainerCanModify: true,
+        headRepository: { name: "fork" },
+        headRepositoryOwner: { login: "ann" },
+      },
+    ],
+  ]);
+  config(l, { tools: { approvalMode: "yolo" } });
+  await l.pipe("go\n", "--web");
+  assert.match(answers(l)[0], /Pr #8 checked out[^]*Branch: pr-8/);
+  assert.equal(git(l.src, "config", "branch.pr-8.remote"), "fork-ann");
+  assert.equal(git(l.src, "config", "branch.pr-8.ompPrIsCrossRepository"), "true");
+  assert.equal(git(l.src, "config", "branch.pr-8.ompPrMaintainerCanModify"), "true");
+});
+
+test("gitlab: project, issue, searches and pipelines", async (t) => {
+  const calls = [
+    ["gitlab", { op: "repo_view", repo: "g/p" }],
+    ["gitlab", { op: "issue_view", repo: "g/p", issue: 3 }],
+    ["gitlab", { op: "search_mrs", repo: "g/p", query: "x" }],
+    ["gitlab", { op: "search_issues", repo: "g/p", query: "x" }],
+    ["gitlab", { op: "search_code", repo: "g/p", query: "x" }],
+    ["gitlab", { op: "search_commits", repo: "g/p", query: "x" }],
+    ["gitlab", { op: "search_projects", query: "x" }],
+    ["gitlab", { op: "pipeline_list", repo: "g/p", branch: "main" }],
+    ["gitlab", { op: "pipeline_view", repo: "g/p", pipeline: 6 }],
+    ["gitlab", { op: "pipeline_watch", repo: "g/p", pipeline: 6 }],
+  ];
+  const l = await lab(t, [{ calls }, { say: "ok" }]);
+  const item = { iid: 4, title: "Fix", state: "opened", web_url: "w", author: { username: "bo" } };
+  const pipeline = { id: 6, ref: "main", status: "success", web_url: "w", created_at: "today" };
+  standIn(l, "glab", [
+    ["projects/g%2Fp$", { path_with_namespace: "g/p", description: "A thing", web_url: "w" }],
+    ["issues/3/notes", [{ author: { username: "bo" }, body: "me too" }]],
+    ["issues/3$", { ...item, description: "It breaks" }],
+    ["scope=merge_requests", [item]],
+    ["scope=issues", [item]],
+    ["scope=blobs", [{ path: "a.rs", startline: 2, data: "let x" }]],
+    ["scope=commits", [{ short_id: "abc", title: "one", author_name: "bo" }]],
+    ["scope=projects", [{ path_with_namespace: "g/q", web_url: "w" }]],
+    ["pipelines/6/jobs", [{ id: 1, name: "test", status: "success" }]],
+    ["pipelines/6/bridges", []],
+    ["pipelines/6$", pipeline],
+    ["pipelines\\?", [pipeline]],
+  ]);
+  await l.pipe("go\n", "--web");
+  const [about, issue, mrs, issues, code, commits, projects, list, view, watched] = answers(l);
+  assert.match(about, /# g\/p\nA thing/);
+  assert.match(issue, /# #3 Fix \(opened\)[^]*It breaks[^]*me too/);
+  assert.match(mrs, /1 result\n[^]*Fix/);
+  assert.match(issues, /Fix/);
+  assert.match(code, /- a\.rs:2\n {2}let x/);
+  assert.match(commits, /- abc one by bo/);
+  assert.match(projects, /- g\/q/);
+  assert.match(list, /- 6 success on main/);
+  assert.match(view, /Pipeline 6 on main: success/);
+  assert.match(watched, /^# Finished\nPipeline 6/);
+});
+
+test("gitlab writes, each allowed by name: a merge request made, changed, fetched and pushed", async (t) => {
+  const commit = [
+    "bash",
+    {
+      command:
+        "cd .agent/worktrees/mr-2 && echo fix > fix.txt && git add fix.txt && git -c user.name=a -c user.email=a@b.invalid commit -qm fix",
+    },
+  ];
+  const l = await lab(t, [
+    {
+      calls: [
+        ["gitlab", { op: "mr_create", repo: "g/p", title: "T", body: "B" }],
+        ["gitlab", { op: "mr_update", repo: "g/p", mr: 2, title: "U", state: "closed" }],
+        ["gitlab", { op: "mr_checkout", repo: "g/p", mr: 2 }],
+      ],
+    },
+    { calls: [commit] },
+    {
+      calls: [
+        ["gitlab", { op: "mr_push", branch: "mr-2" }],
+        ["gitlab", { op: "mr_discussion_resolve", repo: "g/p", mr: 2, discussion: "abcdefgh" }],
+        ["gitlab", { op: "job_retry", repo: "g/p", job: 4 }],
+      ],
+    },
+    { say: "ok" },
+  ]);
+  const origin = join(l.root, "origin.git");
+  git(l.root, "init", "-q", "--bare", origin);
+  git(l.src, "checkout", "-qb", "main");
+  git(l.src, "add", "greet.txt");
+  git(l.src, "commit", "-qm", "one");
+  git(l.src, "remote", "add", "origin", origin);
+  git(l.src, "push", "-q", "origin", "main", "main:feature");
+  const glab = standIn(l, "glab", [
+    ["^mr create", "made !2\n"],
+    ["^mr update", "updated\n"],
+    ["^mr close", "closed\n"],
+    ["--method PUT .*discussions/abcdefgh12345678\\?resolved=true", {}],
+    ["merge_requests/2/discussions", [{ id: "abcdefgh12345678" }]],
+    [
+      "merge_requests/2$",
+      { source_branch: "feature", web_url: "w", source_project_id: 1, target_project_id: 1 },
+    ],
+    ["jobs/4/retry", { id: 5, status: "pending" }],
+  ]);
+  const allow = ["mr_create", "mr_update", "mr_push", "mr_discussion_resolve", "job_retry"];
+  config(l, { tools: { approvalMode: "yolo" }, gitlab: { allow } });
+  await l.pipe("go\n", "--web");
+  const said = answers(l);
+  assert.match(said[0], /# Created Merge Request\nmade !2/);
+  assert.match(said[1], /# Updated Merge Request\nupdated\nclosed/);
+  assert.match(said[2], /Mr #2 checked out[^]*Branch: mr-2/);
+  assert.match(said[4], /# Pushed Branch\nLocal: mr-2/);
+  assert.equal(git(origin, "show", "feature:fix.txt"), "fix");
+  assert.match(said[5], /abcdefgh12345678 of !2 is now resolved/);
+  assert.match(said[6], /Retried job 4: new job 5, pending/);
+  assert.ok(glab().some((w) => w[1] === "create" && w.includes("--push=false")));
+});
+
+test("plan mode: a forge is looked at and not written to", async (t) => {
+  const calls = [
+    ["github", { op: "pr_checkout", pr: 7 }],
+    ["github", { op: "pr_create", title: "T", body: "B" }],
+    ["gitlab", { op: "ci_lint" }],
+    ["github", { op: "repo_view", repo: "o/r" }],
+  ];
+  const l = await lab(t, [{ calls }, { say: "planned" }]);
+  const gh = standIn(l, "gh", [["repo view", { nameWithOwner: "o/r" }]]);
+  config(l, { tools: { approvalMode: "yolo" }, github: { allow: ["pr_create"] } });
+  await l.pipe("/plan go\n", "--web");
+  const [checkout, create, lint, about] = answers(l);
+  for (const x of [checkout, create, lint]) assert.match(x, /plan/i);
+  assert.match(about, /# o\/r/);
+  assert.equal(gh().length, 1);
+});
+
+test("worktree.clone: the new worktree starts with the ignored files", async (t) => {
+  const l = await lab(t, [{ calls: [["github", { op: "pr_checkout", pr: 7 }]] }, { say: "ok" }]);
+  const origin = join(l.root, "origin.git");
+  git(l.root, "init", "-q", "--bare", origin);
+  git(l.src, "checkout", "-qb", "main");
+  put(join(l.src, ".gitignore"), "build/\n.env\n");
+  git(l.src, "add", "greet.txt", ".gitignore");
+  git(l.src, "commit", "-qm", "one");
+  git(l.src, "remote", "add", "origin", origin);
+  git(l.src, "push", "-q", "origin", "main", "main:feature");
+  put(join(l.src, "build", "out.bin"), "made");
+  put(join(l.src, ".env"), "A=1\n");
+  standIn(l, "gh", [
+    ["pr view 7", { number: 7, headRefName: "feature", url: "https://github.com/o/r/pull/7" }],
+  ]);
+  config(l, { tools: { approvalMode: "yolo" }, worktree: { clone: true } });
+  await l.pipe("go\n", "--web");
+  assert.match(answers(l)[0], /ignored files were copied/);
+  const tree = join(l.src, ".agent", "worktrees", "pr-7");
+  assert.equal(readFileSync(join(tree, "build", "out.bin"), "utf8"), "made");
+  assert.equal(readFileSync(join(tree, ".env"), "utf8"), "A=1\n");
 });

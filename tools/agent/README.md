@@ -292,6 +292,20 @@ The tools have the settings of omp, under its names, such as
   the tag, the line numbers, the text to find) and stops it there.
   `edit.autoRepair.enabled` has the `smol` model mend a change that stops a file
   from parsing; the mending is shown. Both are off unless set.
+- `worktree.onStart` (off, ask, create), `onExit` (keep, ask, remove, force),
+  `clone` (off unless set: it copies `.env` too), `cleanSource` (stashes) and
+  `isolation.backend` say where separate copies are made and what becomes of
+  them; `ovnfs.path` names the `checkout` program.
+- A commit of more than `commit.mapReduceThreshold` tokens is summed up part by
+  part first (`mapBatchTokenBudget`, kept `cacheTtlDays`), and the changelog line
+  is written from the diff (`changelogMaxDiffChars`). `commit.enabled` false turns
+  `/commit` off.
+- `tools.intentTracing` has each call say what it is for (on at a terminal).
+  `tools.approvalKeys strict` gives leave by Ctrl-Enter or Ctrl-Q only, and
+  refuses by Esc. `shellPath` names another shell that reads bash.
+  `lsp.lazy false` starts the project's language servers at once. Outside a
+  repository, the one repository below is where Git work happens
+  (`git.childRepoDiscovery`).
 - `tools.format` writes the tools and their calls as text, in one of omp's
   dialects (`hermes`, `qwen3`, `glm`, `kimi`, `xml`, `anthropic`, `deepseek`,
   `harmony`, `gemini`, `gemma`, `minimax`); a model with `supportsTools: false` in
