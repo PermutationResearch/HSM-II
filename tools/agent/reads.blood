@@ -50,11 +50,11 @@ pub fn Shop.told(s: Shop, words: [str]) -> str needs { Machine } fails { Failed 
 /// Runs a program of the system on a file that was copied out for it. The rules
 /// of the tools do not suit these, so they get their own: they reach nobody,
 /// and write only temporary files.
-priv fn Shop.converter(s: Shop, words: [str]) -> Ran needs { Machine } fails { Failed } {
+pub fn Shop.converter(s: Shop, words: [str], seconds: u64 = 60) -> Ran needs { Machine } fails { Failed } {
     let cmd = std.sys.command("/usr/bin/sandbox-exec")
     for a in ["-D", "SCRATCH=${s.scratch}", "-p", "(version 1)(allow default)(deny file-write*)(allow file-write* (literal \"/dev/null\") (subpath (param \"SCRATCH\")) (subpath \"/private/var/folders\"))(deny network*)"] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
-    try { watch(cmd, 60)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
+    try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
 }
 
 /// Made small enough for a model, and in a form all of them know.

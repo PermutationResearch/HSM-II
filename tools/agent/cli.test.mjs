@@ -1060,7 +1060,8 @@ test("an MCP server that cannot work stops the run before a model is asked", asy
   const l = lab(t);
   for (const [more, why] of [
     [{ command: "/no/such/program" }, /cannot run MCP server my|MCP server my has stopped/],
-    [{ command: "", url: "https://example.com" }, /MCP server my has no command/],
+    [{ command: "" }, /MCP server my has neither a command nor a url/],
+    [{ url: "http://mcp.invalid/" }, /MCP server my is not at an https address/],
     [{ command: "/usr/bin/false", args: [] }, /MCP server my has stopped/],
   ]) {
     const { file } = other(l, more);

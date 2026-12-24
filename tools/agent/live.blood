@@ -2,7 +2,7 @@ namespace agent
 
 /// The key for the server: from the environment, or from the login keychain,
 /// where `security add-generic-password -s agent-chat -a HOST -w` puts one.
-priv fn key_for(url: str) -> str needs { Machine } fails { Failed } {
+pub fn key_for(url: str) -> str needs { Machine } fails { Failed } {
     let host = std.text.trim_matches(std.text.replace(std.text.replace(url, "https://", ""), "http://", ""), "/")
     let end = std.text.find(host, "/") ?? host.len()
     host = host[0..end].clone()
@@ -60,6 +60,8 @@ pub struct Answer {
     /// The server said it was finished.
     whole: bool = false
     halted: bool = false
+    /// The rule it broke, counted from 1; the rest of the answer was not heard.
+    broke: u64 = 0
 }
 
 /// Asks, shows the answer as it comes, does what the model asks for, and goes
@@ -108,6 +110,20 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, key: str, mut messages:
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
         // DeepSeek refuses a conversation with tools that lacks its thoughts.
         let thought = if a.thought.is_empty() { "" } else { ",\"reasoning_content\":${std.json.encode(a.thought)}" }
+        if a.broke > 0 {
+            // Each is said once a turn, or it could go round for ever.
+            let w = me.watch[a.broke - 1].clone()
+            let left: Vec<Watch> = []
+            for x in me.watch { if x.when != w.when { left.push(x.clone()) } }
+            me.watch = left
+            v.rest()?
+            v.say("${DIM}rule: ${plain(one_line(w.say, 200))}$OFF\n")?
+            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(if a.said.is_empty() { "[stopped]" } else { a.said.clone() })}$thought}\n{\"role\":\"user\",\"content\":${std.json.encode("[You were stopped, as this breaks a rule here: ${w.say}\nGo on without breaking it.]")}}"
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
         if a.halted || a.calls.is_empty() {
             let said = if a.said.is_empty() { "[stopped]" } else { a.said.clone() }
             let last = "{\"role\":\"assistant\",\"content\":${std.json.encode(said)}$thought}"
@@ -236,6 +252,12 @@ pub fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut 
         }
         let piece = std.text.trim(line[5..line.len()])
         if piece == "[DONE]" { a.whole = true } else { a.add(piece, mut v)? }
+        // Looking once a line is enough, and at the end.
+        if !m.watch.is_empty() && (a.whole || piece.contains("\\n")) {
+            let all = a.said.clone()
+            for c in a.calls { all.push("\n${c.function.arguments}") }
+            if broken_rule(m.watch, all) is .Some(k) { a.broke = k + 1; a.whole = true; a.calls = [] }
+        }
     }
     other
 }

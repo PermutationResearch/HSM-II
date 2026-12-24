@@ -53,6 +53,20 @@ pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Po
     fn sent() -> Option<str> { .None }
 }
 
+/// The questions in a chat's folder that nobody has answered yet.
+pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
+    let out: Vec<(str, Ask)> = []
+    if at.is_empty() { return out }
+    for e in std.sys.Fs.list(at) ?? [] {
+        if !e.name.starts_with("ask-") || !e.name.ends_with(".json") { continue }
+        let base = std.path.join(at, e.name[0..e.name.len() - 5].clone())
+        if std.sys.Fs.exists("$base.answer") ?? true { continue }
+        let q = std.json.decode<Ask>(std.sys.Fs.read_text("$base.json") ?? continue) ?? continue
+        out.push((base, q))
+    }
+    out
+}
+
 /// The person at this terminal, whose keys `typed` keeps.
 pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     fn there() -> bool { true }
@@ -61,15 +75,8 @@ pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: 
     fn attend() {
         let at = ""
         std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
-        if at.is_empty() { return }
-        for e in std.sys.Fs.list(at) ?? [] {
-            if !e.name.starts_with("ask-") || !e.name.ends_with(".json") { continue }
-            let base = std.path.join(at, e.name[0..e.name.len() - 5].clone())
-            if std.sys.Fs.exists("$base.answer") ?? true { continue }
-            let q = std.json.decode<Ask>(std.sys.Fs.read_text("$base.json") ?? continue) ?? continue
-            // No answer is an answer too: whoever asked waits for it.
-            let _ = try std.sys.Fs.write_atomic("$base.answer", put_question(q, typed) ?? "")
-        }
+        // No answer is an answer too: whoever asked waits for it.
+        for x in letters(at) { let _ = try std.sys.Fs.write_atomic("${x.0}.answer", put_question(x.1, typed) ?? "") }
     }
     fn sent() -> Option<str> {
         let line: Option<str> = .None

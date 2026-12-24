@@ -31,6 +31,10 @@ export async function lab(t, steps) {
     asked.push({ body, auth: req.headers.authorization });
     const step = steps[asked.length - 1] ?? { say: "ok" };
     if (step.status) return res.writeHead(step.status).end(step.body ?? "no");
+    if (!body.stream) {
+      const message = { role: "assistant", content: step.say ?? "" };
+      return res.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }] }));
+    }
     res.writeHead(200, { "content-type": "text/event-stream" });
     const send = (delta, more = {}) =>
       `data: ${JSON.stringify({ choices: [{ index: 0, delta }], usage: null, ...more })}\n\n`;

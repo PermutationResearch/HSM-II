@@ -5,13 +5,13 @@ namespace agent
 priv const NO_WEB: str = "the web is closed here; the person can open it with --web, or with /web in a chat"
 
 /// Asks with curl: a page's kind and content, following it to its place.
-pub fn Shop.fetch(s: Shop, url: str, headers: str, body: str, near: bool) -> (str, str) needs { Machine } fails { Failed } {
+pub fn Shop.fetch(s: Shop, url: str, headers: str, body: str, near: bool, seconds: u64 = 40) -> (str, str) needs { Machine } fails { Failed } {
     if !s.web { fail Failed { why: NO_WEB.clone() } }
     if !url.starts_with("https://") && !url.starts_with("http://") { fail Failed { why: "$url is not a web address" } }
     if url.contains("\n") || url.contains(" ") { fail Failed { why: "the address has a space or line break" } }
     let out = std.path.join(s.scratch, ".page-${std.sys.Clock.wall().ns}")
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-L", "--globoff", "--max-redirs", "5", "--proto", "=http,https", "--max-time", "40", "--max-filesize", "20000000", "-A", "Mozilla/5.0 (compatible; code-agent)", "-o", out.clone(), "-w", "%{http_code} %{remote_ip} %{content_type}", "-K", "-"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "-L", "--globoff", "--max-redirs", "5", "--proto", "=http,https", "--max-time", "$seconds", "--max-filesize", "20000000", "-A", "Mozilla/5.0 (compatible; code-agent)", "-o", out.clone(), "-w", "%{http_code} %{remote_ip} %{content_type}", "-K", "-"] { std.sys.arg(mut cmd, a) }
     if !body.is_empty() { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, body) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, url)

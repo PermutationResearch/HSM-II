@@ -93,7 +93,7 @@ priv fn spot(text: str, line: u64, column: u64) -> u64 {
     k
 }
 
-priv fn letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
+pub fn letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
 
 /// Where a name stands as a whole word, as a position for a server.
 priv fn position(text: str, symbol: str, line: u64, path: str) -> str fails { Failed } {

@@ -125,10 +125,12 @@ priv fn rules(network: Network, looking: bool, also: u64) -> str {
   (literal (string-append (param "HOME") "/.claude.json"))
   (literal (string-append (param "HOME") "/.netrc"))
   (literal (string-append (param "HOME") "/.npmrc"))
-  (literal (string-append (param "HOME") "/.git-credentials"))
-  (regex #"/\.env(\.[^/]*)?$"))
-(allow file-read* (regex #"/\.env\.(example|sample|template)$"))
+  (literal (string-append (param "HOME") "/.git-credentials")))
 (allow file-read* file-write* (subpath (param "ROOT")) (subpath (param "SCRATCH")))
+;; After the rule above, or it would open those of the project. Under another
+;; name it could be read, so it keeps its own.
+(deny file-read-data file-write-unlink file-link file-clone (regex #"/\.env(\.[^/]*)?$"))
+(allow file-read-data (regex #"/\.env\.(example|sample|template)$"))
 ;; Git runs what these say, later and without these rules.
 (deny file-write* (subpath (string-append (param "ROOT") "/.git/hooks")) (literal (string-append (param "ROOT") "/.git/config")))
 (deny file-write-unlink (literal (string-append (param "ROOT") "/.git")))

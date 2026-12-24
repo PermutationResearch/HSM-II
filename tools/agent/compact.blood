@@ -103,6 +103,13 @@ pub fn Talk.side_turn(mut t: Talk, ask: str, mut v: View) -> str needs { Machine
     turn.said
 }
 
+/// Asks something about the talk that does not become part of it.
+pub fn Talk.beside(mut t: Talk, ask: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, t.key, mut v)? }
+    let quiet = v.hushed()
+    t.side_turn(ask, mut quiet)?
+}
+
 /// The talk as text, for a model that was not there.
 pub fn Talk.so_far(t: Talk) -> str needs { Machine } {
     let all = exchanges(t.name)

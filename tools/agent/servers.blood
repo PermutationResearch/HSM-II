@@ -1,0 +1,83 @@
+namespace agent
+
+/// The MCP servers for every chat: the person's own, and those of the packs.
+/// What a project names is not among them, as they run without our limits.
+priv fn own_file() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "mcp.json") }
+
+priv fn servers_of(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
+    let text = file_text(path) ?? return .Null
+    let v = std.json.Value.parse(text) ?? fail Failed { why: "$path is not JSON" }
+    dig(v, ["mcpServers"])
+}
+
+pub fn usual_servers() -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    let files: Vec<str> = [own_file()]
+    for p in packs() { files.push(std.path.join(p, "mcp.json")) }
+    for f in files {
+        let v = servers_of(f)?
+        for name in names_in(v) {
+            if seen.contains(name) { continue }
+            seen.push(name.clone())
+            out.push("${std.json.encode(name)}:${dig(v, [name.clone()]).encode()}")
+        }
+    }
+    if out.is_empty() { "" } else { "{\"mcpServers\":{${std.text.join(out, ",")}}}" }
+}
+
+/// `agent mcp`.
+pub fn manage_servers(what: str, name: str, words: [str]) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
+    let now = servers_of(own_file())?
+    let one = dig(now, [name.clone()])
+    if what != "list" && what != "add" && one is .Null { fail Failed { why: "there is no server $name in ${own_file()}" } }
+    match what {
+        "list" => {
+            for n in names_in(now) {
+                let v = dig(now, [n.clone()])
+                let args: Vec<str> = [text_at(v, "command")]
+                for a in parts_of(dig(v, ["args"])) { args.push(a.as_str() ?? "") }
+                std.sys.Stdio.write_out("$n  ${if text_at(v, "url").is_empty() { std.text.join(args, " ") } else { text_at(v, "url") }}${if dig(v, ["disabled"]).as_bool() ?? false { "  off" } else { "" }}\n")?
+            }
+        },
+        "add" => {
+            if name.is_empty() || words.is_empty() { fail Failed { why: "it is agent mcp add NAME URL, or agent mcp add NAME -- COMMAND WORDS..." } }
+            if !(one is .Null) { fail Failed { why: "there is a server $name already; remove it first" } }
+            let far = words[0].starts_with("https://") || words[0].starts_with("http://")
+            let rest: Vec<str> = []
+            for w in words[1..words.len()] { rest.push(w.clone()) }
+            let new = if far {
+                let headers: Vec<str> = []
+                for h in rest { let at = place(h, ":", 0) ?? fail Failed { why: "after the address come headers, such as 'Authorization: Bearer $$TOKEN'" }; headers.push("${std.json.encode(std.text.trim(h[0..at]))}:${std.json.encode(std.text.trim(h[at + 1..h.len()]))}") }
+                "{\"url\":${std.json.encode(words[0])}${if headers.is_empty() { "" } else { ",\"headers\":{${std.text.join(headers, ",")}}" }}}"
+            } else { "{\"command\":${std.json.encode(words[0])},\"args\":${std.json.encode(rest)}}" }
+            keep_servers(changed(now, name, .Some(new)))?
+        },
+        "remove" => keep_servers(changed(now, name, .None))?,
+        "off" | "on" => keep_servers(changed(now, name, .Some(changed(one, "disabled", if what == "off" { .Some("true") } else { .None }))))?,
+        "login" => {
+            let url = text_at(one, "url")
+            if url.is_empty() { fail Failed { why: "$name is a program; only a server at an address can want a sign-in" } }
+            sign_in(url)?
+            std.sys.Stdio.eprintln("signed in to $name")
+        },
+        "test" => {
+            let folder = std.path.join(settings_folder(), ".test-${std.sys.Clock.wall().ns}")
+            std.sys.Fs.create_dir_mode(folder, 448)?
+            defer { let _ = try std.sys.Fs.remove_tree(folder) }
+            let file = std.path.join(folder, "mcp.json")
+            std.sys.Fs.write_atomic(file, "{\"mcpServers\":{${std.json.encode(name)}:${one.encode()}}}")?
+            let far = Shop { root: std.sys.Fs.resolve(".")?, scratch: folder.clone(), network: .None, log: std.path.join(folder, "log"), looking: false, servers: file }.outside()?
+            let names = far.names()
+            far.close()
+            std.sys.Stdio.write_out("${std.text.join(names, "\n")}\n")?
+        },
+        _ => fail Failed { why: "it is agent mcp list, add, remove, on, off, test or login" },
+    }
+    0
+}
+
+priv fn keep_servers(all: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.write_atomic(own_file(), "${laid_out(std.json.Value.parse("{\"mcpServers\":$all}") ?? std.json.Value.Null, "")}\n")?
+}

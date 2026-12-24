@@ -26,11 +26,18 @@ pub struct View {
     pub thoughts: bool = false
     /// Part of a thought is on the screen.
     priv musing: bool = false
+    /// It goes to a program and not to a person.
+    pub wire: Wire = .None
+    pub session: str = ""
+    priv calls: u64 = 0
+    /// Why the last answer broke off.
+    pub trouble: str = ""
 }
 
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+    if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
     let out = if v.screen { std.text.replace(text, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
@@ -104,6 +111,7 @@ priv fn View.wipe(mut v: View) needs { std.sys.Stdio } fails { Failed } {
 }
 
 pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+    if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
         if !v.musing { v.wipe()?; v.musing = true; v.say("\n$DIM")? }
         v.say(plain(text))?
@@ -115,6 +123,7 @@ pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed
 
 pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
     if v.hush { v.last.push(text); return }
+    if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
     if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }
@@ -125,6 +134,7 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed
 
 /// Ends the part of the answer that is on the screen.
 pub fn View.rest(mut v: View) needs { std.sys.Stdio } fails { Failed } {
+    if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
     if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
     v.thought = ""
@@ -136,6 +146,13 @@ priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: 
 
 pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio } fails { Failed } {
     v.rest()?
+    if !(v.wire is .None) {
+        v.calls += 1
+        let sound = try std.json.Value.parse(input)
+        let given = if sound is .Ok(_) { input.clone() } else { std.json.encode(input) }
+        v.event("tool", name, if v.wire is .Lines { ",\"input\":$given" } else { ",\"rawInput\":$given" })?
+        return
+    }
     let e = std.json.decode<Seen>(input) ?? Seen {}
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -158,6 +175,7 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
 }
 
 pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio } fails { Failed } {
+    if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
     v.wipe()?
     let bad = text.starts_with("Failed: ")
     // The change itself was shown, and what was read is for the model.

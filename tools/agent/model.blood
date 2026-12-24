@@ -26,6 +26,8 @@ pub struct Mind {
     pub editor: str = ""
     /// More fields for the request, as JSON without the outer brackets.
     pub extra: str = ""
+    /// What it must not write, and what it is then told.
+    pub watch: Vec<Watch> = []
     /// The model takes pictures.
     pub sees: bool = true
 }

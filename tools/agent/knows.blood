@@ -166,10 +166,11 @@ priv fn body_of(text: str) -> str {
 }
 
 /// The project's skills, and then the person's own.
-pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs } {
+pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Skill> = []
     for folder in [".claude/skills", ".agents/skills", ".agent/skills", ".omp/skills", "skills"] { k.skills_in(std.path.join(k.root, folder), folder, false, mut out) }
     let own: Vec<str> = [std.path.join(k.ours, "skills")]
+    for p in packs() { own.push(std.path.join(p, "skills")) }
     for h in HOLDERS { own.push(std.path.join(k.home, "$h/skills")) }
     for o in own { k.skills_in(o, "", true, mut out) }
     out
@@ -186,7 +187,7 @@ pub fn Knows.skills_in(k: Knows, folder: str, shown: str, own: bool, mut out: Ve
 }
 
 /// A skill, or another file in its folder.
-pub fn Knows.skill_text(k: Knows, name: str, file: str) -> str needs { std.sys.Fs } fails { Failed } {
+pub fn Knows.skill_text(k: Knows, name: str, file: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     for s in k.skills() {
         if s.name != name { continue }
         let folder = std.path.parent(s.file) ?? ""
@@ -203,11 +204,12 @@ pub fn Knows.skill_text(k: Knows, name: str, file: str) -> str needs { std.sys.F
 /// A question the person has written down to ask again.
 pub struct Saying { pub name: str, pub about: str, priv text: str }
 
-pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs } {
+pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Saying> = []
     let folders: Vec<str> = []
     for h in HOLDERS { folders.push(std.path.join(k.root, "$h/commands")) }
     folders.push(std.path.join(k.ours, "commands"))
+    for p in packs() { folders.push(std.path.join(p, "commands")) }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
     for f in folders { sayings_in(f, "", mut out) }
     out

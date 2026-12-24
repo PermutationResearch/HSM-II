@@ -117,6 +117,51 @@ programs with lldb, once your Mac allows it); a list of steps and notes. With
 this computer or your network. Search uses the first of `$SEARXNG_URL`,
 `$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
 
+`code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
+however it is laid out. `make_speech` reads a text into an audio file. With
+`--web` there are also `github` and `gitlab`, which only look, and
+`make_picture`, from the server in `pictures.url` and `pictures.model`.
+
+Keys of well-known services, private keys, and the values of your variables that
+are named as secrets are taken out of what a tool answers. That is a net, not a
+wall: a key it does not recognise goes to the model.
+
+### Memory
+
+The model keeps facts for later chats with `memory`, and `/learn` asks it what is
+worth keeping. `/memory` lists them, `/memory add FACT` and `/memory drop 3`
+change them. They are plain files in `~/.config/agent/memory`, one for each
+project.
+
+### Hooks, tools of your own, and packs
+
+In `~/.config/agent/config.json`, never in a project:
+
+    {"hooks": {"before": [{"tool": "bash", "run": "my-check"}]},
+     "tools": {"deploys": {"about": "Lists deploys", "run": "deploys --json"}}}
+
+A hook gets what happens as JSON. One that runs `before` a tool forbids it by
+ending with 2, and changes it by printing `{"input": {...}}`; `after` only sees.
+Hooks run with your rights. A tool gets its input as JSON, and has our limits
+unless you add `"free": true`.
+
+`agent pack add FOLDER-OR-GIT-ADDRESS` adds skills, commands and MCP servers, and
+hooks and tools in a `pack.json`. It prints the commands these would run. Add only
+what you trust.
+
+`"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
+answer that fits the pattern and tells the model why. This needs a server given
+with `--url`; Claude, codex and omp do not stop.
+
+### For programs and editors
+
+`agent chat --json` takes `{"say": "..."}` a line and prints events: `text`,
+`thought`, `tool`, `result`, `note`, `question`, `done`. While it works,
+`{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer": "y"}`
+answers a question. `agent chat --acp` serves an editor that speaks the Agent
+Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
+asking up to three times.
+
 It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
 your login can read it:
@@ -193,6 +238,11 @@ the one that does the work.
 
     {"mcpServers": {"docs": {"command": "docs-server", "args": [], "env": {}}}}
 
+Servers for every chat go in with `agent mcp add docs -- docs-server --port 1`, or
+`agent mcp add docs https://example.com/mcp 'X-Key: ${DOCS_KEY}'` for one at an
+address. `agent mcp login docs` signs in with the browser and keeps the token in
+the login keychain; `test`, `on`, `off`, `remove` and `list` do what they say.
+
 These servers run with your rights and environment, outside the limits below, so
 name only those you trust. Every call is still on the record and passes the
 guard hook. They start again for each turn of a run and each prompt of a chat,
@@ -259,7 +309,8 @@ does not lead out:
 - No changes to the folder's Git hooks and Git settings, which would run later
   without these limits.
 - No network, unless you say `--network local` or `--network all`.
-- No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files.
+- No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files,
+  the project's own among them.
 - None of your environment variables except `PATH`, `HOME`, the user name and
   the language.
 - No starting apps, and no signals to other programs. What a command leaves

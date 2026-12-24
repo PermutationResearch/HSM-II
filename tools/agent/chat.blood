@@ -31,7 +31,7 @@ pub struct Wish {
 priv const DEEPSEEK: str = "https://api.deepseek.com"
 
 priv fn manners(k: Knows, given: str, skills: [Skill]) -> str needs { Machine } {
-    let extra = k.guides()
+    let extra = "${k.guides()}${remembered(k.root)}"
     if !skills.is_empty() {
         extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")
         for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
@@ -138,7 +138,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     for a in w.also { kept.also.push(std.sys.Fs.resolve(a)?) }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    if !w.servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), read_servers(w.servers)?)? }
+    let offered = if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers()? }
+    if !offered.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), offered)? }
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(k, w.system, skills)
@@ -150,7 +151,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let t = Talk {
         name,
         shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: if w.tools.is_empty() { w.set.word("", "chat", "tools", "") } else { w.tools.clone() }, also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
-        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64(), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees },
+        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64(), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root) },
         kept, messages, skills, key, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(),
     }
     let l = t.shop.leaves()
@@ -302,7 +303,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
             v.say("$DIM${v.took()}${if note.is_empty() { "" } else { " · $note" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}$OFF\n")?
             tell("done", text, v.long())
         },
-        .Err(e) => { v.rest()?; v.say("$RED${plain(e.why)}$OFF\n")?; tell("error", text, v.long()) },
+        .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; tell("error", text, v.long()) },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
 }

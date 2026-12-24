@@ -1,0 +1,157 @@
+namespace agent
+
+/// Programs of the person's own around the tools and as tools. They are in the
+/// person's settings, or in a pack they added; a project cannot bring any,
+/// since anyone can write a project.
+@derive(std.Json)
+priv struct Hook { tool: str = "", run: str }
+@derive(std.Json)
+priv struct OwnTool { about: str = "", input: std.json.Value = .Null, run: str, free: bool = false }
+
+/// The settings `key` of the person and of each pack.
+priv fn plugged(key: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let ours = settings_folder()
+    let out: Vec<std.json.Value> = []
+    let files: Vec<str> = [std.path.join(ours, "config.json")]
+    for p in packs() { files.push(std.path.join(p, "pack.json")) }
+    for f in files {
+        let v = std.json.Value.parse(file_text(f) ?? "{}") ?? continue
+        let got = dig(v, [key.clone()])
+        if !(got is .Null) { out.push(got) }
+    }
+    out
+}
+
+/// The folders of the packs that were added.
+pub fn packs() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let folder = std.path.join(settings_folder(), "packs")
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] { if e.kind is .Dir && !e.hidden && !e.name.ends_with(".off") { out.push(std.path.join(folder, e.name)) } }
+    out.sort()
+    out
+}
+
+/// Runs the hooks of a moment: `before` and `after` a tool, or at the `start`
+/// and `end` of a chat. Each is told what happens as JSON. One that ends with 2
+/// forbids it, and says why; one before a tool may print other input for it.
+pub fn Shop.hooks(s: Shop, when: str, tool: str, input: str, output: str) -> str needs { Machine } fails { Failed } {
+    let now = input.clone()
+    for group in plugged("hooks") {
+        for h in parts_of(dig(group, [when.clone()])) {
+            let one = std.json.decode<Hook>(h.encode()) ?? fail Failed { why: "a hook in the settings needs `run`, and may have `tool`" }
+            if !one.tool.is_empty() && !fits(one.tool, tool) { continue }
+            let cmd = std.sys.command("/bin/bash")
+            for a in ["-c", one.run.clone()] { std.sys.arg(mut cmd, a) }
+            std.sys.in_dir(mut cmd, s.root)
+            cmd.timeout_ns = 60_000_000_000
+            let ran = try { talk(cmd, "{\"when\":\"$when\",\"tool\":${std.json.encode(tool)},\"input\":${if now.is_empty() { "null" } else { now }},\"output\":${std.json.encode(output)},\"cwd\":${std.json.encode(s.root)}}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run a hook: ${kind.message()}" } }
+            if ran.code == 2 { fail Failed { why: "Blocked by a hook of the person: ${clip(std.text.trim("${ran.text}${ran.note}"), 2_000)}" } }
+            // One that breaks must not let through what it was there to stop.
+            if ran.code != 0 && when == "before" { fail Failed { why: "Not done: a hook of the person failed: ${clip(std.text.trim(ran.note), 600)}" } }
+            if when != "before" || std.text.trim(ran.text).is_empty() { continue }
+            let new = dig(std.json.Value.parse(ran.text) ?? std.json.Value.Null, ["input"])
+            if new is .Object { .. } { now = new.encode() }
+        }
+    }
+    now
+}
+
+pub fn own_offers() -> str needs { std.sys.Fs, std.sys.Env } {
+    let out: str = ""
+    for group in plugged("tools") {
+        // The same word in `chat.tools` chooses tools; this one is an object.
+        for name in names_in(group) {
+            let t = std.json.decode<OwnTool>(dig(group, [name.clone()]).encode()) ?? continue
+            out.push(",{\"name\":${std.json.encode(name)},\"description\":${std.json.encode(t.about)},\"inputSchema\":${if t.input is .Null { "{\"type\":\"object\"}" } else { t.input.encode() }}}")
+        }
+    }
+    out
+}
+
+/// One of their own tools: a command that gets its input as JSON, and as
+/// `$INPUT`. It has the limits of the others, unless they set `free`.
+pub fn Shop.own_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    for group in plugged("tools") {
+        if group.get_view(name) is .None { continue }
+        let t = std.json.decode<OwnTool>(dig(group, [name.clone()]).encode()) ?? fail Failed { why: "the settings of $name are not understood" }
+        let ran = if t.free {
+            let cmd = std.sys.command("/bin/bash")
+            for a in ["-c", t.run.clone()] { std.sys.arg(mut cmd, a) }
+            std.sys.in_dir(mut cmd, s.root)
+            cmd.timeout_ns = 600_000_000_000
+            let r = try { talk(cmd, input)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run $name: ${kind.message()}" } }
+            Ran { code: r.code, text: "${r.text}${r.note}" }
+        } else { s.run(["/bin/bash", "-c", "export INPUT=\"$$1\"; printf %s \"$$1\" | { ${t.run}\n}", name.clone(), input.clone()], LONGEST)? }
+        let text = s.shown(ran.text, SHOWN)?
+        if ran.code != 0 { fail Failed { why: "$text\n[exit ${ran.code}] ${ran.note}" } }
+        return .Some(if text.is_empty() { "[no output]" } else { text })
+    }
+    .None
+}
+
+/// `agent pack`: skills, commands, tools, hooks and MCP servers in one folder.
+pub fn pack(what: str, from: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let folder = std.path.join(settings_folder(), "packs")
+    match what {
+        "list" => {
+            for e in std.sys.Fs.list(folder) ?? [] {
+                if !(e.kind is .Dir) || e.hidden { continue }
+                let at = std.path.join(folder, e.name)
+                let has: Vec<str> = []
+                for w in ["skills", "commands", "pack.json", "mcp.json"] { if std.sys.Fs.exists(std.path.join(at, w)) ?? false { has.push(w.clone()) } }
+                std.sys.Stdio.write_out("${e.name}  ${std.text.join(has, ", ")}\n")?
+            }
+        },
+        "add" => {
+            let name = std.text.replace(std.path.file_name(std.text.trim_matches(from, "/")) ?? "", ".git", "")
+            if name.is_empty() || name.starts_with(".") { fail Failed { why: "say what to add: a folder, or the address of a Git repository" } }
+            let to = std.path.join(folder, name)
+            if std.sys.Fs.exists(to)? { fail Failed { why: "there is a pack $name already; remove it first" } }
+            std.sys.Fs.make_dir_all(folder)?
+            let cmd = std.sys.command("git")
+            let here = std.sys.Fs.exists(from) ?? false
+            if here { cmd = std.sys.command("/bin/cp"); for a in ["-R", std.sys.Fs.resolve(from)?, to.clone()] { std.sys.arg(mut cmd, a) } } else {
+                if !from.starts_with("https://") && !from.starts_with("ssh://") && !from.starts_with("git@") { fail Failed { why: "$from is no folder and no https or ssh address" } }
+                for a in ["clone", "--quiet", "--depth", "1", "--", from.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
+            }
+            let ran = talk(cmd, "")?
+            if ran.code != 0 { fail Failed { why: "cannot get it: ${clip(std.text.trim(ran.note), 600)}" } }
+            let v = std.json.Value.parse(file_text(std.path.join(to, "pack.json")) ?? "{}") ?? std.json.Value.Null
+            // What it brings runs with the person's rights, so they get to see it.
+            for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }
+            for w in names_in(dig(v, ["hooks"])) { for h in parts_of(dig(v, ["hooks", w.clone()])) { std.sys.Stdio.eprintln("hook $w runs: ${text_at(h, "run")}") } }
+            std.sys.Stdio.eprintln("added $name to $to")
+        },
+        "remove" | "off" | "on" => {
+            if from.is_empty() || from.contains("/") || from.starts_with(".") { fail Failed { why: "say which pack" } }
+            let at = std.path.join(folder, if what == "on" { "$from.off" } else { from })
+            if !(std.sys.Fs.exists(at)?) { fail Failed { why: "there is no such pack: $from" } }
+            if what == "remove" { std.sys.Fs.remove_tree(at)? } else { std.sys.Fs.rename(at, std.path.join(folder, if what == "on" { from } else { "$from.off" }))? }
+        },
+        _ => fail Failed { why: "it is agent pack list, add, remove, on or off" },
+    }
+    0
+}
+
+/// Rules that are said only when they are broken: a pattern in what the model
+/// writes, and the words it then gets. Theirs and the project's.
+@derive(std.Json)
+pub struct Watch { pub when: str, pub say: str }
+
+pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Watch> = []
+    let all = plugged("watch")
+    all.push(dig(std.json.Value.parse(file_text(std.path.join(root, ".agent/config.json")) ?? "{}") ?? std.json.Value.Null, ["watch"]))
+    for group in all { for w in parts_of(group) { out.push(std.json.decode<Watch>(w.encode()) ?? continue) } }
+    out
+}
+
+/// The first rule that a text breaks.
+pub fn broken_rule(all: [Watch], text: str) -> Option<u64> {
+    for k in 0..all.len() {
+        let parsed = regex.parse_runtime(all[k].when) ?? continue
+        let m = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime }) ?? continue
+        if regex.is_match(m, text) { return .Some(k) }
+    }
+    .None
+}

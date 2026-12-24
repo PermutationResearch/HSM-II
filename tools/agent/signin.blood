@@ -1,0 +1,181 @@
+namespace agent
+
+/// Tokens of servers that want a sign-in, in the login keychain.
+priv const VAULT: str = "agent-signin"
+
+@derive(std.Json)
+priv struct Signed { access_token: str = "", refresh_token: str = "", expires_at: i64 = 0, client_id: str = "", client_secret: str = "", token_endpoint: str = "", resource: str = "" }
+
+priv fn vault_get(account: str) -> str needs { Machine } {
+    let cmd = std.sys.command(std.sys.Env.var("AGENT_KEYCHAIN") ?? "/usr/bin/security")
+    for a in ["find-generic-password", "-s", VAULT, "-a", account.clone(), "-w"] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match got { .Some(o) => std.text.trim(o.stdout), .None => "" }
+}
+
+/// Goes in as input: no list of running programs shows it.
+priv fn vault_put(account: str, text: str) needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(std.sys.Env.var("AGENT_KEYCHAIN") ?? "/usr/bin/security")
+    std.sys.arg(mut cmd, "-i")
+    let ran = try { talk(cmd, "add-generic-password -U -s $VAULT -a \"$account\" -X ${std.enc.hex_str(std.bytes.of_str(text))}\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot use the keychain: ${kind.message()}" } }
+    if ran.code != 0 { fail Failed { why: "the keychain did not take it: ${std.text.trim(ran.note)}" } }
+}
+
+/// The token for an address, renewed if it has run out; empty if there is none.
+pub fn token_for(url: str) -> str needs { Machine } fails { Failed } {
+    let had = vault_get(url)
+    if had.is_empty() { return "" }
+    let s = std.json.decode<Signed>(had) ?? return ""
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if s.expires_at == 0 || s.expires_at > now + 60 || s.refresh_token.is_empty() { return s.access_token.clone() }
+    let more = if s.client_secret.is_empty() { "" } else { "&client_secret=${web_quoted(s.client_secret)}" }
+    let new = tokens(s.token_endpoint, "grant_type=refresh_token&refresh_token=${web_quoted(s.refresh_token)}&client_id=${web_quoted(s.client_id)}$more&resource=${web_quoted(s.resource)}")?
+    // Not every server gives a new one with it.
+    if !text_at(new, "refresh_token").is_empty() { s.refresh_token = text_at(new, "refresh_token") }
+    s.access_token = text_at(new, "access_token")
+    s.expires_at = if dig(new, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }
+    vault_put(url, std.json.encode(s))?
+    s.access_token.clone()
+}
+
+/// Asks with curl, keeping what is sent out of the list of programs.
+priv fn ask_web(url: str, how: str) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "-L", "--max-time", "30", "-K", "-", "--", url.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = try { talk(cmd, how)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
+    if ran.code != 0 { fail Failed { why: "$url: ${std.text.trim(ran.note)}" } }
+    ran.text
+}
+
+priv fn tokens(url: str, form: str) -> std.json.Value needs { Machine } fails { Failed } {
+    let said = ask_web(url, "data = \"$form\"\n")?
+    let v = std.json.Value.parse(said) ?? std.json.Value.Null
+    if text_at(v, "access_token").is_empty() { fail Failed { why: "no sign-in: ${clip(if text_at(v, "error_description").is_empty() { said } else { text_at(v, "error_description") }, 400)}" } }
+    v
+}
+
+/// Letters and digits nobody can guess.
+priv fn chance(n: u64) -> str needs { std.sys.Random } fails { Failed } {
+    let out: str = ""
+    let all: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let raw = try { std.sys.Random.bytes(n)? } catch { std.os.Errno { .. } => fail Failed { why: "this computer gives no random numbers" } }
+    for b in raw { let k = (b % 62).to_u64(); out.push(all[k..k + 1]) }
+    out
+}
+
+priv fn origin_of(url: str) -> str {
+    let from = (place(url, "://", 0) ?? 0) + 3
+    url[0..place(url, "/", from) ?? url.len()].clone()
+}
+
+/// Signs in to a server in the browser (OAuth 2.1 with PKCE): finds out where
+/// it wants that, says who we are, and waits on this computer for the answer.
+pub fn sign_in(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+    let origin = origin_of(url)
+    let path = url[origin.len()..url.len()].clone()
+    let about: std.json.Value = .Null
+    for at in ["$origin/.well-known/oauth-protected-resource$path", "$origin/.well-known/oauth-protected-resource"] {
+        about = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
+        if about.get_view("authorization_servers") is .Some(_) { break }
+    }
+    let server = dig(about, ["authorization_servers"]).at(0) ?? std.json.Value.Null
+    let issuer = std.text.trim_matches(server.as_str() ?? origin, "/")
+    let base = origin_of(issuer)
+    let tail = issuer[base.len()..issuer.len()].clone()
+    let doors: std.json.Value = .Null
+    for at in ["$base/.well-known/oauth-authorization-server$tail", "$issuer/.well-known/openid-configuration"] {
+        doors = std.json.Value.parse(ask_web(at, "") ?? "") ?? continue
+        if !text_at(doors, "authorization_endpoint").is_empty() { break }
+    }
+    let start = text_at(doors, "authorization_endpoint")
+    let give = text_at(doors, "token_endpoint")
+    for x in [start.clone(), give.clone()] { if !x.starts_with("https://") && !x.starts_with("http://127.0.0.1") && !x.starts_with("http://localhost") { fail Failed { why: "$url does not say where to sign in" } } }
+
+    let here = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail Failed { why: "no address" }
+    let door = try { std.sys.Net.listen(std.sys.SocketAddr.v4(here, 0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the browser: ${kind.message()}" } }
+    let port = std.sys.Net.local_port(door) ?? 0u16
+    let went = try sign_in_at(url, door, port, about, issuer, doors)
+    std.sys.Net.close_quiet(move door)
+    went?
+}
+
+priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, issuer: str, doors: std.json.Value) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+    let start = text_at(doors, "authorization_endpoint")
+    let give = text_at(doors, "token_endpoint")
+    let back = "http://127.0.0.1:$port/callback"
+    let register = text_at(doors, "registration_endpoint")
+    if register.is_empty() { fail Failed { why: "$issuer lets no new program sign in by itself; put a token in the headers of the server instead" } }
+    let me = std.json.Value.parse(ask_web(register, "header = \"Content-Type: application/json\"\ndata = \"{\\\"client_name\\\":\\\"Blood agent\\\",\\\"redirect_uris\\\":[\\\"$back\\\"],\\\"grant_types\\\":[\\\"authorization_code\\\",\\\"refresh_token\\\"],\\\"response_types\\\":[\\\"code\\\"],\\\"token_endpoint_auth_method\\\":\\\"none\\\"}\"\n")?) ?? std.json.Value.Null
+    let id = text_at(me, "client_id")
+    if id.is_empty() { fail Failed { why: "$issuer did not take us as a program" } }
+
+    let proof = chance(64)?
+    let state = chance(32)?
+    let asked = std.crypto.sha256(std.bytes.of_str(proof))
+    let challenge = std.enc.base64_str(asked, .UrlNoPad)
+    let scopes = dig(about, ["scopes_supported"])
+    let scope: Vec<str> = []
+    for x in parts_of(scopes) { if x.as_str() is .Some(w) { scope.push(w.clone()) } }
+    let wanted = if scope.is_empty() { "" } else { "&scope=${web_quoted(std.text.join(scope, " "))}" }
+    let page = "$start${if start.contains("?") { "&" } else { "?" }}response_type=code&client_id=${web_quoted(id)}&redirect_uri=${web_quoted(back)}&state=$state&code_challenge=$challenge&code_challenge_method=S256&resource=${web_quoted(url)}$wanted"
+    std.sys.Stdio.eprintln("Sign in in the browser. If none opens, go to:\n$page")
+    let cmd = std.sys.command(std.sys.Env.var("BROWSER") ?? "/usr/bin/open")
+    std.sys.arg(mut cmd, page)
+    let _shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let code = await_code(door, state)?
+    let more = if text_at(me, "client_secret").is_empty() { "" } else { "&client_secret=${web_quoted(text_at(me, "client_secret"))}" }
+    let got = tokens(give, "grant_type=authorization_code&code=${web_quoted(code)}&redirect_uri=${web_quoted(back)}&client_id=${web_quoted(id)}&code_verifier=$proof&resource=${web_quoted(url)}$more")?
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    vault_put(url, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource: url.clone() }))?
+}
+
+/// Waits up to five minutes until the browser comes back with the code. It
+/// must bring our `state`, or someone else sent it.
+priv fn await_code(door: std.os.Fd, state: str) -> str needs { Machine, std.sys.Net } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + 300_000_000_000
+    while std.sys.Clock.wall().ns < until && !Halt.asked() {
+        let new = try std.sys.Net.accept_nonblocking(door)
+        let .Ok(line) = move new else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let got = std.bytes.Bytes.new()
+        // A browser may open a line and say nothing on it.
+        let patience = std.sys.Clock.wall().ns + 2_000_000_000
+        while std.sys.Clock.wall().ns < patience && got.len() < 16_000 {
+            let n = try std.sys.Net.recv_upto(line, mut got, 8_000)
+            if n is .Ok(0) || std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") { break }
+            if n is .Err(_) { std.sys.Clock.sleep(std.time.millis(20)) }
+        }
+        let words = std.text.split(std.text.from_utf8_lossy(got.view_of()), " ")
+        let asked = if words.len() > 1 { words[1].clone() } else { "" }
+        let ours = asked.starts_with("/callback?")
+        let sound = ours && in_query(asked, "state") == state
+        let said = if sound && !in_query(asked, "code").is_empty() { "Signed in. You can close this page." } else { "This is no answer to the sign-in." }
+        let _ = try std.sys.Net.send(line, std.bytes.of_str("HTTP/1.1 ${if ours { "200 OK" } else { "404 Not Found" }}\r\nContent-Type: text/plain\r\nContent-Length: ${said.len()}\r\nConnection: close\r\n\r\n$said"))
+        std.sys.Net.close_quiet(move line)
+        if !sound { continue }
+        let code = in_query(asked, "code")
+        if code.is_empty() { fail Failed { why: "the sign-in was refused: ${clip(in_query(asked, "error"), 200)}" } }
+        return code
+    }
+    fail Failed { why: "nobody signed in" }
+}
+
+/// A value of an address, decoded.
+priv fn in_query(url: str, key: str) -> str {
+    let at = place(url, "?", 0) ?? return ""
+    for part in std.text.split(url[at + 1..url.len()].clone(), "&") {
+        if !part.starts_with("$key=") { continue }
+        let text = part[key.len() + 1..part.len()].clone()
+        let out: Vec<u8> = []
+        let k: u64 = 0
+        while k < text.len() {
+            let b = text.byte(k)
+            if b == 37 && k + 2 < text.len() && nibble(text.byte(k + 1)) < 16 && nibble(text.byte(k + 2)) < 16 { out.push(nibble(text.byte(k + 1)) * 16 + nibble(text.byte(k + 2))); k += 3; continue }
+            out.push(if b == 43 { 32u8 } else { b })
+            k += 1
+        }
+        return std.text.from_utf8_lossy(out)
+    }
+    ""
+}
+
+priv fn nibble(b: u8) -> u8 { if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { 255u8 } }

@@ -1,0 +1,98 @@
+namespace agent
+
+pub const MEMORY_TOOL: str = r#",{"name":"memory","description":"What stays known from one chat to the next. `keep` a fact that will matter again and cannot be read from the code: how the person wants things, why something is as it is, a lesson that cost time. `find` by words, or `drop` one by its number. Never secrets.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["keep","find","drop"]},"text":{"type":"string"},"everywhere":{"type":"boolean","description":"In all projects, not only this one"},"number":{"type":"integer"}}}}"#
+
+@derive(std.Json)
+priv struct Remember { action: str, text: str = "", everywhere: bool = false, number: u64 = 0 }
+
+/// One file for all projects and one for each, with a fact a line: people can
+/// read and mend them.
+pub fn memory_file(root: str, everywhere: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let folder = std.path.join(settings_folder(), "memory")
+    if everywhere { return std.path.join(folder, "everywhere.md") }
+    std.path.join(folder, "${std.text.replace(std.text.trim_matches(knows_of(root).top(), "/"), "/", "-")}.md")
+}
+
+/// Facts with their numbers: those of the project from 1, the others after.
+pub fn memories(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in [false, true] { for l in std.text.lines(file_text(memory_file(root, e)) ?? "") { if l.starts_with("- ") { out.push(l[2..l.len()].clone()) } } }
+    out
+}
+
+pub fn Shop.memory(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Remember>("memory", input)?
+    match a.action {
+        "keep" => {
+            let fact = one_line(hidden(a.text), 1_000)
+            if fact.is_empty() { fail Failed { why: "say what to keep in `text`" } }
+            if memories(s.root).contains(fact) { return "that is known already" }
+            keep_fact(s.root, a.everywhere, fact)?
+            "kept"
+        },
+        "find" => {
+            let all = memories(s.root)
+            let out: str = ""
+            for k in 0..all.len() {
+                let hit = std.text.trim(a.text).is_empty()
+                for w in std.text.split(std.text.lower(a.text), " ") { if w.len() > 2 && std.text.lower(all[k]).contains(w) { hit = true } }
+                if hit { out.push("${k + 1}. ${all[k]}\n") }
+            }
+            if out.is_empty() { "nothing is known about that" } else { out }
+        },
+        "drop" => { drop_fact(s.root, a.number)?; "dropped" },
+        _ => fail Failed { why: "action is keep, find or drop" },
+    }
+}
+
+pub fn keep_fact(root: str, everywhere: bool, fact: str) needs { Machine } fails { Failed } {
+    let path = memory_file(root, everywhere)
+    try { std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    append(path, "- $fact\n")?
+}
+
+pub fn drop_fact(root: str, number: u64) needs { Machine } fails { Failed } {
+    let n: u64 = 0
+    for e in [false, true] {
+        let path = memory_file(root, e)
+        let out: str = ""
+        let hit = false
+        for l in std.text.lines(file_text(path) ?? "") {
+            if l.starts_with("- ") { n += 1; if n == number { hit = true; continue } }
+            out.push("$l\n")
+        }
+        if hit { try { std.sys.Fs.write_atomic(path, out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }; return }
+    }
+    fail Failed { why: "there is no fact number $number" }
+}
+
+/// For the beginning of a chat: all of it, or the newest that fit.
+pub fn remembered(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let all = memories(root)
+    let out: Vec<str> = []
+    let size: u64 = 0
+    for f in all { out.push("- $f"); size += f.len() }
+    let left: u64 = 0
+    while size > 12_000 { size -= out[left].len(); left += 1 }
+    if out.is_empty() { return "" }
+    "\n\nKnown from earlier chats. It may be out of date, so check before you rely on it:\n${std.text.join([x.clone() for x in out[left..out.len()]], "\n")}${if left > 0 { "\n[$left more; look with the memory tool]" } else { "" }}"
+}
+
+priv const LESSONS: str = "This chat ends here. Which facts from it will matter in later chats about this project, and cannot be read from its code or Git? Only what the person wants or decided, reasons, and lessons that cost time. One a line, starting with `- `, at most five, each complete in itself. No secrets. If there are none, answer NONE."
+
+/// `/learn`: the model names the facts, and they are kept.
+pub fn Talk.learn(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let said = t.beside(LESSONS, mut v)?
+    let known = memories(t.kept.root)
+    let n: u64 = 0
+    for l in std.text.lines(said) {
+        let line = std.text.trim(l)
+        if !line.starts_with("- ") || n >= 5 { continue }
+        let fact = one_line(hidden(line[2..line.len()].clone()), 1_000)
+        if known.contains(fact) { continue }
+        keep_fact(t.kept.root, false, fact)?
+        v.say("$DIM  + ${plain(fact)}$OFF\n")?
+        n += 1
+    }
+    if n == 0 { v.say("${DIM}nothing new to keep$OFF\n")? }
+}

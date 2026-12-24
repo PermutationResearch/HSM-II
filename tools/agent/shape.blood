@@ -1,0 +1,140 @@
+namespace agent
+
+pub const SHAPE_TOOL: str = r#",{"name":"code_shape","description":"Find code by its shape, whatever its spaces and line breaks, and rewrite it. In `pattern`, $A stands for one word or one bracketed or quoted thing, the same each time it occurs, and $$$A for any run of code with its brackets closed. `foo($A, $$$REST)` finds calls of foo. With `to`, each is replaced, with what $A stood for. Without `change`, the replacement is only shown.","inputSchema":{"type":"object","required":["pattern","files"],"properties":{"pattern":{"type":"string"},"files":{"type":"string","description":"Which files, such as src/**/*.ts"},"to":{"type":"string"},"change":{"type":"boolean"}}}}"#
+
+@derive(std.Json)
+priv struct Shape { pattern: str, files: str, to: str = "", change: bool = false }
+
+/// A word, a text in quotes, or one sign, and where it stands.
+priv struct Piece { from: u64, to: u64 }
+
+/// Splits code into pieces, without spaces and comments. It knows no language:
+/// `//` and `#` start a comment only where that is so in most.
+priv fn pieces(text: str, hash: bool) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let k: u64 = 0
+    while k < text.len() {
+        let b = text.byte(k)
+        if b <= 32 { k += 1; continue }
+        if hash && b == 35 || !hash && b == 47 && k + 1 < text.len() && text.byte(k + 1) == 47 { k = place(text, "\n", k) ?? text.len(); continue }
+        if !hash && b == 47 && k + 1 < text.len() && text.byte(k + 1) == 42 { k = (place(text, "*/", k + 2) ?? text.len()) + 2; continue }
+        let from = k
+        if b == 36 { while k < text.len() && text.byte(k) == 36 { k += 1 } }
+        if k < text.len() && letter(text.byte(k)) { while k < text.len() && letter(text.byte(k)) { k += 1 } } else if b == 34 || b == 39 || b == 96 {
+            // One quote alone, as in a Rust lifetime, is a sign.
+            let to = k + 1
+            while to < text.len() && text.byte(to) != b && (b == 96 || text.byte(to) != 10) { to += if text.byte(to) == 92 { 2 } else { 1 } }
+            k = if to < text.len() && text.byte(to) == b { to + 1 } else { k + 1 }
+        } else if k == from { k += 1 }
+        k = std.num.min(k, text.len())
+        while !std.text.is_char_boundary(text, k) { k += 1 }
+        out.push(Piece { from, to: k })
+    }
+    out
+}
+
+priv fn closer(b: u8) -> u8 { match b { 40u8 => 41u8, 91u8 => 93u8, 123u8 => 125u8, _ => 0u8 } }
+
+/// The piece after a bracket and all that is in it, or after a single piece.
+priv fn past_one(text: str, all: [Piece], k: u64) -> Option<u64> {
+    let first = text.byte(all[k].from)
+    if first == 41 || first == 93 || first == 125 { return .None }
+    if closer(first) == 0 { return .Some(k + 1) }
+    let deep: u64 = 0
+    for n in k..all.len() {
+        let b = text.byte(all[n].from)
+        if closer(b) != 0 { deep += 1 }
+        if b == 41 || b == 93 || b == 125 { deep -= 1; if deep == 0 { return .Some(n + 1) } }
+    }
+    .None
+}
+
+/// Whether the pattern fits from a piece on, and where that ends.
+priv fn fits_shape(text: str, all: [Piece], at: u64, pattern: str, want: [Piece], n: u64, mut got: std.Map<str, str>) -> Option<u64> {
+    if n == want.len() { return .Some(at) }
+    let w = pattern[want[n].from..want[n].to].clone()
+    if w.starts_with("$$$$$$") {
+        let k = at
+        while true {
+            let tried = got.clone()
+            if fits_shape(text, all, k, pattern, want, n + 1, mut tried) is .Some(end) {
+                got = tried
+                let _ = got.put(w, if k > at { text[all[at].from..all[k - 1].to].clone() } else { "" })
+                return .Some(end)
+            }
+            if k >= all.len() { return .None }
+            k = past_one(text, all, k) ?? return .None
+        }
+    }
+    if at >= all.len() { return .None }
+    if w.starts_with("$$") && w.len() > 1 {
+        let end = past_one(text, all, at) ?? return .None
+        let have = text[all[at].from..all[end - 1].to].clone()
+        if got.get_cloned(w) is .Some(before) && before != have { return .None }
+        let _ = got.put(w.clone(), have)
+        return fits_shape(text, all, end, pattern, want, n + 1, mut got)
+    }
+    if text[all[at].from..all[at].to] != w { return .None }
+    fits_shape(text, all, at + 1, pattern, want, n + 1, mut got)
+}
+
+priv fn filled_in(to: str, got: std.Map<str, str>) -> str {
+    let names = got.keys()
+    // The longest first, as $A is also the start of $AB and $$$A.
+    names.sort_by_key() { x => 1_000 - x.len() }
+    let out: str = ""
+    let k: u64 = 0
+    while k < to.len() {
+        let hit = false
+        for n in names {
+            if k + n.len() <= to.len() && std.text.is_char_boundary(to, k + n.len()) && to[k..k + n.len()] == n { out.push(got.get_cloned(n) ?? ""); k += n.len(); hit = true; break }
+        }
+        if hit { continue }
+        let end = k + 1
+        while !std.text.is_char_boundary(to, end) { end += 1 }
+        out.push(to[k..end])
+        k = end
+    }
+    out
+}
+
+pub fn Shop.code_shape(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Shape>("code_shape", input)?
+    let want = pieces(a.pattern, false)
+    if want.is_empty() { fail Failed { why: "the pattern is empty" } }
+    if a.pattern.starts_with("$$$$$$") { fail Failed { why: "a pattern starts with something that is always there" } }
+    let files = std.text.lines(s.glob("{\"pattern\":${std.json.encode(a.files)},\"limit\":2000}")?)
+    let out: str = ""
+    let n: u64 = 0
+    let new: Vec<(str, str)> = []
+    for f in files {
+        let text = s.text_of(f) ?? continue
+        if text.contains("\u{FFFD}") || text.len() > 2_000_000 { continue }
+        let all = pieces(text, f.ends_with(".py") || f.ends_with(".rb") || f.ends_with(".sh"))
+        let k: u64 = 0
+        let from: u64 = 0
+        let made: str = ""
+        while k < all.len() {
+            let got: std.Map<str, str> = std.Map.new()
+            let end = fits_shape(text, all, k, a.pattern, want, 0, mut got) ?? { k += 1; continue }
+            n += 1
+            let was = text[all[k].from..all[end - 1].to].clone()
+            let line = std.text.lines(text[0..all[k].to]).len()
+            if out.len() < SHOWN { out.push("$f:$line: ${clip(was, 400)}\n") }
+            if !a.to.is_empty() {
+                let now = filled_in(a.to, got)
+                if out.len() < SHOWN { out.push("  -> ${clip(now, 400)}\n") }
+                made.push("${text[from..all[k].from]}$now")
+                from = all[end - 1].to
+            }
+            k = std.num.max(end, k + 1)
+        }
+        if from > 0 { made.push(text[from..text.len()]); new.push((f.clone(), made)) }
+    }
+    if n == 0 { return "nothing has this shape in ${files.len()} files" }
+    if a.to.is_empty() { return "$out[$n found]" }
+    if !a.change { return "$out[$n found; nothing changed yet, set `change` to do it]" }
+    let faults: str = ""
+    for x in new { s.put(x.0, x.1)?; faults.push(s.faults(x.0)) }
+    "$out[$n changed in ${new.len()} files]$faults"
+}
