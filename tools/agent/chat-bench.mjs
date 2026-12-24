@@ -27,6 +27,7 @@ export async function lab(t, steps) {
   execFileSync("git", ["init", "-q"], { cwd: src });
   const asked = [];
   const server = createServer(async (req, res) => {
+    if (req.url.endsWith("/key")) return res.end(JSON.stringify(steps.key ?? {}));
     if (req.url.endsWith("/models"))
       return res.end(JSON.stringify({ data: [{ id: "m" }, { id: "m-large" }] }));
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
@@ -44,7 +45,7 @@ export async function lab(t, steps) {
         }));
       return res.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }] }));
     }
-    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.writeHead(200, { "content-type": "text/event-stream", ...step.headers });
     const send = (delta, more = {}) =>
       `data: ${JSON.stringify({ choices: [{ index: 0, delta }], usage: null, ...more })}\n\n`;
     let out = ": keep-alive\n\n";

@@ -128,6 +128,10 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
     v.begin()
     if t.kept.engine is .Local {
         Addons.note("kept", "")
+        if how.is_empty() && !t.shop.window_offer().is_empty() {
+            if !t.mind.new_window(mut t.messages, mut v)? { fail Failed { why: "there is too little to leave behind" } }
+            return
+        }
         let own = t.mind.clone()
         own.how.room.native = t.mind.how.room.methods.contains("remote")
         let sealed = own.how.room.native && own.sum_up(how, 0, mut t.messages, mut v)?

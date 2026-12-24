@@ -282,6 +282,12 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(more)
         }
         me.look_ahead(messages)?
+        if me.window_asked() && me.new_window(mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
+        if me.window_reminder(s.root) is .Some(note) {
+            let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
+            append(kept, "$more\n")?
+            messages.push(more)
+        }
         if me.how.room.on && me.how.room.mid_turn && me.used() > me.room && !me.promote(v)? && me.make_room(s, mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
@@ -370,8 +376,16 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
     let signed = false
     if c.place.tongue is .Claude { for x in messages { if x.contains("\"signature\"") { signed = true } } }
     while true {
+        if m.how.retry.usage_aware {
+            let found = m.key_with_room(c, keys[0..keys.len()], k)
+            match found.0 {
+                .Some(at) => k = at,
+                .None => m.at_the_reserve(c, found.1, walk && m.how.retry.models, v)?,
+            }
+        }
         let from = std.sys.Clock.wall().ns
         let got = try m.stream_once(c, body, keys[k], mut v)
+        m.note_headroom(c, keys[k])
         let wait = m.asked_to_wait()
         ext_responded(m.desk)?
         match got {

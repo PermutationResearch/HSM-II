@@ -1753,3 +1753,86 @@ test("a judge slower than escalate_timeout_ms moves nothing", async (t) => {
     assert.equal(l.asked[1].body.model, moved ? "m-large" : "m");
   }
 });
+
+test("with notes-backed windows the talk goes on from the notes, and all of it can be read", async (t) => {
+  const compaction = { experimental_context_management: true };
+  const l = await set(t, { compaction: { ...compaction, keep_recent_tokens: 1 } }, [
+    { say: "FIRST-ANSWER" },
+    { calls: [["context_notes", { text: "NOTE-TO-SELF" }]] },
+    { calls: [["new_context", {}]] },
+    { calls: [["read", { path: "history://current/full" }]] },
+    { say: "done" },
+  ]);
+  const r = await l.pipe("OLD-QUESTION\nNEW-REQUEST\n/context\n", "--approve", "never");
+  assert.equal(r.code, 0, r.err);
+  const names = l.asked[0].body.tools.map((x) => x.function.name);
+  assert.ok(names.includes("new_context"));
+  const fresh = content(l.asked[3].body);
+  assert.match(fresh, /A new context window[^]*NOTE-TO-SELF[^]*NEW-REQUEST/);
+  assert.doesNotMatch(fresh, /FIRST-ANSWER/);
+  assert.match(results(l.asked[4].body).at(-1), /OLD-QUESTION[^]*FIRST-ANSWER/);
+  assert.match(r.out, /last summed up by a new context window/);
+  // Near the threshold it is told once to save.
+  const rounds = [{ calls: [read("greet.txt")] }, { calls: [read("greet.txt")] }];
+  const full = await set(t, { compaction: { ...compaction, threshold_tokens: 120 } }, rounds);
+  await full.pipe("a\n");
+  assert.equal(content(full.asked.at(-1).body).split("nearly full").length, 2);
+  const plain = await set(t, {}, []);
+  await plain.pipe("a\n");
+  assert.ok(!plain.asked[0].body.tools.some((x) => x.function.name === "new_context"));
+});
+
+const low = (kind) => ({
+  [`${kind}-limit-tokens`]: "1000",
+  [`${kind}-remaining-tokens`]: "50",
+});
+
+test("a model down to the reserve of its limits gives way, as usage_reserve_policy says", async (t) => {
+  for (const [retry, headers, models] of [
+    [{}, low("x-ratelimit"), ["a", "a"]],
+    [{ usage_aware_fallback: true }, low("x-ratelimit"), ["a", "b"]],
+    [{ usage_aware_fallback: true, usage_reserve_policy: "auto" }, low("x-ratelimit"), ["a", "b"]],
+    [{ usage_aware_fallback: true, usage_reserve_pct: 2 }, low("x-ratelimit"), ["a", "a"]],
+    [
+      { usage_aware_fallback: true },
+      {
+        "anthropic-ratelimit-requests-limit": "50",
+        "anthropic-ratelimit-requests-remaining": "1",
+        "retry-after": "600",
+      },
+      ["a", "b"],
+    ],
+    [
+      { usage_aware_fallback: true, usage_reserve_policy: "fail-closed" },
+      low("x-ratelimit"),
+      ["a"],
+    ],
+  ]) {
+    const l = await lab(t, [{ say: "one", headers }, { say: "two" }]);
+    const providers = { it: { url: l.url, key_env: "AGENT_API_KEY" } };
+    const chains = { fallback_chains: { "it/a": ["it/b"] } };
+    const config = { providers, retry: { ...chains, ...retry } };
+    put(l.root, { "config/config.json": JSON.stringify(config) });
+    const r = await l.pipe("a\nb\n", "--model", "it/a");
+    assert.deepEqual(
+      l.asked.map((x) => x.body.model),
+      models,
+      `${JSON.stringify(retry)}: ${r.out}`,
+    );
+    if (models.length === 1) assert.match(r.out, /kept in reserve/);
+  }
+});
+
+test("OpenRouter is asked what is left of a key", async (t) => {
+  const steps = [{ say: "one" }];
+  steps.key = { data: { limit: 10, limit_remaining: 0.5 } };
+  const l = await lab(t, steps);
+  const providers = { openrouter: { url: l.url, key_env: "AGENT_API_KEY" } };
+  const retry = {
+    usage_aware_fallback: true,
+    fallback_chains: { "openrouter/a": ["openrouter/b"] },
+  };
+  put(l.root, { "config/config.json": JSON.stringify({ providers, retry }) });
+  await l.pipe("a\n", "--model", "openrouter/a");
+  assert.equal(l.asked[0].body.model, "b");
+});

@@ -203,17 +203,28 @@ can use them.
 
 ### Summing up (`compaction`)
 
-| Key                           | What it does                                                                                                                 |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `method_order`                | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary |
-| `remote_streaming_v2_enabled` | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                          |
-| `handoff_timeout_seconds`     | How long `handoff` may take (0: no limit)                                                                                    |
-| `async_enabled`               | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                            |
-| `auto_continue`               | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                             |
+| Key                               | What it does                                                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                    |
+| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                             |
+| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                       |
+| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
+| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
+| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
 600 seconds without it.
+
+### Limits of a server (`retry.usage_aware_fallback`)
+
+Off unless set. What is left of a key's limits is read from the headers of the
+answers (`x-ratelimit-*`, `anthropic-ratelimit-*`), and OpenRouter is asked at
+its `/key` address. At `usage_reserve_pct` (10) percent the next stored key is
+taken; with none, `usage_reserve_policy` says: `confirm` asks, where there is
+someone to ask, and goes on with another model; `auto` does not ask;
+`fail-closed` refuses. omp also reads the usage reports of coding plans, which
+are private to their vendors.
 
 ### Tools
 

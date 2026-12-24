@@ -25,6 +25,10 @@ pub struct Retrying {
     pub idle_seconds: u64 = 0
     /// An answer may take this long in all; 0 is half an hour.
     pub total_seconds: u64 = 0
+    pub usage_aware: bool = false
+    pub reserve_pct: f64 = 10.0
+    /// confirm, auto or fail-closed.
+    pub reserve_policy: str = "confirm"
 }
 
 /// When a model is taken to be going round in circles (think_loops.blood).
@@ -135,7 +139,7 @@ priv fn retrying(s: Settings) -> Retrying {
         on: flag(s, "retry", "enabled", r.on), most: count_of(s, "retry", "max_retries", r.most), base_ms: count_of(s, "retry", "base_delay_ms", r.base_ms), most_ms: count_of(s, "retry", "max_delay_ms", r.most_ms),
         models: flag(s, "retry", "model_fallback", r.models), when: s.word("", "retry", "fallback_on", r.when), walk_on_limit: flag(s, "retry", "rate_limit_walks_chain", r.walk_on_limit), wait_reset: flag(s, "retry", "wait_for_usage_reset", false),
         back: s.word("", "retry", "fallback_revert", r.back), chains: object(s, "retry", "fallback_chains"),
-        first_seconds: count_of(s, "retry", "first_event_seconds", 0), idle_seconds: count_of(s, "retry", "idle_seconds", 0),
+        first_seconds: count_of(s, "retry", "first_event_seconds", 0), idle_seconds: count_of(s, "retry", "idle_seconds", 0), usage_aware: flag(s, "retry", "usage_aware_fallback", false), reserve_pct: s.number(-1.0, "retry", "usage_reserve_pct", 10.0), reserve_policy: s.word("", "retry", "usage_reserve_policy", "confirm"),
     }
 }
 
