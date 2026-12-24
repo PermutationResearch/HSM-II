@@ -4,7 +4,7 @@ namespace agent
 // in the format Claude Code and omp use. What they bring is laid out as a pack.
 
 /// `agent pack` as it was called.
-pub struct PackWords { pub what: str, pub from: str, pub more: Vec<str> = [], pub force: bool = false, pub scope: str = "", pub dry: bool = false, pub root: str = ".", pub enable: str = "", pub disable: str = "", pub fix: bool = false }
+pub struct PackWords { pub what: str, pub from: str, pub more: Vec<str> = [], pub force: bool = false, pub scope: str = "", pub dry: bool = false, pub root: str = ".", pub enable: str = "", pub disable: str = "", pub fix: bool = false, pub json: bool = false }
 
 /// Where a pack came from, kept in it.
 @derive(std.Json)
@@ -474,12 +474,12 @@ pub fn pack(w: PackWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed,
     let words: Vec<str> = [w.from.clone()]
     for m in w.more { words.push(m.clone()) }
     match w.what {
-        "list" => for a in added(w.root) {
+        "list" => if w.json { start_pack_json(w.root)? } else { for a in added(w.root) {
             let has: Vec<str> = []
             for x in ["skills", "commands", "agents", "pack.json", "mcp.json"] { if std.sys.Fs.exists(std.path.join(a.at(), x)) ?? false { has.push(x.clone()) } }
             let from = if !a.source.market.is_empty() { "${a.name}@${a.source.market} ${a.source.version}" } else if !a.state.kind.is_empty() { "${a.state.name} ${a.state.version}  ${a.state.kind}" } else { a.name.clone() }
             std.sys.Stdio.write_out("$from  ${std.text.join(has, ", ")}${if a.project { "  this project" } else { "" }}${if a.off { "  off" } else { "" }}\n")?
-        },
+        } },
         "find" => for x in on_offer(std.text.join(words, " ")) { std.sys.Stdio.write_out("${plain(x.0)}  ${plain(x.1)}\n")? },
         "market" => return manage_markets(w.from, if w.more.is_empty() { "" } else { w.more[0].clone() })?,
         "add" => {
@@ -624,4 +624,13 @@ pub fn Shop.set_server(s: Shop, key: str, path: str) -> Option<(str, Vec<str>, s
             }
     }
     .None
+}
+
+/// `pack list --json`.
+@derive(std.Json)
+priv struct StartPack { name: str, market: str, version: str, path: str, project: bool, off: bool }
+
+priv fn start_pack_json(root: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let all: Vec<StartPack> = [StartPack { name: if a.state.name.is_empty() { a.name.clone() } else { a.state.name.clone() }, market: a.source.market.clone(), version: if a.source.version.is_empty() { a.state.version.clone() } else { a.source.version.clone() }, path: a.at(), project: a.project, off: a.off } for a in added(root)]
+    std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
 }

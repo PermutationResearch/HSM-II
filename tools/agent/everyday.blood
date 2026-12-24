@@ -222,13 +222,13 @@ pub fn try_tool(name: str, input: str, dir: str, change: bool) -> u8 needs { Mac
 
 /// `agent shell`: a shell for the person with the limits that commands of the
 /// model have.
-pub fn shell_here(dir: str, network: Network, command: str, looking: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn shell_here(dir: str, network: Network, command: str, looking: bool, bare_shell: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let folder = std.path.join(settings_folder(), ".shell-${std.sys.Clock.wall().ns}")
     std.sys.Fs.make_dir_all(settings_folder())?
     std.sys.Fs.create_dir_mode(folder, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network, log: std.path.join(folder, "log"), looking }
-    let words: Vec<str> = if command.is_empty() { ["/bin/bash", "-i"] } else { ["/bin/bash", "-c", command.clone()] }
+    let words: Vec<str> = if command.is_empty() { if bare_shell { ["/bin/bash", "--norc", "--noprofile", "-i"] } else { ["/bin/bash", "-i"] } } else { ["/bin/bash", "-c", command.clone()] }
     // With no terminal of the person's to shield, a Mac does without one: its
     // `script` fails when a program calls us with a socket for input.
     let seen = std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)
