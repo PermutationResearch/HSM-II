@@ -30,6 +30,7 @@ pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails {
     if p.status() is .Some(s) { return s.clone() }
     p.note_start()?
     let s = p.launch(limit)?
+    p.keep_admin()?
     // A server that has just started puts back what was mounted before.
     p.remount()?
     s
@@ -460,6 +461,7 @@ pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u
     if action == "run" { p.serve(limit)?; return 0 }
     if action == "keep" { p.watch_over()?; return 0 }
     if action == "guard" { p.guard()?; return 0 }
+    if action == "admin" { p.admin_serve()?; return 0 }
     if action == "install" {
         say("the server is now kept running, by ${p.install_keeper()?}")?
         return 0
@@ -482,7 +484,11 @@ pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u
         if !p.stop()? { std.sys.Stdio.eprintln("the server was not running") }
     } else if action == "status" {
         match p.status() {
-            .Some(s) => say(if json { std.json.encode(s) } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}${if s.listen.is_empty() { "" } else { " and ${s.listen} for ${s.allow}" }}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
+            .Some(s) => say(if json {
+                // `socket` is where a program dials for ovnfs's framed requests.
+                let rest = std.json.encode(s)
+                "{\"socket\":${std.json.encode(p.admin_socket())},${rest[1..rest.len()]}"
+            } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}${if s.listen.is_empty() { "" } else { " and ${s.listen} for ${s.allow}" }}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
             .None => { say(if json { "null" } else { "not running" })?; return 1 },
         }
     } else if action == "logs" {

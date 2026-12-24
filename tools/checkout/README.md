@@ -563,6 +563,17 @@ hosted for you, as `ovnfs` hosts one: run your own, which does the same work.
 - The relay is given as a number, `ADDRESS:PORT`: names are not looked up. It
   keeps nothing on disk.
 
+## Admin socket
+
+A program that keeps one connection open, as with `ovnfs`, dials the `socket`
+that `serve status --json` shows: frames of a length in four bytes, little end
+first, and that much JSON, at most 16 MiB. It says `{"hello":{"client":"NAME"}}`
+and gets `{"welcome":{...}}` of version 5, then sends `{"id":N,"OP":{...}}` for
+`{"id":N,"ok":...}` or `{"id":N,"error":{"code":...,"message":...}}`, and
+`{"cancel":N}`. `subscribe` is followed by `{"event":{NAME:{...}}}` frames. The
+operations and their arguments are those of `checkout ctl`; the fields of the
+answers are what `checkout --json` prints.
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -638,6 +649,17 @@ A repository inside the folder is left out and named when you open the checkout.
 applied nor in a snapshot.
 
 ## Speed
+
+    checkout bench [DIR]          the same reading and writing on a disk and a mount
+    checkout tune [--project DIR] [--proto P] [--runs N] [--max-regression SHARE]
+
+`bench` reads and writes a 32 MiB file in 1 MiB and 4 KiB pieces, in folders of
+its own that it removes. `tune` measures your settings, then protocols and NFS
+transfer sizes (and, with `--project`, held writes and `cargo build` three
+times), each on a server and a mount that are thrown away. A setting that loses
+more than `--max-regression` on any one workload is out; of the rest the best
+mean wins, no gain counting for more than twice. It is written to your settings
+only if you answer yes.
 
 A Git repository of 20,001 tracked files (80 MB) and 60,000 package files (240 MB),
 made for this, on an 8-CPU Linux machine with ext4, medians of three runs:

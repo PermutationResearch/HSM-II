@@ -554,6 +554,32 @@ pub enum Command {
         @cli.Command(positional: true, default: "checkouts")
         kind: str,
     },
+    /// Compare reading and writing on the disk and on a mount.
+    Bench {
+        @cli.Command(positional: true, value_name: "DIR")
+        dir: Option<str>,
+        @cli.Command(help: "How to mount, as for `mount`", value_name: "PROTO", default: "")
+        proto: str,
+    },
+    /// Try mount settings on throwaway mounts, and apply the best if you say yes.
+    Tune {
+        @cli.Command(help: "Also time `cargo build` in a mounted copy of this folder", value_name: "DIR")
+        project: Option<str>,
+        @cli.Command(help: "A protocol to try; your own settings are always measured", value_name: "PROTO")
+        proto: Vec<str>,
+        @cli.Command(help: "Samples of each setting, 1 to 9", value_name: "N", default: "3")
+        runs: u64,
+        @cli.Command(help: "Most any one workload may lose", value_name: "SHARE", default: "0.20")
+        max_regression: str,
+    },
+    /// What `bench` and `tune` run for each measurement.
+    @cli.Command(hidden: true)
+    BenchIo {
+        @cli.Command(positional: true)
+        kind: str,
+        @cli.Command(positional: true)
+        file: str,
+    },
     /// Unmount a folder.
     Unmount {
         @cli.Command(positional: true)

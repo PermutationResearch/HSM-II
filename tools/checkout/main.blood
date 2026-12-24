@@ -54,7 +54,7 @@ priv fn Places.list_snaps(p: Places, snaps: Vec<Snap>, json: bool) needs { Disk,
 /// Whether this is one of the programs that others leave running.
 priv fn runs_alone(command: Command) -> bool {
     match command {
-        .Serve { action, .. } => action == "run" || action == "keep" || action == "guard",
+        .Serve { action, .. } => action == "run" || action == "keep" || action == "guard" || action == "admin",
         .Mesh { action, .. } => action == "run",
         .LinkServe { .. } | .ShareServe { .. } => true,
         .Smb { wanted, .. } => wanted is .Some(_),
@@ -139,6 +139,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             if write_memory is .Some(m) { p.write_memory = size_of(m)? }
             return p.serve_command(action, limit, c.json)?
         },
+        .Bench { dir, proto } => p.bench(dir ?? "", proto, c.json)?,
+        .BenchIo { kind, file } => bench_io(kind, file)?,
+        .Tune { project, proto, runs, max_regression } => p.tune(project ?? "", proto, runs, max_regression, c.json)?,
         .Status => { return p.serve_command("status", p.memory, c.json)? },
         .Start => { return p.serve_command("start", p.memory, c.json)? },
         .Stop => { return p.serve_command("stop", p.memory, c.json)? },
