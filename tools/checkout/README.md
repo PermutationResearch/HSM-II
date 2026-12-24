@@ -139,7 +139,8 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
 - `push` has their checkout fetch all it has not read, as `ovnfs push` does, so
   that it works without this Mac from then on; then it sends your changes.
 
-The other machine needs `ssh` access, a POSIX shell and `tar`.
+`--remote-bin PATH` on `send` and `attach` says where `checkout` is there, and
+nothing is installed. The other machine needs `ssh` access, a POSIX shell and `tar`.
 
 `plan` also says, as `ovnfs plan` does, which of the files the upstream of your
 branch has as they are (`origin`) and which only this machine has (`here`); each
@@ -415,12 +416,13 @@ are.
 
 ## Not carried over from ovnfs
 
-- A hosted relay: you run `checkout mesh relay` yourself, and direct connections
-  between members that could reach each other are not tried.
-- `share` does not offer the `remote-fs` socket of ovnfs's own virtual machines.
+- A hosted relay: you run `checkout mesh relay` yourself. Two members connect
+  directly only where one was given an address the other reaches (`--direct`).
+- `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
 - No releases are published: `update` takes them from where you put them.
-- Linux and Windows: copies are macOS `clonefile`.
+- On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
+  a copy copies the data, where macOS shares it.
 
 A repository inside the folder is left out and named when you open the checkout.
 

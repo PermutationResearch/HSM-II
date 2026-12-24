@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -104,4 +104,19 @@ test("send leaves a checkout that reads from here, only what was sent, while it 
   l.ok("rm", "--force", "c");
   await until("closed the link", () => !exists(socket));
   assert.equal(readFileSync(far("d/y"), "utf8"), "kept\n");
+});
+
+test("--remote-bin says which checkout to run on the other machine", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  const program = l.far("far", "kept/elsewhere");
+  mkdirSync(join(program, ".."), { recursive: true });
+  writeFileSync(program, `#!/bin/sh\necho "$*" >>"$HOME/ran"\nexec '${BIN}' "$@"\n`, {
+    mode: 0o755,
+  });
+  l.ok("new", "--name", "c");
+  l.ok("send", "c", "far", "--remote-bin", program);
+  l.ok("push", "c");
+  const ran = readFileSync(l.far("far", "ran"), "utf8");
+  for (const verb of [/^receive c /m, /^fill /m, /^--json diff /m]) assert.match(ran, verb);
+  l.ok("rm", "--force", "c");
 });
