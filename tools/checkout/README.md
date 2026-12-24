@@ -148,6 +148,9 @@ macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 `serve stop` unmounts everything first, and `serve restart` starts it anew.
 `--json` works on `start` and `status`.
 
+Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
+instead, lazy checkouts included, and `--proto` chooses.
+
 With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
 `serve stop` reach these mounts as they do the NFS ones.
@@ -341,7 +344,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

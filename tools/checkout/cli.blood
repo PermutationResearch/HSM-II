@@ -300,7 +300,7 @@ pub enum Command {
         what: str,
         @cli.Command(positional: true)
         dir: str,
-        @cli.Command(help: "nfs, or fuse on Linux", value_name: "PROTO", default: "nfs")
+        @cli.Command(help: "nfs, or fuse on Linux; nfs where `mount_nfs` is", value_name: "PROTO", default: "")
         proto: str,
     },
     /// Unmount a folder.

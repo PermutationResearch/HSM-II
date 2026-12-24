@@ -1,7 +1,7 @@
 namespace checkout
 
-// Starting and stopping the server, and mounting what it serves with macOS's
-// own `mount_nfs`, as the user, into a folder of theirs.
+// Starting and stopping the server, and mounting what it serves into a folder
+// of the user's, as them: with `mount_nfs`, which macOS has, or else by FUSE.
 
 /// How we were run: a path, or a name that the same PATH finds again.
 pub fn program() -> str needs { Disk } fails { Refused } {
@@ -47,19 +47,22 @@ pub fn Places.status(p: Places) -> Option<Status> needs { Disk } {
 
 /// The folders where something is mounted now.
 priv fn mounted() -> Vec<str> needs { Disk } fails { Refused } {
-    let cmd = std.sys.command("/sbin/mount")
-    cmd.stdout = .Capture
-    let done = try std.sys.Process.run_status(cmd)
     let out: Vec<str> = []
-    if done is .Ok(found) {
-        for line in std.text.lines(found.stdout) {
-            // `127.0.0.1:/name/ticket on /folder (nfs, ...)`
-            if !line.starts_with("127.0.0.1:/") { continue }
-            let halves = std.text.split(line, " on ")
-            if halves.len() < 2 { continue }
-            out.push(std.text.split(halves[1], " (")[0].clone())
-        }
-    } else { fail Refused { why: "cannot list the mounts" } }
+    // A Linux without `/sbin/mount` has its FUSE mounts only.
+    if kind_of("/sbin/mount") is .Some(_) {
+        let cmd = std.sys.command("/sbin/mount")
+        cmd.stdout = .Capture
+        let done = try std.sys.Process.run_status(cmd)
+        if done is .Ok(found) {
+            for line in std.text.lines(found.stdout) {
+                // `127.0.0.1:/name/ticket on /folder (nfs, ...)`
+                if !line.starts_with("127.0.0.1:/") { continue }
+                let halves = std.text.split(line, " on ")
+                if halves.len() < 2 { continue }
+                out.push(std.text.split(halves[1], " (")[0].clone())
+            }
+        } else { fail Refused { why: "cannot list the mounts" } }
+    }
     for dir in fused()? { if !out.contains(dir) { out.push(dir.clone()) } }
     out
 }
@@ -101,8 +104,10 @@ pub fn Places.ticket(p: Places, what: str) -> str needs { Disk } fails { Refused
 }
 
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
-pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "nfs") -> str needs { Disk } fails { Refused, std.sys.IoError } {
-    if proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto" } }
+pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    if !proto.is_empty() && proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto" } }
+    // NFS where the system can mount it for us, else FUSE where there is one.
+    let by_fuse = proto == "fuse" || (proto.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
     let snapshot = what.starts_with("snap:")
     // Says now what is wrong with it, not the server.
     let _ = p.export(what)?
@@ -110,7 +115,7 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "nfs") -> str n
     let at = std.sys.Fs.resolve(dir)?
     if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
-    if proto == "fuse" {
+    if by_fuse {
         p.mount_fused(what, at)?
     } else {
         p.mount_nfs(what, at, snapshot)?

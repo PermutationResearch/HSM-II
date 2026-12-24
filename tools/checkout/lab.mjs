@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -16,14 +17,18 @@ import { dirname, join, resolve } from "node:path";
 
 export const BIN = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "checkout");
 
-export const mountTable = () => execFileSync("/sbin/mount", { encoding: "utf8" });
+export const mountTable = () =>
+  existsSync("/sbin/mount")
+    ? execFileSync("/sbin/mount", { encoding: "utf8" })
+    : readFileSync("/proc/self/mounts", "utf8").replace(/^(\S+) (\S+) /gm, "$1 on $2 (");
 
 /** Stops the server of a lab and takes away what is still mounted in it. */
 function unmountAll(root, env) {
   spawnSync(BIN, ["serve", "stop"], { env });
   for (const line of mountTable().split("\n")) {
     const at = line.split(" on ")[1]?.split(" (")[0];
-    if (at?.startsWith(root)) spawnSync("/sbin/umount", ["-f", at]);
+    if (!at?.startsWith(root)) continue;
+    if (spawnSync("fusermount3", ["-uz", at]).status !== 0) spawnSync("/sbin/umount", ["-f", at]);
   }
   assert.ok(!mountTable().includes(root), "still mounted: not removing the folders");
 }
