@@ -587,3 +587,109 @@ test("a used-up key passes to the next account, and /review goes to the slow mod
   await l.run(["chat", "--model", "stand/m", "--slow", "stand/slow", "--say", "/review"]);
   assert.equal(l.got.at(-1).body.model, "slow");
 });
+
+// Settings under omp's names. Each is shown to change what is sent.
+const configure = (l, settings) => {
+  const at = join(l.root, "config/config.json");
+  const conf = JSON.parse(readFileSync(at, "utf8"));
+  const providers = { stand: conf.providers.stand, ...settings.providers };
+  writeFileSync(at, JSON.stringify({ ...settings, providers }));
+};
+const skill = (folder, name) => {
+  mkdirSync(join(folder, name), { recursive: true });
+  writeFileSync(
+    join(folder, name, "SKILL.md"),
+    `---\nname: ${name}\ndescription: SKILL-${name}\n---\nDo ${name}.\n`,
+  );
+};
+
+test("the skill settings choose which folders are read", async (t) => {
+  const l = await lab(t);
+  const home = join(l.root, "home");
+  for (const [folder, name] of [
+    [join(l.work, ".claude/skills"), "pclaude"],
+    [join(l.work, ".agents/skills"), "pagents"],
+    [join(l.work, ".omp/skills"), "pomp"],
+    [join(home, ".agents/skills"), "uagents"],
+    [join(home, ".omp/skills"), "uomp"],
+    [join(l.root, "mine"), "custom"],
+  ])
+    skill(folder, name);
+  const seen = async (skills) => {
+    configure(l, { skills });
+    // With AGENT_CONFIG set, nothing else of the person's is read.
+    mkdirSync(join(home, ".config/agent"), { recursive: true });
+    writeFileSync(
+      join(home, ".config/agent/config.json"),
+      readFileSync(join(l.root, "config/config.json")),
+    );
+    await l.chat([], { HOME: home, AGENT_CONFIG: undefined });
+    return ["pclaude", "pagents", "pomp", "uagents", "uomp", "custom"].filter((n) =>
+      l.sent().includes(`SKILL-${n}`),
+    );
+  };
+  const all = ["pclaude", "pagents", "pomp", "uagents", "uomp"];
+  const without = (n) => all.filter((x) => x !== n);
+  assert.deepEqual(await seen({}), all);
+  assert.deepEqual(await seen({ enableClaudeProject: false }), without("pclaude"));
+  assert.deepEqual(await seen({ enableAgentsProject: false }), without("pagents"));
+  assert.deepEqual(await seen({ enablePiProject: false }), without("pomp"));
+  assert.deepEqual(await seen({ enableAgentsUser: false }), without("uagents"));
+  assert.deepEqual(await seen({ enablePiUser: false }), without("uomp"));
+  assert.deepEqual(await seen({ customDirectories: [join(l.root, "mine")] }), [...all, "custom"]);
+  assert.deepEqual(await seen({ ignoredSkills: ["p*"] }), ["uagents", "uomp"]);
+});
+
+test("contextFiles.extra, web_search.enabled and images.blockImages", async (t) => {
+  const l = await lab(t);
+  writeFileSync(join(l.root, "extra.md"), "EXTRA-RULE\n");
+  configure(l, { contextFiles: { extra: [join(l.root, "extra.md")] } });
+  await l.chat([]);
+  assert.match(l.sent(), /EXTRA-RULE/);
+  configure(l, {});
+  await l.chat(["--web"]);
+  assert.ok(l.tools().includes("web_search"), l.tools().join());
+  configure(l, { web_search: { enabled: false } });
+  await l.chat(["--web"]);
+  assert.ok(!l.tools().includes("web_search"), l.tools().join());
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  writeFileSync(join(l.work, "dot.png"), Buffer.from(png, "base64"));
+  const look = async (images) => {
+    configure(l, { images, chat: { pictures: true } });
+    const read = { name: "read", arguments: JSON.stringify({ path: "dot.png" }) };
+    l.thinks.calls.push({ tool_calls: [{ index: 0, id: "r", type: "function", function: read }] });
+    await l.chat([]);
+    return l.sent().includes("data:image/");
+  };
+  assert.equal(await look({}), true);
+  assert.equal(await look({ blockImages: true }), false);
+});
+
+test("cacheRetention, fireworksTier and omp entries under providers", async (t) => {
+  const l = await lab(t);
+  const at = join(l.root, "config/config.json");
+  const url = JSON.parse(readFileSync(at, "utf8")).providers.stand.url;
+  configure(l, {
+    providers: {
+      fireworks: { url, key_env: "AGENT_API_KEY" },
+      fireworksTier: "priority",
+      anthropic: { serverSideFallback: false },
+      streamIdleTimeoutSeconds: 30,
+    },
+  });
+  const env = { AGENT_API_KEY: "sk-x" };
+  const r = await l.run(["chat", "--model", "fireworks/f", "--say", "hello"], env);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.got.at(-1).body.service_tier, "priority");
+  for (const [cacheRetention, want] of [
+    ["long", { type: "ephemeral", ttl: "1h" }],
+    ["none", undefined],
+  ]) {
+    configure(l, {
+      providers: { it: { url, api: "anthropic", key_env: "AGENT_API_KEY" }, cacheRetention },
+    });
+    await l.run(["chat", "--model", "it/claude-x", "--say", "hello"], env);
+    assert.deepEqual(l.got.at(-1).body.cache_control, want, cacheRetention);
+  }
+});

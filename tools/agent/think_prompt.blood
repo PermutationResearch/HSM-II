@@ -21,6 +21,9 @@ pub fn Sampled.into_body(a: Sampled, c: Choice, body: str) -> str {
     let openai = c.place.name == "openai" || c.place.name == "openrouter" && c.model.starts_with("openai/")
     if c.place.name == "openrouter" && !a.route.is_empty() && a.route != "default" && !c.model.contains(":") { out = set_at(out, "model", std.json.encode("${c.model}:${a.route}")) }
     if openai && a.tier_openai != "none" && (c.place.tongue is .Chat || c.place.tongue is .Replies) { out = set_at(out, "service_tier", std.json.encode(a.tier_openai)) }
+    if c.place.name == "fireworks" && a.fireworks == "priority" { out = set_at(out, "service_tier", "\"priority\"") }
+    if c.place.tongue is .Claude && a.keep == "long" { out = set_at(out, "cache_control", "{\"type\":\"ephemeral\",\"ttl\":\"1h\"}") }
+    if c.place.tongue is .Claude && a.keep == "none" { out = changed(std.json.Value.parse(out) ?? return out, "cache_control", .None) }
     if c.place.tongue is .Replies {
         let verbosity = if !a.verbosity.is_empty() { a.verbosity } else if c.place.name == "openai" { "low" } else { "" }
         if !verbosity.is_empty() { out = set_at(out, "text", "{\"verbosity\":${std.json.encode(verbosity)}}") }
