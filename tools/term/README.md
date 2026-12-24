@@ -99,6 +99,16 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - Started from the Finder, it opens in the home folder.
 - The panel reads Company OS every five minutes only while its window has the
   keyboard. A window opened in the background does not pretend to have it.
+- "New Block" (`bterm ctl new-block`) splits the largest pane along its longer
+  side. "Restart Shell" puts a new shell in the same place and folder. "Keep
+  Pane When Its Program Ends" leaves the pane up after `exit`.
+- "Park Pane" sets a pane aside while its program runs on, also over a restart
+  of the app; "Unpark Last Parked Pane" brings one back. `bterm ctl parked`
+  lists them, those that need you first, and `unpark NAME` picks one.
+- "Go to Directory…" and `bterm ctl cd FOLDER` take a shell to a folder.
+- `bterm ctl process` lists the processes of a pane, `clients` what `keep` runs,
+  `events` says each change among the panes as a line, `restart-app` starts the
+  app again, and `quit --end-programs` ends every program on the way out.
 
 ## What Tern has and this does not
 

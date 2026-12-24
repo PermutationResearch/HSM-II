@@ -459,48 +459,63 @@ test("a theme of one's own is imported from a file and chosen", { skip }, async 
   assert.equal(m.ctl("theme", "import", source).status, 1);
 });
 
-test("tabs go down the side, list every session and show what an agent says", { skip }, async (t) => {
-  const m = machine(t);
-  await m.start();
-  const x = () => Number(m.ok("bounds").split(" ")[0]);
-  assert.ok(x() < 20);
-  m.ok("rename-tab", "build");
-  m.ok("do", "toggle_tab_orientation");
-  assert.ok(x() >= 200);
-  m.ok("session", "new", "other");
-  m.ok("rename-tab", "notes");
-  await until(() => /^other\n  \* notes\nmain\n  build$/m.test(m.ok("side")), `both sessions in ${m.ok("side")}`);
-  await run(m, "1.2", "printf '\\033]7501;state=working:msg=cmVhZGluZyB0aGUgdGVzdHM=\\007'; echo said", "said");
-  await until(() => m.ok("side").includes("notes — reading the tests"), `the agent's words in ${m.ok("side")}`);
-  m.ok("set", "agent_activity", "false");
-  assert.doesNotMatch(m.ok("side"), /reading the tests/);
-  m.ok("set", "agent_activity", "true");
-  m.ok("set", "side_numbers", "true");
-  assert.match(m.ok("side"), /1 notes/);
-  // The wheel over the list steps through this session's tabs.
-  m.ok("new-tab");
-  const active = () => /\* (\d) /.exec(m.ok("side"))?.[1];
-  await until(() => active() === "2", "the new tab");
-  m.ok("scroll", "50", "300", "1");
-  await until(() => active() === "1", "the wheel's step back");
-  // A click on a tab of the list shows it.
-  let y = 30;
-  await until(() => {
-    if (active() === "2") return true;
-    m.ok("click", "60", String(y));
-    y = y > 200 ? 30 : y + 6;
-    return false;
-  }, "a click on the second tab");
-  m.ok("set", "side_auto_hide", "true");
-  assert.ok(x() < 20);
-  m.ok("pointer", "2", "300");
-  assert.ok(x() >= 200);
-  m.ok("pointer", "500", "300");
-  assert.ok(x() < 20);
-  m.ok("set", "side_auto_hide", "false");
-  m.ok("do", "toggle_sidebar");
-  assert.ok(x() < 20);
-});
+test(
+  "tabs go down the side, list every session and show what an agent says",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const x = () => Number(m.ok("bounds").split(" ")[0]);
+    assert.ok(x() < 20);
+    m.ok("rename-tab", "build");
+    m.ok("do", "toggle_tab_orientation");
+    assert.ok(x() >= 200);
+    m.ok("session", "new", "other");
+    m.ok("rename-tab", "notes");
+    await until(
+      () => /^other\n  \* notes\nmain\n  build$/m.test(m.ok("side")),
+      `both sessions in ${m.ok("side")}`,
+    );
+    await run(
+      m,
+      "1.2",
+      "printf '\\033]7501;state=working:msg=cmVhZGluZyB0aGUgdGVzdHM=\\007'; echo said",
+      "said",
+    );
+    await until(
+      () => m.ok("side").includes("notes — reading the tests"),
+      `the agent's words in ${m.ok("side")}`,
+    );
+    m.ok("set", "agent_activity", "false");
+    assert.doesNotMatch(m.ok("side"), /reading the tests/);
+    m.ok("set", "agent_activity", "true");
+    m.ok("set", "side_numbers", "true");
+    assert.match(m.ok("side"), /1 notes/);
+    // The wheel over the list steps through this session's tabs.
+    m.ok("new-tab");
+    const active = () => /\* (\d) /.exec(m.ok("side"))?.[1];
+    await until(() => active() === "2", "the new tab");
+    m.ok("scroll", "50", "300", "1");
+    await until(() => active() === "1", "the wheel's step back");
+    // A click on a tab of the list shows it.
+    let y = 30;
+    await until(() => {
+      if (active() === "2") return true;
+      m.ok("click", "60", String(y));
+      y = y > 200 ? 30 : y + 6;
+      return false;
+    }, "a click on the second tab");
+    m.ok("set", "side_auto_hide", "true");
+    assert.ok(x() < 20);
+    m.ok("pointer", "2", "300");
+    assert.ok(x() >= 200);
+    m.ok("pointer", "500", "300");
+    assert.ok(x() < 20);
+    m.ok("set", "side_auto_hide", "false");
+    m.ok("do", "toggle_sidebar");
+    assert.ok(x() < 20);
+  },
+);
 
 test("the cursor takes the shape the settings say", { skip }, async (t) => {
   const m = machine(t);
@@ -518,12 +533,18 @@ test("a selection made with the mouse is pasted again", { skip }, async (t) => {
   await run(m, "1.1", "printf '\\033[H\\033[2Jzebraword\\n'", "zebraword\n");
   const [x, y, w] = m.ok("bounds").split(" ").map(Number);
   // The first line only: several lines would be asked about before they are pasted.
-  assert.equal(m.ok("drag", String(x + 1), String(y + 1), String(x + w - 2), String(y + 2)), "zebraword");
+  assert.equal(
+    m.ok("drag", String(x + 1), String(y + 1), String(x + w - 2), String(y + 2)),
+    "zebraword",
+  );
   m.ok("type", "1.1", "cat > got", "--enter");
   await until(() => existsSync(path.join(m.root, "got")), "cat");
   m.ok("do", "paste_from_selection");
   m.ok("type", "1.1", "", "--enter");
-  await until(() => readFileSync(path.join(m.root, "got"), "utf8").includes("zebraword"), "the pasted selection");
+  await until(
+    () => readFileSync(path.join(m.root, "got"), "utf8").includes("zebraword"),
+    "the pasted selection",
+  );
 });
 
 test("a pane goes to another session, and inspect shows it there", { skip }, async (t) => {
@@ -544,5 +565,143 @@ test("a pane goes to another session, and inspect shows it there", { skip }, asy
   const window = m.ok("new-window");
   const moving = m.panes().find((p) => p.kept === kept);
   m.ok("send-pane", `${moving.window}.${moving.pane}`, "window", window);
-  await until(() => m.panes().some((p) => p.kept === kept && String(p.window) === window), "the pane in the other window");
+  await until(
+    () => m.panes().some((p) => p.kept === kept && String(p.window) === window),
+    "the pane in the other window",
+  );
+});
+
+test(
+  "the keyboard goes round the panes and a new block takes the most room",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const two = m.ok("split", "right");
+    m.ok("do", "goto_split:next");
+    assert.ok(m.pane("1.1").focused, "round from the last to the first");
+    m.ok("do", "goto_split:previous");
+    assert.ok(m.pane(two).focused);
+    // The second is halved top and bottom, then the first is the largest again.
+    const three = m.ok("new-block");
+    const first = m.pane("1.1");
+    assert.equal(m.panes().length, 3);
+    assert.ok(
+      m.pane(three).x === first.x && m.pane(three).y > first.y,
+      "under the first, its twin",
+    );
+    const four = m.ok("new-block");
+    assert.equal(new Set(m.panes().map((p) => p.w * p.h)).size, 1, "four panes of one size");
+    assert.ok(m.pane(four).focused);
+  },
+);
+
+test(
+  "a shell is restarted in its place, and a pane kept when its program ends",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    // The shell says where it is, as a shell's integration does.
+    await run(
+      m,
+      "1.1",
+      "cd /usr && printf '\\033]7;file:///usr\\007' && echo old-$((6*7))",
+      "old-42",
+    );
+    await until(() => m.pane("1.1").cwd === "/usr", "the shell's folder");
+    const before = m.pane("1.1").kept;
+    m.ok("restart", "1.1");
+    await until(() => m.pane("1.1").kept !== before, "a new program");
+    await until(() => !m.kept().some((k) => k.name === before), "the end of the old one");
+    await run(m, "1.1", "echo in-$PWD", "in-/usr");
+    assert.doesNotMatch(m.screen(m.pane("1.1").kept), /old-42/);
+
+    const two = m.ok("split", "right");
+    await shows(m, two, "$");
+    m.ok("keep-open", two);
+    m.ok("type", two, "exit", "--enter");
+    await until(() => m.pane(two)?.running === false, "the end of the shell");
+    await sleep(500);
+    assert.equal(m.panes().length, 2, "the pane stays");
+  },
+);
+
+test(
+  "a parked pane leaves the tabs while its program runs, and comes back",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const two = m.ok("split", "right");
+    await run(m, two, "echo parked-$((6*7))", "parked-42");
+    const kept = m.pane(two).kept;
+    m.ok("park", two);
+    assert.equal(m.panes().length, 1);
+    assert.ok(
+      m.kept().some((k) => k.name === kept),
+      "it runs on",
+    );
+    assert.match(m.ok("parked"), new RegExp(`^${kept} `));
+    // It stays parked over a restart of the app.
+    await m.stop();
+    await m.start();
+    assert.equal(m.panes().length, 1);
+    const back = m.ok("unpark", kept);
+    assert.equal(m.pane(back).kept, kept);
+    await shows(m, back, "parked-42");
+    assert.equal(m.ok("parked"), "");
+    assert.match(m.ctl("unpark", kept).stderr, /nothing is parked/);
+  },
+);
+
+test(
+  "a pane's processes and the kept programs are listed, and a shell is sent to a folder",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    m.ok("type", "1.1", "sleep 631", "--enter");
+    await until(() => /sleep 631/.test(m.ok("process", "1.1")), "the sleep among the processes");
+    assert.match(m.ok("process", "1.1"), /^\d+ {2}[\d.]+% {2}\d+ MB {2}.*sh/);
+    assert.match(m.ok("clients"), new RegExp(`${m.pane("1.1").kept}  shown`));
+    const two = m.ok("split", "right");
+    await shows(m, two, "$");
+    mkdirSync(path.join(m.root, "a folder"));
+    m.ok("cd", "~/a folder", two);
+    await run(m, two, "pwd", `${path.join(m.root, "a folder")}\n`);
+  },
+);
+
+test("changes among the panes are said as they happen", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const events = spawn(BTERM, ["ctl", "events"], { env: m.env, cwd: m.root });
+  let said = "";
+  events.stdout.on("data", (d) => (said += d));
+  await until(() => said.includes("watching 1"), "the first line");
+  const two = m.ok("split", "right");
+  await until(() => said.includes(`opened ${two}`), "the new pane");
+  m.ok("close-pane", two);
+  await until(() => said.includes(`closed ${two}`), "its end");
+  const gone = new Promise((done) => events.once("close", done));
+  m.ok("quit");
+  await gone;
+  assert.match(said, /quit\n$/);
+});
+
+test("the app starts again, and can end everything on the way out", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "echo still-$((6*7))", "still-42");
+  const kept = m.pane("1.1").kept;
+  const old = m.app;
+  m.ok("restart-app", "--headless");
+  await until(() => old.exitCode !== null, "the old app's end");
+  await until(() => m.ctl("ls").status === 0, "the new one's answer");
+  assert.equal(m.pane("1.1").kept, kept);
+  await shows(m, "1.1", "still-42");
+  m.ok("quit", "--end-programs");
+  await until(() => m.kept().length === 0, "the end of the programs");
 });

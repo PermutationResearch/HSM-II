@@ -26,6 +26,13 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl move-tab-window [N] [--window W]     into window W, or a new one
   bterm ctl new-window | close-window [W]
   bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
+  bterm ctl new-block [-- PROGRAM ARGS]          a pane where there is most room
+  bterm ctl restart [PANE] | keep-open [PANE]    a new shell; keep it when it ends
+  bterm ctl park [PANE] | parked | unpark NAME   set a pane aside, its program runs on
+  bterm ctl process [PANE] | clients             its processes; what `keep` runs
+  bterm ctl cd FOLDER [PANE]                     take the shell there
+  bterm ctl events                               a line for each change, until stopped
+  bterm ctl restart-app | quit --end-programs    start over; end everything
   bterm ctl gone PANE                            yes once its program has ended
   bterm ctl drop [--pane PANE] PATH...           put paths at the prompt
   bterm ctl session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock
@@ -568,6 +575,42 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         "toast" => bt_done("${app.wins[wi].model.toast}\n"),
         "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),
         "session" => bt_ctl_session(mut app, win_id, words.view_of(), mux, now_ns),
+        "park" | "restart" | "keep-open" | "process" | "cd" => {
+            let which: str = if verb == "cd" { if words.len() > 1u64 { words[1u64].clone() } else { "" } } else { first.clone() }
+            if !which.is_empty() {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), which) ?? return bt_refuse("there is no pane $which")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            let at: u64 = bt_find_win_idx(app.wins.view_of(), here) ?? return bt_refuse("there is no window")
+            let pane: PaneId = ly_active_pane(app.wins[at].model.ws) ?? return bt_refuse("there is no pane")
+            let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane")
+            if verb == "process" { return bt_processes(app, app.wins[at].model.panes[pi].kept) }
+            if verb == "cd" {
+                if first.is_empty() { return bt_refuse("cd FOLDER [PANE]") }
+                if !bt_type_into(mut app, at, pane, bt_cd_line(first, app.home), mux) { return bt_refuse("its program has ended") }
+                return bt_done("")
+            }
+            let name: str = if verb == "park" { "park_pane" } else if verb == "restart" { "restart_shell" } else { "keep_open" }
+            let action: BtAction = bt_do_named(name) ?? return bt_refuse("$name is not an action")
+            bt_exec_action(mut app, here, action, mux, now_ns)
+            bt_done(if verb == "park" { "" } else { bt_focused_text(app, here) })
+        },
+        "parked" => bt_done(bt_parked_cards(app)),
+        "unpark" => {
+            if first.is_empty() { return bt_refuse("unpark NAME, as `parked` shows it") }
+            bt_unpark(mut app, win_id, first, mux, now_ns)?
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "new-block" => {
+            bt_new_block(mut app, win_id, cmd, mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "clients" => {
+            let out: str = ""
+            for k in bt_programs(app) { out.push("${k.name}  ${if k.attached { "shown" } else { "waiting" }}  ${k.cwd}  ${std.text.join(k.words, " ")}\n") }
+            bt_done(out)
+        },
         "do" => {
             let texts: Vec<str> = Vec.new<str>()
             let action: BtAction = match km_parse_action(first, mut texts) {
@@ -578,6 +621,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_done("")
         },
         "quit" => {
+            if bt_flag(mut words, "--end-programs") { for k in bt_programs(app) { app.to_end.push(k.name.clone()) }; bt_end_kept(mut app) }
             bt_write_state(mut app)
             app.quitting = true
             bt_done("")
@@ -690,6 +734,8 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         let _ = try std.sys.Stdio.write_out(BT_CTL_HELP)
         return if words.is_empty() { 2u8 } else { 0u8 }
     }
+    if words[0u64] == "events" { return bt_ctl_events() }
+    if words[0u64] == "restart-app" { return bt_ctl_restart(words) }
     let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "" }
     let wait: bool = false
     let past: bool = false
@@ -738,5 +784,79 @@ priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std
             .Err(_) => break,
         }
     }
+    0u8
+}
+
+/// The panes as the running terminal tells them; none once it has quit.
+priv fn bt_ask_panes() -> Option<Vec<BtListed>> needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let got = try keep.ask_door(path, std.json.encode(BtAsk { words: ["ls", "--json"] }))
+    let .Ok(pair) = got else { return .None }
+    let (done, text) = pair
+    if !done { return .None }
+    let read = try std.json.decode<Vec<BtListed>>(text)
+    match read { .Ok(rows) => .Some(rows.clone()), .Err(_) => .None }
+}
+
+priv fn bt_say(line: str) -> bool needs { std.sys.Stdio } {
+    let went = try std.sys.Stdio.write_out("$line\n")
+    went is .Ok(_)
+}
+
+/// Says what changes among the panes, a line each, until the terminal quits.
+priv fn bt_ctl_events() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let .Some(first) = bt_ask_panes() else { std.sys.Stdio.eprintln("bterm: the terminal does not answer"); return 1u8 }
+    let before: Vec<BtListed> = first
+    if !bt_say("watching ${before.len()}") { return 0u8 }
+    while true {
+        std.sys.Clock.sleep(std.time.millis(300))
+        let .Some(now) = bt_ask_panes() else { let _ = bt_say("quit"); return 0u8 }
+        for p in now {
+            let at: str = "${p.window}.${p.pane}"
+            let old: Option<u64> = .None
+            for i in 0u64..before.len() { if before[i].window == p.window && before[i].pane == p.pane { old = .Some(i) } }
+            let lines: Vec<str> = Vec.new<str>()
+            if old is .Some(i) {
+                if p.focused && !before[i].focused { lines.push("focused $at") }
+                if p.tab_name != before[i].tab_name { lines.push("tab $at ${p.tab_name}") }
+                if p.cwd != before[i].cwd { lines.push("cwd $at ${p.cwd}") }
+                if p.title != before[i].title { lines.push("title $at ${p.title}") }
+                if p.state != before[i].state || p.said != before[i].said { lines.push("state $at ${p.state} ${p.said}") }
+                if before[i].running && !p.running { lines.push("ended $at") }
+            } else {
+                lines.push("opened $at ${p.cwd}")
+            }
+            for l in lines { if !bt_say(l) { return 0u8 } }
+        }
+        for o in before {
+            let still: bool = false
+            for p in now { if p.window == o.window && p.pane == o.pane { still = true } }
+            if !still && !bt_say("closed ${o.window}.${o.pane}") { return 0u8 }
+        }
+        before = now
+    }
+    0u8
+}
+
+/// Quits the terminal and starts it again; the programs run on. `--headless` and
+/// other words after `restart-app` are handed to the new one.
+priv fn bt_ctl_restart(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let me: str = provide { std.os.Libc } { std.os.self_path() ?? "" }
+    if me.is_empty() { std.sys.Stdio.eprintln("bterm: cannot find its own program"); return 1u8 }
+    if bt_ctl_send(BtAsk { words: ["quit"] }, false) != 0u8 { return 1u8 }
+    let tries: u64 = 0u64
+    while bt_ask_panes() is .Some(_) && tries < 100u64 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        tries += 1u64
+    }
+    let cmd: std.sys.Command = std.sys.command(me)
+    for i in 1u64..words.len() { cmd.args.push(words[i].clone()) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still),
+        }
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("bterm: ${kind.message()}"); return 1u8 } }
     0u8
 }

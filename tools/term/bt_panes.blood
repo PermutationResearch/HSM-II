@@ -1,0 +1,280 @@
+/// Commands about panes and their programs, beyond the ones `bterm` had. Each has
+/// a name for `bterm ctl do` and the settings' `[keys]`, and a line in the command list.
+namespace bterm
+
+priv struct BtDo {
+    name: str,
+    title: str,
+    group: str,
+    mac: str = "",
+}
+
+priv fn bt_do_list() -> Vec<BtDo> {
+    [
+        BtDo { name: "new_block", title: "New Block", group: "Panes" },
+        BtDo { name: "restart_shell", title: "Restart Shell", group: "Panes" },
+        BtDo { name: "keep_open", title: "Keep Pane When Its Program Ends", group: "Panes" },
+        BtDo { name: "park_pane", title: "Park Pane", group: "Panes" },
+        BtDo { name: "unpark_pane", title: "Unpark Last Parked Pane", group: "Panes" },
+        BtDo { name: "go_to_directory", title: "Go to Directory…", group: "Panes" },
+    ]
+}
+
+priv fn bt_do_named(name: str) -> Option<BtAction> {
+    let all: Vec<BtDo> = bt_do_list()
+    for i in 0u64..all.len() { if all[i].name == name { return .Some(BtAction.Do(i)) } }
+    .None
+}
+
+priv const BT_GOING: str = "Go to directory: "
+
+/// The questions of `bt_prompt` that `bt_prompted` does not know.
+priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    if !query.starts_with(BT_GOING) { return false }
+    let said: str = query[BT_GOING.len()..query.len()].trim().clone()
+    let win_id: u64 = app.wins[wi].model.win_id
+    app.wins[wi].model.overlay = BtOverlay.None
+    app.wins[wi].model.dirty = true
+    if said.is_empty() { return true }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return true }
+    if !bt_type_into(mut app, wi, pane, bt_cd_line(said, app.home), mux) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
+    true
+}
+
+/// What a shell is told so that it goes to `dir`; `~` is the home folder.
+priv fn bt_cd_line(dir: str, home: str) -> str {
+    let full: str = if dir == "~" { home.clone() } else if dir.starts_with("~/") { std.path.join(home, dir[2u64..dir.len()].clone()) } else { dir.clone() }
+    "cd -- ${desk.quoted(full)}\r"
+}
+
+priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let all: Vec<BtDo> = bt_do_list()
+    if n >= all.len() { return }
+    let name: str = all[n].name.clone()
+    match name {
+        "new_block" => bt_new_block(mut app, win_id, "", mux, now_ns),
+        "restart_shell" => bt_restart_pane(mut app, win_id, mux, now_ns),
+        "keep_open" => bt_toggle_stays(mut app, win_id, now_ns),
+        "park_pane" => bt_park(mut app, win_id, mux, now_ns),
+        "unpark_pane" => {
+            let parked: Vec<BtParked> = bt_parked(app.extra.dir)
+            if parked.is_empty() { bt_set_toast(mut app, win_id, "No pane is parked", now_ns) }
+            else if bt_unpark(mut app, win_id, parked[parked.len() - 1u64].name, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        },
+        "go_to_directory" => bt_prompt(mut app, win_id, BT_GOING, now_ns),
+        _ => {},
+    }
+}
+
+/// A new pane where there is most room: the largest one is split along its longer side.
+priv fn bt_new_block(mut app: BtApp, win_id: u64, cmd: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), BT_DIVIDER_PT)
+    let most: f32 = 0.0
+    let at: Option<PaneId> = .None
+    let wide: bool = true
+    for p in placed.panes {
+        if p.rect.w * p.rect.h <= most { continue }
+        most = p.rect.w * p.rect.h
+        at = .Some(p.pane)
+        wide = p.rect.w >= p.rect.h
+    }
+    if at is .Some(pane) { let _ = ly_focus_pane(mut app.wins[wi].model.ws, pane) }
+    bt_exec_split(mut app, win_id, if wide { SplitDir.Horizontal } else { SplitDir.Vertical }, cmd, mux, now_ns)
+}
+
+/// Ends the pane's program and starts a new shell in the same place and folder.
+priv fn bt_restart_pane(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+    let size: vt.GridSize = app.wins[wi].model.panes[pi].state.term.size()
+    let cwd: str = app.wins[wi].model.panes[pi].cwd.clone()
+    bt_take_pane(mut app, wi, pi, true, mux)
+    if !bt_spawn_pane(mut app, win_id, pane, size, cwd, "", true, mux, now_ns) {
+        bt_close_pane_force(mut app, win_id, pane, mux, now_ns)
+        bt_set_toast(mut app, win_id, "Failed to start shell", now_ns)
+        return
+    }
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+}
+
+/// Lets go of what a pane shows, leaving its place in the layout. Its kept
+/// program ends only when `end` says so.
+priv fn bt_take_pane(mut app: BtApp, wi: u64, pi: u64, end: bool, mux: view BtMux) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+    bt_clear_win_pointer_state(mut app.wins[wi])
+    let removed: Option<BtPaneEntry> = app.wins[wi].model.panes.try_remove(pi)
+    let mux_id: u64 = 0u64
+    if move removed is .Some(entry) {
+        let BtPaneEntry { state, mux_id: mid, kept, .. } = move entry
+        if end && !kept.is_empty() { app.to_end.push(kept) }
+        mux_id = mid
+        state.release_gpu_media(mut app.wins[wi].sh)
+    }
+    if mux_id != 0u64 { bt_remove_pty(mut app, mux_id, mux) }
+}
+
+/// Whether the person asked for this pane to stay when its program ends well.
+priv fn bt_stays(app: BtApp, win_id: u64, pane: PaneId) -> bool {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return false }
+    bt_has_name(app.extra.stays.view_of(), app.wins[wi].model.panes[pi].kept)
+}
+
+priv fn bt_toggle_stays(mut app: BtApp, win_id: u64, now_ns: u64) {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() { bt_set_toast(mut app, win_id, "This pane's program ends with the pane", now_ns); return }
+    for i in 0u64..app.extra.stays.len() {
+        if app.extra.stays[i] != kept { continue }
+        let _ = app.extra.stays.try_remove(i)
+        bt_set_toast(mut app, win_id, "The pane closes when its program ends", now_ns)
+        return
+    }
+    app.extra.stays.push(kept)
+    bt_set_toast(mut app, win_id, "The pane stays when its program ends", now_ns)
+}
+
+/// A program as `keep list --json` tells it.
+@derive(std.Json)
+priv struct BtProgram {
+    name: str, attached: bool, cwd: str, words: Vec<str> = [],
+    state: str = "", said: str = "", title: str = "", pid: u64 = 0u64,
+}
+
+priv fn bt_programs(app: BtApp) -> Vec<BtProgram> needs { std.sys.Process } {
+    let out: Vec<BtProgram> = Vec.new<BtProgram>()
+    if app.keep_bin.is_empty() { return out }
+    let cmd: std.sys.Command = std.sys.command(app.keep_bin)
+    cmd.args = ["list", "--json"]
+    cmd.timeout_ns = 5_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .Some(said) {
+        let read = try std.json.decode<Vec<BtProgram>>(said.stdout)
+        if read is .Ok(all) { for k in all { out.push(k.clone()) } }
+    }
+    out
+}
+
+/// A pane set aside: its program runs on, and no tab shows it.
+@derive(std.Json)
+priv struct BtParked { name: str, cwd: str, title: str }
+
+priv fn bt_parked(dir: str) -> Vec<BtParked> needs { std.sys.Fs } {
+    let out: Vec<BtParked> = Vec.new<BtParked>()
+    if dir.is_empty() { return out }
+    let text: str = std.sys.Fs.read_text(std.path.join(dir, "parked.json")) ?? return out
+    let read = try std.json.decode<Vec<BtParked>>(text)
+    if read is .Ok(all) { for p in all { out.push(p.clone()) } }
+    out
+}
+
+priv fn bt_write_parked(dir: str, all: Vec<BtParked>) needs { std.sys.Fs, std.Log } {
+    if bt_make_state_dir(dir) { bt_write_file(std.path.join(dir, "parked.json"), std.json.encode(all)) }
+}
+
+priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+    if app.wins[wi].model.panes[pi].kept.is_empty() || !app.wins[wi].model.panes[pi].running || app.extra.dir.is_empty() {
+        bt_set_toast(mut app, win_id, "Only a kept program that runs can be parked", now_ns)
+        return
+    }
+    if app.wins[wi].model.ws.tabs.len() == 1u64 && ly_pane_count(app.wins[wi].model.ws.tabs[0u64]) == 1u64 {
+        bt_set_toast(mut app, win_id, "The last pane stays", now_ns)
+        return
+    }
+    let all: Vec<BtParked> = bt_parked(app.extra.dir)
+    all.push(BtParked { name: app.wins[wi].model.panes[pi].kept.clone(), cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone() })
+    bt_write_parked(app.extra.dir, all)
+    bt_take_pane(mut app, wi, pi, false, mux)
+    let _ = ly_close_pane(mut app.wins[wi].model.ws, pane)
+    bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+    bt_set_toast(mut app, win_id, "Parked; its program runs on", now_ns)
+}
+
+/// Shows a parked program again, beside the pane with the keyboard.
+priv fn bt_unpark(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let all: Vec<BtParked> = bt_parked(app.extra.dir)
+    let left: Vec<BtParked> = Vec.new<BtParked>()
+    let cwd: Option<str> = .None
+    for p in all { if p.name == name { cwd = .Some(p.cwd.clone()) } else { left.push(p.clone()) } }
+    let .Some(folder) = cwd else { return .Err("nothing is parked as $name") }
+    bt_write_parked(app.extra.dir, left)
+    let runs: bool = false
+    for k in bt_programs(app) { if k.name == name { runs = true } }
+    if !runs { return .Err("its program has ended") }
+    app.to_show.clear()
+    app.to_show.push(BtKept { name: name.clone(), attached: false, cwd: folder })
+    bt_exec_split(mut app, win_id, SplitDir.Horizontal, "", mux, now_ns)
+    app.to_show.clear()
+    .Ok(())
+}
+
+/// The parked panes, those that need the person first.
+priv fn bt_parked_cards(app: BtApp) -> str needs { std.sys.Fs, std.sys.Process } {
+    let programs: Vec<BtProgram> = bt_programs(app)
+    let parked: Vec<BtParked> = bt_parked(app.extra.dir)
+    let out: str = ""
+    for want in ["blocked", "done", "error", "working", "idle", ""] {
+        for p in parked {
+            let state: str = "ended"
+            let said: str = ""
+            for k in programs { if k.name == p.name { state = k.state.clone(); said = k.said.clone() } }
+            if state != want { continue }
+            let how: str = if state.is_empty() { "" } else { "  [$state${if said.is_empty() { "" } else { ": $said" }}]" }
+            out.push("${p.name}  ${p.cwd}  ${p.title}$how\n")
+        }
+    }
+    for p in parked {
+        let runs: bool = false
+        for k in programs { if k.name == p.name { runs = true } }
+        if !runs { out.push("${p.name}  ${p.cwd}  ${p.title}  [ended]\n") }
+    }
+    out
+}
+
+/// The program a pane shows and all it has started, as `ps` sees them.
+priv fn bt_processes(app: BtApp, kept: str) -> Result<str, str> needs { std.sys.Process } {
+    let root: u64 = 0u64
+    for k in bt_programs(app) { if k.name == kept { root = k.pid } }
+    if root == 0u64 { return .Err("its program has ended") }
+    let cmd: std.sys.Command = std.sys.command("ps")
+    cmd.args = ["-A", "-o", "pid=,ppid=,pcpu=,rss=,command="]
+    cmd.timeout_ns = 10_000_000_000u64
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = ran else { return .Err("cannot run ps") }
+    let lines: Vec<str> = std.text.lines(out.stdout)
+    let pids: Vec<u64> = Vec.new<u64>()
+    let parents: Vec<u64> = Vec.new<u64>()
+    let rows: Vec<str> = Vec.new<str>()
+    for l in lines {
+        let words: Vec<str> = std.text.split_whitespace(l)
+        if words.len() < 5u64 { continue }
+        pids.push(bt_number(words[0u64]) ?? 0u64)
+        parents.push(bt_number(words[1u64]) ?? 0u64)
+        let command: str = words[4u64].clone()
+        for i in 5u64..words.len() { command.push(" "); command.push(words[i]) }
+        rows.push("${words[0u64]}  ${words[2u64]}%  ${(bt_number(words[3u64]) ?? 0u64) / 1024u64} MB  $command")
+    }
+    let said: str = ""
+    let next: Vec<u64> = [root]
+    let depth: Vec<u64> = [0u64]
+    while !next.is_empty() {
+        let pid: u64 = next.try_remove(next.len() - 1u64) ?? 0u64
+        let deep: u64 = depth.try_remove(depth.len() - 1u64) ?? 0u64
+        for i in 0u64..pids.len() {
+            if pids[i] != pid { continue }
+            for _ in 0u64..deep { said.push("  ") }
+            said.push("${rows[i]}\n")
+        }
+        let j: u64 = pids.len()
+        while j > 0u64 {
+            j -= 1u64
+            if parents[j] == pid && pids[j] != pid { next.push(pids[j]); depth.push(deep + 1u64) }
+        }
+    }
+    .Ok(said)
+}

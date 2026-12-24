@@ -34,6 +34,8 @@ priv struct BtExtra {
     door: i32 = -1i32,
     wake: Vec<ui.FdWake> = [],
     wake_win: u64 = 0u64,
+    /// Kept programs whose pane stays when they end well.
+    stays: Vec<str> = [],
 }
 
 priv fn bt_state_dir() -> str needs { std.sys.Env } {
@@ -85,6 +87,7 @@ priv fn bt_remove_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.
 priv fn bt_claimed(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new<str>()
     for name in bt_stored_sessions(dir) { if bt_read_session(dir, name) is .Some(w) { bt_kept_in(w, mut out) } }
+    for p in bt_parked(dir) { out.push(p.name.clone()) }
     out
 }
 
