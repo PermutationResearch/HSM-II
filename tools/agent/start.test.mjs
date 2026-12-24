@@ -28,6 +28,8 @@ function lab(t) {
     ...process.env,
     AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),
+    // An Ollama of this computer is not part of the test.
+    OLLAMA_HOST: "127.0.0.1:9",
   };
   const run = (args, more = {}) =>
     spawnSync(BIN, args, { cwd: src, encoding: "utf8", env: { ...env, ...more } });
@@ -303,15 +305,14 @@ test("clip uploads to our relay after yes", async (t) => {
     await new Promise((r) => setTimeout(r, 50));
   const file = join(l.root, "rec");
   writeFileSync(file, "hello from the recording\n");
-  const out = execFileSync(
-    "script",
-    ["-qec", `${BIN} clip ${file} --server ${url} -t Demo`, "/dev/null"],
-    {
-      env: l.env,
-      input: "yes\n",
-      encoding: "utf8",
-    },
-  );
+  // Through a pipe of the shell: a Mac's `script` takes no socket, as Node gives.
+  const words = [BIN, "clip", file, "--server", url, "-t", "Demo"].join(" ");
+  const line =
+    process.platform === "darwin" ? `-q /dev/null ${words}` : `-qec '${words}' /dev/null`;
+  const out = execFileSync("/bin/sh", ["-c", `(sleep 2; echo yes) | script ${line}`], {
+    env: l.env,
+    encoding: "utf8",
+  });
   const at = out.match(/http:\/\/127\.0\.0\.1:\d+\/clips\/[0-9a-f]{32}/)[0];
   assert.equal(await (await fetch(at)).text(), "Demo\nhello from the recording\n");
 });

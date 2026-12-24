@@ -92,6 +92,8 @@ export async function lab(t, steps) {
     AGENT_API_KEY: "k-1",
     CODE_INDEX_DB: join(root, "index.sqlite"),
     TERN_PANE: "",
+    // An Ollama of this computer is not part of the test.
+    OLLAMA_HOST: "127.0.0.1:9",
     HSM_COMPANY_OS_NATIVE_GUARD_HOOK: "",
   };
   const words = (...more) => [
