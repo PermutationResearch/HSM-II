@@ -277,7 +277,7 @@ priv fn chat_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
 
 /// Puts the fields of `more` in place of, or beside, those of a request.
 /// Within an object, too, so that one field can be added.
-priv fn with_more(body: str, more: std.json.Value) -> str {
+pub fn with_more(body: str, more: std.json.Value) -> str {
     let out = body.clone()
     for k in names_in(more) {
         let v = std.json.Value.parse(out) ?? return body.clone()

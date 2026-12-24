@@ -1018,7 +1018,8 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             for p in hook { loaded.push(p.clone()) }
             for p in trusted_extension { loaded.push(p.clone()) }
             if !worktree.is_empty() && !(resume.is_empty() && from.is_empty() && !restore) { fail Failed { why: "--worktree starts a new chat" } }
-            let dir = if worktree.is_empty() { dir.clone() } else { own_copy(dir, worktree, "", [])? }
+            let fresh = resume.is_empty() && from.is_empty() && !restore && say.is_empty() && !acp && !json
+            let dir = if !worktree.is_empty() { own_copy(dir, worktree, "", [])? } else if fresh { wt_on_start(dir)? } else { dir.clone() }
             let set = settings(std.sys.Fs.resolve(dir)?, profile)?
             let instead = if !system.is_empty() && (std.sys.Fs.exists(system) ?? false) { std.sys.Fs.read_text(system) ?? "" } else { system.clone() }
             let open = web || (match set.value("chat", "web") { .Some(x) => x.as_bool() ?? false, .None => false })
@@ -1027,7 +1028,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
                 model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: outer_or(set.word(engine, "chat", "engine", ""), set.word(url, "chat", "url", "")), budget: set.number(budget, "chat", "budget", set.number(-1.0, "session", "maxCost", 5.0)), warn: set.number(warn, "chat", "warn", set.number(-1.0, "session", "warnCost", 0.0)), minutes: set.number(minutes, "chat", "minutes", 0.0).to_u64(), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
                 servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set, extensions: loaded, notes, flags: flag.clone(), natives: natives.clone(),
             }
-            if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
+            let code = if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
+            wt_on_exit(dir)?
+            code
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir } => pack(PackWords { what: what.clone(), from: from.clone(), more: more.clone(), force, scope: scope.clone(), dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,

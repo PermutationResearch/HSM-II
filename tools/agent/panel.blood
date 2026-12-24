@@ -130,7 +130,7 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
 priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
     let git = std.sys.command("git")
-    for a in ["-C", t.kept.root.clone(), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
+    for a in ["-C", git_home(t.kept.root), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
     git.stdout = .Capture
     git.stderr = .Null
     git.timeout_ns = 2_000_000_000

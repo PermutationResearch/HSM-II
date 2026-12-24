@@ -13,6 +13,8 @@ pub struct Ask {
     pub prefill: str = ""
     /// The approval a module may answer in the person's place.
     pub approval: str = ""
+    /// `tools.approvalKeys` strict: leave is given by Ctrl+Enter, refused by Esc.
+    pub strict: bool = false
     /// For `custom`, what a module drew, and which drawing of it.
     pub lines: Vec<str> = []
     pub frame: u64 = 0
@@ -177,7 +179,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let show: str = std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")
     show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
-    show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
+    show.push(if q.kind == "allow" && q.strict { "\x1b[2m  Ctrl+Enter yes · Esc no\x1b[0m\r\n" } else if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
     if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h")) is .Err(_) { return .None }
     let open = std.path.join(at, "asked.json")
     let far = std.path.join(at, "asked.answer")
@@ -227,6 +229,12 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         // One key is enough for leave.
         let one = picked_key(std.text.from_utf8_lossy(bytes.view_of()))
         if q.kind == "allow" && one == "@approve" { said = .Some("y"); break }
+        // Strict: nothing that is typed without meaning it answers.
+        if q.kind == "allow" && q.strict {
+            if one == "\x1b" { said = .Some("n"); break }
+            if one == "\x03" || one == "\x04" { std.sync.Shared.with_mutex(typed) { mut t => { t.push(3) } }; break }
+            continue
+        }
         if q.kind == "allow" && line.text.is_empty() && (one == "y" || one == "a") { said = .Some(one); break }
         if q.kind == "ask" && (one == "@hide" || hidden && one == "\r") {
             hidden = !hidden
@@ -489,7 +497,7 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
     let shown: str = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
     if rule.starts_with("prompt:") { shown.push(" (${rule[7..rule.len()]})") }
     let given: Option<str> = if Person.there() { ext_approval(s.desk(), name, input, shown)? } else { .None }
-    let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking") }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
+    let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking"), strict: knob_word(s.root, "tools", "approvalKeys", "default") == "strict" }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
     let word = std.text.lower(std.text.trim(said))
     if given is .None && Person.there() { ext_approved(s.desk(), name, input, word == "y" || word == "yes" || word == "a" || word == "always")? }
     if word == "y" || word == "yes" { return }

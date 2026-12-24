@@ -49,6 +49,7 @@ pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str)
         extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")
         for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
     }
+    extra.push(git_home_note(k.root))
     let ours = "You are a coding agent talking with the person whose project this is, in a terminal. Do what they ask, no more, and answer briefly in plain text.
 
 You work in ${k.root} itself, not in a copy, and others may be working there too: never undo or overwrite changes you did not make. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the folder or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; say what was refused.

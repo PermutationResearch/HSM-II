@@ -64,7 +64,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
-    let tools: str = "${s.functions(far)}${context_offer(s)}"
+    let tracing = intent_on(s.root)
+    let tools: str = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}")
     let turning = Turning {}
     let reminded = false
     let total = Usage {}
@@ -84,7 +85,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if unsaved.is_empty() { me.within()? }
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
-        if Addons.on() { tools = "${s.functions(far)}${context_offer(s)}" }
+        if Addons.on() { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
         let (going, offered) = me.as_begun(mut messages, tools)
         let got = if ext_hears(m.desk, "context") {
@@ -216,7 +217,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
             let text: str = "Not done: the person stopped it"
             if !Halt.asked() {
-                v.call(c.function.name, c.function.arguments)?
+                let (asked_with, why) = intent_taken(tracing, c.function.arguments)
+                if !why.is_empty() { v.say("$DIM${plain(why)}$OFF\n")? }
+                v.call(c.function.name, asked_with)?
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if a.stopped is .Some(x) && x.0 == c.id {
