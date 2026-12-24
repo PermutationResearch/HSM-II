@@ -210,10 +210,10 @@ test("links are clickable, tagged by Alt-O, opened by a letter or a click", asyn
       [PROMPT, "go\r"],
       ["tokens", ESC + "o"],
       ["[b]", "b"],
-      ["opened https://bare.example/b", ESC + "o"],
+      ["opening https://bare.example/b", ESC + "o"],
       ["[a]", "a"],
-      ["opened https://docs.example/a", mouse(0, 10, 5) + mouse(0, 10, 5, "m")],
-      ["opened https://docs.example/a", "\x04"],
+      ["opening https://docs.example/a", mouse(0, 10, 5) + mouse(0, 10, 5, "m")],
+      ["opening https://docs.example/a", "\x04"],
     ],
     env,
   );
@@ -224,6 +224,28 @@ test("links are clickable, tagged by Alt-O, opened by a letter or a click", asyn
     opened(l),
     "https://bare.example/b\nhttps://docs.example/a\nhttps://docs.example/a\n",
   );
+});
+
+test("only web addresses reach the browser, and each is shown whole first", async (t) => {
+  const long = `https://docs.example/${"a".repeat(200)}/end`;
+  const l = await lab(t, [{ say: `see [local](file:///etc/passwd) and [docs](${long})` }]);
+  settings(l, { screen: "inline", hyperlinks: "always" });
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["tokens", "/links file:///etc/passwd\r"],
+      ["only addresses of the web", "/links javascript:alert(1)\r"],
+      ["only addresses of the web", "/links\r"],
+      ["Open which link?", "1\r"],
+      ["opening https://", "\x04"],
+    ],
+    opener(l),
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(opened(l), `${long}\n`);
+  assert.doesNotMatch(r.out, /\x1b\]8;;file:/);
+  const listed = r.out.slice(r.out.indexOf("Open which link?"));
+  assert.ok(listed.indexOf(long) < listed.indexOf("opening "), "whole, and before it opens");
 });
 
 test("showLinkUrl off hides an address only where the label leads there", async (t) => {

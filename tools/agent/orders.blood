@@ -123,13 +123,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/chats" => t.list(rest, v)?,
         "/tree" => { let way = t.tree(rest, mut v)?; if !way.nowhere() { return .Go { way } } },
         "/label" => t.label(rest)?,
-        "/resume" if rest.is_empty() && v.screen => {
-            let all = earlier(t.kept.root)
-            let rows: Vec<str> = []
-            for n in all { rows.push("${n[5..13]}  ${title_of(n)}") }
-            let got = choose_one("Go to ·", rows, "", 0) ?? return .Stay
-            return .Go { way: Way { name: all[got.at].clone() } }
-        },
+        "/resume" if rest.is_empty() && v.screen => return t.pick_chat(v)?,
         "/resume" => return .Go { way: Way { name: meant(t.kept.root, if rest.is_empty() { "last" } else { rest })? } },
         "/fork" => {
             if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
@@ -213,13 +207,39 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
                 return .Stay
             }
-            if !rest.is_empty() { let name = if rest == "next" { t.next_model()? } else { t.model_named(rest)? }; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
+            let name: str = rest.clone()
+            // `pick` takes one from a list with the arrow keys.
+            if rest == "pick" {
+                let all = if t.kept.engine is .Local && v.screen { choose(t.kept.model, t.kept.url)?.place.offered(200)? } else { [] }
+                if all.is_empty() { return t.command("/model", "", mut v)? }
+                let at: u64 = 0
+                for k in 0..all.len() { if all[k] == t.kept.model { at = k } }
+                let got = choose_one("Model ·", all, "", at) ?? return .Stay
+                name = all[got.at].clone()
+            }
+            if !name.is_empty() { name = if name == "next" || name == "prev" { t.next_model(name == "prev")? } else { t.model_named(name)? }; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
             v.say("${DIM}model: ${if t.kept.model.is_empty() { "the engine's own" } else { plain(t.kept.model) }}$OFF\n")?
         },
         "/think" => {
             for c in 0..rest.len() { if rest.byte(c) < 97 || rest.byte(c) > 122 { fail Failed { why: "that is a word such as low or high" } } }
-            if !rest.is_empty() { t.kept.think = if rest == "default" { "" } else { rest.clone() }; t.mind.think = t.kept.think.clone(); t.settle()? }
+            let word: str = rest.clone()
+            if word == "next" {
+                let levels: [str; 6] = ["", "minimal", "low", "medium", "high", "xhigh"]
+                let at: u64 = 0
+                for k in 0..6 { if levels[k] == t.kept.think { at = (k + 1) % 6 } }
+                word = if at == 0 { "default" } else { levels[at].clone() }
+            }
+            if !word.is_empty() { t.kept.think = if word == "default" { "" } else { word.clone() }; t.mind.think = t.kept.think.clone(); t.settle()? }
             v.say("${DIM}thinking: ${if t.kept.think.is_empty() { "the engine's default" } else { t.kept.think }}$OFF\n")?
+        },
+        "/activity" => {
+            v.activity = match v.activity { "detailed" => "concise", "concise" => "hidden", _ => "detailed" }
+            v.say("${DIM}tool calls: ${v.activity}$OFF\n")?
+        },
+        "/paste-text" => {
+            let ran = try { talk(text_paster(), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
+            if ran.code != 0 || ran.text.is_empty() { fail Failed { why: "there is no text on the clipboard" } }
+            t.draft = ran.text.clone()
         },
         "/plan" => {
             if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
@@ -502,6 +522,39 @@ priv fn to_clipboard(text: str) needs { Machine } fails { Failed } {
 }
 
 /// Puts the picture on the clipboard in a file, and gives back where it is.
+/// `/resume`: the chats of this folder, pinned ones first.
+priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let at: u64 = 0
+    while true {
+        let all: Vec<str> = []
+        let rows: Vec<str> = []
+        for pinned in [true, false] {
+            for n in earlier(t.kept.root) {
+                if ((try kept_of(n)) is .Ok(k) && k.pinned) != pinned { continue }
+                all.push(n.clone())
+                rows.push("${if pinned { "*" } else { " " }} ${n[5..13]}  ${title_of(n)}")
+            }
+        }
+        let got = choose_one("Go to · Delete deletes, Alt-K pins, Alt-Shift-K unpins ·", rows, "+\x1b[3~\x1bk\x1bK", at) ?? return .Stay
+        at = got.at
+        let name = all[got.at].clone()
+        if got.key == "\r" || got.key.is_empty() { return .Go { way: Way { name } } }
+        if got.key == "\x1b[3~" {
+            if name == t.name { v.say("${DIM}that is this chat$OFF\n")?; continue }
+            let sure = choose_one("Delete ${title_of(name)}? ·", ["no", "yes, delete it"], "", 0) ?? continue
+            if sure.at == 1 { let _ = try std.sys.Fs.remove_tree(desk_of(name)) }
+            continue
+        }
+        let pin = got.key == "\x1bk"
+        if name == t.name { t.kept.pinned = pin; t.settle()? } else {
+            let k = kept_of(name)?
+            k.pinned = pin
+            let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(k))
+        }
+    }
+    .Stay
+}
+
 pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
     let ran = try { talk(paster(path), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }

@@ -639,8 +639,18 @@ The screen and its keys follow omp's settings of the same names: `statusLine`
 for spelling, emoji, speech, dictation and live voice beside ours. The chat takes
 `--motion`, `--spinner-interval`, `--max-fps`, `--hide-thinking`,
 `--no-extensions`, `--hook` and `--trusted-extension` (only those files load). A
-`keybindings.yml` in our settings folder moves the keys of editing and of our
-commands; it names those it cannot bind.
+`keybindings.yml` in our settings folder moves the keys of editing, of lists and
+questions, and of our commands; it names those it cannot bind.
+
+Out of the box the keys are omp's: words by Alt-Left and Alt-Right, Ctrl-Y and
+Alt-Y put back what was cut, Ctrl-- undoes, Ctrl-] jumps to a letter,
+Alt-Shift-L and Alt-Shift-C copy the line or the draft, Alt-L draws anew, Ctrl-P
+goes to the next model and Alt-M or Alt-P picks one, Shift-Tab changes how much
+to think, Alt-Shift-V pastes the clipboard. Ctrl-Enter or Ctrl-Q during an answer
+queues what you typed, Alt-Up right after takes it back; at a question of leave
+they approve. Alt-H folds a question and Alt-N adds a note to the answer. In
+`/resume`, Delete deletes a chat and Alt-K pins it. A chord a terminal cannot
+tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and

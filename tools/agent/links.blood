@@ -31,8 +31,9 @@ priv fn Talk.follow_link(mut t: Talk, url: str, schemes: [str], mut v: View) nee
         t.ext_show(v)?
         return
     }
+    // The whole address, before anything opens it.
+    v.say("${DIM}opening ${plain(url)}$OFF\n")?
     open_address(url)?
-    v.say("${DIM}opened ${plain(url)}$OFF\n")?
 }
 
 /// `/links`: follows the address given, else offers those of the replies.
@@ -55,7 +56,7 @@ pub fn Talk.links(mut t: Talk, given: str, mut v: View) needs { Machine, std.sys
     if found.is_empty() { v.say("${DIM}no link in the replies$OFF\n")?; return }
     // The address is shown: a label alone may say anything.
     let choices: Vec<str> = []
-    for f in found { if choices.len() < 9 { choices.push(one_line(if f.0 == f.1 { f.1.clone() } else { "${f.0}  ${f.1}" }, 150)) } }
+    for f in found { if choices.len() < 9 { choices.push(plain(if f.0 == f.1 { f.1.clone() } else { "${one_line(f.0, 80)}  ${f.1}" })) } }
     let said = Person.ask(Ask { kind: "ask", text: "Open which link?", choices: choices.clone() }) ?? return
     for i in 0..choices.len() {
         if choices[i] != said { continue }
