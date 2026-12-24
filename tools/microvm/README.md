@@ -222,10 +222,11 @@ A team has its own sandboxes, snapshots, volumes, secrets, events, webhooks and
 keys, in `MICROVM_HOME/t/ID`; the key of one opens nothing of another. The
 server's own key and the CLI are the operator's team, `local`
 (`MICROVM_HOME=.../t/ID microvm list` looks into another). Images and templates
-are kept once: what the operator made every team may use, what a team made only
-it may, unless it is public. Names are one space for all teams, so a public
-template is named as the operator's are; there is nothing like vibemon's system
-teams to set. Deleting a team stops its sandboxes and removes all
+are kept once: what the operator made every team may use. What a team made only
+it may, unless it is public: others then start from it as `TEAM/NAME`, or by its
+bare name if `microvm team set-system ID` made the team a system team
+(`unset-system` undoes it). Unlike vibemon, two teams cannot each have a template
+of the same name. Deleting a team stops its sandboxes and removes all
 it had.
 
 ### Signing in

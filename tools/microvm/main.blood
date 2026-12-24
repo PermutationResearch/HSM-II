@@ -21,7 +21,8 @@ priv struct Cli { priv command: Command }
 @derive(cli.Command)
 priv enum Command {
     /// Teams on the server: create NAME [MOST-SANDBOXES], list, block ID,
-    /// unblock ID, limit ID NAME=NUMBER..., key ID NAME, delete ID.
+    /// unblock ID, limit ID NAME=NUMBER..., set-system ID, unset-system ID,
+    /// key ID NAME, delete ID.
     Team {
         @cli.Command(positional: true)
         what: str,
@@ -498,6 +499,8 @@ priv fn team_command(what: str, words: Vec<str>) needs { Stay, Door } fails { Re
         "list" => for t in teams() { std.sys.Stdio.write_out("${t.id}  ${t.name}${if t.blocked { "  blocked" } else { "" }}\n")? },
         "block" => block_team(first, true)?,
         "unblock" => block_team(first, false)?,
+        "set-system" => set_system(first, true)?,
+        "unset-system" => set_system(first, false)?,
         "delete" => remove_team(first)?,
         "limit" => limit_team(first, words[1..words.len()])?,
         "key" => {
@@ -506,7 +509,7 @@ priv fn team_command(what: str, words: Vec<str>) needs { Stay, Door } fails { Re
             let (_, value) = add_key(words.get(1u64) ?? "")?
             std.sys.Stdio.write_out("$value\n")?
         },
-        _ => fail Refused { why: "say create, list, block, unblock, limit, key or delete" },
+        _ => fail Refused { why: "say create, list, block, unblock, limit, set-system, unset-system, key or delete" },
     }
 }
 

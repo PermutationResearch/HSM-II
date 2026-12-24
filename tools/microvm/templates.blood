@@ -92,6 +92,22 @@ pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
     fail Refused { why: "there is no template $text" }
 }
 
+/// The template that the team in use means by `text`, if it may start from it.
+/// Another team's public template goes by TEAM/NAME, and by its bare name only
+/// when that team is a system team.
+pub fn usable_template(text: str) -> Option<str> needs { Stay } fails { Refused } {
+    let team = current_team()
+    let p = std.text.split_once(text, "/") ?? std.text.Pair { before: "", after: text.clone() }
+    let real = resolve_template(p.after)?
+    let t = template_info(real)
+    let theirs = !t.team.is_empty() && t.team != team
+    let named_so = !p.before.is_empty() && theirs && team_of(t.team).name == p.before
+    // A name with a slash that names no team is a name of its own.
+    if !p.before.is_empty() && !named_so { return usable_template(name_from(text))? }
+    if team.is_empty() || !theirs { return .Some(real) }
+    if t.isPublic && (named_so || team_of(t.team).system) { .Some(real) } else { .None }
+}
+
 /// Whether the team in use may use this template, or change it.
 pub fn may_use(name: str) -> bool needs { Stay } {
     let t = template_info(name)

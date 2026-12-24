@@ -8,6 +8,8 @@ pub struct Team {
     pub id: str = ""
     pub name: str = ""
     pub blocked: bool = false
+    /// Its public templates are known to every team by their bare names.
+    pub system: bool = false
     /// The most sandboxes it may have at once; 0 for no limit.
     pub maxSandboxes: u64 = 0u64
     /// And the most builds at once, and of each sandbox the most CPUs, memory,
@@ -95,6 +97,17 @@ pub fn limit_team(id: str, words: [str]) needs { Stay } fails { Refused, std.sys
             }
         }
         all[i] = t
+        note_teams(all)?
+        return
+    }
+    fail Refused { why: "there is no team $id" }
+}
+
+pub fn set_system(id: str, system: bool) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all = teams()
+    for i in 0..all.len() {
+        if all[i].id != id { continue }
+        all[i].system = system
         note_teams(all)?
         return
     }

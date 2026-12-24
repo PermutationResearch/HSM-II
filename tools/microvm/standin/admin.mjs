@@ -368,6 +368,33 @@ require("https")
   assert.equal(bad.status, 400);
   await sandbox.kill();
 });
+await step("public templates, and a system team's bare names", async () => {
+  const one = cli("team", "create", "makers");
+  const maker = { "X-API-KEY": cli("team", "key", one, "ci") };
+  const user2 = { "X-API-KEY": cli("team", "key", cli("team", "create", "users"), "ci") };
+  const made = await api("POST", "/v3/templates", maker, { name: "shared" });
+  const at = `/templates/shared/builds/${made.json.buildID}`;
+  await api("POST", `/v2${at}`, maker, { fromImage: "base", steps: [] });
+  for (let i = 0; i < 50; i++) {
+    if ((await api("GET", `${at}/status`, maker)).json.status === "ready") break;
+    await pause(200);
+  }
+  const start = async (templateID) => {
+    const r = await api("POST", "/sandboxes", user2, { templateID, timeout: 30 });
+    if (r.status === 201) await api("DELETE", `/sandboxes/${r.json.sandboxID}`, user2);
+    return r.status;
+  };
+  // Private: no other team starts from it, by either name.
+  assert.equal(await start("shared"), 404);
+  assert.equal(await start("makers/shared"), 404);
+  await api("PATCH", "/templates/shared", maker, { public: true });
+  assert.equal(await start("shared"), 404);
+  assert.equal(await start("makers/shared"), 201);
+  cli("team", "set-system", one);
+  assert.equal(await start("shared"), 201);
+  cli("team", "unset-system", one);
+  assert.equal(await start("shared"), 404);
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);
