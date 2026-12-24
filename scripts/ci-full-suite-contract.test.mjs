@@ -1018,3 +1018,61 @@ test("script runners verify Beads before executing or publishing it", (t) => {
   assert.equal(invoked, "invoked");
   assert.deepEqual(readFileSync(join(directory, "br")), readFileSync(join(root, "br")));
 });
+
+test("script runners verify the Beads viewer before executing or publishing it", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_bv");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.match(step.env.BV_SHA256, /^[a-f0-9]{64}$/);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\ncat fixture.tgz\n", { mode: 0o755 });
+  writeFileSync(
+    join(root, "bv"),
+    '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "bv v0.26.0"\n',
+    {
+      mode: 0o755,
+    },
+  );
+  const archive = shell("tar czf fixture.tgz bv && shasum -a 256 fixture.tgz", root);
+  assert.equal(archive.status, 0, archive.stderr);
+  const run = (digest) =>
+    shell(step.run, root, {
+      ...step.env,
+      BV_SHA256: digest,
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: root,
+      GITHUB_PATH: output,
+      PATH: root + ":" + env.PATH,
+    });
+  assert.notEqual(run(step.env.BV_SHA256).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "", "unverified binary ran or entered PATH");
+  const verified = run(archive.stdout.split(" ")[0]);
+  assert.equal(verified.status, 0, verified.stderr);
+  const [invoked, directory] = readFileSync(output, "utf8").trim().split("\n");
+  assert.equal(invoked, "invoked");
+  assert.deepEqual(readFileSync(join(directory, "bv")), readFileSync(join(root, "bv")));
+});
+
+test("desktop-binding installs the toolchain the command bootstrap pins", () => {
+  const bootstrap = readFileSync(
+    new URL("./company-os-command-bootstrap.sh", import.meta.url),
+    "utf8",
+  );
+  const pinned = bootstrap.match(/export RUSTUP_TOOLCHAIN=(\S+) RUSTUP_AUTO_INSTALL=0/)?.[1];
+  assert.ok(pinned, "command bootstrap pins RUSTUP_TOOLCHAIN without auto-install");
+  const step = suiteSteps.find((candidate) =>
+    candidate.uses?.startsWith("dtolnay/rust-toolchain@"),
+  );
+  assert.ok(step, "suites install a Rust toolchain");
+  const toolchain = (id) => evaluate(step.with.toolchain, { matrix: { suite: { id } } });
+  assert.equal(
+    evaluate(step.if, { matrix: { suite: { id: "node:scripts:desktop-binding", kind: "node" } } }),
+    true,
+  );
+  assert.equal(toolchain("node:scripts:desktop-binding"), pinned);
+  assert.equal(toolchain("rust:workspace"), "stable");
+});
