@@ -137,6 +137,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         // Ours is a switch; omp's also says which chat, as `--restore=ID`.
         if name == "--restore" && has { words.push("--resume=$joined"); words.push("--restore"); continue }
         if name == "--no-tools" { no_tools = true; continue }
+        if name == "--no-ui" { env.push(("AGENT_NO_UI", "1")); continue }
         if name == "--from-claude" || name == "--from-codex" { return Start { words: ["sessions", "import", name[7..name.len()].clone()] } }
         if name == "--no-session" { words.push("--fleeting"); continue }
         if name == "--continue" || word == "-c" { words.push("--resume=last"); continue }

@@ -18,7 +18,7 @@ pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine, std.sys
     for c in ORDERS { commands.push("{\"name\":${std.json.encode(c.0[1..c.0.len()])},\"description\":${std.json.encode(c.1)},\"source\":\"builtin\"}") }
     for s in t.skills { commands.push("{\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.about)},\"source\":\"skill\"}") }
     let provider = if t.kept.engine is .Local { match (try choose(t.mind.model, t.mind.url)) { .Ok(c) => c.place.name.clone(), .Err(_) => "" } } else { "" }
-    let state = "{\"cwd\":${std.json.encode(t.kept.root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":$idle,\"columns\":${if screen { columns() } else { 80 }},\"rows\":${if screen { screen_rows() } else { 24 }},\"planning\":${t.shop.looking},\"linksOn\":${links_on(t.set)},\"model\":${std.json.encode(t.kept.model)},\"provider\":${std.json.encode(provider)},\"thinking\":${std.json.encode(t.kept.think)},\"sessionId\":${std.json.encode(t.name)},\"sessionName\":${std.json.encode(t.kept.title)},\"contextWindow\":${t.mind.room},\"contextTokens\":${t.mind.used()},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"allTools\":[${std.text.join(all, ",")}],\"commands\":[${std.text.join(commands, ",")}]}"
+    let state = "{\"cwd\":${std.json.encode(t.kept.root)},\"screen\":$screen,\"hasUI\":${Person.there() && std.sys.Env.var("AGENT_NO_UI") is .None},\"idle\":$idle,\"columns\":${if screen { columns() } else { 80 }},\"rows\":${if screen { screen_rows() } else { 24 }},\"planning\":${t.shop.looking},\"modes\":${t.ext_modes()},\"goal\":${std.json.encode(t.goal)},\"modeControl\":${memory_yes(t.set, "extensionHandlers", "modeControl")},\"planOn\":${memory_yes(t.set, "plan", "enabled")},\"goalOn\":${memory_yes(t.set, "goal", "enabled")},\"linksOn\":${links_on(t.set)},\"model\":${std.json.encode(t.kept.model)},\"provider\":${std.json.encode(provider)},\"thinking\":${std.json.encode(t.kept.think)},\"sessionId\":${std.json.encode(t.name)},\"sessionName\":${std.json.encode(t.kept.title)},\"contextWindow\":${t.mind.room},\"contextTokens\":${t.mind.used()},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"allTools\":[${std.text.join(all, ",")}],\"commands\":[${std.text.join(commands, ",")}]}"
     let _ = try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "ext-state.json"), state)
 }
 
@@ -55,6 +55,7 @@ pub fn Talk.ext_settle(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio,
             "shutdown" => t.first = "/quit",
             // These leave the chat, so they go in as if typed.
             "typed" => t.first = text,
+            "mode" => t.ext_mode(std.json.Value.parse(text) ?? std.json.Value.Null, mut v)?,
             "command" => {
                 let at = std.text.find(text, " ") ?? text.len()
                 let did = try t.command(text[0..at].clone(), std.text.trim(text[at..text.len()]), mut v)
@@ -63,6 +64,21 @@ pub fn Talk.ext_settle(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio,
             _ => {},
         }
     }
+}
+
+/// A mode a module entered or left through `ctx.sessionModes`, which checked
+/// that it may. Nothing is asked of the model by it.
+priv fn Talk.ext_mode(mut t: Talk, request: std.json.Value, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let was = t.ext_modes()
+    let enter = text_at(request, "action") == "enter"
+    match text_at(request, "mode") {
+        "plan" => t.lock(enter)?,
+        "vibe" => if enter != t.directing() { let _ = t.command("/vibe", "", mut v)? },
+        "goal" => { t.goal = if enter { one_line(text_at(request, "objective"), 2_000) } else { "" }; t.proof = ""; t.ext_goal()? },
+        "loop" => { t.again_ask = text_at(request, "prompt"); t.rounds = if enter { dig(request, ["limit"]).as_u64() ?? 1_000 } else { 0 }; t.every = 0; t.broke = false },
+        _ => return,
+    }
+    t.ext_moved(was)?
 }
 
 /// `session_before_shutdown`: a module may keep the chat open.
