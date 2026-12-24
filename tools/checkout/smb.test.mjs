@@ -77,7 +77,7 @@ test("smb tells a watcher what changed in a folder", { skip: !hasSmb }, async (t
   await until(/0002 b/);
 });
 
-test("smb keeps byte-range locks between clients", { skip: !hasTorture }, async (t) => {
+test("smb passes smbtorture's lock and notify tests", { skip: !hasTorture }, async (t) => {
   const { l, args } = await served(t);
   const tests = [
     "lock.rw-shared",
@@ -88,6 +88,17 @@ test("smb keeps byte-range locks between clients", { skip: !hasTorture }, async 
     "lock.context",
     "lock.async",
     "lock.zerobyteread",
+    "lock.valid-request",
+    "lock.unlock",
+    "lock.multiple-unlock",
+    "lock.zerobytelength",
+    "lock.cancel",
+    "lock.cancel-tdis",
+    "lock.cancel-logoff",
+    "notify.valid-req",
+    "notify.dir",
+    "notify.basedir",
+    "notify.rec",
     "notify.close",
   ];
   for (const name of tests) {

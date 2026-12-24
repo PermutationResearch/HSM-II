@@ -268,13 +268,14 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   Samba does.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
-- A watched folder is compared twice a second, so changes made at one go are told
-  together, and one made and undone between two looks is not told.
+- A watcher is told what SMB clients change as they do it: added, removed,
+  modified, renamed. What is done beside the server is found by comparing the
+  folder, twice a second while someone waits, so a file made and removed between
+  two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Tested on Linux with `smbclient` and `smbtorture`, not with the kernel's
-  `cifs`, macOS or Windows. Some of `smbtorture`'s lock and notice tests fail:
-  zero-length ranges, cancelling and unlocking in unusual orders, and the count
-  of records for many changes at once.
+- Tested on Linux with `smbclient` and `smbtorture`'s `smb2.lock` and
+  `smb2.notify` tests named in `smb.test.mjs`, not with the kernel's `cifs`,
+  macOS or Windows.
 
 ## Mounted checkouts
 
