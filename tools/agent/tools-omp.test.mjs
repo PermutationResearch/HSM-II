@@ -647,3 +647,150 @@ test("git.enabled false leaves the branch out of the status line", async (t) => 
     assert.equal(r.out.includes("· main"), enabled, r.out);
   }
 });
+
+test("todo takes one operation at a time and keeps one task in progress", async (t) => {
+  const { said } = await run(t, [
+    [
+      "todo",
+      {
+        op: "init",
+        list: [
+          { phase: "A", items: ["one", "two"] },
+          { phase: "B", items: ["three"] },
+        ],
+      },
+    ],
+    ["todo", { op: "done", task: "one" }],
+    ["todo", { op: "done", task: "nine" }],
+    ["todo", { op: "append", phase: "B", items: ["four"] }],
+    ["todo", { op: "drop", phase: "B" }],
+    ["todo", { op: "rm" }],
+  ]);
+  assert.match(said[0], /Remaining items \(3\):\n {2}- one \[in_progress\] \(A\)/);
+  assert.match(said[1], /two \[in_progress\][^]*Phase A: 1 of 2 closed[^]*\[x\] one/);
+  assert.match(said[2], /Errors: there is no task nine/);
+  assert.match(said[3], /three \[pending\] \(B\)[^]*four \[pending\]/);
+  assert.match(said[4], /\[-\] three\n {2}\[-\] four/);
+  assert.equal(said[5], "Todo list cleared.");
+});
+
+test("context_notes replaces its notebook, and manage_skill and learn take omp's words", async (t) => {
+  const body = "Run it twice.";
+  const { l, said } = await run(
+    t,
+    [
+      ["context_notes", {}],
+      ["context_notes", { text: "port 80" }],
+      ["context_notes", { text: "port 81" }],
+      ["context_notes", {}],
+      ["manage_skill", { action: "update", name: "twice", description: "d", body }],
+      ["manage_skill", { action: "create", name: " Twice ", description: "d", body }],
+      ["manage_skill", { action: "create", name: "twice", description: "d", body }],
+      [
+        "learn",
+        {
+          memory: "The port is 81.",
+          skill: { action: "update", name: "twice", description: "again", body },
+        },
+      ],
+    ],
+    { autolearn: { enabled: true } },
+  );
+  assert.ok(offered(l).some((f) => f.name === "learn"));
+  assert.match(said[0], /No context notes/);
+  assert.equal(said[3], "port 81");
+  assert.match(said[4], /there is no skill twice/);
+  assert.match(said[5], /saved/);
+  assert.match(said[6], /use update/);
+  assert.match(said[7], /kept|known|saved/);
+  assert.match(
+    readFileSync(join(l.root, "config", "skills", "twice", "SKILL.md"), "utf8"),
+    /again/,
+  );
+});
+
+test("wait blocks until a job ends, and says when there is nothing to wait for", async (t) => {
+  const { said } = await run(t, [
+    ["wait", {}],
+    ["bash", { command: "sleep 2; echo ripe", background: true, name: "fruit" }],
+    ["wait", {}],
+    ["wait", {}],
+  ]);
+  assert.equal(said[0], "Nothing to wait for");
+  assert.match(said[2], /ripe[^]*ended with 0/);
+  assert.equal(said[3], "Nothing to wait for");
+});
+
+test("checkpoint and rewind are offered when set, and rewind is asked for", async (t) => {
+  const l = await lab(t, [
+    { calls: [["checkpoint", { goal: "find the port" }]] },
+    { say: "forgot" },
+    { calls: [["rewind", { report: "it is 81" }]] },
+    { say: "done" },
+  ]);
+  config(l, { checkpoint: { enabled: true } });
+  await l.pipe("go\n");
+  const sent = JSON.stringify(l.asked.map((a) => a.body.messages));
+  assert.match(sent, /Checkpoint: find the port/);
+  assert.match(sent, /You MUST call rewind/);
+  assert.match(JSON.stringify(l.asked.at(-1).body.messages), /went back[^"]*it is 81/);
+});
+
+const FORM = `<form>
+<p>Before we deploy.</p>
+<fieldset><legend>Database</legend>
+<label><input type="radio" name="db" value="pg" checked> Postgres</label>
+<label><input type="radio" name="db" value="lite"> SQLite</label>
+</fieldset>
+<p>What else?</p>
+<input type="checkbox" name="extra" value="ci" id="ci"><label for="ci">CI</label>
+<input type="checkbox" name="extra" value="docs"> <label>Docs</label>
+<label>Replicas <input type="number" name="replicas" value="1" max="10"></label>
+<label>Name <input name="title" value="api" pattern="[a-z]+"></label>
+<input type="hidden" name="v" value="2">
+<booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card></booldeck>
+</form>`;
+
+test("ask walks a whole form in the terminal and checks each answer", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["Database", "2\r"],
+    ["What else?", "1, terraform\r"],
+    ["Replicas", "99\r"],
+    ["at most 10", "7\r"],
+    ["Name", "\r"],
+    ["Keep the logs?", "1\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /Other \(type your own\)/);
+  const said = answers(l)[0];
+  assert.match(said, /^User answers:\n/);
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+    db: "lite",
+    extra: ["ci", "terraform"],
+    replicas: 7,
+    title: "api",
+    v: "2",
+    logs: true,
+  });
+});
+
+test("a form nobody fills in submits what it holds after ask.timeout", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
+  config(l, { ask: { timeout: 1 } });
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const said = answers(l)[0];
+  assert.match(said, /^No answer before the timeout/);
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+    db: "pg",
+    replicas: 1,
+    title: "api",
+    v: "2",
+  });
+});

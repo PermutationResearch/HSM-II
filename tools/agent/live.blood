@@ -62,6 +62,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let unsaved = "$asked\n"
     let tools: str = "${s.functions(far)}${context_offer(s)}"
     let turning = Turning {}
+    let reminded = false
     let total = Usage {}
     let retried = false
     let rounds = Rounds {}
@@ -149,6 +150,14 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             if dig(r, ["content"]).as_str() is .Some(new) { a.said = new.clone() }
         }
         if ext_hears(m.desk, "message_end") { let _ = ext_emit(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
+        if !a.halted && a.calls.is_empty() && !turning.goal.is_empty() && !reminded {
+            reminded = true
+            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n{\"role\":\"user\",\"content\":${std.json.encode("<system-warning>You are in an active checkpoint. You MUST call rewind with your investigation findings before yielding.</system-warning>")}}"
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
         if a.halted || a.calls.is_empty() {
             let _ = ext_emit(m.desk, "turn_end", "{}")?
             let said = if a.said.is_empty() { "[stopped]" } else { a.said.clone() }
@@ -176,7 +185,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if sound is .Ok(_) {
-                    let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
+                    let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.result(c.function.name, text)?

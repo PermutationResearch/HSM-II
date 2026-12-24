@@ -420,6 +420,31 @@ test("an editor talks with it (Agent Client Protocol)", async (t) => {
   assert.equal(await w.end(), 0);
 });
 
+test("an editor that shows forms gets the whole form at once", async (t) => {
+  const html = `<form><p>Pick.</p><input type="radio" name="db" value="pg"><input type="radio" name="db" value="lite"><input type="number" name="n" required></form>`;
+  const l = await lab(t, [{ calls: [["ask", { html }]] }, { say: "done" }]);
+  const w = wired(l, "--acp");
+  const ask = (id, method, params) => w.send({ jsonrpc: "2.0", id, method, params });
+  ask(1, "initialize", { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } } });
+  await w.until((x) => x.id === 1);
+  ask(2, "session/new", { cwd: l.src, mcpServers: [] });
+  const { sessionId } = (await w.until((x) => x.id === 2)).result;
+  ask(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: "go" }] });
+  const form = await w.until((x) => x.method === "elicitation/create");
+  assert.equal(form.params.mode, "form");
+  assert.deepEqual(form.params.requestedSchema.properties.db.enum, ["pg", "lite"]);
+  assert.deepEqual(form.params.requestedSchema.required, ["n"]);
+  w.send({
+    jsonrpc: "2.0",
+    id: form.id,
+    result: { action: "accept", content: { db_other: "duck", n: 3 } },
+  });
+  await w.until((x) => x.id === 3);
+  const said = l.asked[1].body.messages.at(-1).content;
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), { db: "duck", n: 3 });
+  assert.equal(await w.end(), 0);
+});
+
 test("an answer must fit the schema", async (t) => {
   const l = await lab(t, [
     { say: 'Here: {"n": "three"}' },

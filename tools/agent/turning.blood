@@ -6,11 +6,36 @@ priv const CONTEXT_TOOL: str = r#",{"type":"function","function":{"name":"contex
 
 @derive(std.Json)
 priv struct ContextCall { action: str, text: str = "" }
+@derive(std.Json)
+priv struct CheckpointCall { goal: str = "", report: str = "" }
+
+/// omp's `checkpoint` and `rewind`: our mark and rewind under their names.
+priv const CHECKPOINT_TOOLS: str = r#",{"type":"function","function":{"name":"checkpoint","description":"Mark this place before a long exploration whose steps you will not need again. End it with `rewind`.","parameters":{"type":"object","required":["goal"],"properties":{"goal":{"type":"string","description":"What you are going to find out"}}}}},{"type":"function","function":{"name":"rewind","description":"Go back to the checkpoint and keep only `report`: every finding, file and line that matters.","parameters":{"type":"object","required":["report"],"properties":{"report":{"type":"string"}}}}}"#
 
 /// Where the model may go back to, and where it wants to go now.
-pub struct Turning { pub mark: u64 = 0, pub marking: bool = false, pub to: u64 = 0, pub fresh: bool = false, pub text: str = "" }
+pub struct Turning { pub mark: u64 = 0, pub marking: bool = false, pub to: u64 = 0, pub fresh: bool = false, pub text: str = "", pub goal: str = "" }
 
-pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } { if s.may_use("context") && !s.switched_off().contains("context") { CONTEXT_TOOL.clone() } else { "" } }
+pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out = if s.may_use("context") && !s.switched_off().contains("context") { CONTEXT_TOOL.clone() } else { "" }
+    if knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { out.push(CHECKPOINT_TOOLS) }
+    out
+}
+
+/// `checkpoint` or `rewind`, noted as `context` notes a mark or a rewind.
+pub fn Turning.hear_checkpoint(mut t: Turning, name: str, input: str) -> str fails { Failed } {
+    let c = given<CheckpointCall>(name, input)?
+    if name == "checkpoint" {
+        if !t.goal.is_empty() { fail Failed { why: "Checkpoint already active." } }
+        if std.text.trim(c.goal).is_empty() { fail Failed { why: "say the `goal`" } }
+        t.goal = c.goal.clone()
+        t.marking = true
+        return "Checkpoint: ${c.goal}\nFinish exploration and formulate findings."
+    }
+    if t.goal.is_empty() { fail Failed { why: "there is no checkpoint to rewind to" } }
+    let said = t.hear("{\"action\":\"rewind\",\"text\":${std.json.encode(c.report)}}")?
+    t.goal = ""
+    said
+}
 
 /// Notes what the model wants; it happens when all its calls are answered.
 pub fn Turning.hear(mut t: Turning, input: str) -> str fails { Failed } {

@@ -139,6 +139,8 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if !q.quiet && (!q.job.is_empty() || q.kind == "ask") { let _ = try std.sys.Stdio.write_out("\x1b]9;code agent is waiting for you\x07") }
     if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
     if q.kind == "custom" { return give_keys(q) }
+    // A terminal has no window for a whole form; its fields are asked instead.
+    if q.kind == "form" { return .None }
     let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
@@ -393,7 +395,7 @@ priv fn commands_in(line: str) -> Vec<str> {
 }
 
 /// The tools that change nothing here and send nothing out.
-priv const HARMLESS: [str; 12] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "notes", "job", "lsp"]
+priv const HARMLESS: [str; 13] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp"]
 
 /// Fails unless the action may go ahead, after asking where that is wanted.
 pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
@@ -439,7 +441,7 @@ priv fn fits_any(patterns: [str], text: str) -> bool {
 }
 
 @derive(std.Json)
-priv struct Question { question: str, choices: Vec<str> = [] }
+priv struct Question { question: str = "", choices: Vec<str> = [], html: str = "" }
 
 /// The model's own question to the person.
 pub fn Shop.ask_person(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
@@ -447,6 +449,8 @@ pub fn Shop.ask_person(s: Shop, input: str) -> str needs { Machine } fails { Fai
     if q.choices.len() > 9 { fail Failed { why: "at most 9 choices" } }
     let quiet = knob_word(s.root, "ask", "notify", "on") == "off"
     let wait = if s.looking { 0 } else { knob_number(s.root, "ask", "timeout", 0.0).to_u64() }
+    if !q.html.is_empty() { return s.ask_form(q.html, quiet, wait)? }
+    if q.question.is_empty() { fail Failed { why: "give `html`, or a `question`" } }
     let said = Person.ask(Ask { kind: "ask", text: q.question.clone(), choices: q.choices.clone(), quiet, wait }) ?? fail Failed { why: "nobody is there to answer; decide yourself, and say what you assumed" }
     if said.is_empty() { "[the person gave no answer]" } else { said }
 }
