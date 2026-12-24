@@ -101,3 +101,17 @@ pub fn answer_card(pane: str, words: str) -> str needs { Disk } fails { Failed }
     let _ = bterm_says(["answer", pane.clone(), words.clone()])?
     "Answered $pane"
 }
+
+/// A folder of another machine: folders lead further in.
+pub fn remote_folder(host: str, path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for line in std.text.lines(bterm_says(["remote", "files", host.clone(), path.clone()])?) {
+        if line.is_empty() { continue }
+        let name: str = if line.ends_with("/") { line[0u64..line.len() - 1u64].clone() } else { line.clone() }
+        let full = "$path/$name"
+        let leads: Place = if line.ends_with("/") { .Remote { host: host.clone(), path: full.clone() } } else { .RemoteFile { host: host.clone(), path: full.clone() } }
+        out.push(Row { text: plain(line), tone: if line.ends_with("/") { .Blue } else { .Plain }, place: leads })
+    }
+    if out.is_empty() { out.push(Row { text: "Empty", tone: .Quiet }) }
+    out
+}

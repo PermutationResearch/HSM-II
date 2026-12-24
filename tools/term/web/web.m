@@ -3,6 +3,7 @@
 // shows them and reports what happened.
 // Blood's shell passes the mouse and keys on to views that lie above its own.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <WebKit/WebKit.h>
 
@@ -53,6 +54,32 @@ static NSMutableDictionary<NSString *, NSNumber *> *grants(void) {
     return all;
 }
 
+/// Put into every page: what it prints and what it asks for, told to the terminal
+/// as `console` and `request` lines. A page can write what it likes there, so
+/// the lines are only ever shown.
+static NSString *const WATCHING = @"(()=>{const send=(k,t)=>{try{webkit.messageHandlers.seen.postMessage([k,String(t).slice(0,2000)])}catch(e){}};"
+    "for(const l of ['log','info','warn','error','debug']){const was=console[l];console[l]=function(...a){send('console',l+' '+a.map(x=>{try{return typeof x==='string'?x:JSON.stringify(x)}catch(e){return String(x)}}).join(' '));return was.apply(this,a)}}"
+    "addEventListener('error',e=>send('console','uncaught '+e.message+' '+e.filename+':'+e.lineno));"
+    "addEventListener('unhandledrejection',e=>send('console','uncaught '+e.reason));"
+    "const f=window.fetch;window.fetch=function(i,o){const m=(o&&o.method)||(i&&i.method)||'GET',u=new URL((i&&i.url)||i,location.href).href;return f.apply(this,arguments).then(r=>{send('request',m+' '+r.status+' '+u);return r},e=>{send('request',m+' failed '+u+' '+e);throw e})};"
+    "const open=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.addEventListener('loadend',()=>send('request',m+' '+(this.status||'failed')+' '+new URL(u,location.href).href));return open.apply(this,arguments)};"
+    "new PerformanceObserver(l=>{for(const e of l.getEntries())if(e.initiatorType!=='fetch'&&e.initiatorType!=='xmlhttprequest')send('request','GET '+(e.responseStatus||'-')+' '+e.name+' ('+e.initiatorType+')')}).observe({type:'resource',buffered:true})})()";
+
+/// The key codes of keys that are named, and what they type.
+static BOOL named_key(NSString *name, unsigned short *code, NSString **typed) {
+    static NSDictionary *all;
+    if (!all) all = @{ @"enter": @[ @36, @"\r" ], @"tab": @[ @48, @"\t" ], @"esc": @[ @53, @"\x1b" ], @"backspace": @[ @51, @"\x7f" ],
+        @"delete": @[ @117, @"\uF728" ], @"space": @[ @49, @" " ], @"up": @[ @126, @"\uF700" ], @"down": @[ @125, @"\uF701" ],
+        @"left": @[ @123, @"\uF702" ], @"right": @[ @124, @"\uF703" ], @"home": @[ @115, @"\uF729" ], @"end": @[ @119, @"\uF72B" ],
+        @"page-up": @[ @116, @"\uF72C" ], @"page-down": @[ @121, @"\uF72D" ] };
+    NSArray *k = all[name];
+    if (k) { *code = [k[0] unsignedShortValue]; *typed = k[1]; return YES; }
+    if (name.length != 1) return NO;
+    *code = 0;
+    *typed = name;
+    return YES;
+}
+
 /// The cookies and logins kept under a name. "private" keeps nothing.
 static WKWebsiteDataStore *store_named(NSString *name) {
     if (name.length == 0) return WKWebsiteDataStore.defaultDataStore;
@@ -87,11 +114,24 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
     }
 }
 
-@interface HsmWeb : NSView <WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSTextFieldDelegate, NSSearchFieldDelegate>
+@interface HsmWeb : NSView <WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, WKScriptMessageHandler>
 @property(nonatomic) uint64_t view, host, wake;
 @property(nonatomic) BOOL left;
 /// The tab in sight.
 @property(nonatomic, strong) WKWebView *page;
+/// The one file a view may show: the whiteboard's page.
+@property(nonatomic, strong) NSURL *own;
+/// What the next file chooser of a page is answered with.
+@property(nonatomic, strong) NSArray<NSURL *> *files;
+/// A page's question that waits, and the bar that asks it.
+@property(nonatomic, copy) void (^reply)(BOOL, NSString *);
+@property(nonatomic, strong) NSStackView *question;
+@property(nonatomic, strong) NSTextField *answerField;
+@property(nonatomic, strong) NSTimer *taping;
+@property(nonatomic, strong) AVAssetWriter *tape;
+@property(nonatomic, strong) AVAssetWriterInput *tapeInput;
+@property(nonatomic, strong) AVAssetWriterInputPixelBufferAdaptor *tapeFrames;
+@property(nonatomic) NSInteger taped;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, WKWebView *> *tabs;
 @property(nonatomic, strong) NSNumber *on;
 @property(nonatomic, strong) NSString *profile;
@@ -177,6 +217,11 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
     // "Inspect Element" in the page's menu opens the web inspector.
     [how.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
     how.websiteDataStore = store_named(_profile);
+    [how.userContentController addScriptMessageHandler:self name:@"canvas"];
+    if (_view >= PANES) {
+        [how.userContentController addScriptMessageHandler:self name:@"seen"];
+        [how.userContentController addUserScript:[[WKUserScript alloc] initWithSource:WATCHING injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    }
     if (@available(macOS 15.4, *)) { if (extensions) how.webExtensionController = extensions; }
     w = [[WKWebView alloc] initWithFrame:_holder.bounds configuration:how];
     w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -204,6 +249,8 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 
 - (void)close:(NSNumber *)id {
     WKWebView *w = _tabs[id];
+    [w.configuration.userContentController removeScriptMessageHandlerForName:@"canvas"];
+    if (_view >= PANES) [w.configuration.userContentController removeScriptMessageHandlerForName:@"seen"];
     [w removeFromSuperview];
     [_tabs removeObjectForKey:id];
     if (w == _page) _page = nil;
@@ -231,6 +278,16 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 - (void)pick:(NSButton *)b { [self tell:@[ @"want", @"select", [@(b.tag) stringValue] ]]; }
 - (void)drop:(NSButton *)b { [self tell:@[ @"want", @"close", [@(b.tag) stringValue] ]]; }
 - (void)more { [self tell:@[ @"want", @"new", @"0" ]]; }
+
+/// What the whiteboard's page sends to be saved. Pages from the web are not heard.
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
+    if ([m.name isEqual:@"seen"]) {
+        NSArray *b = [m.body isKindOfClass:NSArray.class] ? m.body : nil;
+        if (b.count == 2 && [b[0] isKindOfClass:NSString.class] && [b[1] isKindOfClass:NSString.class]) [self tell:@[ @"seen", b[0], b[1] ]];
+    } else if (m.frameInfo.request.URL.isFileURL && [m.body isKindOfClass:NSString.class]) {
+        [self tell:@[ @"message", m.body ]];
+    }
+}
 
 - (void)goBack { [_page goBack]; }
 - (void)goForward { [_page goForward]; }
@@ -321,11 +378,14 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 - (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))answer {
     (void)w;
     NSString *s = a.request.URL.scheme.lowercaseString ?: @"";
-    BOOL ok = [@[ @"http", @"https", @"about", @"blob", @"data", @"webkit-extension" ] containsObject:s];
+    BOOL ok = [@[ @"http", @"https", @"about", @"blob", @"data", @"webkit-extension" ] containsObject:s]
+        || (a.request.URL.isFileURL && [a.request.URL.path isEqual:_own.path]);
     answer(!ok ? WKNavigationActionPolicyCancel : a.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow);
 }
 
 - (void)webView:(WKWebView *)w decidePolicyForNavigationResponse:(WKNavigationResponse *)r decisionHandler:(void (^)(WKNavigationResponsePolicy))answer {
+    if (r.isForMainFrame && _view >= PANES && [r.response isKindOfClass:NSHTTPURLResponse.class])
+        [self tell:@[ @"seen", @"request", [NSString stringWithFormat:@"GET %ld %@ (page)", (long)[(NSHTTPURLResponse *)r.response statusCode], r.response.URL.absoluteString] ]];
     (void)w;
     BOOL attached = [r.response isKindOfClass:NSHTTPURLResponse.class] &&
         [[(NSHTTPURLResponse *)r.response valueForHTTPHeaderField:@"Content-Disposition"].lowercaseString hasPrefix:@"attachment"];
@@ -367,10 +427,177 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 /// Choosing a file to send to a page.
 - (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)p initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))answer {
     (void)w; (void)f;
+    if (_files) { answer(_files); _files = nil; return; }
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowsMultipleSelection = p.allowsMultipleSelection;
     panel.canChooseDirectories = p.allowsDirectories;
     answer([panel runModal] == NSModalResponseOK ? panel.URLs : nil);
+}
+
+// A page's questions are asked in a bar over it, so that they hold up neither
+// the terminal nor a program, which answers with `browser dialog`.
+
+- (void)ask:(NSString *)kind says:(NSString *)message with:(NSString *)typed reply:(void (^)(BOOL, NSString *))reply {
+    if (_reply) { reply(NO, nil); return; }
+    _reply = reply;
+    NSTextField *said = [NSTextField wrappingLabelWithString:message];
+    _answerField = [NSTextField textFieldWithString:typed ?: @""];
+    _answerField.hidden = ![kind isEqual:@"prompt"];
+    NSButton *yes = [NSButton buttonWithTitle:@"OK" target:self action:@selector(agree)];
+    NSButton *no = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(refuse)];
+    no.hidden = [kind isEqual:@"alert"];
+    _question = [NSStackView stackViewWithViews:@[ said, _answerField, no, yes ]];
+    _question.edgeInsets = NSEdgeInsetsMake(8, 10, 8, 10);
+    _question.wantsLayer = YES;
+    _question.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    _question.translatesAutoresizingMaskIntoConstraints = NO;
+    [_holder addSubview:_question];
+    [_question.leadingAnchor constraintEqualToAnchor:_holder.leadingAnchor].active = YES;
+    [_question.trailingAnchor constraintEqualToAnchor:_holder.trailingAnchor].active = YES;
+    [_question.topAnchor constraintEqualToAnchor:_holder.topAnchor].active = YES;
+    [self tell:@[ @"dialog", kind, message ]];
+}
+
+- (void)answer:(BOOL)yes text:(NSString *)text {
+    void (^reply)(BOOL, NSString *) = _reply;
+    if (!reply) return;
+    _reply = nil;
+    [_question removeFromSuperview];
+    [self tell:@[ @"dialog", @"closed", @"" ]];
+    reply(yes, text);
+}
+
+- (void)agree { [self answer:YES text:_answerField.stringValue]; }
+- (void)refuse { [self answer:NO text:nil]; }
+
+- (void)webView:(WKWebView *)w runJavaScriptAlertPanelWithMessage:(NSString *)m initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(void))done {
+    (void)w; (void)f;
+    [self ask:@"alert" says:m with:nil reply:^(BOOL yes, NSString *t) { (void)yes; (void)t; done(); }];
+}
+
+- (void)webView:(WKWebView *)w runJavaScriptConfirmPanelWithMessage:(NSString *)m initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(BOOL))done {
+    (void)w; (void)f;
+    [self ask:@"confirm" says:m with:nil reply:^(BOOL yes, NSString *t) { (void)t; done(yes); }];
+}
+
+- (void)webView:(WKWebView *)w runJavaScriptTextInputPanelWithPrompt:(NSString *)m defaultText:(NSString *)d initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSString *))done {
+    (void)w; (void)f;
+    [self ask:@"prompt" says:m with:d reply:^(BOOL yes, NSString *t) { done(yes ? t : nil); }];
+}
+
+// Real keys and pointer, sent to the page -------------------------------------
+
+/// `ctrl-`, `alt-`, `cmd-` and `shift-` before a key's name. The keyboard is
+/// borrowed for the press and given back.
+- (BOOL)press:(NSString *)chord {
+    NSEventModifierFlags held = 0;
+    NSString *name = chord;
+    NSDictionary *mods = @{ @"ctrl-": @(NSEventModifierFlagControl), @"alt-": @(NSEventModifierFlagOption), @"cmd-": @(NSEventModifierFlagCommand), @"shift-": @(NSEventModifierFlagShift) };
+    for (BOOL more = YES; more;) {
+        more = NO;
+        for (NSString *m in mods) {
+            if (![name hasPrefix:m] || name.length == m.length) continue;
+            held |= [mods[m] unsignedIntegerValue];
+            name = [name substringFromIndex:m.length];
+            more = YES;
+        }
+    }
+    unsigned short code = 0;
+    NSString *typed = nil;
+    if (!_page.window || !named_key(name, &code, &typed)) return NO;
+    NSResponder *was = self.window.firstResponder;
+    [self.window makeFirstResponder:_page];
+    for (NSNumber *kind in @[ @(NSEventTypeKeyDown), @(NSEventTypeKeyUp) ]) {
+        NSEvent *e = [NSEvent keyEventWithType:kind.unsignedIntegerValue location:NSZeroPoint modifierFlags:held
+                                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
+                                    characters:typed charactersIgnoringModifiers:typed isARepeat:NO keyCode:code];
+        if (e.type == NSEventTypeKeyDown) [_page keyDown:e]; else [_page keyUp:e];
+    }
+    [self.window makeFirstResponder:was];
+    return YES;
+}
+
+/// At `x`, `y` of the page, counted from its top left corner.
+- (BOOL)pointer:(NSString *)what x:(double)x y:(double)y {
+    if (!_page.window) return NO;
+    NSPoint at = [_page convertPoint:NSMakePoint(x, _page.isFlipped ? y : _page.bounds.size.height - y) toView:nil];
+    NSArray<NSNumber *> *kinds = [what isEqual:@"move"] ? @[ @(NSEventTypeMouseMoved) ] : [what isEqual:@"down"] ? @[ @(NSEventTypeLeftMouseDown) ]
+        : [what isEqual:@"up"] ? @[ @(NSEventTypeLeftMouseUp) ] : @[ @(NSEventTypeMouseMoved), @(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp) ];
+    for (NSNumber *kind in kinds) {
+        NSEvent *e = [NSEvent mouseEventWithType:kind.unsignedIntegerValue location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:self.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+        if (e.type == NSEventTypeMouseMoved) [_page mouseMoved:e];
+        else if (e.type == NSEventTypeLeftMouseDown) [_page mouseDown:e];
+        else [_page mouseUp:e];
+    }
+    return YES;
+}
+
+// A recording of the page -----------------------------------------------------
+
+- (void)record:(NSString *)path request:(NSString *)req {
+    if (_tape || !_page || _page.bounds.size.width < 16) { [self result:req ok:NO text:_tape ? @"it is recording already" : @"there is no page to record"]; return; }
+    NSInteger w = (NSInteger)_page.bounds.size.width & ~1, h = (NSInteger)_page.bounds.size.height & ~1;
+    [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    NSError *bad = nil;
+    _tape = [AVAssetWriter assetWriterWithURL:[NSURL fileURLWithPath:path] fileType:AVFileTypeQuickTimeMovie error:&bad];
+    _tapeInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:@{ AVVideoCodecKey: AVVideoCodecTypeH264, AVVideoWidthKey: @(w), AVVideoHeightKey: @(h) }];
+    _tapeFrames = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:_tapeInput sourcePixelBufferAttributes:@{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32ARGB), (id)kCVPixelBufferWidthKey: @(w), (id)kCVPixelBufferHeightKey: @(h) }];
+    if (_tape) [_tape addInput:_tapeInput];
+    if (!_tape || ![_tape startWriting]) { _tape = nil; [self result:req ok:NO text:bad.localizedDescription ?: @"the recording could not be started"]; return; }
+    [_tape startSessionAtSourceTime:kCMTimeZero];
+    _taped = 0;
+    NSDate *from = NSDate.date;
+    __weak HsmWeb *me = self;
+    _taping = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
+        (void)t;
+        [me frame:CMTimeMakeWithSeconds(-from.timeIntervalSinceNow, 600) width:w height:h];
+    }];
+    [self result:req ok:YES text:path];
+}
+
+- (void)frame:(CMTime)at width:(NSInteger)w height:(NSInteger)h {
+    [_page takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *e) {
+        (void)e;
+        CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+        CVPixelBufferRef buffer = NULL;
+        if (!cg || !self.tape || !self.tapeInput.readyForMoreMediaData || !self.tapeFrames.pixelBufferPool) return;
+        if (CVPixelBufferPoolCreatePixelBuffer(NULL, self.tapeFrames.pixelBufferPool, &buffer) != kCVReturnSuccess) return;
+        CVPixelBufferLockBaseAddress(buffer, 0);
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef into = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(buffer), (size_t)w, (size_t)h, 8, CVPixelBufferGetBytesPerRow(buffer), space, (CGBitmapInfo)kCGImageAlphaNoneSkipFirst);
+        CGContextDrawImage(into, CGRectMake(0, 0, w, h), cg);
+        CGContextRelease(into);
+        CGColorSpaceRelease(space);
+        CVPixelBufferUnlockBaseAddress(buffer, 0);
+        if ([self.tapeFrames appendPixelBuffer:buffer withPresentationTime:at]) self.taped++;
+        CVPixelBufferRelease(buffer);
+    }];
+}
+
+- (void)stop:(NSString *)req {
+    if (!_tape) { [self result:req ok:NO text:@"it is not recording"]; return; }
+    [_taping invalidate];
+    _taping = nil;
+    AVAssetWriter *tape = _tape;
+    NSInteger frames = _taped;
+    _tape = nil;
+    [_tapeInput markAsFinished];
+    [tape finishWritingWithCompletionHandler:^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL ok = tape.status == AVAssetWriterStatusCompleted && frames > 0;
+            [self result:req ok:ok text:ok ? tape.outputURL.path : @"nothing was recorded"];
+        });
+    }];
+}
+
+- (void)pdf:(NSString *)path request:(NSString *)req {
+    if (!_page) { [self result:req ok:NO text:@"there is no page"]; return; }
+    [_page createPDFWithConfiguration:nil completionHandler:^(NSData *pdf, NSError *e) {
+        BOOL wrote = [pdf writeToFile:path atomically:YES];
+        [self result:req ok:wrote text:wrote ? path : e.localizedDescription ?: @"the PDF could not be written"];
+    }];
 }
 
 /// A link for a new window: a new tab in a pane, the same page beside a window.
@@ -407,10 +634,20 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
     [self settle];
 }
 
-- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { (void)n; [self settle]; [self report:w]; }
+/// Whether the page shown is on its way, for `browser wait`.
+- (void)loading:(WKWebView *)w is:(BOOL)on {
+    if (w == _page && _view >= PANES) [self tell:@[ @"load", on ? @"1" : @"0" ]];
+}
+
+- (void)webView:(WKWebView *)w didStartProvisionalNavigation:(WKNavigation *)n { (void)n; [self loading:w is:YES]; }
+
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { (void)n; (void)e; [self loading:w is:NO]; }
+
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { (void)n; [self settle]; [self report:w]; [self loading:w is:NO]; }
 
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
     (void)n;
+    if (e.code != NSURLErrorCancelled) [self loading:w is:NO];
     // Given up for another page, or turned into a download above.
     if (e.code == NSURLErrorCancelled || [e.domain isEqual:@"WebKitErrorDomain"]) return;
     if (w == _page) [self say:e.localizedDescription];
@@ -424,9 +661,15 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 
 - (void)eval:(NSString *)script request:(NSString *)req {
     if (!_page) { [self result:req ok:NO text:@"there is no page"]; return; }
-    [_page evaluateJavaScript:script completionHandler:^(id r, NSError *e) {
+    void (^told)(id, NSError *) = ^(id r, NSError *e) {
         if (e) [self result:req ok:NO text:e.userInfo[@"WKJavaScriptExceptionMessage"] ?: e.localizedDescription];
         else [self result:req ok:YES text:r && r != NSNull.null ? [NSString stringWithFormat:@"%@", r] : @""];
+    };
+    // A promise is waited for. A page that forbids `eval` gets the script as it is.
+    [_page callAsyncJavaScript:@"return await eval(script)" arguments:@{ @"script": script } inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id r, NSError *e) {
+        NSString *why = e.userInfo[@"WKJavaScriptExceptionMessage"];
+        if ([why hasPrefix:@"EvalError"]) [self.page evaluateJavaScript:script completionHandler:told];
+        else told(r, e);
     }];
 }
 
@@ -531,6 +774,7 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     if ([verb isEqual:@"gone"]) {
         HsmWeb *p = [pages() objectForKey:@(view)];
         [p release_keys];
+        for (NSNumber *id in p.tabs.allKeys) [p close:id];
         [p removeFromSuperview];
         [pages() removeObjectForKey:@(view)];
         [unplaced() removeObjectForKey:@(view)];
@@ -544,7 +788,10 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
         p.profile = w[1];
     } else if ([verb isEqual:@"tab"]) {
         [p select:@(w[1].longLongValue)];
-        if (w[2].length) [p load:w[2]];
+        NSURL *file = [w[2] hasPrefix:@"file://"] ? [NSURL fileURLWithPath:[w[2] substringFromIndex:7]] : nil;
+        if (file) p.own = file;
+        if (file) [p.page loadFileURL:file allowingReadAccessToURL:file.URLByDeletingLastPathComponent];
+        else if (w[2].length) [p load:w[2]];
     } else if ([verb isEqual:@"show"]) {
         [p select:@(w[1].longLongValue)];
     } else if ([verb isEqual:@"drop"]) {
@@ -566,6 +813,27 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
         [p eval:w[2] request:w[1]];
     } else if ([verb isEqual:@"shot"]) {
         [p capture:w[2] request:w[1]];
+    } else if ([verb isEqual:@"pdf"]) {
+        [p pdf:w[2] request:w[1]];
+    } else if ([verb isEqual:@"record"]) {
+        [p record:w[2] request:w[1]];
+    } else if ([verb isEqual:@"unrecord"]) {
+        [p stop:w[1]];
+    } else if ([verb isEqual:@"key"]) {
+        BOOL ok = [p press:w[2]];
+        [p result:w[1] ok:ok text:ok ? @"" : @"there is no such key, or the pane is not shown"];
+    } else if ([verb isEqual:@"mouse"]) {
+        NSArray<NSString *> *at = [w[2] componentsSeparatedByString:@" "];
+        BOOL ok = at.count == 3 && [p pointer:at[0] x:at[1].doubleValue y:at[2].doubleValue];
+        [p result:w[1] ok:ok text:ok ? @"" : @"the pane is not shown"];
+    } else if ([verb isEqual:@"dialog"]) {
+        BOOL waiting_one = p.reply != nil;
+        [p answer:[w[2] hasPrefix:@"accept"] text:w[2].length > 7 ? [w[2] substringFromIndex:7] : p.answerField.stringValue];
+        [p result:w[1] ok:waiting_one text:waiting_one ? @"" : @"no dialog is waiting"];
+    } else if ([verb isEqual:@"files"]) {
+        NSMutableArray<NSURL *> *chosen = [NSMutableArray new];
+        for (NSUInteger i = 1; i < w.count; i++) if (w[i].length) [chosen addObject:[NSURL fileURLWithPath:w[i]]];
+        p.files = chosen;
     }
 }
 
@@ -575,7 +843,8 @@ uint64_t hsm_web_take(char *into, uint64_t room) {
     if (!line) return 0;
     [waiting() removeObjectAtIndex:0];
     NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
-    uint64_t n = d.length < room ? d.length : room;
+    uint64_t n = d.length;
+    if (n > room) { [waiting() insertObject:line atIndex:0]; return n; }
     memcpy(into, d.bytes, n);
     return n;
 }

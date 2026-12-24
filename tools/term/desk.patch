@@ -2440,10 +2440,10 @@ index d56fa02..d62796d 100644
  }
 \ No newline at end of file
 diff --git a/transport.blood b/transport.blood
-index d2d9fdd..a94d21e 100644
+index d2d9fdd..fe15728 100644
 --- a/transport.blood
 +++ b/transport.blood
-@@ -440,7 +440,7 @@ priv fn bt_prepare_shell_env(
+@@ -440,11 +440,13 @@ priv fn bt_prepare_shell_env(
      command: str,
      enable_integration: bool,
      login_shell: bool,
@@ -2452,7 +2452,13 @@ index d2d9fdd..a94d21e 100644
      let env: Vec<(str, str)> = [
          ("TERM_PROGRAM", "BloodTerminal"),
          ("TERM_PROGRAM_VERSION", VERSION_TRIPLE),
-@@ -482,7 +482,7 @@ unset BTERM_ORIG_ZDOTDIR
+     ]
++    // Where this terminal's own program is, for what a shell or an agent asks of it.
++    env.push(("HSM_BTERM", bt_myself()))
+     if !enable_integration || command.len() > 0u64 || (std.os.target() is .Windows) {
+         return (move env, .None)
+     }
+@@ -482,7 +484,7 @@ unset BTERM_ORIG_ZDOTDIR
  [[ -n "$__bt_user" && "$__bt_user" != "$__bt_self" && -r "$__bt_user/.zlogin" ]] && source "$__bt_user/.zlogin"
  unset __bt_self __bt_user
  "##
@@ -2461,7 +2467,7 @@ index d2d9fdd..a94d21e 100644
                  && bt_write_str_file(std.text.concat(zdir, "/.zshenv"), zshenv)
                  && bt_write_str_file(std.text.concat(zdir, "/.zprofile"), zprofile)
                  && bt_write_str_file(std.text.concat(zdir, "/.zshrc"), zshrc)
-@@ -518,7 +518,7 @@ fi
+@@ -518,7 +520,7 @@ fi
  [ -n "${BTERM_BASH_HOOK:-}" ] && [ -r "$BTERM_BASH_HOOK" ] && . "$BTERM_BASH_HOOK"
  unset BTERM_LOGIN BTERM_BASH_HOOK
  "##
@@ -2470,7 +2476,7 @@ index d2d9fdd..a94d21e 100644
                  && bt_write_str_file(rc_path, rc)
              {
                  let login_val: str = if login_shell { "1" } else { "" }
-@@ -535,7 +535,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+@@ -535,7 +537,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
              let made: bool = try { std.sys.Fs.make_dir_all(vdir)?; true } catch { _ => false }
              if !made { return (move env, .None) }
              let hook_path: str = std.text.concat(vdir, "/bterm-shell-integration.fish")
@@ -2479,7 +2485,7 @@ index d2d9fdd..a94d21e 100644
                  let prev: str = match std.sys.Env.var("XDG_DATA_DIRS") {
                      .Some(v) => if v.len() > 0u64 { v } else { "/usr/local/share:/usr/share" },
                      .None => "/usr/local/share:/usr/share",
-@@ -553,7 +553,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+@@ -553,7 +555,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
  priv fn dm_open_transport(mode: DmMode, move auth_header: Option<str>, size: vt.GridSize, mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> Option<DmTransport>
      needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
  {
@@ -2488,7 +2494,7 @@ index d2d9fdd..a94d21e 100644
  }
  
  priv fn dm_open_transport_in(
-@@ -563,6 +563,10 @@ priv fn dm_open_transport_in(
+@@ -563,6 +565,10 @@ priv fn dm_open_transport_in(
      cwd: str,
      enable_shell_integration: bool,
      login_shell: bool,
@@ -2499,7 +2505,7 @@ index d2d9fdd..a94d21e 100644
      mut pane: ui.terminal.PaneState,
      now_ns: u64,
      mut actions: Vec<ui.terminal.PaneAction>,
-@@ -579,7 +583,7 @@ priv fn dm_open_transport_in(
+@@ -579,7 +585,7 @@ priv fn dm_open_transport_in(
          .Local { command } => {
              dm_zeroize_auth(move auth_header)
              let is_win: bool = std.os.target() is .Windows
@@ -2508,7 +2514,7 @@ index d2d9fdd..a94d21e 100644
              let shell_cmd: std.sys.Command = dm_local_shell_command(shell, command, is_win)
              let (extra_env, bash_rc) = bt_prepare_shell_env(shell, command, enable_shell_integration, login_shell)
              if command.is_empty() && !is_win {
-@@ -590,6 +594,17 @@ priv fn dm_open_transport_in(
+@@ -590,6 +596,17 @@ priv fn dm_open_transport_in(
                      shell_cmd.args = ["-l", "-i"]
                  }
              }

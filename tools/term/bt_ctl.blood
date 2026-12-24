@@ -36,6 +36,20 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
   bterm ctl to-agent TEXT                        into the agent's prompt, not sent
   bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
+  bterm ctl browser open URL [--down|--tab] [--no-focus] [--profile P]   a browser pane
+  bterm ctl browser canvas FILE | ls | tab PANE URL | select|close-tab PANE ID
+  bterm ctl browser goto PANE URL | back|forward|reload PANE | url|title PANE
+  bterm ctl browser wait PANE [--timeout SECONDS]  until the page has loaded
+  bterm ctl browser snapshot PANE | act PANE click|type|select REF [TEXT]
+  bterm ctl browser eval PANE SCRIPT | capture PANE FILE.png | pick|picked PANE
+  bterm ctl browser find PANE TEXT | found | extension FOLDER | downloads [FOLDER]
+  bterm ctl browser pdf PANE FILE.pdf | record PANE start FILE.mov | record PANE stop
+  bterm ctl browser key PANE ctrl-a|tab|enter|x | mouse PANE move|down|up|click X Y
+  bterm ctl browser console|requests|dialogs PANE [--since N] | log [--since N]
+  bterm ctl browser dialog PANE accept|dismiss [TEXT] | upload PANE REF FILE...
+  bterm ctl browser allow|deny ORIGIN camera|microphone
+  bterm ctl remote add|hosts|discover|doctor|sessions|open|files|get|put ...
+  bterm ctl share [--listen ADDRESS:PORT] [--at-boot]   these panes in a web browser
   bterm ctl notices                              what programs asked of you, by tab
   bterm ctl gone PANE                            yes once its program has ended
   bterm ctl drop [--pane PANE] PATH...           put paths at the prompt
@@ -863,6 +877,8 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         return if words.is_empty() { 2u8 } else { 0u8 }
     }
     if words[0u64] == "events" { return bt_ctl_events() }
+    if words[0u64] == "remote" { return bt_ctl_remote(words) }
+    if words[0u64] == "share" { return bt_ctl_share(words) }
     if words[0u64] == "restart-app" { return bt_ctl_restart(words) }
     let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "" }
     let wait: bool = false
@@ -907,8 +923,29 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     }
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
-    if asked.words.len() >= 2u64 && asked.words[0u64] == "browser" { return bt_ctl_browser(asked) }
+    if asked.words.len() >= 2u64 && asked.words[0u64] == "browser" {
+        return if asked.words[1u64] == "wait" { bt_ctl_wait(asked) } else { bt_ctl_browser(asked) }
+    }
     bt_ctl_send(asked, wait)
+}
+
+/// `bterm ctl browser wait PANE [--timeout SECONDS]`: until the page has arrived.
+priv fn bt_ctl_wait(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let words: Vec<str> = []
+    for i in 2u64..asked.words.len() { words.push(asked.words[i].clone()) }
+    let seconds: u64 = bt_number(bt_flag_value(mut words, "--timeout") ?? "") ?? 30u64
+    let pane: str = if words.is_empty() { "" } else { words[0u64].clone() }
+    for _ in 0u64..seconds * 10u64 {
+        let got = try keep.ask_door(path, std.json.encode(BtAsk { words: ["browser", "loaded", pane.clone()] }))
+        let .Ok(pair) = got else { std.sys.Stdio.eprintln("bterm: the terminal does not answer"); return 1u8 }
+        let (done, said) = pair
+        if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(said)}"); return 1u8 }
+        if std.text.trim_end(said) == "yes" { return 0u8 }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Stdio.eprintln("bterm: the page did not load in $seconds s")
+    1u8
 }
 
 /// `bterm ctl browser …`: an answer that a page owes is waited for.

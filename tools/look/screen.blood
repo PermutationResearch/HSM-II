@@ -1,0 +1,146 @@
+/// A machine's screen in a pane: a picture of it taken about once a second,
+/// clicks and keys passed back. This machine, or one reached over ssh.
+namespace look
+
+priv fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+/// Takes a picture of the screen into `into`.
+priv fn take_screen(host: str, into: str) -> bool needs { Disk } {
+    if std.sys.Env.var("LOOK_CAPTURE") is .Some(own) { return ran([own.clone(), host.clone(), into.clone()]) is .Some(_) }
+    if !host.is_empty() {
+        let there = "f=$$(mktemp) && if command -v screencapture >/dev/null; then screencapture -x -t png \"$$f\"; else import -window root \"png:$$f\"; fi && cat \"$$f\"; rm -f \"$$f\""
+        return ran(["/bin/sh", "-c", "ssh -o BatchMode=yes -- \"$$1\" \"$$2\" > \"$$3\"", "sh", host.clone(), there, into.clone()]) is .Some(_)
+    }
+    if has("screencapture") { return ran(["screencapture", "-x", "-t", "png", into.clone()]) is .Some(_) }
+    ran(["import", "-window", "root", "png:$into"]) is .Some(_)
+}
+
+/// How wide the screen is in the units clicks are given in: on a Mac a picture
+/// has twice as many pixels.
+priv fn click_width(host: str, pixels: u64) -> u64 needs { Disk } {
+    if std.sys.Env.var("LOOK_CAPTURE") is .Some(_) { return pixels }
+    let asks = ["osascript", "-l", "JavaScript", "-e", "ObjC.import(\"AppKit\"); $$.NSScreen.mainScreen.frame.size.width"]
+    let said: Option<str> = if host.is_empty() { if has("osascript") { ran(asks) } else { Option.None } }
+        else { ran(["ssh", "-o", "BatchMode=yes", "--", host.clone(), "osascript -l JavaScript -e 'ObjC.import(\"AppKit\"); $$.NSScreen.mainScreen.frame.size.width'"]) }
+    std.num.parse_u64(std.text.trim(said ?? "")) ?? pixels
+}
+
+/// Does one thing on the screen: `click X Y`, `type TEXT` or `key NAME`.
+priv fn on_screen(host: str, what: [str]) -> bool needs { Disk } {
+    let words: Vec<str> = []
+    if std.sys.Env.var("LOOK_INPUT") is .Some(own) {
+        words.push(own.clone())
+        words.push(host.clone())
+        for w in what { words.push(w.clone()) }
+        return ran(words.view_of()) is .Some(_)
+    }
+    let mac = if host.is_empty() { has("osascript") } else { true }
+    if mac {
+        let does = match what[0] {
+            "click" => "tell application \"System Events\" to click at {${what[1]}, ${what[2]}}",
+            "type" => "tell application \"System Events\" to keystroke ${std.json.encode(what[1].clone())}",
+            _ => "tell application \"System Events\" to key code ${what[1]}",
+        }
+        words = ["osascript", "-e", does]
+    } else {
+        words = match what[0] {
+            "click" => ["xdotool", "mousemove", what[1].clone(), what[2].clone(), "click", "1"],
+            "type" => ["xdotool", "type", "--", what[1].clone()],
+            _ => ["xdotool", "key", what[1].clone()],
+        }
+    }
+    if !host.is_empty() {
+        let line: str = ""
+        for w in words { line.push("${quoted(w)} ") }
+        words = ["ssh", "-o", "BatchMode=yes", "--", host.clone(), line]
+    }
+    ran(words.view_of()) is .Some(_)
+}
+
+/// A key as the pane sends it, as the name or code the machine knows.
+priv fn key_named(got: str, mac: bool) -> str {
+    match got {
+        "\r" => if mac { "36" } else { "Return" },
+        "\u{7f}" => if mac { "51" } else { "BackSpace" },
+        "\t" => if mac { "48" } else { "Tab" },
+        "\u{1b}" => if mac { "53" } else { "Escape" },
+        "\u{1b}[A" => if mac { "126" } else { "Up" },
+        "\u{1b}[B" => if mac { "125" } else { "Down" },
+        "\u{1b}[C" => if mac { "124" } else { "Right" },
+        "\u{1b}[D" => if mac { "123" } else { "Left" },
+        _ => "",
+    }
+}
+
+/// `look screen [HOST]`, until Ctrl-].
+pub fn screen(host: str) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if host.starts_with("-") { fail Failed { why: "look screen [HOST]" } }
+    let work = std.path.join(std.sys.temp_dir(), "look-screen-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.make_dir_all(work)?
+    let shot = std.path.join(work, "screen.png")
+    if !take_screen(host, shot) { fail Failed { why: "No picture of the screen could be taken (a Mac asks for Screen Recording permission)" } }
+    let mac = std.sys.Env.var("LOOK_CAPTURE") is .Some(_) || !host.is_empty() || has("osascript")
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?1006h")?
+    let points: u64 = 0
+    // The cells the picture takes, and its pixels.
+    let cells = (1u64, 1u64)
+    let pixels = (1u64, 1u64)
+    let shown: u64 = 0
+    let said: str = ""
+    let fresh = true
+    loop {
+        if fresh {
+            let rows: u64 = 24
+            let cols: u64 = 80
+            let got = try std.sys.Tty.winsize(tty)
+            if got is .Ok(s) && s.rows > 0 && s.cols > 0 { rows = s.rows.to_u64(); cols = s.cols.to_u64() }
+            let read = try std.sys.Fs.read_regular_bounded(shot, 67_108_864)
+            let bytes: Vec<u8> = []
+            if read is .Ok(b) { bytes.push_bytes(b.view_of()) }
+            if bytes.len() > 24 {
+                pixels = (std.num.max(big_end(bytes.view_of(), 16), 1), std.num.max(big_end(bytes.view_of(), 20), 1))
+                if points == 0 { points = click_width(host, pixels.0) }
+                let room = if rows > 2 { rows - 1 } else { 1 }
+                cells = fitted(pixels.0, pixels.1, cols, room)
+                shown += 1
+                std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[2J\u{1b}[H${placed(bytes.view_of(), cols, room)}\u{1b}[$rows;1H\u{1b}[2m${if host.is_empty() { "this machine" } else { plain(host) }}  picture $shown  Ctrl-] leaves  $said\u{1b}[0m")?
+            }
+            fresh = false
+        }
+        if !typed(1000i32) {
+            fresh = take_screen(host, shot)
+            continue
+        }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { break }
+        let got = std.text.from_utf8_lossy(into.view_of())
+        if got == "\u{1d}" { break }
+        if got.starts_with("\u{1b}[<") {
+            // A button press: `0;COLUMN;ROW` then M.
+            if got.starts_with("\u{1b}[<0;") && got.ends_with("M") {
+                let middle: str = got[3..got.len() - 1].clone()
+                let parts = std.text.split(middle, ";")
+                let col = std.num.parse_u64(parts[1]) ?? 0
+                let row = std.num.parse_u64(parts[2]) ?? 0
+                if col >= 1 && row >= 1 && col <= cells.0 && row <= cells.1 {
+                    let x = (col * 2 - 1) * points / (cells.0 * 2)
+                    let y = (row * 2 - 1) * (points * pixels.1 / pixels.0) / (cells.1 * 2)
+                    said = if on_screen(host, ["click", "$x", "$y"]) { "clicked $x, $y" } else { "the click was refused" }
+                    fresh = take_screen(host, shot) || true
+                }
+            }
+            continue
+        }
+        let key = key_named(got, mac)
+        let done = if !key.is_empty() { on_screen(host, ["key", key]) } else if !got.starts_with("\u{1b}") { on_screen(host, ["type", got.clone()]) } else { true }
+        said = if done { "" } else { "the keys were refused" }
+        fresh = take_screen(host, shot) || true
+    }
+    std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[?1006l\u{1b}[?1000l\u{1b}[?25h\u{1b}[?1049l")?
+    std.sys.Tty.restore(tty, before)?
+    let _ = ran(["rm", "-rf", "--", work.clone()])
+    0u8
+}

@@ -19,15 +19,19 @@ static void report(const char *line) {
 static void listen_to_test(void) {
     const char *path = getenv("BTERM_WEB_EVENTS");
     if (!path) return;
-    FILE *f = fopen(path, "r");
+    /* Taken away before it is read, so that the next one is not lost with it. */
+    char taken[4096];
+    snprintf(taken, sizeof taken, "%s.taken", path);
+    if (rename(path, taken)) return;
+    FILE *f = fopen(taken, "r");
     if (!f) return;
-    static char line[65536];
+    static char line[65536]; /* a test's longest report */
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\n")] = 0;
         if (line[0]) report(line);
     }
     fclose(f);
-    remove(path);
+    remove(taken);
 }
 
 void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
@@ -46,6 +50,11 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     char *two = save;
     static char out[131072];
     unsigned long long v = view;
+    /* A page arrives at once, except one a test wants to keep waiting. */
+    if ((!strcmp(verb, "tab") && two && *two && !strstr(two, "never-loads")) || !strcmp(verb, "back") || !strcmp(verb, "forward") || !strcmp(verb, "reload")) {
+        snprintf(out, sizeof out, "%llu\tload\t0", v);
+        report(out);
+    }
     if (!strcmp(verb, "tab") && one && two && *two) {
         const char *web = strstr(two, "://") ? "" : "http://";
         snprintf(out, sizeof out, "%llu\ttitle\t%s\t%s%s\tTitle of %s", v, one, web, two, two);
@@ -61,6 +70,17 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
         }
         snprintf(out, sizeof out, "%llu\tresult\t%s\t%s\t%s", v, one, f ? "ok" : "err", two);
         report(out);
+    } else if ((!strcmp(verb, "pdf") || !strcmp(verb, "record")) && one && two) {
+        FILE *f = fopen(two, "w");
+        if (f) {
+            fprintf(f, "stand-in %s", verb);
+            fclose(f);
+        }
+        snprintf(out, sizeof out, "%llu\tresult\t%s\t%s\t%s", v, one, f ? "ok" : "err", two);
+        report(out);
+    } else if ((!strcmp(verb, "key") || !strcmp(verb, "mouse") || !strcmp(verb, "dialog") || !strcmp(verb, "unrecord")) && one) {
+        snprintf(out, sizeof out, "%llu\tresult\t%s\tok\t", v, one);
+        report(out);
     } else if (!strcmp(verb, "ext") && one && two) {
         snprintf(out, sizeof out, "%llu\tresult\t%s\tok\tloaded", v, one);
         report(out);
@@ -75,10 +95,10 @@ uint64_t hsm_web_take(char *into, uint64_t room) {
     listen_to_test();
     if (!held) return 0;
     char *line = queue[first];
+    uint64_t n = strlen(line);
+    if (n > room) return n; /* kept until there is room */
     first = (first + 1) % MOST;
     held--;
-    uint64_t n = strlen(line);
-    if (n > room) n = room;
     memcpy(into, line, n);
     free(line);
     return n;

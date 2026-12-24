@@ -51,3 +51,10 @@ writes a LaunchAgent that runs `keep resume` when you log in. The program starts
 again with no window, in the folder it was in, with the same words. What it had
 in memory and on screen is gone. `keep end NAME`, `keep again NAME --off`, or the
 program ending with exit code 0 takes the wish back.
+
+## From a web browser
+
+`keep serve [--listen ADDRESS:PORT]` shows what is kept and types into it from a
+browser. It prints the address, with its token, and the same as a code for a
+phone. Only this machine reaches it unless `--listen` says otherwise, and it is
+not encrypted. `keep again` and `keep at-login on` bring it back after a restart.

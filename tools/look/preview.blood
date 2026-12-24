@@ -67,13 +67,18 @@ priv fn big_end(bytes: [u8], at: u64) -> u64 {
     n
 }
 
-/// The escape that places a PNG, at most `cols` by `rows` cells, keeping its shape.
-priv fn placed(png: [u8], cols: u64, rows: u64) -> str {
-    let (w, h) = (std.num.max(big_end(png, 16), 1), std.num.max(big_end(png, 20), 1))
+/// How many cells a picture of `w` by `h` pixels takes of `cols` by `rows`.
+priv fn fitted(w: u64, h: u64, cols: u64, rows: u64) -> (u64, u64) {
     // A cell is about twice as high as it is wide, and about 8 pixels wide.
     let most_cols = std.num.min(cols, w / 8 + 1)
     let high = std.num.max(most_cols * h / (w * 2), 1)
-    let (c, r) = if high <= rows { (most_cols, high) } else { (std.num.max(rows * 2 * w / h, 1), rows) }
+    if high <= rows { (most_cols, high) } else { (std.num.max(rows * 2 * w / h, 1), rows) }
+}
+
+/// The escape that places a PNG, at most `cols` by `rows` cells, keeping its shape.
+priv fn placed(png: [u8], cols: u64, rows: u64) -> str {
+    let (w, h) = (std.num.max(big_end(png, 16), 1), std.num.max(big_end(png, 20), 1))
+    let (c, r) = fitted(w, h, cols, rows)
     let data = std.enc.base64_str(png, .Standard)
     let out: str = ""
     let at: u64 = 0

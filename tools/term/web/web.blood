@@ -41,9 +41,14 @@ pub fn unword(text: str) -> str {
 
 /// The next thing a view reports, as words with tabs between, the view first.
 pub fn heard() -> Option<str> needs { Web } {
-    let room: Vec<u8> = Vec.filled<u8>(262144u64, 0u8)
+    let room: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
     let n = Web.take(mut room.view_of_mut())
-    if n == 0u64 || n > room.len() { return .None }
+    if n == 0u64 { return .None }
+    // A longer one stays until there is room for all of it.
+    if n > room.len() {
+        room = Vec.filled<u8>(n, 0u8)
+        if Web.take(mut room.view_of_mut()) != n { return .None }
+    }
     .Some(std.text.from_utf8_lossy(room[0u64..n]))
 }
 

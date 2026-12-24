@@ -1160,3 +1160,195 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   again.see("What is new: fake 2.0 (was 1.0)");
   again.see("quicker answers");
 });
+
+/** A program for look to call in place of one that needs a real machine. */
+function standIn(name, script) {
+  const at = path.join(base, name);
+  writeFileSync(at, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return at;
+}
+
+test("runs a notebook's cells in one kernel, adds, edits and takes back", () => {
+  const dir = path.join(base, "nb");
+  mkdirSync(dir);
+  const book = path.join(dir, "work.ipynb");
+  const code = (source) => ({
+    cell_type: "code",
+    metadata: {},
+    source: [source],
+    outputs: [],
+    execution_count: null,
+  });
+  writeFileSync(
+    book,
+    JSON.stringify({
+      cells: [code("total = 40"), code("print('so far', total)\ntotal + 2")],
+      metadata: { kept: "as it was" },
+      nbformat: 4,
+      nbformat_minor: 5,
+    }),
+  );
+  const editor = standIn("edit-cell", `printf 'total * 10\\n' > "$1"`);
+  const w = openWith("notebook", { EDITOR: editor }, book);
+  w.see("total = 40");
+  w.press("space");
+  w.see("In [1]");
+  w.press("down", "down", "space");
+  w.see("so far 40");
+  w.see("42");
+  const read = () => JSON.parse(readFileSync(book, "utf8"));
+  assert.equal(read().metadata.kept, "as it was");
+  assert.equal(read().cells[1].execution_count, 2);
+  // The name the first cell made is still there for a cell added later.
+  w.type("a");
+  w.see("In [ ]");
+  until(() => read().cells.length === 3);
+  w.press("down");
+  w.type("e");
+  until(() => read().cells.some((c) => c.source.join("") === "total * 10"));
+  const at = read().cells.findIndex((c) => c.source.join("") === "total * 10");
+  w.press("space");
+  until(() => JSON.stringify(read().cells[at].outputs).includes("400"));
+  w.type("D");
+  until(() => read().cells.length === 2);
+  w.type("u");
+  until(() => read().cells.length === 3);
+});
+
+test("draws a process's sampled stacks as a flame graph and goes into a frame", () => {
+  const sampler = standIn(
+    "sampler",
+    `cat <<'END'
+Analysis of sampling demo (pid '7') every 1 millisecond
+Call graph:
+    100 Thread_1
+    + 100 start  (in dyld) + 1  [0x1]
+    +   100 main_loop  (in demo) + 2  [0x2]
+    +     70 parse_input  (in demo) + 3  [0x3]
+    +     ! 45 read_bytes  (in demo) + 4  [0x4]
+    +     30 render  (in demo) + 5  [0x5]
+
+Total number in stack (recursive counted multiple, when >=5):
+END`,
+  );
+  const w = openWith("flame", { LOOK_SAMPLER: sampler }, "profile", "7", "1");
+  w.see("[parse_input");
+  w.see("Under the top");
+  w.see("By itself:");
+  w.see("45.0%  read_bytes");
+  w.see("30.0%  render");
+  w.press("enter");
+  w.see("100.0%  start");
+});
+
+test("shows a screen and passes clicks and keys to it", () => {
+  const png = path.join(base, "screen.png");
+  const head = Buffer.alloc(32);
+  head.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  head.writeUInt32BE(640, 16);
+  head.writeUInt32BE(320, 20);
+  writeFileSync(png, head);
+  const did = path.join(base, "screen.did");
+  const capture = standIn("capture", `cp ${png} "$2"`);
+  const input = standIn("input", `echo "$@" >> ${did}`);
+  const w = openWith("screen", { LOOK_CAPTURE: capture, LOOK_INPUT: input }, "screen");
+  w.see("Ctrl-] leaves");
+  w.type("hi");
+  w.press("enter");
+  // In a 90x20 pane the picture takes 76 cells by 19, so this cell is at 105, 75.
+  w.type("\u001b[<0;13;5M");
+  w.see("clicked 105, 75");
+  const done = readFileSync(did, "utf8");
+  assert.match(done, /^\s*type h/m);
+  assert.match(done, /key 36/);
+  assert.match(done, /click 105 75/);
+  w.type("\u001d");
+});
+
+test("serves kept programs to a browser that has the token", async () => {
+  const dir = path.join(base, "web");
+  mkdirSync(dir);
+  keep("start", "seen", "--size", "60x10", "--", "sh", "-c", "printf 'hello web\\n'; exec sh");
+  names.push("seen");
+  const server = spawn(KEEP, ["serve", "--listen", "127.0.0.1:0"], { env });
+  try {
+    let said = "";
+    server.stdout.on("data", (d) => (said += d));
+    let wrong = "";
+    server.stderr.on("data", (d) => (wrong += d));
+    for (let i = 0; i < 100 && !said.includes("\n"); i++)
+      await new Promise((r) => setTimeout(r, 50));
+    assert.equal(wrong, "");
+    const url = new URL(said.trim().split("\n")[0]);
+    const token = url.hash.slice(1);
+    assert.equal(token.length, 32);
+    const at = (p, init = {}) =>
+      fetch(url.origin + p, { ...init, headers: { authorization: `Bearer ${token}` } });
+    assert.match(await (await fetch(url.origin + "/")).text(), /Kept programs/);
+    assert.equal((await fetch(url.origin + "/sessions")).status, 401);
+    assert.equal(
+      (await fetch(url.origin + "/type?name=seen", { method: "POST", body: "x" })).status,
+      401,
+    );
+    assert.ok((await (await at("/sessions")).json()).some((s) => s.name === "seen"));
+    assert.match(await (await at("/screen?name=seen")).text(), /hello web/);
+    await at("/type?name=seen", { method: "POST", body: "echo $((40+2))-web" });
+    await at("/press?name=seen", { method: "POST", body: "enter" });
+    let shown = "";
+    for (let i = 0; i < 100 && !shown.includes("42-web"); i++)
+      shown = await (await at("/screen?name=seen")).text();
+    assert.match(shown, /42-web/);
+    assert.equal((await at("/press?name=seen", { method: "POST", body: "nokey" })).status, 404);
+    assert.equal((await at("/screen?name=none")).status, 404);
+  } finally {
+    server.kill();
+  }
+});
+
+test("draws a code that a camera reads", () => {
+  const url = "http://192.168.100.200:8477/#0123456789abcdef0123456789abcdef";
+  for (const text of ["hi", "x".repeat(40), url]) {
+    const drawn = keep("qr", text)
+      .stdout.replaceAll(/\u001b\[[0-9;]*m/g, "")
+      .split("\n")
+      .filter(Boolean);
+    const rows = drawn.flatMap((l) => [
+      [...l].map((c) => (c === "█" || c === "▀" ? 1 : 0)),
+      [...l].map((c) => (c === "█" || c === "▄" ? 1 : 0)),
+    ]);
+    const size = 6;
+    const pbm = `P1\n${rows[0].length * size} ${rows.length * size}\n${rows
+      .flatMap((r) => Array(size).fill(r.flatMap((v) => Array(size).fill(v)).join(" ")))
+      .join("\n")}\n`;
+    writeFileSync(path.join(base, "qr.pbm"), pbm);
+    const read = execFileSync("zbarimg", ["-q", "--raw", path.join(base, "qr.pbm")], {
+      encoding: "utf8",
+    });
+    assert.equal(read.trimEnd(), text);
+  }
+});
+
+test("browses another machine's files, fetches one and puts one there", () => {
+  const log = path.join(base, "remote.log");
+  const bterm = standIn(
+    "bterm",
+    `echo "$@" >> ${log}; case "$3 $5" in "files .") printf 'sub/\\nnotes.txt\\n';; "files ./sub") printf 'deep.txt\\n';; esac`,
+  );
+  const w = openWith("remote", { HSM_BTERM: bterm, HOME: base }, "remote", "box");
+  w.see("notes.txt");
+  w.press("down");
+  w.type("g");
+  w.see("Fetched to");
+  w.press("up", "enter");
+  w.see("deep.txt");
+  w.type("p");
+  w.type("up.bin");
+  w.press("enter");
+  w.see("Sent up.bin");
+  const done = readFileSync(log, "utf8");
+  assert.match(
+    done,
+    new RegExp(`ctl remote get box \\./notes\\.txt ${base}/Downloads/notes\\.txt`),
+  );
+  assert.match(done, /ctl remote put box up\.bin \.\/sub\//);
+});

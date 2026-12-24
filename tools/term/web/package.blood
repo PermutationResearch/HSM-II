@@ -8,7 +8,7 @@ Package {
         macos: Link {
             c_sources: ["web.m", "drop.m"]
             c_flags: ["-std=c17", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "WebKit"]
+            frameworks: ["AppKit", "WebKit", "AVFoundation", "CoreMedia", "CoreVideo", "CoreGraphics"]
         }
         linux: Link {
             c_sources: ["web_none.c"]

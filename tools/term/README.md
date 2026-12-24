@@ -158,6 +158,26 @@ Edit the sources in the build folder, then remake the patch there with
 `git diff --no-index --no-prefix` against the same files as `git archive` gives
 them for that commit.
 
+## Browser panes
+
+`bterm ctl browser open URL` puts a web page in a pane of its own, with tabs,
+find, downloads, camera and microphone permissions, unpacked extensions and
+separate cookie stores (`--profile NAME`, `repo` or `session`). `--no-focus`
+leaves the keyboard where it is. A program drives the page with `snapshot`,
+`act`, `eval`, `capture` and `pick`, reads it with `url` and `title`, and waits
+for it with `wait PANE`. `bterm ctl --help` lists every word. In each shell of a
+pane `HSM_BTERM` is the path of the running `bterm`.
+
+`bterm ctl browser canvas FILE` is a whiteboard in such a pane.
+
+## Other machines
+
+`bterm ctl remote add NAME user@host` reaches a machine over ssh and keeps
+programs there with `keep`; `remote open NAME` is a pane on one, which comes back
+when the line drops. `bterm ctl share` serves this machine's panes to a browser,
+with a token in the address and a code for a phone; it is not encrypted, so
+listen beyond this machine only on a network you trust.
+
 ## Plugins
 
 A plugin is a folder with `plugin.json` in `~/.config/bterm/plugins`. Its

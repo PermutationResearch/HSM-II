@@ -1,0 +1,189 @@
+/// The kept programs in a web browser, on this machine or another: what each
+/// shows, and typing into it. Every question but the page itself carries the
+/// token, so knowing the address is not enough.
+namespace keep
+
+priv const PAGE: str = r##"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kept programs</title>
+<style>body{margin:0;font:14px system-ui;background:#111;color:#ddd}nav{display:flex;gap:4px;flex-wrap:wrap;padding:6px}
+button{background:#2a2a2a;color:inherit;border:0;border-radius:6px;padding:6px 10px}button.on{background:#555}
+pre{margin:0;padding:6px;overflow:auto;font:12px/1.25 ui-monospace,monospace}textarea{width:100%;box-sizing:border-box;background:#1b1b1b;color:inherit;border:0;padding:8px}</style>
+<nav id="list"></nav><pre id="screen"></pre><textarea id="keys" rows="1" autocapitalize="off" autocorrect="off" placeholder="Type here"></textarea><nav id="more"></nav>
+<script>
+const token = location.hash.slice(1), list = document.getElementById("list"), screen = document.getElementById("screen"), keys = document.getElementById("keys");
+let on = null;
+const ask = (path, body) => fetch(path, { method: body === undefined ? "GET" : "POST", body, headers: { authorization: "Bearer " + token } });
+const press = (k) => on && ask("/press?name=" + encodeURIComponent(on), k).then(draw);
+const type = (t) => on && t && ask("/type?name=" + encodeURIComponent(on), t).then(draw);
+async function draw() {
+  const r = await ask("/sessions");
+  if (!r.ok) { screen.textContent = "This address has no token, or an old one."; return; }
+  const all = await r.json();
+  if (!all.some((s) => s.name === on)) on = all[0] && all[0].name;
+  list.replaceChildren(...all.map((s) => { const b = document.createElement("button"); b.textContent = s.name + (s.state ? " · " + s.state : ""); b.className = s.name === on ? "on" : ""; b.onclick = () => { on = s.name; draw(); }; return b; }));
+  screen.textContent = on ? await (await ask("/screen?name=" + encodeURIComponent(on))).text() : "Nothing is kept.";
+}
+const named = { Enter: "enter", Tab: "tab", Escape: "esc", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Backspace: "backspace", PageUp: "page-up", PageDown: "page-down" };
+keys.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key.length === 1) { e.preventDefault(); press("ctrl-" + e.key.toLowerCase()); }
+  else if (named[e.key]) { e.preventDefault(); type(keys.value); keys.value = ""; press(named[e.key]); }
+});
+keys.addEventListener("input", () => { type(keys.value); keys.value = ""; });
+for (const k of ["enter", "esc", "tab", "up", "down", "ctrl-c"]) { const b = document.createElement("button"); b.textContent = k; b.onclick = () => press(k); document.getElementById("more").append(b); }
+draw(); setInterval(draw, 700);
+</script>
+"##
+
+/// What the whole of a request may be.
+priv const MOST_REQUEST: u64 = 65536u64
+
+priv struct Request { method: str = "", path: str = "", name: str = "", token: str = "", body: str = "" }
+
+priv fn place_of(text: str, part: str) -> Option<u64> {
+    let at: Option<u64> = try std.text.find(text, part)
+    at
+}
+
+/// The request in `text`, once all of it is there.
+priv fn request(text: str) -> Option<Request> {
+    let head = place_of(text, "\r\n\r\n") ?? return .None
+    let lines = std.text.split(text[0..head].clone(), "\r\n")
+    let first = std.text.split(lines[0], " ")
+    if first.len() < 2 { return .None }
+    let out = Request { method: first[0].clone(), path: first[1].clone() }
+    let length: u64 = 0
+    for i in 1..lines.len() {
+        let at = place_of(lines[i], ":") ?? continue
+        let key = std.text.lower(lines[i][0..at].clone())
+        let value = std.text.trim(lines[i][at + 1..lines[i].len()]).clone()
+        if key == "content-length" { length = std.num.parse_u64(value) ?? 0 }
+        if key == "authorization" && value.starts_with("Bearer ") { out.token = value[7..value.len()].clone() }
+    }
+    if text.len() < head + 4 + length { return .None }
+    out.body = text[head + 4..head + 4 + length].clone()
+    if place_of(out.path, "?name=") is .Some(q) {
+        let name = out.path[q + 6..out.path.len()].clone()
+        out.name = name.replace("%2F", "/").replace("%20", " ").replace("%40", "@").replace("%3A", ":")
+        out.path = out.path[0..q].clone()
+    }
+    .Some(out)
+}
+
+/// The status, type and body that answer `r`.
+priv fn answer(r: view Request, token: str) -> (str, str, str) needs { Visit } {
+    if r.method == "GET" && r.path == "/" { return ("200 OK", "text/html; charset=utf-8", PAGE) }
+    let same = r.token.len() == token.len()
+    let differs: u8 = 0u8
+    if same { for i in 0..token.len() { differs = differs | (r.token.byte(i) ^ token.byte(i)) } }
+    if !same || differs != 0u8 { return ("401 Unauthorized", "text/plain", "no token") }
+    if r.method == "GET" && r.path == "/sessions" { return ("200 OK", "application/json", std.json.encode(all())) }
+    let done: Result<str, Failed> = try {
+    match r.path {
+        "/screen" if r.method == "GET" => {
+            let lines: [u8; 1] = [0u8]
+            let text = utf8(ask_one(r.name, SHOW, lines[0..1], SCREEN)?.view_of()) ?? ""
+            std.text.trim_end(text).clone()
+        },
+        "/type" if r.method == "POST" => { let _ = ask_one(r.name, TYPE, std.bytes.of_str(r.body).view_of(), HEARD)?; "" },
+        "/press" if r.method == "POST" => {
+            if key_bytes(r.body, false).is_empty() { fail Failed { why: "there is no key ${r.body}" } }
+            let _ = ask_one(r.name, PRESS, std.bytes.of_str(r.body).view_of(), HEARD)?
+            ""
+        },
+        _ => fail Failed { why: "there is nothing there" },
+    }
+    }
+    match done {
+        .Ok(text) => ("200 OK", "text/plain; charset=utf-8", text.clone()),
+        .Err(e) => ("404 Not Found", "text/plain; charset=utf-8", e.why.clone()),
+    }
+}
+
+priv fn wait_on(line: i32, on: bool) needs { std.sys.Net } {
+    let fd: std.os.Fd = std.os.from_raw(line)
+    let _ = try std.sys.Net.set_nonblocking(fd, !on)
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn serve_one(line: i32, token: str) needs { Visit } {
+    wait_on(line, false)
+    let got = std.bytes.Bytes.with_capacity(MOST_REQUEST)
+    let until = std.sys.Clock.wall().ns + 3_000_000_000
+    let asked: Option<Request> = .None
+    while asked is .None && got.len() < MOST_REQUEST && std.sys.Clock.wall().ns < until {
+        let fd: std.os.Fd = std.os.from_raw(line)
+        let more = try std.sys.Net.recv_upto(fd, mut got, MOST_REQUEST - got.len())
+        let _ = std.os.into_raw(move fd)
+        match more {
+            .Ok(n) => { if n == 0 { break } },
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5)),
+        }
+        asked = request(std.text.from_utf8_lossy(got.view_of()))
+    }
+    let .Some(r) = asked else { return }
+    let (status, kind, body) = answer(r, token)
+    let reply = "HTTP/1.1 $status\r\ncontent-type: $kind\r\ncontent-length: ${body.len()}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\n\r\n$body"
+    wait_on(line, true)
+    let fd: std.os.Fd = std.os.from_raw(line)
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str(reply).view_of())
+    let _ = std.os.into_raw(move fd)
+}
+
+/// The token of this machine, made once and kept from others.
+priv fn serve_token() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let file = std.path.join(home(), "serve.token")
+    let had = std.text.trim(std.sys.Fs.read_text(file) ?? "").clone()
+    if had.len() >= 32 { return had }
+    let made = try std.sys.Random.bytes(16)
+    let .Ok(bytes) = made else { fail Failed { why: "no random numbers" } }
+    let token = std.enc.hex_str(bytes.view_of())
+    // The folder, which also holds the sockets, is for this person alone.
+    std.sys.Fs.make_dir_all(std.path.parent(home()) ?? home())?
+    if !(std.sys.Fs.exists(home())?) { std.sys.Fs.create_dir_mode(home(), 448u32)? }
+    std.sys.Fs.write(file, std.bytes.of_str(token))?
+    token
+}
+
+priv fn address(listen: str) -> Option<std.sys.SocketAddr> {
+    let parts = std.text.split(listen, ":")
+    if parts.len() != 2 { return .None }
+    let ip = try std.sys.Ipv4Addr.parse(parts[0])
+    let .Ok(ip) = ip else { return .None }
+    let port = std.num.parse_u64(parts[1]) ?? return .None
+    if port > 65535 { return .None }
+    .Some(std.sys.SocketAddr.v4(ip, port.to_u16()))
+}
+
+/// `keep serve [--listen ADDRESS:PORT]`: answers until it is ended. Without
+/// `--listen` only this machine reaches it.
+pub fn web_serve(listen: str) needs { Visit, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
+    let addr = address(listen) ?? fail Failed { why: "--listen ADDRESS:PORT, such as 0.0.0.0:8477" }
+    let token = serve_token()?
+    let door = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    // The door is held to the end, so nothing below may fail out of here.
+    let bound = try std.sys.Net.local_port(door)
+    let port: u16 = match bound { .Ok(p) => p, .Err(_) => 0u16 }
+    // For another machine, say the address it would use.
+    let host = if listen.starts_with("0.0.0.0:") {
+        let mine = try std.sys.Net.local_addrs()
+        let out = "127.0.0.1"
+        if mine is .Ok(all) { for a in all { let t = "$a"; if !t.starts_with("127.") { out = t.clone(); break } } }
+        out.clone()
+    } else { listen[0..place_of(listen, ":") ?? listen.len()].clone() }
+    let url = "http://$host:$port/#$token"
+    let _ = try std.sys.Stdio.write_out("$url\n")
+    if std.sys.Stdio.is_tty(1) && qr_text(url) is .Some(code) { let _ = try std.sys.Stdio.write_out(code) }
+    if !listen.starts_with("127.") { let _ = try std.sys.Stdio.write_out("Not encrypted: use it on a network you trust, or through ssh or a VPN.\n") }
+    while true {
+        let came = try std.sys.Net.accept(door)
+        match move came {
+            .Ok(line) => {
+                let raw = std.os.into_raw(move line)
+                serve_one(raw, token)
+                let _ = try std.sys.Net.close(std.os.from_raw(raw))
+            },
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(100)),
+        }
+    }
+    let _ = try std.sys.Net.close(move door)
+}

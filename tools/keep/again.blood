@@ -36,8 +36,10 @@ pub fn resume(me: str) needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoE
     }
 }
 
-/// The LaunchAgent that runs `keep resume` at login: written, taken away, or looked for.
+/// What runs `keep resume` at login: a LaunchAgent on a Mac, a user unit of
+/// systemd elsewhere. Written, taken away, or looked for.
 pub fn at_login(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !(std.sys.Fs.exists("/System/Library/CoreServices")?) { at_boot(how, me)?; return }
     let dir = std.path.join(std.sys.Env.var("HOME") ?? "", "Library/LaunchAgents")
     let file = std.path.join(dir, "dev.hsm.keep.plist")
     match how {
@@ -52,6 +54,31 @@ pub fn at_login(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
             std.sys.Fs.write(file, std.bytes.of_str(text))?
         },
         "off" => { let _ = try std.sys.Fs.remove(file) },
+        "status" => std.sys.Stdio.write_out(if std.sys.Fs.exists(file)? { "on\n" } else { "off\n" })?,
+        _ => fail Failed { why: "keep at-login on, off or status" },
+    }
+}
+
+/// The same with systemd, which also starts it at boot, before anyone logs in,
+/// once `loginctl enable-linger` was run.
+priv fn at_boot(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".config")
+    let dir = std.path.join(config, "systemd/user")
+    let file = std.path.join(dir, "keep-resume.service")
+    let wanted = std.path.join(dir, "default.target.wants")
+    let link = std.path.join(wanted, "keep-resume.service")
+    match how {
+        "on" => {
+            std.sys.Fs.make_dir_all(wanted)?
+            let kept_in = match std.sys.Env.var("HSM_KEEP_DIR") { .Some(d) => "Environment=HSM_KEEP_DIR=$d\n", .None => "" }
+            // KillMode=process leaves the programs running when `resume` ends.
+            let text = "[Unit]\nDescription=Programs keep starts again\n\n[Service]\nType=oneshot\nExecStart=\"$me\" resume\nKillMode=process\nRemainAfterExit=yes\n$kept_in\n[Install]\nWantedBy=default.target\n"
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+            let _ = try std.sys.Fs.remove(link)
+            std.sys.Fs.symlink(file, link)?
+            std.sys.Stdio.write_out("For this to run before you log in: loginctl enable-linger\n")?
+        },
+        "off" => { let _ = try std.sys.Fs.remove(link); let _ = try std.sys.Fs.remove(file) },
         "status" => std.sys.Stdio.write_out(if std.sys.Fs.exists(file)? { "on\n" } else { "off\n" })?,
         _ => fail Failed { why: "keep at-login on, off or status" },
     }

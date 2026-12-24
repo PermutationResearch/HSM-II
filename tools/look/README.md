@@ -136,3 +136,21 @@ With the file `~/.config/look/native-chat`, typing `claude`, `codex`, `copilot`,
 Palette: Native Chat, Agent Inspector (context, cost, tools and subagents of
 every running chat), Peek What Needs You, and Assistant, a chat whose agent is
 given the terminal itself as an MCP tool (`look mcp`).
+
+## Notebooks, profiles, screens and other machines
+
+`look notebook FILE` (or `look FILE.ipynb`): space runs the cell, `R` all of
+them, `e` edits, `a` and `m` add a code or text cell, `D` deletes, `u` takes it
+back, `p` shows a cell's picture. Cells run in one kernel: a Jupyter kernel when
+`jupyter_client` is installed, plain Python otherwise.
+
+`look profile PID [SECONDS]` samples a process (`sample` on a Mac, `perf` on
+Linux) and draws a flame graph; `look profile FILE` draws stacks written as
+`a;b;c count`.
+
+`look screen [HOST]` shows a screen about once a second and passes clicks and
+keys to it; Ctrl-] leaves. A Mac asks for Screen Recording and Accessibility.
+There is no sound.
+
+`look remote NAME [FOLDER]` lists the files of a machine `bterm ctl remote add`
+knows: `g` fetches one to Downloads, `p` puts one there.

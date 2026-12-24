@@ -138,6 +138,65 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
     assert.match(ctl("browser", "eval", pane, "nope()").stderr, /nope/);
   });
 
+  await t.test("console, requests, a waited promise, real keys and clicks", async () => {
+    js(
+      "console.warn('careful', {n: 1}); fetch('/second').then(r => r.status); setTimeout(() => { throw new Error('oops') }, 0); 1",
+    );
+    await until(
+      () =>
+        ok("browser", "console", pane).includes('warn careful {"n":1}') ||
+        ok("browser", "console", pane),
+      "the warning",
+    );
+    await until(
+      () => ok("browser", "console", pane).includes("oops") || "not yet",
+      "the uncaught error",
+    );
+    await until(
+      () =>
+        ok("browser", "requests", pane).includes(`GET 200 http://${site}/second`) ||
+        ok("browser", "requests", pane),
+      "the request",
+    );
+    assert.equal(js("new Promise(done => setTimeout(() => done('later'), 50))"), "later");
+    js(
+      "window.got = []; for (const k of ['keydown','mousedown']) addEventListener(k, e => got.push(k + ' ' + e.isTrusted + ' ' + (e.key || ''))); document.getElementById('i').focus(); document.getElementById('i').value = ''; 1",
+    );
+    ok("browser", "key", pane, "z");
+    await until(
+      () => js("document.getElementById('i').value") === "z" || js("got.join()"),
+      "the key",
+    );
+    assert.match(js("got.join()"), /keydown true z/);
+    const [x, y] = js(
+      "const r = document.getElementById('i').getBoundingClientRect(); Math.round(r.x + 3) + ' ' + Math.round(r.y + 3)",
+    ).split(" ");
+    ok("browser", "mouse", pane, "click", x, y);
+    await until(() => js("got.join()").includes("mousedown true") || js("got.join()"), "the click");
+  });
+
+  await t.test("a dialog is answered, a file chosen, a PDF and a recording made", async () => {
+    js("window.said = 'waiting'; setTimeout(() => { said = String(confirm('Sure?')) }, 0); 1");
+    await until(
+      () => ok("browser", "dialogs", pane).includes("confirm Sure?") || "not yet",
+      "the question",
+    );
+    ok("browser", "dialog", pane, "accept");
+    await until(() => js("said") === "true" || js("said"), "the answer");
+    writeFileSync(path.join(root, "give.txt"), "given");
+    js(
+      "const f = document.createElement('input'); f.type = 'file'; f.id = 'up'; f.dataset.btRef = '99'; f.onchange = () => { window.gave = f.files[0].name }; document.body.appendChild(f); 1",
+    );
+    ok("browser", "upload", pane, "99", path.join(root, "give.txt"));
+    await until(() => js("window.gave || ''") === "give.txt" || "not yet", "the file");
+    ok("browser", "pdf", pane, path.join(root, "page.pdf"));
+    assert.equal(readFileSync(path.join(root, "page.pdf")).subarray(0, 4).toString(), "%PDF");
+    ok("browser", "record", pane, "start", path.join(root, "page.mov"));
+    await sleep(1500);
+    ok("browser", "record", pane, "stop");
+    assert.ok(readFileSync(path.join(root, "page.mov")).length > 500);
+  });
+
   await t.test("find on the page", async () => {
     ok("browser", "find", pane, "needle");
     await until(() => ok("browser", "found") === "yes" || "no", "the needle");
@@ -192,6 +251,29 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
     assert.doesNotMatch(read(other), new RegExp(`who=one-${port}`));
     assert.match(read(pane), new RegExp(`who=one-${port}`));
     ok("close-pane", other);
+  });
+
+  await t.test("a canvas pane saves what is drawn", async () => {
+    const file = path.join(root, "plan.canvas");
+    writeFileSync(file, '{"items":[{"kind":"text","x":10,"y":20,"text":"hello"}]}');
+    const board = ok("browser", "canvas", file, "--down");
+    const on = (code) => ok("browser", "eval", board, code);
+    await until(
+      () => ctl("browser", "eval", board, "doc.items.length").stdout.trim() === "1" || "not loaded",
+      "the board",
+    );
+    // A box drawn with the pointer.
+    on(`document.getElementById("rect").click();
+      const at = (type, x, y) => document.getElementById("board").dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true }));
+      at("pointerdown", 60, 80); at("pointermove", 160, 140); at("pointerup", 160, 140); 1`);
+    await until(
+      () => readFileSync(file, "utf8").includes('"kind":"rect"') || readFileSync(file, "utf8"),
+      "the save",
+    );
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(saved.items.length, 2);
+    assert.equal(saved.items[1].w, 100);
+    ok("close-pane", board);
   });
 
   await t.test("the pane can be closed", async () => {

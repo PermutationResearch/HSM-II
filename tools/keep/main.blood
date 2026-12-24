@@ -6,6 +6,9 @@ Usage:
   keep run NAME [-- PROGRAM ARGS...]    show a program here, starting it when it does not run yet
   keep list [--json]                    what is kept, and how each says it is doing
   keep end NAME                         end a program
+  keep serve [--listen ADDRESS:PORT]    show and type into them from a web browser; prints
+                                        the address and its code for a phone
+  keep qr TEXT                          TEXT as a code a camera reads
 
 After a restart of the computer:
   keep again NAME [--off]               start this program again at login; a program can
@@ -33,7 +36,7 @@ priv fn after_dashes(all: [str]) -> Vec<str> fails { Failed } {
     out
 }
 
-priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, std.sys.Tty, std.sys.Random } fails { Failed, std.sys.IoError } {
     let first = if all.len() > 0 { all[0].clone() } else { "" }
     if first == "list" {
         let kept = keep.all()
@@ -45,6 +48,16 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         return 0u8
     }
     if first == "resume" { resume(me)?; return 0u8 }
+    if first == "serve" {
+        if all.len() != 1 && !(all.len() == 3 && all[1] == "--listen") { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        web_serve(if all.len() == 3 { all[2].clone() } else { "127.0.0.1:8477" })?
+        return 0u8
+    }
+    if first == "qr" && all.len() == 2 {
+        let code = qr_text(all[1]) ?? fail Failed { why: "too long for a code" }
+        std.sys.Stdio.write_out(code)?
+        return 0u8
+    }
     if first == "at-login" { at_login(if all.len() > 1 { all[1].clone() } else { "status" }, me)?; return 0u8 }
     if first == "again" && all.len() > 1 { again(all[1], !(all.len() > 2 && all[2] == "--off"))?; return 0u8 }
     if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait"]) {

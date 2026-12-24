@@ -32,13 +32,27 @@ priv fn target(s: State) -> str {
 
 /// Does what a key means on the pages that `run` does not know; false to leave
 /// the key to it.
-priv fn extra(mut s: State, mut here: Here, c: str) -> bool needs { All } {
+priv fn extra(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, c: str) -> bool needs { All } {
     let last = s.pages.len() - 1
     let place = s.pages[last].place.clone()
     let text = s.pages[last].text
     let chosen = match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere }
     if more_keys(mut s, mut here, c) { return true }
+    if place is .Notebook(path) && notebook_key(mut s, here, mut kernels, path, c) { return true }
     match c {
+        "g" if place is .Remote { .. } => if chosen is .RemoteFile { host, path } {
+            let name = std.path.file_name(path) ?? "download"
+            let dir = std.path.join(std.sys.Env.var("HOME") ?? "", "Downloads")
+            let _ = try std.sys.Fs.make_dir_all(dir)
+            let to = std.path.join(dir, name)
+            let got = try bterm_says(["remote", "get", host.clone(), path.clone(), to.clone()])
+            match got { .Ok(_) => s.said = "Fetched to $to", .Err(e) => s.said = e.why.clone() }
+        },
+        "p" if place is .Remote { .. } => if place is .Remote { host, path } { ask(mut s, "File to put here", "put", "") },
+        "p" if place is .Processes => if chosen is .Proc(pid) {
+            let got = try profiled(pid, 5)
+            match got { .Ok(file) => go(mut s, .Flame { file: file.clone(), under: "" }, here), .Err(e) => s.said = e.why.clone() }
+        },
         "N" if place is .Folder(_) => ask(mut s, "New folder", "mkdir", ""),
         "r" if place is .Folder(_) && !target(s).is_empty() => {
             let from = target(s)
@@ -84,8 +98,8 @@ priv fn extra(mut s: State, mut here: Here, c: str) -> bool needs { All } {
         "d" if place is .Branches => if chosen is .Branch(full) { confirm(mut s, "Delete ${base_name(full)}", "branch", full) },
         "z" if place is .Log => confirm(mut s, "Take the last commit back, keeping its changes", "uncommit", ""),
         "z" if place is .Changes => change(mut s, here, .Run { go: ["stash", "push", "--include-untracked", "--quiet"], back: ["stash", "pop", "--quiet"] }),
-        "u" if place is .Records(_) || place is .Table { .. } || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, false),
-        "U" if place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, true),
+        "u" if place is .Notebook(_) || place is .Records(_) || place is .Table { .. } || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, false),
+        "U" if place is .Notebook(_) || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, true),
         "h" if place is .Changes => go(mut s, .Hub(""), here),
         "m" if place is .Item { kind: "pr", .. } => confirm(mut s, "Merge this pull request", "merge", ""),
         "c" if place is .Item { kind: "pr", .. } || place is .Item { kind: "issue", .. } => ask(mut s, "Comment", "comment", ""),
@@ -137,6 +151,10 @@ priv fn answered(mut s: State, here: Here) needs { All } {
     let last = s.pages.len() - 1
     let place = s.pages[last].place.clone()
     match then {
+        "put" => if place is .Remote { host, path } {
+            let got = try bterm_says(["remote", "put", host.clone(), words.clone(), "$path/"])
+            match got { .Ok(_) => { reread(mut s, here); s.said = "Sent ${std.path.file_name(words) ?? words}" }, .Err(e) => s.said = e.why.clone() }
+        },
         "mkdir" => change(mut s, here, .MakeFolder(std.path.join(folder_of(s), words))),
         "rename" => {
             let to = if words.starts_with("/") { words.clone() } else { std.path.join(std.path.parent(about) ?? "/", words) }

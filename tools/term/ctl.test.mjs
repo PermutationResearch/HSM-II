@@ -1612,7 +1612,10 @@ test("browser panes have tabs, profiles and permissions", onLinux, async (t) => 
     "the empty tab",
   );
   view.report("download", "/tmp/x.zip", "done");
-  await until(() => m.ok("browser", "log").includes("download done /tmp/x.zip"), "the download");
+  await until(
+    () => /^\d+ download done \/tmp\/x\.zip$/m.test(m.ok("browser", "log")),
+    "the download",
+  );
   view.report("permission", "https://a.b:443", "camera", "ask");
   await until(
     () => m.ok("browser", "log").includes("permission https://a.b:443 camera ask"),
@@ -1654,3 +1657,226 @@ test("a program reads, acts on, captures and picks in a page", onLinux, async (t
   assert.equal(m.ok("browser", "extension", "ext"), "loaded");
   assert.match(view.told(), /\text\t\d+\t/);
 });
+
+test("a canvas pane writes what is drawn to its file", onLinux, async (t) => {
+  const m = machine(t);
+  const view = webView(m);
+  await m.start();
+  writeFileSync(
+    path.join(m.root, "plan.canvas"),
+    '{"items":[{"kind":"text","x":1,"y":2,"text":"a</b"}]}',
+  );
+  writeFileSync(path.join(m.root, "notes.txt"), "not a board");
+  assert.match(m.ctl("browser", "canvas", "notes.txt").stderr, /is not a canvas/);
+  m.ok("browser", "canvas", "plan.canvas");
+  const page = /\ttab\t1\tfile:\/\/(\S+canvas\.html)\n/.exec(view.told())[1];
+  assert.ok(readFileSync(page, "utf8").includes('"text":"a<\\/b"'), "the board is in the page");
+  // A board far longer than one reading of the view holds.
+  const drawn = JSON.stringify({ items: [{ kind: "ink", points: Array(3000).fill("1,2") }] });
+  view.report("message", drawn);
+  await until(() => readFileSync(path.join(m.root, "plan.canvas"), "utf8") === drawn, "the save");
+  view.report("message", "not a board");
+  // One file of reports is read before the next is left.
+  await until(() => !existsSync(m.env.BTERM_WEB_EVENTS), "the report");
+  view.report("download", "after", "done");
+  await until(() => m.ok("browser", "log").includes("after"), "what follows");
+  assert.equal(readFileSync(path.join(m.root, "plan.canvas"), "utf8"), drawn);
+});
+
+/** A real sshd of the test's own, with its own keys and home on the "other machine". */
+async function otherMachine(t, m) {
+  const there = path.join(m.root, "there");
+  mkdirSync(path.join(there, "home"), { recursive: true });
+  for (const k of ["host", "user"])
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", path.join(there, k)]);
+  writeFileSync(path.join(there, "allowed"), readFileSync(path.join(there, "user.pub")));
+  const port = 20000 + (process.pid % 20000);
+  writeFileSync(
+    path.join(there, "sshd_config"),
+    [
+      `Port ${port}`,
+      "ListenAddress 127.0.0.1",
+      `HostKey ${there}/host`,
+      `AuthorizedKeysFile ${there}/allowed`,
+      `PidFile ${there}/sshd.pid`,
+      "StrictModes no",
+      "UsePAM no",
+      `SetEnv HOME=${there}/home HSM_KEEP_DIR=${there}/keep`,
+      "",
+    ].join("\n"),
+  );
+  const sshd = spawn("/usr/sbin/sshd", ["-D", "-e", "-f", path.join(there, "sshd_config")], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let said = "";
+  sshd.stderr.on("data", (d) => (said += d));
+  m.env.HSM_SSH = `ssh -F /dev/null -i ${there}/user -o UserKnownHostsFile=${there}/known`;
+  t.after(() => {
+    const env = { ...m.env, HSM_KEEP_DIR: `${there}/keep` };
+    if (existsSync(env.HSM_KEEP_DIR))
+      for (const k of JSON.parse(execFileSync(KEEP, ["list", "--json"], { env, encoding: "utf8" })))
+        spawnSync(KEEP, ["end", k.name], { env });
+    sshd.kill();
+  });
+  await until(() => said.includes("listening"), `sshd ${said}`);
+  return { there, port, at: `${process.env.USER ?? "user"}@127.0.0.1` };
+}
+
+test("another machine over ssh: add, doctor, sessions, a pane, files", onLinux, async (t) => {
+  const m = machine(t);
+  const far = await otherMachine(t, m);
+  await m.start();
+  assert.match(m.ok("remote", "add", "box", far.at, "--port", `${far.port}`), /put keep there/);
+  assert.ok(existsSync(path.join(far.there, "home/.local/bin/keep")));
+  assert.match(m.ok("remote", "add", "box", far.at, "--port", `${far.port}`), /there already/);
+  assert.match(m.ok("remote", "hosts"), new RegExp(`^box  .*port ${far.port}$`));
+  assert.match(
+    m.ok("remote", "doctor", "box"),
+    /^ok    ssh reaches[\s\S]*ok    keep runs; 0[\s\S]*MB free/,
+  );
+
+  const pane = m.ok("remote", "open", "box", "work");
+  await until(() => /\$\s*$/m.test(m.ctl("view", pane).stdout), "the far prompt");
+  m.ok("type", pane, "echo there-$((6*7)) $HOME", "--enter");
+  await until(
+    () => m.ctl("view", pane).stdout.includes(`there-42 ${far.there}/home`),
+    "the far shell",
+  ).catch((e) => assert.fail(`${e.message}\nDBG ${JSON.stringify(m.ctl("view", pane).stdout)}`));
+  assert.match(m.ok("remote", "sessions", "box"), /^work  shown/);
+  // The line is cut; the program there runs on and the pane comes back to it.
+  m.ok("type", pane, "kept=still; echo set-$kept", "--enter");
+  await until(() => m.ctl("view", pane).stdout.includes("set-still"), "the name");
+  execFileSync("pkill", ["-f", "ssh .*-t .*127.0.0.1"]);
+  await until(() => m.ctl("view", pane).stdout.includes("the line is lost"), "the notice");
+  // Typed again until the line is back: what is typed while it is down is lost.
+  await until(
+    async () => {
+      m.ok("type", pane, "echo $kept-here", "--enter");
+      await sleep(1000);
+      return m.ctl("view", pane).stdout.includes("still-here");
+    },
+    "the same shell again",
+    20_000,
+  ).catch((e) => assert.fail(`${e.message}\nDBG ${JSON.stringify(m.ctl("view", pane).stdout)}`));
+
+  writeFileSync(path.join(m.root, "up.txt"), "sent\n");
+  assert.equal(
+    m.ok("remote", "put", "box", "up.txt", `${far.there}/home/`),
+    `${far.there}/home/up.txt`,
+  );
+  assert.match(m.ok("remote", "files", "box", `${far.there}/home`), /^up\.txt$/m);
+  m.ok("remote", "get", "box", `${far.there}/home/up.txt`, "down.txt");
+  assert.equal(readFileSync(path.join(m.root, "down.txt"), "utf8"), "sent\n");
+  assert.match(m.ctl("remote", "get", "box", "/nowhere", "x").stderr, /nowhere/);
+  assert.equal(existsSync(path.join(m.root, "x")), false);
+  assert.match(m.ctl("remote", "sessions", "other").stderr, /no host called other/);
+
+  mkdirSync(path.join(m.root, ".ssh"));
+  writeFileSync(path.join(m.root, ".ssh/config"), "Host alpha beta *\n  User x\n");
+  assert.equal(m.ok("remote", "discover"), "alpha\nbeta");
+  // A changed key at the same address is refused.
+  writeFileSync(
+    path.join(far.there, "known"),
+    `[127.0.0.1]:${far.port} ${readFileSync(path.join(far.there, "user.pub"), "utf8")}`,
+  );
+  assert.match(m.ctl("remote", "sessions", "box").stderr, /HOST IDENTIFICATION|host key/i);
+});
+
+test(
+  "shares the panes with a browser, and brings the server back after a restart",
+  onLinux,
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const port = 30000 + (process.pid % 20000);
+    m.ok("share", "--listen", `127.0.0.1:${port}`, "--at-boot");
+    const unit = readFileSync(
+      path.join(m.env.XDG_CONFIG_HOME, "systemd/user/keep-resume.service"),
+      "utf8",
+    );
+    assert.match(unit, /ExecStart=".*keep" resume/);
+    const token = await until(() => {
+      const f = path.join(m.env.HSM_KEEP_DIR, "serve.token");
+      return existsSync(f) && readFileSync(f, "utf8");
+    }, "the token");
+    const list = async () =>
+      (
+        await fetch(`http://127.0.0.1:${port}/sessions`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).json();
+    await until(
+      async () => (await list().catch(() => [])).some((s) => s.name === "web-share"),
+      "the server",
+    );
+    // What `at-login` runs after a restart.
+    // As a restart would: killed, not ended, so it stays to be started again.
+    execFileSync("pkill", ["-9", "-f", "keep hold web-share"]);
+    execFileSync(KEEP, ["resume"], { env: m.env });
+    await until(async () => (await list().catch(() => [])).length > 0, "the server again");
+  },
+);
+
+test(
+  "a program waits for a page, reads its address and title, and keeps the keyboard",
+  onLinux,
+  async (t) => {
+    const m = machine(t);
+    webView(m);
+    await m.start();
+    const mine = m.panes().find((p) => p.focused);
+    const one = m.ok("browser", "open", "example.com", "--no-focus");
+    assert.equal(m.panes().find((p) => p.focused).pane, mine.pane);
+    assert.equal(m.panes().length, 2);
+    m.ok("browser", "wait", one);
+    assert.equal(m.ok("browser", "url", one), "http://example.com");
+    assert.equal(m.ok("browser", "title", one), "Title of example.com");
+    m.ok("browser", "goto", one, "never-loads.example");
+    const late = m.ctl("browser", "wait", one, "--timeout", "1");
+    assert.equal(late.status, 1);
+    assert.match(late.stderr, /did not load in 1 s/);
+    m.ok("browser", "back", one);
+    m.ok("browser", "wait", one, "--timeout", "5");
+    assert.match(m.ctl("browser", "wait", "1.1").stderr, /not a browser/);
+    // Every shell in a pane knows where the terminal's program is.
+    const id = `${mine.window}.${mine.pane}`;
+    m.ok("type", id, 'test -x "$HSM_BTERM" && echo found-$((1+1))', "--enter");
+    await until(() => m.ctl("view", id).stdout.includes("found-2"), "HSM_BTERM");
+  },
+);
+
+test(
+  "a program gets a page's console and requests, and sends it keys, clicks and files",
+  onLinux,
+  async (t) => {
+    const m = machine(t);
+    const view = webView(m);
+    await m.start();
+    const one = m.ok("browser", "open", "example.com");
+    view.report("seen", "console", "warn careful");
+    await until(() => /^\d+ warn careful$/.test(m.ok("browser", "console", one)), "the console");
+    const at = m.ok("browser", "console", one).split(" ")[0];
+    view.report("seen", "request", "GET 404 http://example.com/x");
+    await until(() => m.ok("browser", "requests", one).includes("GET 404"), "the request");
+    assert.equal(m.ok("browser", "console", one, "--since", at), "");
+    view.report("dialog", "confirm", "Sure?");
+    await until(() => m.ok("browser", "dialogs", one).includes("confirm Sure?"), "the dialog");
+    m.ok("browser", "dialog", one, "accept", "yes please");
+    m.ok("browser", "key", one, "ctrl-a");
+    m.ok("browser", "mouse", one, "click", "10", "20");
+    assert.match(m.ctl("browser", "mouse", one, "wave", "1", "2").stderr, /move\|down/);
+    writeFileSync(path.join(m.root, "a b.txt"), "x");
+    assert.equal(m.ok("browser", "upload", one, "3", "a b.txt").startsWith("ran: "), true);
+    assert.match(m.ctl("browser", "upload", one, "3", "none").stderr, /none is not there/);
+    m.ok("browser", "pdf", one, "page.pdf");
+    assert.equal(readFileSync(path.join(m.root, "page.pdf"), "utf8"), "stand-in pdf");
+    m.ok("browser", "record", one, "start", "page.mov");
+    m.ok("browser", "record", one, "stop");
+    const told = view.told();
+    assert.match(told, /\tdialog\t\d+\taccept yes please\n/);
+    assert.match(told, /\tkey\t\d+\tctrl-a\n/);
+    assert.match(told, /\tmouse\t\d+\tclick 10 20\n/);
+    assert.match(told, new RegExp(`\\tfiles\\t${m.root}/a b\\.txt\\n`));
+    assert.match(told, /\tunrecord\t/);
+  },
+);

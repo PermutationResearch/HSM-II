@@ -11,6 +11,13 @@ Usage:
   look board FILE         a Markdown task list as cards
   look db FILE            an SQLite database
   look preview FILE       a picture, PDF, video or sound (`look FILE` does this too)
+  look notebook FILE      a Jupyter notebook: run cells in a kernel, edit, add
+  look profile PID|FILE [SECONDS]
+                          a process's stacks, sampled, as a flame graph
+  look remote NAME [FOLDER]
+                          the files of a machine `bterm ctl remote add` knows; g fetches one
+                          to Downloads, p puts one there
+  look screen [HOST]      this machine's screen, or one reached by ssh: see, click, type
   look chat [AGENT] [--load ID]
                           chat with an agent over the Agent Client Protocol: code (ours),
                           claude, codex, copilot, agy, vibe or one of your own
@@ -68,6 +75,17 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Branch(_) => fail Failed { why: "nothing to open there" },
         .Log => Page { place: .Log, title: "${standing(here.root)} · log", rows: log(here.root)? },
         .Commit(id) => Page { place: place.clone(), title: id.clone(), rows: commit(here.root, id)?, text: true },
+        .Notebook(path) => Page { place: place.clone(), title: path.clone(), rows: notebook(path)? },
+        .Cell(_) => fail Failed { why: "space runs it, e edits it" },
+        .Remote { host, path } => Page { place: place.clone(), title: "$host:$path · p puts a file here", rows: remote_folder(host, path)? },
+        .RemoteFile { .. } => fail Failed { why: "g fetches it" },
+        .Flame { file, under } => {
+            let rows = flame(file, under, pane_width())?
+            // The keys start on the first frame to go into, under the graph.
+            let at: u64 = 0
+            for i in 0..rows.len() { if rows[i].place is .Flame { .. } { at = i; break } }
+            Page { place: place.clone(), title: "Flame graph${if under.is_empty() { "" } else { " · into a frame" }}", rows: move rows, at }
+        },
         .Nowhere => fail Failed { why: "nothing to open there" },
     }
 }
@@ -86,7 +104,7 @@ priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || place is .Settings || place is .Prefs || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
@@ -259,13 +277,16 @@ priv fn show(move first: Page, mut here: Here, by_name: bool) needs { All } fail
     let _ = measure(mut s, tty)
     s.move_by(0)
     if by_name { ask(mut s, "Open by name", "name", "") }
-    let went = try run(mut s, mut here, tty, before)
+    // The running kernel of a notebook, if one was asked for.
+    let kernels: Vec<Kernel> = []
+    let went = try run(mut s, mut here, mut kernels, tty, before)
+    for k in move kernels { stop_one(move k) }
     std.sys.Stdio.write_out(CLOSE)?
     std.sys.Tty.restore(tty, before)?
     went?
 }
 
-priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
+priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
     let shown = ""
     let read_at = std.sys.Clock.wall().ns
     // Seconds between fetches, when the person asked for them.
@@ -391,7 +412,7 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                 },
                 .Char(c) => {
                     let place = s.pages[s.pages.len() - 1].place.clone()
-                    if extra(mut s, mut here, c) { continue }
+                    if extra(mut s, mut here, mut kernels, c) { continue }
                     if c == "M" && place is .Changes {
                         let got = try message_for(here.root)
                         match got {
@@ -419,6 +440,33 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                             std.sys.Stdio.write_out(OPEN)?
                             shown = ""
                             again(mut s, here)
+                        }
+                        continue
+                    }
+                    if c == "e" && place is .Notebook(_) {
+                        let .Notebook(path) = place else { continue }
+                        if chosen_cell(s) is .Some(at) {
+                            let got = try cell_source(path, at)
+                            match got {
+                                .Ok(made) => {
+                                    let (copy, _) = made
+                                    let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "${provide { std.os.Libc } { std.os.self_path() ?? "look" }} edit"
+                                    let _ = lend("/bin/sh", ["-c", "exec $editor \"$$1\"", "sh", copy.clone()], std.path.parent(path) ?? "/", tty, before)?
+                                    std.sys.Stdio.write_out(OPEN)?
+                                    shown = ""
+                                    cell_written(mut s, here, path, at, copy)
+                                },
+                                .Err(e) => s.said = e.why.clone(),
+                            }
+                        }
+                        continue
+                    }
+                    if c == "p" && place is .Notebook(_) {
+                        if chosen_picture(s) is .Some(picture) {
+                            let own = provide { std.os.Libc } { std.os.self_path() ?? "look" }
+                            let _ = lend(own, ["preview", picture.clone()], "/", tty, before)?
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
                         }
                         continue
                     }
@@ -528,6 +576,29 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         let path = std.path.join(dir, "$name.md")
         if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, std.bytes.of_str("# $title\n\n\n"))? }
         return edit(path, 3)?
+    }
+    if all.len() > 1 && all[0] == "remote" {
+        let here = Here {}
+        let first = page_of(.Remote { host: all[1].clone(), path: if all.len() > 2 { all[2].clone() } else { "." } }, here)?
+        show(first, mut here, false)?
+        return 0u8
+    }
+    if all.len() > 0 && all[0] == "screen" {
+        if all.len() > 2 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        return screen(if all.len() == 2 { all[1].clone() } else { "" })?
+    }
+    if all.len() > 1 && (all[0] == "notebook" || all[0] == "profile") || (all.len() == 1 && all[0].ends_with(".ipynb")) {
+        let place = if all[0] == "profile" {
+            let seconds = if all.len() > 2 { number(all[2]) } else { 5 }
+            let file = if number(all[1]) > 0 && !(std.sys.Fs.exists(all[1]) ?? false) { profiled(number(all[1]), std.num.max(seconds, 1))? } else { std.sys.Fs.resolve(all[1])? }
+            Place.Flame { file, under: "" }
+        } else {
+            let name = all[all.len() - 1]
+            Place.Notebook(if name.starts_with("/") { name.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, name) })
+        }
+        let here = Here {}
+        show(page_of(place, here)?, mut here, false)?
+        return 0u8
     }
     let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards" || all[0] == "settings" || all[0] == "choose") { all[0].clone() } else { "" }
     let rest = if mode.is_empty() { 0 } else { 1 }

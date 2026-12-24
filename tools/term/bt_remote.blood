@@ -1,0 +1,241 @@
+/// Other machines, reached by ssh. Their programs are kept there by `keep`, so a
+/// pane that loses the line comes back to the same program. ssh checks each
+/// machine's key and remembers it. Nothing is added to what listens on them.
+namespace bterm
+
+@derive(std.Json)
+priv struct BtHost { name: str = "", at: str = "", port: u64 = 22 }
+
+/// The program `ssh`, and its options, from HSM_SSH when that is set.
+priv fn bt_ssh_words() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for w in std.text.split_whitespace(std.sys.Env.var("HSM_SSH") ?? "ssh") { out.push(w.clone()) }
+    out
+}
+
+priv fn bt_quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+priv fn bt_hosts_file() -> str needs { std.sys.Env, std.sys.Fs } { std.path.join(bt_state_dir(), "hosts.json") }
+
+priv fn bt_hosts() -> Vec<BtHost> needs { std.sys.Env, std.sys.Fs } {
+    let read = try std.json.decode<Vec<BtHost>>(std.sys.Fs.read_text(bt_hosts_file()) ?? "[]")
+    match read { .Ok(all) => all, .Err(_) => Vec.new<BtHost>() }
+}
+
+priv fn bt_host(name: str) -> Result<BtHost, str> needs { std.sys.Env, std.sys.Fs } {
+    for h in bt_hosts() { if h.name == name { return .Ok(h.clone()) } }
+    .Err("no host called $name; `bterm ctl remote add $name user@address` adds one")
+}
+
+/// The words that run `there` on host `h`, without questions.
+priv fn bt_ssh_to(h: BtHost, tty: bool) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = bt_ssh_words()
+    if tty { out.push("-t") } else { out.push("-o"); out.push("BatchMode=yes") }
+    // A key seen before must be the same one; a new one is remembered.
+    out.push("-o")
+    out.push("StrictHostKeyChecking=accept-new")
+    out.push("-o")
+    out.push("ConnectTimeout=10")
+    if h.port != 22u64 { out.push("-p"); out.push("${h.port}") }
+    out.push("--")
+    out.push(h.at.clone())
+    out
+}
+
+/// What the machine said, or why it did not.
+priv fn bt_over(h: BtHost, there: str) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    let words: Vec<str> = bt_ssh_to(h, false)
+    words.push(there.clone())
+    let cmd: std.sys.Command = std.sys.command(words[0u64])
+    for i in 1u64..words.len() { std.sys.arg(mut cmd, words[i]) }
+    cmd.timeout_ns = 60_000_000_000
+    let done = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = done else { return .Err("ssh could not be run") }
+    if out.status is .Code { code } && code == 0u8 { return .Ok(out.stdout.clone()) }
+    let why: str = std.text.trim(out.stderr).clone()
+    .Err(if why.is_empty() { "${h.at} refused: $there" } else { why })
+}
+
+/// Where `keep` is on a machine: on its path, or where `add` puts it.
+priv const BT_THERE_KEEP: str = "k=$$(command -v keep || echo \"$$HOME/.local/bin/keep\")"
+
+priv fn bt_keep_there(h: BtHost, words: str) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    bt_over(h, "$BT_THERE_KEEP; \"$$k\" $words")
+}
+
+/// Puts this machine's `keep` there, when it has none and is the same kind of machine.
+priv fn bt_remote_add(h: BtHost) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let found: str = bt_over(h, "$BT_THERE_KEEP; if test -x \"$$k\"; then echo has; else uname -sm; fi")?
+    let said: str = "keep is there already"
+    if std.text.trim(found) != "has" {
+        let here = bt_over_local(["uname", "-sm"])?
+        if std.text.trim(here) != std.text.trim(found) { return .Err("${h.at} has no keep and is ${std.text.trim(found)}, not ${std.text.trim(here)}: build or copy keep there, to ~/.local/bin/keep") }
+        let mine: str = std.path.join(std.path.parent(bt_myself()) ?? ".", "keep")
+        let ssh: str = ""
+        for w in bt_ssh_to(h, false) { ssh.push("${bt_quoted(w)} ") }
+        let script: str = "$ssh 'mkdir -p ~/.local/bin && cat > ~/.local/bin/keep.new && chmod 755 ~/.local/bin/keep.new && mv ~/.local/bin/keep.new ~/.local/bin/keep' < ${bt_quoted(mine)}"
+        let _ = bt_over_local(["/bin/sh", "-c", script])?
+        said = "put keep there"
+    }
+    let all: Vec<BtHost> = []
+    for o in bt_hosts() { if o.name != h.name { all.push(o.clone()) } }
+    all.push(h.clone())
+    let _ = try std.sys.Fs.make_dir_all(bt_state_dir())
+    let wrote = try std.sys.Fs.write(bt_hosts_file(), std.bytes.of_str(std.json.encode(all)))
+    if wrote is .Err(_) { return .Err("the host list could not be written") }
+    .Ok("${h.name}: $said\n")
+}
+
+priv fn bt_over_local(words: [str]) -> Result<str, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(words[0u64])
+    for i in 1u64..words.len() { std.sys.arg(mut cmd, words[i]) }
+    cmd.timeout_ns = 120_000_000_000
+    let done = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = done else { return .Err("${words[0u64]} could not be run") }
+    if out.status is .Code { code } && code == 0u8 { return .Ok(out.stdout.clone()) }
+    .Err(std.text.trim(out.stderr).clone())
+}
+
+/// What is wrong with reaching a machine, one line for each thing looked at.
+priv fn bt_doctor(h: BtHost) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    let out: str = ""
+    let reached = bt_over(h, "uname -sm")
+    match reached {
+        .Ok(kind) => out.push("ok    ssh reaches ${h.at} (${std.text.trim(kind)})\n"),
+        .Err(why) => return .Ok("FAIL  ssh: $why\n"),
+    }
+    match bt_keep_there(h, "list") {
+        .Ok(kept) => out.push("ok    keep runs; ${std.text.lines(kept).len()} program(s) kept\n"),
+        .Err(why) => out.push("FAIL  keep: $why\n"),
+    }
+    match bt_over(h, "df -Pk \"$$HOME\" | tail -1 | awk '{print int($$4/1024)}'") {
+        .Ok(mb) => out.push("ok    ${std.text.trim(mb)} MB free in the home folder\n"),
+        .Err(why) => out.push("FAIL  disk: $why\n"),
+    }
+    .Ok(out)
+}
+
+/// Machines that could be added: the ones ssh's configuration names.
+priv fn bt_discover() -> str needs { std.sys.Env, std.sys.Fs } {
+    let file: str = std.sys.Env.var("HSM_SSH_CONFIG") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".ssh/config")
+    let out: str = ""
+    for line in std.text.lines(std.sys.Fs.read_text(file) ?? "") {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 2u64 || std.text.lower(words[0u64]) != "host" { continue }
+        for i in 1u64..words.len() {
+            if words[i].contains("*") || words[i].contains("?") || words[i].starts_with("!") { continue }
+            out.push("${words[i]}\n")
+        }
+    }
+    out
+}
+
+priv const BT_REMOTE_HELP: str = "bterm ctl remote add NAME [USER@]ADDRESS [--port N] | remove NAME | hosts | discover
+bterm ctl remote doctor NAME | sessions NAME | open NAME [SESSION]
+bterm ctl remote files NAME [FOLDER] | get NAME PATH [TO] | put NAME FILE [PATH]
+"
+
+/// The words that open a pane on a program kept on `h`, and try again when the
+/// line is lost (ssh ends with 255 then).
+priv fn bt_remote_line(h: BtHost, session: str) -> str needs { std.sys.Env } {
+    let ssh: str = ""
+    for w in bt_ssh_to(h, true) { ssh.push("${bt_quoted(w)} ") }
+    let there: str = bt_quoted("$BT_THERE_KEEP; exec \"$$k\" run ${bt_quoted(session)} -- \"$${SHELL:-/bin/sh}\" -l")
+    "while :; do $ssh$there; s=$$?; [ $$s -eq 255 ] || exit $$s; echo 'the line is lost; trying again'; sleep 2; done"
+}
+
+/// `bterm ctl share`: this machine's kept programs for a browser elsewhere, in a
+/// pane that shows the address and its code. `--at-boot` brings it back after a
+/// restart.
+priv fn bt_ctl_share(given: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let words: Vec<str> = []
+    for i in 1u64..given.len() { words.push(given[i].clone()) }
+    let at_boot: bool = bt_flag(mut words, "--at-boot")
+    let listen: str = bt_flag_value(mut words, "--listen") ?? "127.0.0.1:8477"
+    if !words.is_empty() { std.sys.Stdio.eprintln("bterm ctl share [--listen ADDRESS:PORT] [--at-boot]"); return 1u8 }
+    let keeper: str = std.path.join(std.path.parent(bt_myself()) ?? ".", "keep")
+    let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "", words: ["split", "right", "--", keeper.clone(), "run", "web-share", "--", keeper.clone(), "serve", "--listen", listen] }
+    let went: u8 = bt_ctl_send(asked, false)
+    if went != 0u8 || !at_boot { return went }
+    // The program has to be kept before it can be asked to come back.
+    for _ in 0u64..50u64 {
+        match bt_over_local([keeper.clone(), "again", "web-share"]) {
+            .Ok(_) => {
+                return match bt_over_local([keeper.clone(), "at-login", "on"]) {
+                    .Ok(said) => { let _ = try std.sys.Stdio.write_out(said); 0u8 },
+                    .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); 1u8 },
+                }
+            },
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(100)),
+        }
+    }
+    std.sys.Stdio.eprintln("bterm: the server did not start")
+    1u8
+}
+
+/// `bterm ctl remote …`, run where it was typed.
+priv fn bt_ctl_remote(given: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let words: Vec<str> = []
+    for i in 1u64..given.len() { words.push(given[i].clone()) }
+    let port: u64 = bt_number(bt_flag_value(mut words, "--port") ?? "") ?? 22u64
+    let verb: str = words.try_remove(0u64) ?? ""
+    let one: str = if words.is_empty() { "" } else { words[0u64].clone() }
+    let two: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+    let three: str = if words.len() > 2u64 { words[2u64].clone() } else { "" }
+    let said: Result<str, str> = match verb {
+        "add" => if one.is_empty() || two.is_empty() || two.starts_with("-") { .Err(BT_REMOTE_HELP) } else { bt_remote_add(BtHost { name: one.clone(), at: two.clone(), port }) },
+        "remove" => {
+            let all: Vec<BtHost> = []
+            for o in bt_hosts() { if o.name != one { all.push(o.clone()) } }
+            let wrote = try std.sys.Fs.write(bt_hosts_file(), std.bytes.of_str(std.json.encode(all)))
+            .Ok("")
+        },
+        "hosts" => {
+            let out: str = ""
+            for h in bt_hosts() { out.push("${h.name}  ${h.at}${if h.port != 22u64 { "  port ${h.port}" } else { "" }}\n") }
+            .Ok(out)
+        },
+        "discover" => .Ok(bt_discover()),
+        "doctor" => match bt_host(one) { .Ok(h) => bt_doctor(h), .Err(e) => .Err(e.clone()) },
+        "sessions" => match bt_host(one) { .Ok(h) => bt_keep_there(h, "list"), .Err(e) => .Err(e.clone()) },
+        "open" => match bt_host(one) {
+            .Ok(h) => {
+                let session: str = if two.is_empty() { "shell" } else { two.clone() }
+                let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "", words: ["split", "right", "--", "/bin/sh", "-c", bt_remote_line(h, session)] }
+                return bt_ctl_send(asked, false)
+            },
+            .Err(e) => .Err(e.clone()),
+        },
+        "files" => match bt_host(one) {
+            .Ok(h) => bt_over(h, "ls -Ap -- ${if two.is_empty() { "." } else { bt_quoted(two) }}"),
+            .Err(e) => .Err(e.clone()),
+        },
+        "get" => match bt_host(one) {
+            .Ok(h) => if two.is_empty() { .Err(BT_REMOTE_HELP) } else {
+                let to: str = if three.is_empty() { std.path.file_name(two) ?? "download" } else { three.clone() }
+                let ssh: str = ""
+                for w in bt_ssh_to(h, false) { ssh.push("${bt_quoted(w)} ") }
+                // Written beside and renamed, so a lost line leaves no half of a file.
+                let script: str = "$ssh ${bt_quoted("cat -- ${bt_quoted(two)}")} > ${bt_quoted("$to.part")} && mv ${bt_quoted("$to.part")} ${bt_quoted(to)} || { rm -f ${bt_quoted("$to.part")}; exit 1; }"
+                match bt_over_local(["/bin/sh", "-c", script]) { .Ok(_) => .Ok("$to\n"), .Err(e) => .Err(e.clone()) }
+            },
+            .Err(e) => .Err(e.clone()),
+        },
+        "put" => match bt_host(one) {
+            .Ok(h) => if two.is_empty() { .Err(BT_REMOTE_HELP) } else {
+                let name: str = std.path.file_name(two) ?? "upload"
+                let to: str = if three.is_empty() { name.clone() } else if three.ends_with("/") { "$three$name" } else { three.clone() }
+                let ssh: str = ""
+                for w in bt_ssh_to(h, false) { ssh.push("${bt_quoted(w)} ") }
+                let there: str = "cat > ${bt_quoted("$to.part")} && mv ${bt_quoted("$to.part")} ${bt_quoted(to)}"
+                match bt_over_local(["/bin/sh", "-c", "$ssh ${bt_quoted(there)} < ${bt_quoted(two)}"]) { .Ok(_) => .Ok("$to\n"), .Err(e) => .Err(e.clone()) }
+            },
+            .Err(e) => .Err(e.clone()),
+        },
+        _ => .Err(BT_REMOTE_HELP),
+    }
+    match said {
+        .Ok(text) => { let _ = try std.sys.Stdio.write_out(text); 0u8 },
+        .Err(why) => { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(why)}"); 1u8 },
+    }
+}
