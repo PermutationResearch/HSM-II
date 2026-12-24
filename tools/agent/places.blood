@@ -359,12 +359,13 @@ pub fn list_models(of: str, only: str, json: bool) -> u8 needs { Machine, std.sy
 /// `agent key`: the keys in the login keychain. The Mac itself asks for them.
 pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if what == "list" {
+        let lent = lent_snapshot() ?? std.json.Value.Null
         for p in places()? {
             if p.url.is_empty() || on_this_mac(p.url) { continue }
             let from: Vec<str> = []
             if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { from.push("$$${p.env}") }
             if !p.command.is_empty() { from.push("its command") }
-            if !(lent_keys(host_of(p.url)) ?? []).is_empty() { from.push("the broker") }
+            if !(lent_from(lent, host_of(p.url)) ?? []).is_empty() { from.push("the broker") }
             if !secret_get("agent-chat", host_of(p.url)).is_empty() { from.push(vault_name()) }
             for a in p.accounts { if !secret_get("agent-chat", "${host_of(p.url)}#$a").is_empty() { from.push("${vault_name()}, as $a") } }
             if !from.is_empty() { std.sys.Stdio.write_out("${p.name}: ${std.text.join(from, ", ")}\n")? }

@@ -175,6 +175,10 @@ sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 | `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
 | `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
 | `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                            |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                  |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)   |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                  |
 | `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
 | `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
 | `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
@@ -183,6 +187,33 @@ sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
+
+### Habits (`todo`, `autolearn`, `sharpshooter`)
+
+| Key                                   | What it does                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `todo.enabled`                        | `false` takes the `todo` tool away                                                                                         |
+| `todo.eager`                          | `preferred` or `always`: the first question also asks for a list of steps                                                  |
+| `todo.reminders`, `todo.remindersMax` | A list left open is brought up again, 3 times at most                                                                      |
+| `todo.mid_run_nudges`                 | With reminders: a list left behind by 10 changes is mentioned. `capped` (3 times), `backoff`, `off`                        |
+| `todo.backend`                        | An extension that keeps the steps                                                                                          |
+| `autolearn.enabled`                   | `learn` and `manage_skill` are offered, and the model is told to use them                                                  |
+| `autolearn.auto_continue`             | After an answer that took `min_tool_calls` (5), a turn of at most `max_turns` (10) writes lessons down. It costs requests  |
+| `memory.kind: sharpshooter`           | Another name of `decisions`, set by `sharpshooter.interval_minutes`, `min_prompt_length`, `injection_token_limit`, `model` |
+
+### Summing up (`compaction`)
+
+| Key                           | What it does                                                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `method_order`                | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary |
+| `remote_streaming_v2_enabled` | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                          |
+| `handoff_timeout_seconds`     | How long `handoff` may take (0: no limit)                                                                                    |
+| `async_enabled`               | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                            |
+| `auto_continue`               | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                             |
+
+What the model or the maker takes to sum up counts in the chat's cost and
+against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
+600 seconds without it.
 
 ### Tools
 
@@ -235,6 +266,16 @@ then the passages in full. In a form of `ask`, `-- words` after an answer keeps 
 note with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
 kitty or iTerm draws the form's pictures from files and `data:` addresses; one
 elsewhere is not fetched.
+
+With `--web`, `github` and `gitlab` take omp's operations, through your own `gh`
+and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
+`github.cache`). Whatever writes on the server (create, update, push, note,
+resolve, retry) asks you each time, whatever the approval mode; `always` counts
+for that one only. To let one through without asking, name it in your own
+settings: `{"github": {"allow": ["pr_create"]}}`. A project's settings cannot.
+`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`,
+with git's hooks off; a push runs the hooks of your main checkout. They have been
+tried against stand-ins for `gh` and `glab`, not against a real forge.
 
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
@@ -1024,6 +1065,17 @@ way (`app` its path, or the port's address). It runs outside the limits, so only
 you can list it, the network must be `all`, and you are asked. A yes, here
 or for a browser of your own, is for the very thing that was asked about.
 
+`targets` lists every page of your own browser, `a11y` gives the browser's
+accessibility tree, `record_restart` and `recording` go with `record_start`,
+`har_start` and `har_stop` with `har`, `init_script` alone lists the scripts
+(`reset` with `id` removes one), `close` with `kill` ends an app we started,
+and a `run` script sees `args`. On a Mac, after input to a relay tab the program
+you were in is put back in front (`PI_BROWSER_RELAY_KEEP_FRONT=0` stops that),
+and a native window Chrome opens over a page is named in the result.
+
+In Blood Terminal's panes keys and hover are events made by script, `requests`
+is what the page counts as loaded, and there is no PDF or recording.
+
 Not there, compared with omp: recordings are video only where `ffmpeg` is, else
 motion JPEG; the React actions are tested with React 18's own builds only where
 `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
@@ -1072,7 +1124,13 @@ program.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
 
-Not there, compared with omp: `.i64`, `.idb` and `.bndb` files; IDA,
+An IDA `.i64` or `.idb` opens under the `ida` backend, a `.bndb` under `binja`.
+Edits left alone for ten seconds are saved when the database is next used. With
+`ghidra.download` true and no Ghidra here, you are asked, then Ghidra and a JDK
+are fetched from their own releases, checked against the checksums those give,
+and kept in the state folder (stand-in servers only so far).
+
+Not there, compared with omp: IDA,
 Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
 notes are applied to the text of a view. Tested on Linux with binutils and
 radare2 6.2.6; the parts of a universal program with a Mac header around Linux
@@ -1136,9 +1194,21 @@ It can draw over a window without touching it: `canvas_basis`, then `canvas`
 to make and edit marks, `render_canvas` for a picture of them alone and
 `present_canvas` to show them, which takes no clicks; on X11 no picture of the
 screen is taken meanwhile (`InputBusy`), until `dismiss_canvas`. `control`
-takes a lease for a `gesture`, a list of pointer and key steps made in one go
-(X11 only), and `viewer_screenshot` takes one window's picture for a named
-purpose. You are asked for each of these.
+takes a lease for a `gesture`, a list of pointer and key steps, in one go or
+held between calls (`gesture_start`, `gesture_advance`, `gesture_refresh`,
+`gesture_finish`), and `viewer_screenshot` or `capture_scoped` takes one window's
+picture for a named purpose. You are asked for each of these.
+
+You come first. While the desktop is in use a small program listens for your
+own keys and buttons. Input is sent only after five quiet seconds, stops when
+you touch something, and Escape during a call closes the desktop to that chat
+until `/computer on`; what a gesture holds is let go. Where it cannot listen, no
+input is sent. It needs `libXi` on X11 and, on a Mac, Input Monitoring for your
+terminal; Wayland gives no way to listen, so this protection is not there.
+
+`capabilities`, `features`, `focused_window`, `tree_delta` and `close` answer
+what their names say. A `run` script sees `args`, and with `read_only` may only
+look.
 
 These are your real programs, outside every limit below, so it is off. Turn it on
 yourself with `/computer on` or `agent config computer.enabled true`; a project
@@ -1159,7 +1229,8 @@ On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
 above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
 `xclip`, `xwininfo` and `gtk-launch`; a video needs `ffmpeg`, and sound
 `parec`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
-are no displays there, and windows and `tree` come from AT-SPI. On a Mac it uses `screencapture`, `sips`,
+are no displays there, and windows and `tree` come from AT-SPI.
+`windows` takes `app` and `name` and can wait for one. On a Mac it uses `screencapture`, `sips`,
 `osascript` and two small programs it compiles at first use (`xcode-select
 --install`), and macOS must allow your terminal under Privacy & Security >
 Accessibility and Screen Recording.
@@ -1169,8 +1240,7 @@ side, accessibility and Vision included, has not been compiled or run on a Mac:
 its C and Objective-C pass a syntax check on Linux against stand-in headers, not
 Apple's, which says nothing about whether the calls are right. There a video is
 .mp4 or .mov, and sound needs macOS 13. Not there, compared with omp: Windows,
-a gesture made step by step, and more than one pointer (a Mac has no public
-call for it). On a Mac `bring_to_current_space` moves a window of another Space
+and more than one pointer (a Mac has no public call for it). On a Mac `bring_to_current_space` moves a window of another Space
 here by calls Apple does not document, looked up as it runs; where they are
 missing or macOS refuses, it says so. Not run on a Mac.
 

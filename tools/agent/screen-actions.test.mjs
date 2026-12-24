@@ -58,7 +58,10 @@ test("the editor's words, kill ring, undo, jumps and rows", async (t) => {
 
 test("copying the line or the draft, pasting text, and drawing anew", async (t) => {
   const l = await lab(t, []);
-  const env = tool(l, "xclip", "printf 'from the clipboard'");
+  const env = {
+    ...tool(l, "xclip", "printf 'from the clipboard'"),
+    PBPASTE_BIN: join(l.root, "bin", "xclip"),
+  };
   const r = await l.type(
     [
       [PROMPT, "top" + NEW_LINE + "low" + ESC + "L" + ESC + "C"],

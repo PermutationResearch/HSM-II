@@ -24,6 +24,16 @@ priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails {
     if json { say("{\"snapshots\":${std.json.encode(snaps)}}")? } else { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? } }
 }
 
+/// Whether this is one of the programs that others leave running.
+priv fn runs_alone(command: Command) -> bool {
+    match command {
+        .Serve { action, .. } => action == "run" || action == "keep",
+        .Mesh { action, .. } => action == "run",
+        .LinkServe { .. } | .ShareServe { .. } => true,
+        _ => false,
+    }
+}
+
 priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { Refused, std.sys.IoError } {
     // Before `places`, which makes the folders.
     if c.command is .Version {
@@ -45,6 +55,11 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     // Git runs this from inside a server that is waiting for its answer, so it
     // must not ask the server anything.
     if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
+    // What runs on its own ends if its folders are gone, and makes none anew.
+    if c.state is .Some(state) && kind_of(state) is .None && runs_alone(c.command) {
+        if c.command is .Serve { action, .. } && action == "keep" { drop_keeper(state)? }
+        return 0
+    }
     let p = places(c.mount, c.state)?
     // What the server holds of small writes has to be in the folders before
     // anything here reads them.
@@ -73,7 +88,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Ctl { op, arg } => {
             // The four requests of this server take a word; all else is JSON.
             let plain = (op == "status" || op == "limit" || op == "drop" || op == "stop") && !(arg is .Some(a) && a.starts_with("{"))
-            if plain { say(p.ctl(op, arg)?)? } else {
+            if op == "run" { return p.admin_run(arg ?? "{}")? }
+            if op == "subscribe" && (arg ?? "{}") == "{}" { p.subscribe()? }
+            else if plain { say(p.ctl(op, arg)?)? } else {
                 let done = p.admin(op, arg ?? "{}")?
                 say(done.0)?
                 return done.1
@@ -164,6 +181,30 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 if !done.clashing.is_empty() { std.sys.Stdio.eprintln("`checkout apply $name --force` uses the checkout's version of the files that cannot be merged") }
             } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { say(lines_of(done.written))? }
             if stuck { return 1 }
+        },
+        .Land { name, dry_run, markers, rebase, skip_dirty } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            let done = p.land_here(r, How { dry: dry_run, markers, rebase, skip_dirty })?
+            if c.json { say(std.json.encode(done))? }
+            else if done.refused {
+                for path in done.conflicts { say("both sides changed $path")? }
+                std.sys.Stdio.eprintln("${done.branch} was not moved${if done.applied.is_empty() { "; nothing was written" } else { "; settle the markers in ${done.source} and commit there" }}")
+            } else if done.old == done.commit { std.sys.Stdio.eprintln("nothing to land") }
+            else {
+                for change in done.applied { say("${change.status}\t${change.path}")? }
+                say("${done.branch}: ${done.old} -> ${done.commit}")?
+            }
+            if done.refused { return 1 }
+        },
+        .Stats { since } => {
+            let found = p.stats(duration(since)?)?
+            if c.json { say(std.json.encode(found))? }
+            else {
+                say("${found.checkouts} checkouts open; server ${match found.server { .Some(s) => "running (pid ${s.pid}), ${s.cached} bytes cached", .None => "not running" }}")?
+                for e in found.events { say("${e.event}\t${e.count}")? }
+            }
         },
         .Snap { name, label, wait } => {
             let r = p.find(name)?

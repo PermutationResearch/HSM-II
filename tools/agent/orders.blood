@@ -486,6 +486,8 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
     let used = t.mind.used()
     for k in 0..5 { v.say("${std.text.repeat("█", sizes[k] * 30 / std.num.max(sum, 1))} ${sizes[k] * 100 / std.num.max(sum, 1)}%  $DIM${names[k]}$OFF\n")? }
     v.say("$DIM${if used == 0 { "nothing counted yet" } else { "$used tokens in the last request" }}; summed up beyond ${t.mind.room}$OFF\n")?
+    let by: Option<str> = try std.sys.Fs.read_text(std.path.join(t.mind.desk, "summed"))
+    if by is .Some(x) { v.say("${DIM}last summed up by ${plain(x)}$OFF\n")? }
 }
 
 pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
