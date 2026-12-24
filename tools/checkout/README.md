@@ -198,7 +198,7 @@ and a file open in it stays open; what reads or writes meanwhile waits. If the
 port has been taken, or after a restart of the machine, what `mount` and `new`
 had mounted is mounted again, until `unmount` or `rm` says otherwise, and a file
 that was open is then lost. FUSE mounts and `smb` end with their server either
-way. This has been tried with Linux's NFS client; on macOS it has not.
+way. `serve.test.mjs` passes this with the NFS clients of Linux and of macOS.
 
 The server, its watcher and the links kept for `send` end by themselves within
 about 10 s of their state folder being removed, and are not started again. A
