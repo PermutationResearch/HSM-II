@@ -67,7 +67,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - `tabs = "side"` puts the tabs down the left, with every session's tabs, and
   under a tab's name what an agent in it says it is doing
   (`agent_activity = false` hides that). The palette has "Toggle Tab
-  Orientation" and "Show or Hide Sidebar".
+  Orientation" and "Show or Hide Sidebar". The wheel over the list steps through
+  tabs; `side_numbers = true` numbers them through every session, and
+  `side_auto_hide = true` leaves a strip that opens while the pointer is on it.
 - `cursor_style = "block"`, `"bar"` or `"underline"` sets the cursor's shape for
   new panes; a program may still change it.
 - `key_preset = "tmux"`, `"kitty"` or `"cmux"` lays that terminal's usual keys

@@ -36,6 +36,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl record ACTION                        the next presses, then Enter, are its shortcut
   bterm ctl side                                 the side list: sessions, tabs, agents' words
   bterm ctl cursor | bounds                      the cursor's shape, the panes' rectangle
+  bterm ctl click|pointer X Y | scroll X Y DY    the mouse in the window
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
@@ -498,6 +499,24 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         "bounds" => {
             let r: LyRect = bt_ws_bounds(app.wins[wi].model)
             bt_done("${r.x.to_i64()} ${r.y.to_i64()} ${r.w.to_i64()} ${r.h.to_i64()}\n")
+        },
+        // As the window system would tell it: a move there, then the button or the wheel.
+        "click" | "scroll" | "pointer" => {
+            if words.len() < 2u64 { return bt_refuse("$verb X Y") }
+            let x: i32 = std.num.parse_i32(words[0u64]) ?? return bt_refuse("X is a number")
+            let y: i32 = std.num.parse_i32(words[1u64]) ?? return bt_refuse("Y is a number")
+            let kinds: Vec<u32> = [ui.engine.EV_MOVE]
+            if verb == "click" { kinds.push(ui.engine.EV_DOWN); kinds.push(ui.engine.EV_UP) }
+            for kind in kinds {
+                // A click lands on what was last laid out, and with no surface nothing else lays out.
+                if app.extra.hostless { let _ = bt_win_step_host(mut app.wins[wi]) }
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: 0u32, a: x * 16i32, b: y * 16i32, t_ns: now_ns }, "", mux, now_ns)
+            }
+            if verb == "scroll" {
+                let dy: i32 = if words.len() > 2u64 { std.num.parse_i32(words[2u64]) ?? 0i32 } else { 0i32 }
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0i32, b: dy * 16i32, t_ns: now_ns }, "", mux, now_ns)
+            }
+            bt_done("")
         },
         "toast" => bt_done("${app.wins[wi].model.toast}\n"),
         "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),

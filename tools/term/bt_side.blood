@@ -3,9 +3,12 @@
 namespace bterm
 
 priv const BT_SIDE_W_PT: f32 = 200.0
+/// What shows of a list that hides until the pointer rests on it.
+priv const BT_SIDE_STRIP_PT: f32 = 6.0
 
 priv fn bt_side_w(m: BtWinModel) -> f32 {
-    if m.cfg.tabs == "side" && !m.cfg.side_hidden && !m.is_quick { BT_SIDE_W_PT } else { 0.0 }
+    if m.cfg.tabs != "side" || m.cfg.side_hidden || m.is_quick { return 0.0 }
+    if m.cfg.side_auto_hide && !m.side_peek { BT_SIDE_STRIP_PT } else { BT_SIDE_W_PT }
 }
 
 /// A line of the side list: a session's name, or one of its tabs.
@@ -29,9 +32,16 @@ priv fn bt_saved_tab_name(tab: BtSavedTab, idx: u64, home: str) -> str {
     "Tab ${idx + 1u64}"
 }
 
+/// Counts the tabs through every session, when the settings ask for that.
+priv fn bt_numbered(cfg: BtConfig, mut number: u64, title: str) -> str {
+    number += 1u64
+    if cfg.side_numbers { "$number $title" } else { title.clone() }
+}
+
 /// This window's session first, then the others by name.
 priv fn bt_side_rows(m: BtWinModel) -> Vec<BtSideRow> {
     let out: Vec<BtSideRow> = Vec.new<BtSideRow>()
+    let number: u64 = 0u64
     out.push(BtSideRow { session: m.session.clone(), title: m.session.clone() })
     for i in 0u64..m.ws.tabs.len() {
         let report: Option<keep.Report> = bt_tab_report(m, m.ws.tabs[i])
@@ -39,7 +49,7 @@ priv fn bt_side_rows(m: BtWinModel) -> Vec<BtSideRow> {
         out.push(BtSideRow {
             session: m.session.clone(),
             tab: .Some(i),
-            title: bt_tab_label(m, m.ws.tabs[i], i),
+            title: bt_numbered(m.cfg, mut number, bt_tab_label(m, m.ws.tabs[i], i)),
             note,
             mood: match report { .Some(r) => .Some(r.mood), .None => .None },
             active: i == m.ws.active,
@@ -49,7 +59,7 @@ priv fn bt_side_rows(m: BtWinModel) -> Vec<BtSideRow> {
         if s.session == m.session { continue }
         out.push(BtSideRow { session: s.session.clone(), title: s.session.clone() })
         for i in 0u64..s.tabs.len() {
-            out.push(BtSideRow { session: s.session.clone(), tab: .Some(i), title: bt_saved_tab_name(s.tabs[i], i, m.home) })
+            out.push(BtSideRow { session: s.session.clone(), tab: .Some(i), title: bt_numbered(m.cfg, mut number, bt_saved_tab_name(s.tabs[i], i, m.home)) })
         }
     }
     out
@@ -109,6 +119,35 @@ priv fn bt_draw_side(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
         }
     }
 }
+
+/// The pointer over the side list: the wheel steps through the tabs, and a list
+/// that hides comes out while the pointer is on it. True when the event is done.
+priv fn bt_side_event(mut app: BtApp, win_id: u64, ev: ui.engine.HostEvent, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return false
+    if ev.kind == ui.engine.EV_MOVE {
+        let px: f32 = ev.a.to_f32() / 16.0
+        let peek: bool = app.wins[wi].model.cfg.side_auto_hide && px < bt_side_w(app.wins[wi].model)
+        if peek != app.wins[wi].model.side_peek {
+            app.wins[wi].model.side_peek = peek
+            app.wins[wi].model.dirty = true
+            bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+        }
+        return false
+    }
+    if ev.kind != ui.engine.EV_SCROLL || !app.wins[wi].has_ptr || app.wins[wi].pointer_x >= bt_side_w(app.wins[wi].model) { return false }
+    // A trackpad sends many small moves for what a wheel says in one click.
+    app.extra.side_scroll += if ui.engine.wheel_precise(ev.mods) { ev.b } else { if ev.b < 0i32 { -BT_SIDE_STEP } else { BT_SIDE_STEP } }
+    let tabs: u64 = app.wins[wi].model.ws.tabs.len()
+    if tabs == 0u64 || app.extra.side_scroll.abs() < BT_SIDE_STEP { return true }
+    let down: bool = app.extra.side_scroll < 0i32
+    app.extra.side_scroll = 0i32
+    let at: u64 = app.wins[wi].model.ws.active
+    bt_handle_msg(mut app, win_id, BtMsg.SelectTab(if down { (at + 1u64) % tabs } else { (at + tabs - 1u64) % tabs }), mux, now_ns)
+    true
+}
+
+/// Sixteenths of a point of trackpad travel that are one tab.
+priv const BT_SIDE_STEP: i32 = 640
 
 /// The side list in words, for `bterm ctl side`.
 priv fn bt_side_text(m: BtWinModel) -> str {

@@ -474,6 +474,30 @@ test("tabs go down the side, list every session and show what an agent says", { 
   await until(() => m.ok("side").includes("notes — reading the tests"), `the agent's words in ${m.ok("side")}`);
   m.ok("set", "agent_activity", "false");
   assert.doesNotMatch(m.ok("side"), /reading the tests/);
+  m.ok("set", "agent_activity", "true");
+  m.ok("set", "side_numbers", "true");
+  assert.match(m.ok("side"), /1 notes/);
+  // The wheel over the list steps through this session's tabs.
+  m.ok("new-tab");
+  const active = () => /\* (\d) /.exec(m.ok("side"))?.[1];
+  await until(() => active() === "2", "the new tab");
+  m.ok("scroll", "50", "300", "1");
+  await until(() => active() === "1", "the wheel's step back");
+  // A click on a tab of the list shows it.
+  let y = 30;
+  await until(() => {
+    if (active() === "2") return true;
+    m.ok("click", "60", String(y));
+    y = y > 200 ? 30 : y + 6;
+    return false;
+  }, "a click on the second tab");
+  m.ok("set", "side_auto_hide", "true");
+  assert.ok(x() < 20);
+  m.ok("pointer", "2", "300");
+  assert.ok(x() >= 200);
+  m.ok("pointer", "500", "300");
+  assert.ok(x() < 20);
+  m.ok("set", "side_auto_hide", "false");
   m.ok("do", "toggle_sidebar");
   assert.ok(x() < 20);
 });

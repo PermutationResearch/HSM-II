@@ -14,6 +14,8 @@ priv struct BtExtra {
     swallow: bool = false,
     /// The modifier that is down alone.
     tap: str = "",
+    /// Trackpad travel over the side list that has not moved a tab yet.
+    side_scroll: i32 = 0,
     /// The action a shortcut is being recorded for, and its presses.
     recording: str = "",
     recorded: Vec<str> = [],
