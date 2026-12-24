@@ -1,7 +1,7 @@
 // The spellings `ovnfs` has for what `checkout` does under other names too.
 // Build first: blood build -o checkout && node --test verbs.test.mjs
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
@@ -163,8 +163,7 @@ test("ctl answers the admin requests of ovnfs, one by one", (t) => {
   ask("prune", { dir: ".", force: true });
 
   // What is not there is said, not guessed at.
-  for (const op of ["profile", "stats", "land", "subscribe", "run", "nonsense"])
-    assert.equal(code(op, {}, 2), "unsupported");
+  for (const op of ["profile", "nonsense"]) assert.equal(code(op, {}, 2), "unsupported");
   assert.equal(code("new", { session: "x" }, 2), "bad_request");
   assert.equal(code("apply", { checkout: "c", atomic: false }, 2), "bad_request");
   assert.equal(code("share", { checkout: "c", kernel: true }, 2), "bad_request");
@@ -240,4 +239,139 @@ test("plan's lock is the hash ovnfs makes of the same rules, caches and env", (t
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).lock, want);
+});
+
+/** A checkout from the commit, with a way to commit in it. */
+function forLanding(t, files) {
+  const l = lab(t, files);
+  l.ok("new", ".", "--name", "c", "--rev", "HEAD", "--copy");
+  const at = (p) => join(l.root, "work/c", p);
+  const commit = (path, text) => {
+    writeFileSync(at(path), text);
+    const git = (...a) =>
+      execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@x", ...a], { cwd: at("") });
+    git("add", "-A");
+    git("commit", "-qm", `write ${path}`);
+  };
+  return { l, at, commit, head: () => l.git("rev-parse", "HEAD") };
+}
+
+test("land moves the checked out branch and leaves the folder's own edits", (t) => {
+  const { l, commit, head } = forLanding(t, { a: "1\n2\n3\n4\n5\n", b: "b\n", keep: "k\n" });
+  assert.match(l.run("land", "c").stderr, /nothing to land/);
+  commit("a", "one\n2\n3\n4\n5\n");
+  commit("new", "n\n");
+  // Not committed, not staged, on a path the commits change too.
+  l.put("a", "1\n2\n3\n4\nfive\n");
+  l.put("keep", "mine\n");
+  const old = head();
+  assert.match(l.ok("land", "c", "--dry-run"), /M\ta\nA\tnew\nmain|M\ta\nA\tnew\nmaster/);
+  assert.equal(head(), old);
+  assert.equal(l.has("a"), "1\n2\n3\n4\nfive\n");
+  const done = JSON.parse(l.ok("--json", "land", "c"));
+  assert.equal(done.old, old);
+  assert.equal(done.commit, head());
+  assert.equal(l.git("log", "--format=%s", `${old}..HEAD`), "write new\nwrite a");
+  assert.equal(l.has("a"), "one\n2\n3\n4\nfive\n");
+  assert.equal(l.has("new"), "n\n");
+  // What was mine is still uncommitted, and nothing else looks changed.
+  assert.equal(l.git("status", "--porcelain"), " M a\n M keep");
+  assert.match(l.run("land", "c").stderr, /nothing to land/);
+});
+
+test("land refuses before writing, unless told how to go on", (t) => {
+  const { l, at, commit, head } = forLanding(t, { a: "a\n", b: "b\n" });
+  commit("a", "theirs\n");
+  const refused = (why, ...more) => {
+    const [before, files] = [head(), l.state()];
+    const r = l.run("land", "c", ...more);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, why);
+    assert.equal(head(), before);
+    assert.deepEqual(l.state(), files);
+  };
+  l.put("a", "staged\n");
+  l.git("add", "a");
+  refused(/staged changes/);
+  l.git("reset", "-q");
+  l.put("a", "a\n");
+
+  writeFileSync(at("b"), "loose\n");
+  refused(/uncommitted changes in the checkout/);
+  assert.equal(JSON.parse(l.ok("--json", "land", "c", "--skip-dirty", "--dry-run")).left, 1);
+  writeFileSync(at("b"), "b\n");
+
+  l.git("checkout", "-q", "--detach");
+  refused(/no branch checked out/);
+  l.git("checkout", "-q", "-");
+
+  l.put("other", "o\n");
+  l.git("add", "other");
+  l.git("commit", "-qm", "the folder moves on");
+  refused(/has moved on/);
+  const done = JSON.parse(l.ok("--json", "land", "c", "--rebase"));
+  assert.ok(done.replayed_from);
+  assert.equal(l.git("log", "--format=%s %an", "-1"), "write a a");
+  assert.equal(l.has("a"), "theirs\n");
+  assert.equal(l.has("other"), "o\n");
+});
+
+test("land writes conflict markers when asked, and keeps the branch", (t) => {
+  const { l, commit, head } = forLanding(t, { a: "a\n" });
+  commit("a", "theirs\n");
+  l.put("a", "mine\n");
+  const old = head();
+  const r = l.run("land", "c");
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /both sides changed a/);
+  assert.equal(l.has("a"), "mine\n");
+  assert.equal(l.run("land", "c", "--markers").status, 1);
+  assert.match(l.has("a"), /^<<<<<<< [\s\S]*mine[\s\S]*theirs/);
+  assert.equal(head(), old);
+});
+
+test("ctl lands, counts, and runs and follows with one JSON object a line", async (t) => {
+  const { l, commit, head } = forLanding(t, { a: "a\n" });
+  const lines = (r) => r.stdout.split("\n").filter(Boolean).map(JSON.parse);
+  const follow = spawn(BIN, ["ctl", "subscribe"], { cwd: l.src, env: l.env });
+  l.cleanup.push(() => follow.kill("SIGKILL"));
+  let seen = "";
+  follow.stdout.on("data", (d) => (seen += d));
+  // Ready once it sees something.
+  for (let i = 0; i < 100 && !seen; i++) {
+    l.ok("snap", "c");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  commit("a", "landed\n");
+  const landed = lines(l.run("ctl", "land", '{"checkout":"c"}'))[0];
+  assert.equal(landed.ok.commit, head());
+  for (let i = 0; i < 100 && !seen.includes('"land"'); i++)
+    await new Promise((r) => setTimeout(r, 100));
+  assert.ok(
+    seen
+      .split("\n")
+      .filter(Boolean)
+      .map(JSON.parse)
+      .some((e) => e.event === "land" && e.checkout === "c"),
+    seen,
+  );
+
+  const stats = lines(l.run("ctl", "stats", '{"since_s":600}'))[0].ok;
+  assert.equal(stats.since_s, 600);
+  assert.equal(stats.checkouts, 1);
+  assert.equal(stats.events.find((e) => e.event === "land").count, 1);
+
+  const run = l.run(
+    "ctl",
+    "run",
+    JSON.stringify({ dir: ".", copy: true, command: ["sh", "-c", "cat a; echo no >&2; exit 3"] }),
+  );
+  assert.equal(run.status, 3, run.stdout);
+  const told = lines(run);
+  const all = (name) => told.map((x) => x.stream?.[name] ?? "").join("");
+  assert.equal(all("stdout"), "landed\n");
+  assert.match(all("stderr"), /no\n/);
+  assert.deepEqual(told.at(-1), { id: 1, ok: { exit: 3 } });
+  assert.equal(lines(l.run("ctl", "run", "{}"))[0].error.code, "bad_request");
 });

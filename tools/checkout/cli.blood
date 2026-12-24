@@ -53,6 +53,25 @@ pub enum Command {
         @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
         since: Option<u64>,
     },
+    /// Put the commits made in a checkout on the branch checked out in its
+    /// folder, with the files they changed.
+    Land {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Say what would land, and change nothing")
+        dry_run: bool,
+        @cli.Command(help: "Write conflict markers into the folder; the branch stays until they are settled")
+        markers: bool,
+        @cli.Command(help: "Replay the commits if the branch has moved on")
+        rebase: bool,
+        @cli.Command(help: "Leave uncommitted changes in the checkout, and land the commits")
+        skip_dirty: bool,
+    },
+    /// What was done here over a period, and how the server is.
+    Stats {
+        @cli.Command(help: "How far back, such as 2h or 7d", value_name: "DUR", default: "1h")
+        since: str,
+    },
     /// What `send` runs here to keep a link to a machine.
     @cli.Command(hidden: true)
     LinkServe {
