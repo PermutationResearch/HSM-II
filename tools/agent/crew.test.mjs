@@ -19,7 +19,9 @@ async function crew(t, answer, config = {}) {
   const server = createServer(async (req, res) => {
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     const { stream, messages } = body;
-    const who = stream ? "main" : messages[1].content;
+    // Only the chat itself is offered helpers.
+    const leads = body.tools?.some((x) => x.function.name === "crew");
+    const who = leads ? "main" : messages[1].content;
     asked.push({ who, body });
     const said = await answer(who, body);
     const calls = Array.isArray(said)

@@ -1,0 +1,252 @@
+namespace agent
+
+// What `task.*` sets about one helper: how hard it thinks, which model a call
+// may give it, the steps it takes, and what holds for its kind alone.
+
+priv fn level_rank(word: str) -> Option<u64> {
+    for k in 0..THOUGHTS.len() { if THOUGHTS[k] == word { return .Some(k) } }
+    .None
+}
+
+/// A model and the level that follows it, as in `fast:low`.
+pub fn split_level(word: str) -> (str, str) {
+    let k = word.len()
+    while k > 0 && word.byte(k - 1) != 58 { k -= 1 }
+    if k > 1 && level_rank(word[k..word.len()]) is .Some(_) { return (word[0..k - 1].clone(), word[k..word.len()].clone()) }
+    (word.clone(), "")
+}
+
+/// `level`, lowered to the least of the ceilings that are set.
+pub fn lowered(level: str, ceilings: [str]) -> str {
+    let out = level.clone()
+    for c in ceilings {
+        let top = level_rank(c) ?? continue
+        if level_rank(out) is .Some(now) && now > top { out = c.clone() }
+    }
+    out
+}
+
+/// The entry of `task.NAME` for this kind; `task` stands for a helper of none.
+pub fn by_kind(root: str, name: str, kind: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } {
+    let v = run_setting(root, "task", name) ?? return .Null
+    dig(v, [if kind.is_empty() { "task" } else { kind.clone() }])
+}
+
+/// The ceiling of `task.max_effort`, lowered by the longest key of
+/// `task.max_effort_by_model` that the model's name holds.
+pub fn model_ceiling(root: str, model: str, usual: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out = usual.clone()
+    let best: u64 = 0
+    let all = run_setting(root, "task", "max_effort_by_model") ?? return out
+    for key in names_in(all) {
+        if key.len() > best && model.contains(key) { best = key.len(); out = lowered(text_at(all, key), [usual.clone()]) }
+    }
+    out
+}
+
+/// Why a call may not name this model for its helper, if it may not.
+pub fn not_per_call(root: str, word: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let set = settings(root, "")?
+    if !set.yes("task", "per_call_model") || dig(set.project, ["task", "per_call_model"]).as_bool() == .Some(false) { return .Some("task.per_call_model is off") }
+    let name = split_level(word).0
+    if !name.contains("/") { return .Some("name the model as PROVIDER/MODEL") }
+    let mine = set.list("task", "per_call_model_allow")
+    let theirs = parts_of(dig(set.project, ["task", "per_call_model_allow"]))
+    if !mine.is_empty() && !mine.contains(name) { return .Some("$name is not in task.per_call_model_allow") }
+    if !theirs.is_empty() && !([x.as_str() ?? "" for x in theirs]).contains(name) { return .Some("$name is not in the project's task.per_call_model_allow") }
+    .None
+}
+
+/// At most `most` prompts: past that the earlier ones carry two or more.
+pub fn in_steps(steps: [str], most: u64) -> Vec<str> {
+    let parts = std.num.min(steps.len(), most)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for k in 0..parts {
+        let take = steps.len() / parts + if k < steps.len() % parts { 1 } else { 0 }
+        out.push(std.text.join([x.clone() for x in steps[at..at + take]], "\n\n"))
+        at += take
+    }
+    out
+}
+
+/// What a helper with a schema is told to end with.
+pub fn shape_rule(shape: str) -> str { "\n\nYour final answer must be only JSON that fits this schema, with nothing around it:\n$shape" }
+
+/// The answer as the schema wants it, or what is wrong with it.
+pub fn shaped(said: str, shape: str) -> Result<str, str> {
+    let schema = std.json.Value.parse(shape) ?? return .Ok(said.clone())
+    let v = json_in(said) ?? return .Err("the answer is not JSON")
+    match misfit(v, schema, "") { .None => .Ok(v.encode()), .Some(why) => .Err(why.clone()) }
+}
+
+/// What the settings keep for one kind of helper: its tier, when it sums up,
+/// how long its prompt is kept, and whether someone advises it.
+pub fn Ways.apply_kind(mut how: Ways, set: Settings, root: str, kind: str) needs { std.sys.Fs, std.sys.Env } {
+    let tier = set.word("", "tier", "subagent", "inherit")
+    let own = by_kind(root, "agent_service_tier_overrides", kind).as_str()
+    for t in [tier, own ?? "inherit"] {
+        if t == "inherit" { continue }
+        how.ask.tier_openai = t.clone()
+        how.ask.tier_anthropic = t.clone()
+        how.ask.tier_google = t.clone()
+    }
+    let at = by_kind(root, "agent_compaction_threshold_overrides", kind)
+    if at.as_f64() is .Some(n) { how.room.tokens = n; how.room.percent = 0.0; how.room.models = .Null }
+    if at.as_str() is .Some(s) && s.ends_with("%") { how.room.tokens = 0.0; how.room.percent = std.num.parse_f64(s[0..s.len() - 1]) ?? how.room.percent; how.room.models = .Null }
+    how.cache_ttl = by_kind(root, "agent_cache_retention_overrides", kind).as_str() ?? ""
+    let advisor = by_kind(root, "agent_advisor", kind)
+    how.advise.on = advisor.as_bool() ?? !one_of(["", "off"], advisor.as_str() ?? "")
+    if advisor.as_str() is .Some(s) && !one_of(["", "on", "off"], s) { how.advise.model = s.clone() }
+}
+
+/// The model a helper of this kind hands its work to at its first change.
+pub fn wants_prewalk(set: Settings, root: str, kind: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let own = by_kind(root, "agent_prewalk", kind)
+    let word = own.as_str() ?? if (own.as_bool() ?? kind.is_empty() && set.yes("task", "prewalk")) { "on" } else { "off" }
+    if one_of(["", "off"], word) { return .None }
+    let into = if word == "on" { prewalk_target(set) } else { word.clone() }
+    if into.is_empty() { .None } else { .Some(into) }
+}
+
+/// The MCP servers a helper of this kind sees: none unless `task.agent_mcp`
+/// names them; `*` is all of the chat's own.
+pub fn servers_for(desk: str, theirs: str, chosen: std.json.Value) -> str needs { std.sys.Fs } fails { Failed } {
+    let names: Vec<str> = [x.as_str() ?? "" for x in parts_of(chosen)]
+    if chosen.as_str() is .Some(s) { for n in std.text.split(s, ",") { names.push(std.text.trim(n).clone()) } }
+    if chosen.as_bool() == .Some(true) { names.push("*") }
+    if theirs.is_empty() || names.is_empty() || one_of(names, "none") { return "" }
+    if names.contains("*") { return theirs.clone() }
+    let all = dig(std.json.Value.parse(std.sys.Fs.read_text(theirs) ?? "") ?? std.json.Value.Null, ["mcpServers"])
+    let kept: Vec<str> = []
+    for n in names_in(all) { if names.contains(n) { kept.push("${std.json.encode(n)}:${dig(all, [n.clone()]).encode()}") } }
+    if kept.is_empty() { return "" }
+    let path = std.path.join(desk, "mcp.json")
+    try { std.sys.Fs.write_atomic(path, "{\"mcpServers\":{${std.text.join(kept, ",")}}}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    path
+}
+
+/// Commits what a writer changed in its checkout, and picks that commit into
+/// the folder (`task.isolation_merge` = branch).
+pub fn Shop.merge_branch(s: Shop, name: str, copy: str) needs { Machine } fails { Failed } {
+    let said = standing_answer(std.path.join(s.desk(), "crew/$name"))
+    let title = if tasking(s.root).commits == "ai" && !said.is_empty() { one_line(said, 72) } else { "agent: work of $name" }
+    git_in(copy, ["add", "-A"])?
+    git_in(copy, ["-c", "user.name=agent", "-c", "user.email=agent@localhost", "commit", "-q", "-m", title])?
+    git_in(s.root, ["fetch", "-q", copy.clone(), "HEAD"])?
+    if (try git_in(s.root, ["cherry-pick", "--allow-empty", "FETCH_HEAD"])) is .Err(e) {
+        let _ = try git_in(s.root, ["cherry-pick", "--abort"])
+        fail Failed { why: "the branch does not apply: ${e.why}" }
+    }
+}
+
+priv fn git_in(dir: str, words: [str]) needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/usr/bin/git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    for w in words { std.sys.arg(mut cmd, w) }
+    try { let _ = std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { output } => fail Failed { why: std.text.trim("${output.stderr}${output.stdout}") },
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run git: ${kind.message()}" },
+    }
+}
+
+/// One thing a helper of ours is given to do, in the loop of a chat: it makes
+/// room, hands over, takes advice and falls back as a chat does, but shows
+/// nothing.
+pub fn Mind.hand_turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if m.model.is_empty() { fail Failed { why: "--engine local needs --model" } }
+    let kept = std.path.join(m.desk, "talk.jsonl")
+    let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(m.rules)}}"]
+    if !talk.is_empty() {
+        for l in std.text.lines(std.sys.Fs.read_text(kept) ?? fail Failed { why: "the conversation so far is gone" }) { messages.push(l.clone()) }
+    }
+    let before = m.paid()
+    let own = Mind { most: before + budget, until: std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000, ..m.clone() }
+    let v = View { screen: false }.hushed()
+    let went = try own.converse(s, prompt, mut messages, mut v)
+    let said = ""
+    for k in 0..messages.len() {
+        let v = std.json.Value.parse(messages[messages.len() - 1 - k]) ?? continue
+        if text_at(v, "role") == "assistant" { said = text_at(v, "content"); break }
+    }
+    let trouble = match went { .Ok(_) => "", .Err(e) => e.why.clone() }
+    Turn { said, talk: kept, cost: m.paid() - before, trouble }
+}
+
+priv fn task_yes(root: str, key: str, usual: bool) -> bool needs { std.sys.Fs, std.sys.Env } {
+    match run_setting(root, "task", key) { .Some(v) => v.as_bool() ?? usual, .None => usual }
+}
+
+/// `message`, for a helper that may speak to the one it works for and to the
+/// other helpers (`task.peer_messaging`).
+pub fn Shop.message_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !(std.sys.Fs.exists(std.path.join(s.desk(), "hand.json")) ?? false) || !task_yes(s.root, "peer_messaging", true) { return "" }
+    ",{\"name\":\"message\",\"description\":\"Sends a short note, read at its next step, to the one you work for (`main`) or to another helper by its name. Your answer still goes back by itself.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"to\",\"text\"],\"properties\":{\"to\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}}}}"
+}
+
+@derive(std.Json)
+priv struct Note { to: str, text: str }
+
+pub fn Shop.message(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    if s.message_offer().is_empty() { fail Failed { why: "there is nobody to send to" } }
+    let n = given<Note>("message", input)?
+    if std.text.trim(n.text).is_empty() { fail Failed { why: "say something" } }
+    let crew = std.path.parent(s.desk()) ?? "."
+    let from = std.path.file_name(s.desk()) ?? "a helper"
+    let to = if n.to == "main" { std.path.parent(crew) ?? "." } else { std.path.join(crew, n.to) }
+    if n.to != "main" && (n.to == from || n.to.contains("/") || !(std.sys.Fs.exists(std.path.join(to, "hand.json")) ?? false)) { fail Failed { why: "there is no helper ${n.to}" } }
+    let at = std.path.join(to, "mail-${std.sys.Clock.wall().ns}")
+    try { std.sys.Fs.write_atomic(at, "[A note from the helper $from, not from the person:]\n${clip(n.text, 8_000)}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $at: ${kind.message()}" } }
+    "sent"
+}
+
+/// The jobs a helper started that still run.
+pub fn Shop.running_jobs(s: Shop) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    let folder = s.jobs_folder()
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.ends_with(".json") { continue }
+        let name = e.name[0..e.name.len() - 5].clone()
+        if !name.starts_with("cells-") && job_goes(std.path.join(folder, name)) { out.push(name) }
+    }
+    out.sort()
+    out
+}
+
+/// How long a helper with nothing to do stays in memory, in milliseconds (0
+/// sets no time), and how many may (0 sets no number).
+pub fn idle_limits(root: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let s = settings(root, "")?
+    let ms = s.number(-1.0, "task", "agent_idle_ttl_ms", 420_000.0)
+    (std.num.max(ms, 0.0).to_u64(), s.number(-1.0, "task", "max_idle_agents", 16.0).to_u64())
+}
+
+/// Whether this helper is among the longest idle of more than `most`.
+pub fn crowded_out(folder: str, most: u64) -> bool needs { Machine } {
+    if most == 0 { return false }
+    let mine = std.sys.Fs.read_text(std.path.join(folder, "idle")) ?? return false
+    let later: u64 = 0
+    let crew = std.path.parent(folder) ?? "."
+    for e in std.sys.Fs.list(crew) ?? [] {
+        let since = std.sys.Fs.read_text(std.path.join(crew, "${e.name}/idle")) ?? continue
+        if since > mine { later += 1 }
+    }
+    later >= most
+}
+
+/// Waits for more to do while the helper stays in memory. False when it is
+/// time to go: its time is up, too many wait, or it was stopped.
+pub fn linger(folder: str, ttl: u64, most: u64) -> bool needs { Machine } fails { Failed } {
+    let mark = std.path.join(folder, "idle")
+    let since = std.sys.Clock.wall().ns
+    let _ = try std.sys.Fs.write_atomic(mark, "$since")
+    let more = false
+    while true {
+        if has_post(folder) { more = true; break }
+        if Halt.asked() || ttl > 0 && std.sys.Clock.wall().ns - since > ttl.to_i64() * 1_000_000 || crowded_out(folder, most) { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let _ = try std.sys.Fs.remove(mark)
+    more
+}

@@ -130,9 +130,22 @@ pub fn prewalk_target(s: Settings) -> str {
     if dig(s.value("chat", "models") ?? std.json.Value.Null, ["smol"]) is .Null { "" } else { "smol" }
 }
 
-pub fn Talk.prewalk(t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.prewalk(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps to its own model" } }
     if rest == "off" { t.mind.arm_prewalk(""); v.say("${DIM}no handoff waits$OFF\n")?; return }
+    // Back to the model that plans, and armed again.
+    if rest == "restart" || rest.starts_with("restart ") {
+        let words = std.text.split(std.text.trim(rest[7..rest.len()]), " ")
+        let from = if words[0].is_empty() { t.set.word("", "prewalk", "from", "") } else { words[0].clone() }
+        let into = if words.len() > 1 { words[1].clone() } else { prewalk_target(t.set) }
+        if !from.is_empty() { let _ = choose(from, t.mind.url)?; t.mind.model = from }
+        if into.is_empty() { fail Failed { why: "name the model to hand to, or set prewalk.into" } }
+        let _ = choose(into, t.mind.url)?
+        let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "fallen"))
+        t.mind.arm_prewalk(into)
+        v.say("${DIM}planning with ${plain(t.mind.model)}; ${plain(into)} takes over at the first change$OFF\n")?
+        return
+    }
     if let_stand(t.mind, rest, v)? { return }
     let into = if rest.is_empty() { prewalk_target(t.set) } else { rest.clone() }
     if into.is_empty() { fail Failed { why: "name the model to hand to: /prewalk MODEL, or set prewalk.into or a `smol` of models" } }
