@@ -6,9 +6,9 @@
   "legacy_grant_baseline": {
     "cutoff_migration": "20260728010000",
     "snapshot_through_migration": "20260819010000",
-    "reviewed_at": "2026-12-12",
+    "reviewed_at": "2026-12-24",
     "table_count": 318,
-    "sha256": "404747422f0a3e65e8a6cd650e4ca55fcbf5e699bb49f6d6fd534327552aecaa",
+    "sha256": "b5cda6f5744e9a2ba0388e4e9e917cc77f53ba168d32e3789975534a6229e114",
     "external_legacy_tables": [
       "_sqlx_migrations",
       "agent_channel_messages_stored",
@@ -44,6 +44,7 @@
         "chat_threads": ["20261004010000:5"],
         "companies": ["20260823030000:8", "20260904080000:21", "20261010010000:7"],
         "company_agents": ["20261006120000:23"],
+        "company_analytics_query_execution_receipts": ["20261129030000:101"],
         "company_approval_requests": ["20260827160000:14"],
         "company_autonomy_policies": ["20261014120000:6"],
         "company_data_sync_runs": ["20260918010000:59"],
@@ -63,7 +64,7 @@
         "trace_router_decisions": ["20260831020000:21"],
         "trace_skill_promotions": ["20261010030000:2"]
       },
-      "verified": "Fresh and upgraded PostgreSQL 16 schemas agree. The cutoff remains 20260819010000. Effective privileges changed with column additions and the UPDATE revocation on trace_router_decisions (20260831020000:21)."
+      "verified": "Fresh and upgraded PostgreSQL 16 schemas agree. The cutoff remains 20260819010000. Effective privileges changed with column additions and the UPDATE revocation on trace_router_decisions (20260831020000:21). Rechecked 2026-12-24 on PostgreSQL 16: the migrations of c08953ef6 reproduce the previous digest 404747422f0a3e65; those of bea465d90 differ from it, within the snapshot, only by certificate_id on company_analytics_query_execution_receipts (SELECT and INSERT through the table grant)."
     }
   },
   "tables": {
@@ -232,8 +233,9 @@
     "company_control_action_offers": {
       "consumer": "hsm_company_runtime",
       "requires": ["SELECT", "INSERT"],
-      "evidence": "src/company_os/control_plane.rs, control_plane/offers.rs, control_plane/settlement_offers.rs write; control_plane/command_storage.rs reads.",
-      "granted_by": "20260731190000"
+      "requires_columns": { "UPDATE": ["id"] },
+      "evidence": "src/company_os/control_plane.rs, control_plane/offers.rs, control_plane/settlement_offers.rs write; control_plane/command_storage.rs reads. UPDATE(id) only lets the command guard lock the offer (20260727020000:182 FOR UPDATE, 20261221080000:4); company_control_offer_guard_trigger rejects every change.",
+      "granted_by": "20261221080000"
     },
     "company_control_commands": {
       "consumer": "hsm_company_runtime",
@@ -1539,6 +1541,36 @@
       "requires": ["SELECT", "INSERT"],
       "evidence": "SELECT src/company_os/connectors.rs:493, INSERT src/company_os/human_access/mod.rs:457. Runtime ACL 20260831030000:337, 20261003020000:468.",
       "granted_by": "20261003020000"
+    },
+    "company_analytics_query_certifications": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/governed_analytics/certifications/handlers.rs:151, SELECT src/company_os/governed_analytics/certifications/admission.rs:55. Append-only by trigger. Runtime ACL 20261129030000:155.",
+      "granted_by": "20261129030000"
+    },
+    "company_analytics_query_certification_revocations": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/governed_analytics/certifications/handlers.rs:301, SELECT src/company_os/governed_analytics/certifications/admission.rs:53. Append-only by trigger. Runtime ACL 20261129030000:155.",
+      "granted_by": "20261129030000"
+    },
+    "company_business_retained_documents": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/enterprise_context/retained_documents.rs:206, SELECT src/company_os/governed_analytics/bound.rs:68. Append-only by trigger. Runtime ACL 20261129040000:49.",
+      "granted_by": "20261129040000"
+    },
+    "company_web_search_cache": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT", "UPDATE"],
+      "evidence": "SELECT src/company_os/web_search_gateway.rs:256, INSERT with ON CONFLICT DO UPDATE src/company_os/web_search_gateway.rs:307. Runtime ACL 20261130010000:66.",
+      "granted_by": "20261130010000"
+    },
+    "company_web_search_evidence": {
+      "consumer": "hsm_company_runtime",
+      "requires": ["SELECT", "INSERT"],
+      "evidence": "INSERT src/company_os/web_search_gateway.rs:279, SELECT src/company_os/web_search_gateway.rs:603. Append-only by trigger. Runtime ACL 20261130010000:65.",
+      "granted_by": "20261130010000"
     },
     "memory_revs": {
       "consumer": "hsm_company_runtime",
