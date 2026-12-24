@@ -296,7 +296,7 @@ the one that does the work.
 Servers for every chat go in with `agent mcp add docs -- docs-server --port 1`, or
 `agent mcp add docs https://example.com/mcp 'X-Key: ${DOCS_KEY}'` for one at an
 address. `agent mcp login docs` signs in with the browser and keeps the token in
-the login keychain; `test`, `on`, `off`, `remove` and `list` do what they say.
+the login keychain (on Linux, in a file); `test`, `on`, `off`, `remove` and `list` do what they say.
 
 These servers run with your rights and environment, outside the limits below, so
 name only those you trust. Every call is still on the record and passes the
@@ -381,6 +381,14 @@ Linux differs in three ways:
   checkout, the temporary folder and the folders on `PATH`. A `.env` file
   anywhere else can still be read.
 - `--network local` reaches only servers that the same command started.
+
+Linux has no program of its own for some things, so these must be installed for
+what they do: ImageMagick (pictures), `poppler-utils` (PDF), LibreOffice (`.doc`
+and `.rtf`; `.docx` and `.odt` need only `unzip`), `espeak-ng` with `ffmpeg`
+(speech), and `wl-clipboard` or `xclip` (the clipboard). Without one, the answer
+names it. There is no keychain on every Linux either: tokens and keys are files
+in `~/.local/share/agent/secrets`, not encrypted, which only you can read and the
+tools cannot see.
 
 Git commands that throw away uncommitted work are refused. If
 `HSM_COMPANY_OS_NATIVE_GUARD_HOOK` is set, as in a governed run, that hook must

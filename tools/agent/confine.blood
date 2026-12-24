@@ -195,6 +195,8 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool) -> Vec<str> needs { Machi
             for a in ["--ro-bind-try", p.clone(), p] { out.push(a.clone()) }
         }
     }
+    // Only there to be seen if the work is in the home folder itself.
+    if std.sys.Fs.exists(secrets_folder()) ?? false { out.push("--tmpfs"); out.push(secrets_folder()) }
     // A device mounted like this cannot be opened, moved or removed.
     let places = changing.clone()
     if s.looking { places.push(s.root.clone()) }

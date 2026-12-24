@@ -172,13 +172,6 @@ priv fn sound_key(key: str) -> str fails { Failed } {
     key.clone()
 }
 
-priv fn from_keychain(account: str) -> str needs { Machine } {
-    let cmd = std.sys.command("/usr/bin/security")
-    for a in ["find-generic-password", "-s", "agent-chat", "-a", account.clone(), "-w"] { std.sys.arg(mut cmd, a) }
-    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    match got { .Some(out) => std.text.trim(out.stdout), .None => "" }
-}
-
 /// The keys for a server, best first: from its own variable, $AGENT_API_KEY,
 /// its command, and the login keychain. One empty key if it needs none.
 pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed } {
@@ -198,8 +191,8 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
         out.push(sound_key(k)?)
     }
     if !ours {
-        if out.is_empty() { let k = from_keychain(host); if !k.is_empty() { out.push(sound_key(k)?) } }
-        for a in p.accounts { let k = from_keychain("$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
+        if out.is_empty() { let k = secret_get("agent-chat", host); if !k.is_empty() { out.push(sound_key(k)?) } }
+        for a in p.accounts { let k = secret_get("agent-chat", "$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
     }
     if out.is_empty() {
         if !ours { fail Failed { why: "no key for $host. Store one with\n  agent key add ${p.name}\nor set ${if p.env.is_empty() || p.common { "AGENT_API_KEY" } else { p.env.clone() }}" } }
@@ -281,8 +274,8 @@ pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, st
             let from: Vec<str> = []
             if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { from.push("$$${p.env}") }
             if !p.command.is_empty() { from.push("its command") }
-            if !from_keychain(host_of(p.url)).is_empty() { from.push("the keychain") }
-            for a in p.accounts { if !from_keychain("${host_of(p.url)}#$a").is_empty() { from.push("the keychain, as $a") } }
+            if !secret_get("agent-chat", host_of(p.url)).is_empty() { from.push(vault_name()) }
+            for a in p.accounts { if !secret_get("agent-chat", "${host_of(p.url)}#$a").is_empty() { from.push("${vault_name()}, as $a") } }
             if !from.is_empty() { std.sys.Stdio.write_out("${p.name}: ${std.text.join(from, ", ")}\n")? }
         }
         return 0
@@ -294,11 +287,7 @@ pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, st
     for p in places()? { if p.name == name { host = host_of(p.url); known = p.accounts.clone() } }
     if host.is_empty() { fail Failed { why: "there is no provider $name; add it to `providers` in ${std.path.join(settings_folder(), "config.json")}" } }
     let full = if account.is_empty() { host } else { "$host#$account" }
-    let cmd = std.sys.command("/usr/bin/security")
-    let words: Vec<str> = if what == "add" { ["add-generic-password", "-U", "-s", "agent-chat", "-a", full, "-w"] } else { ["delete-generic-password", "-s", "agent-chat", "-a", full] }
-    for a in words { std.sys.arg(mut cmd, a) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
-    if !(child.wait()? is .Code { code: 0 }) { fail Failed { why: "the keychain did not do it" } }
+    if what == "add" { secret_ask("agent-chat", full)? } else { secret_drop("agent-chat", full)? }
     if what == "add" && !account.is_empty() && !known.contains(account) {
         known.push(account.clone())
         let _ = configure("providers.$name.accounts", std.json.encode(known), false)?
