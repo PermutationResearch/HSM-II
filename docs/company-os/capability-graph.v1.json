@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.capability_graph.v1",
-  "source_revision": "sha256:166b56b3b97e78effd44e1d20f3f84fd202148162849970bbfe10d9bc6902591",
+  "source_revision": "sha256:fe1a696a4152f5551c308198c3bc777cc6f1034411c9b1b792f74386a4f2b529",
   "generated_by": "scripts/company-os-capability-graph.mjs",
   "authority_note": "diagnostic projection only; Company OS policy, receipts, and PostgreSQL remain authoritative",
   "seams": [
@@ -803,7 +803,7 @@
         "scripts/company-os-capability-graph.mjs",
         "scripts/company-os-capability-graph.test.mjs",
         "scripts/company-os-capability-proof.mjs",
-        "scripts/sync-br-bv-company-os.mjs",
+        "src/company_os/bead_outbox/projection.rs",
         "src/company_os/chat_memory_store.rs",
         "src/company_os/company_resilience/attractor.rs",
         "src/company_os/company_resilience/thresholds.rs",
@@ -865,7 +865,7 @@
         },
         {
           "symbol": "Projection consumer",
-          "path": "scripts/sync-br-bv-company-os.mjs",
+          "path": "src/company_os/bead_outbox/projection.rs",
           "evidence": "Projection"
         },
         {

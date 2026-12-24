@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { DependencyDag } from "./lib/dependency-dag.mjs";
+import { createSyncClient, resolveSyncConfig } from "./sync-br-bv-company-os.mjs";
 
 const SCHEMA = "hsm.operator.decision-envelope.v1";
 const ADMISSION_SCHEMA = "company_os.admission_control.v1";
@@ -145,33 +146,31 @@ function executionProjection(outbox, issueStatus) {
   };
 }
 
-async function fetchOptionalJson(path, headers) {
-  const base = process.env.HSM_CONSOLE_URL?.replace(/\/$/, "");
-  if (!base) return { ok: false, reason: "HSM_CONSOLE_URL not configured" };
-  try {
-    const response = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(2_500) });
-    if (!response.ok) return { ok: false, reason: `HTTP ${response.status}` };
-    return { ok: true, value: await response.json() };
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 async function loadFlywheel(companyId) {
-  if (!companyId) {
-    return {
-      status: "unavailable",
-      reason: "HSM_COMPANY_ID not configured",
-      recommendations: [],
-      operations: [],
-      calibration: null,
-      admissionControl: null,
-    };
+  const unavailable = (reason) => ({
+    status: "unavailable",
+    reason,
+    recommendations: [],
+    operations: [],
+    calibration: null,
+    admissionControl: null,
+  });
+  if (!companyId) return unavailable("HSM_COMPANY_ID not configured");
+  if (!process.env.HSM_CONSOLE_URL) return unavailable("HSM_CONSOLE_URL not configured");
+  // The board reads as the enrolled Beads worker, never with an owner token.
+  let client;
+  try {
+    client = createSyncClient(resolveSyncConfig());
+  } catch (error) {
+    return unavailable(error.message);
   }
-  const headers = {};
-  if (process.env.HSM_PRINCIPAL_TOKEN)
-    headers["x-hsm-principal-token"] = process.env.HSM_PRINCIPAL_TOKEN;
-  const prefix = `/api/company/companies/${encodeURIComponent(companyId)}`;
+  const read = async (path) => {
+    try {
+      return { ok: true, value: await client.request(path) };
+    } catch (error) {
+      return { ok: false, reason: error.status ? `HTTP ${error.status}` : error.message };
+    }
+  };
   const recommendationQuery = new URLSearchParams({ limit: "50" });
   if (process.env.HSM_FLYWHEEL_AGENT_REF?.trim()) {
     recommendationQuery.set("agent_ref", process.env.HSM_FLYWHEEL_AGENT_REF.trim());
@@ -179,10 +178,10 @@ async function loadFlywheel(companyId) {
   const admissionQuery = new URLSearchParams(recommendationQuery);
   admissionQuery.set("linked_beads_only", "true");
   const [recommendations, operations, calibration, admissionControl] = await Promise.all([
-    fetchOptionalJson(`${prefix}/flywheel/recommendations?${recommendationQuery}`, headers),
-    fetchOptionalJson(`${prefix}/beads/outbox?limit=100`, headers),
-    fetchOptionalJson(`${prefix}/flywheel/calibration-report?window_days=30`, headers),
-    fetchOptionalJson(`${prefix}/admission-control?${admissionQuery}`, headers),
+    read(`/flywheel/recommendations?${recommendationQuery}`),
+    read("/beads/outbox?limit=100"),
+    read("/flywheel/calibration-report?window_days=30"),
+    read(`/admission-control?${admissionQuery}`),
   ]);
   return {
     status: recommendations.ok

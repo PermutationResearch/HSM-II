@@ -767,6 +767,30 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
         std::path::PathBuf::from("/tmp/hsm-projection-health"),
         Some(pool.clone()),
     );
+    // Quiet with nobody able to sign in is a person's problem, not a wait.
+    assert_eq!(
+        projection_health_request(state.clone(), company_id).await["status"],
+        "enrollment_required"
+    );
+    sqlx::query(
+        r#"WITH worker AS (
+               INSERT INTO company_agents(company_id,name,role,adapter_type,status)
+               VALUES($1,'beads-outbox-worker-health','worker','beads-outbox-worker','active')
+               RETURNING id,name
+           )
+           INSERT INTO company_principal_tokens(
+               company_id,principal,token_hash,created_by,principal_kind,principal_id,expires_at)
+           SELECT $1,name,$2,'test','company_agent',id,now()+interval '1 day' FROM worker"#,
+    )
+    .bind(company_id)
+    .bind("e".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        projection_health_request(state.clone(), company_id).await["status"],
+        "never_run"
+    );
     let failed_reconciliation = Uuid::new_v4();
     let (started, _) = projection_event_request(
         state.clone(),
