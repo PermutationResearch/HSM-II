@@ -170,9 +170,10 @@ priv fn Fused.attr(mut f: Fused, path: str, n: Node, mut out: std.bytes.Bytes) n
     add32(mut out, (at % 1_000_000_000).to_u32())
     add32(mut out, (at % 1_000_000_000).to_u32())
     add32(mut out, (changed % 1_000_000_000).to_u32())
-    let kind: u32 = if n.kind == DIR { 0o040000 } else if n.kind == LINK { 0o120000 } else { 0o100000 }
+    let kind: u32 = if n.kind == DIR { 0o040000 } else if n.kind == LINK { 0o120000 } else if n.kind == FIFO { 0o010000 } else if n.kind == SOCK { 0o140000 } else { 0o100000 }
     add32(mut out, kind + n.mode)
-    add32(mut out, if n.kind == DIR { 2 } else { 1 })
+    let id = f.x.node_id(path)
+    add32(mut out, if n.kind == DIR { 2 } else { f.x.links(id) })
     add32(mut out, f.uid)
     add32(mut out, f.gid)
     add32(mut out, 0)
@@ -258,12 +259,20 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
             let made = make(mut f.x, path, name.0, LINK, 493, target, true)?
             return f.entry(made, mut out)
         },
-        // MKNOD, of plain files only
+        // MKNOD, of files, pipes and sockets; devices are refused
         8 => {
             let mode = word32(body, 0)
-            if mode / 4096 != 8 { return EINVAL }
-            let made = make(mut f.x, path, name_at(body, 16).0, FILE, mode % 4096, "", true)?
+            let kind: u32 = if mode / 4096 == 8 { FILE } else if mode / 4096 == 1 { FIFO } else if mode / 4096 == 12 { SOCK } else { return EINVAL }
+            let made = make(mut f.x, path, name_at(body, 16).0, kind, mode % 4096, "", true)?
             return f.entry(made, mut out)
+        },
+        // LINK
+        13 => {
+            let from = f.path_of(word64(body, 0)) ?? return ENOENT
+            let name = name_at(body, 8).0
+            if !plain(name) { return EINVAL }
+            f.x.link(from, join(path, name), mut cache)?
+            return f.entry(join(path, name), mut out)
         },
         // MKDIR
         9 => {
@@ -351,7 +360,7 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
                 let size = 24 + (name.len() + 7) / 8 * 8
                 if out.len() + size > most { break }
                 k += 1
-                let kind: u32 = match f.x.find(child) { .Some(n) => if n.kind == DIR { 4 } else if n.kind == LINK { 10 } else { 8 }, .None => 0 }
+                let kind: u32 = match f.x.find(child) { .Some(n) => if n.kind == DIR { 4 } else if n.kind == LINK { 10 } else if n.kind == FIFO { 1 } else if n.kind == SOCK { 12 } else { 8 }, .None => 0 }
                 add64(mut out, f.x.node_id(child))
                 add64(mut out, k)
                 add32(mut out, name.len().to_u32())

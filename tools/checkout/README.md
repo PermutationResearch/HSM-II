@@ -364,8 +364,8 @@ It keeps open files and byte-range locks, and may hand a client a file to cache
 (a read delegation), which it asks back when the file is changed by NFSv3, FUSE
 or a `checkout` command. Locks and opens are lost when the server restarts; the
 client then opens its files again. It refuses, as ovnfs does, share
-reservations, named attributes and minor versions other than 0. Unlike ovnfs it
-also refuses hard links, FIFOs and sockets, and one mount shows one checkout.
+reservations, named attributes and minor versions other than 0. Unlike ovnfs,
+one mount shows one checkout.
 
 A server with no checkout ends after ten minutes, unless `serve install` keeps
 it or `--listen` lets others in; `serve start --idle-exit TIME`, or `idle_exit`
@@ -597,6 +597,13 @@ are.
   settings are not run, and it cannot change the commits after the check.
 - For work to be committed, open the checkout with `--rev HEAD`. Otherwise it
   also holds your own uncommitted edits, and `git commit -a` there takes them.
+
+A mount by NFS or FUSE takes hard links, named pipes and sockets; SMB shows
+neither pipes nor sockets and cannot link. What goes through a pipe or a socket
+stays with whoever mounted, and neither is ever in `diff`, `apply` or a
+snapshot. Device nodes are refused. A hard link becomes two equal files when it
+is applied, and after a restart of the server a mount counts its two names as
+two files, though they remain one on disk.
 
 ## Not carried over from ovnfs
 

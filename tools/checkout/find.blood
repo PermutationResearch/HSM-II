@@ -17,7 +17,8 @@ pub fn walk(root: str, under: str, mut out: Vec<str>) needs { Disk } fails { Ref
         for e in entries {
             if e.name == ".git" { continue }
             let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
-            if e.kind is .Dir { walk(root, path, mut out)? } else { out.push(path) }
+            // Reading a pipe would wait for someone to write to it.
+            if e.kind is .Dir { walk(root, path, mut out)? } else if !(e.kind is .Other) { out.push(path) }
         }
     } else { fail Refused { why: "cannot read $root/$under" } }
 }

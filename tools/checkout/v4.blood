@@ -80,9 +80,9 @@ priv fn Share.made_up(s: Share, f: Fh) -> Facts {
     Facts { kind: DIR, mode: 493, size: 0, mtime: 0, ctime: 0, fsid: 0, id, handle: handle_bytes(s, f).view_of().to_vec(), uid: s.uid, gid: s.gid }
 }
 
-priv fn Share.facts(s: Share, e: u32, id: u64, n: Node) -> Facts {
+priv fn Share.facts(s: Share, e: u32, id: u64, n: Node, links: u32) -> Facts {
     let h = handle_bytes(s, Fh { set: true, e, id, name: "" })
-    Facts { kind: n.kind, mode: n.mode, size: n.size, mtime: n.mtime, ctime: n.ctime, fsid: e.to_u64(), id, handle: h.view_of().to_vec(), uid: s.uid, gid: s.gid }
+    Facts { kind: n.kind, mode: n.mode, size: n.size, mtime: n.mtime, ctime: n.ctime, fsid: e.to_u64(), id, handle: h.view_of().to_vec(), uid: s.uid, gid: s.gid, links }
 }
 
 /// Answers a COMPOUND. `client` is the client id this connection last showed,
@@ -501,7 +501,7 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
         // GETATTR
         9 => {
             let asked = read_bits(mut a)?
-            put_fattr(mut out, s.facts(e, id, n), asked)
+            put_fattr(mut out, s.facts(e, id, n, x.links(id)), asked)
         },
         // VERIFY and NVERIFY
         37 | 17 => {
@@ -510,7 +510,7 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
             let bad = comparable(asked)
             if bad != 0 { return bad }
             let ours = std.bytes.Bytes.new()
-            put_values(mut ours, s.facts(e, id, n), asked.a, asked.b)
+            put_values(mut ours, s.facts(e, id, n, x.links(id)), asked.a, asked.b)
             let equal = ours.view_of().to_vec() == theirs
             if op == 37 && !equal { return NOT_SAME }
             if op == 17 && equal { return SAME }
@@ -618,8 +618,9 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
             if kind == 3 || kind == 4 { let _ = a.u64()? }
             let name = a.text()?
             let set = read_set(mut a)?
-            if kind == 3 || kind == 4 || kind == 6 || kind == 7 { return NOTSUPP_4 }
-            if kind != DIR && kind != LINK { return BADTYPE }
+            // Devices are refused.
+            if kind == 3 || kind == 4 { return NOTSUPP_4 }
+            if kind != DIR && kind != LINK && kind != SOCK && kind != FIFO { return BADTYPE }
             let bad = component(name)
             if bad != 0 { return bad }
             if kind == LINK && (target.is_empty() || target.len() > 1024) { return INVAL }
@@ -690,7 +691,22 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
             put_cinfo(mut out, dest_was, change_at(x, x.paths[id - 1]))
         },
         // LINK
-        11 => { let _ = a.text()?; return NOTSUPP_4 },
+        11 => {
+            let name = a.text()?
+            let bad = component(name)
+            if bad != 0 { return bad }
+            // The saved handle is the file; the current one is the folder.
+            if c.saved.id == 0 || c.saved.id > x.paths.len() { return STALE_4 }
+            let from = x.paths[c.saved.id - 1].clone()
+            let from_node = x.find(from) ?? return STALE_4
+            if from_node.kind == DIR { return ISDIR }
+            if n.kind != DIR { return NOTDIR }
+            if x.closed() { return ROFS_4 }
+            if x.find(join(path, name)) is .Some(_) { return EXIST }
+            let was = change_at(x, path)
+            x.link(from, join(path, name), mut s.cache)?
+            put_cinfo(mut out, was, change_at(x, path))
+        },
         // READDIR
         26 => {
             let cookie = a.u64()?
@@ -714,7 +730,7 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
                     put_bool(mut out, true)
                     put_u64(mut out, k + 3)
                     put_opaque(mut out, std.bytes.of_str(name).view_of())
-                    put_fattr(mut out, s.facts(e, x.node_id(child), found_child), Bits { a: asked.a, b: asked.b, more: false })
+                    put_fattr(mut out, { let at = x.node_id(child); s.facts(e, at, found_child, x.links(at)) }, Bits { a: asked.a, b: asked.b, more: false })
                 }
                 if 8 + out.len() - start + 8 > most || out.len() > c.limit {
                     out.truncate(mark)

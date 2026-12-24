@@ -114,7 +114,8 @@ priv fn Smb.node(s: Smb, path: str) -> Option<Node> needs { Disk } {
         if dir.kind != DIR { return .None }
     }
     let n = s.x.find(path) ?? return .None
-    if n.kind == LINK { return .None }
+    // Nor pipes and sockets: to open one here would wait for a writer.
+    if n.kind != FILE && n.kind != DIR { return .None }
     .Some(n.clone())
 }
 

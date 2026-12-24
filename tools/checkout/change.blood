@@ -178,6 +178,19 @@ priv fn Export.own_tree(e: Export, path: str, mut cache: Cache) needs { Disk } f
     for name in e.names(path) { e.own_tree(join(path, name), mut cache)? }
 }
 
+/// Gives the file at `from` the name `to` as well.
+pub fn Export.link(mut e: Export, from: str, to: str, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    let node = e.find(from) ?? fail std.os.Errno { code: std.os.ENOENT }
+    if node.kind == DIR { fail std.os.Errno { code: std.os.EPERM } }
+    if e.find(to) is .Some(_) { fail std.os.Errno { code: std.os.EEXIST } }
+    e.own(from, mut cache)?
+    e.own_dirs(parent_of(to))?
+    std.sys.Fs.link_os(std.path.OsPath.from_str(join(e.upper, from)), std.path.OsPath.from_str(join(e.upper, to)))?
+    let id = e.node_id(from)
+    e.name_also(id, to)
+    e.touch(parent_of(to))?
+}
+
 /// Makes a folder's change time new, so that the one who mounted looks again.
 pub fn Export.touch(e: Export, dir: str) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
     e.own_dirs(dir)?
@@ -209,6 +222,7 @@ priv fn Export.take_out(mut e: Export, path: str, dir: bool) needs { Disk } fail
     }
     // Something may still be below it.
     if e.find(path).is_some() { e.remember_gone(path)? }
+    e.unname(path)
     e.touch(parent_of(path))?
 }
 

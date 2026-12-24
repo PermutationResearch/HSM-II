@@ -248,7 +248,7 @@ test("NFSv4.0 compounds read, write and refuse as ovnfs does", async (t) => {
   const none = all(u32(0), u32(0));
   await good(client, [PUTFH(fh), [6, u32(2), opaque("dir"), none]]);
   await good(client, [PUTFH(fh), [6, u32(5), opaque("new"), opaque("ln"), none]]);
-  await refused([PUTFH(fh), [6, u32(6), opaque("s"), none]], 10004, "sockets");
+  await refused([PUTFH(fh), [6, u32(3), u32(1), u32(3), opaque("s"), none]], 10004, "devices");
   await good(client, [PUTFH(fh), [32], LOOKUP("dir"), [29, opaque("new"), opaque("moved")]]);
   assert.equal(readFileSync(join(l.work, "dir", "moved"), "utf8"), "over v4\n");
   await good(client, [PUTFH(fh), LOOKUP("dir"), [28, opaque("moved")]]);

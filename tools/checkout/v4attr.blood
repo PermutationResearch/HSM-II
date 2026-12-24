@@ -46,6 +46,7 @@ pub struct Facts {
     pub handle: Vec<u8>
     pub uid: u32
     pub gid: u32
+    pub links: u32 = 2
 }
 
 /// A number that differs whenever the file does, for the client's cache.
@@ -82,9 +83,7 @@ pub fn put_values(mut out: std.bytes.Bytes, f: Facts, a: u32, b: u32) {
             2 => put_u32(mut out, 0),
             3 => put_u64(mut out, change_of(f.kind, f.mode, f.size, f.mtime, f.ctime)),
             4 | 45 => put_u64(mut out, f.size),
-            // Hard links cannot be made here; symbolic ones can.
-            5 => put_bool(mut out, false),
-            6 | 9 | 15 | 17 | 18 | 26 | 34 => put_bool(mut out, true),
+            5 | 6 | 9 | 15 | 17 | 18 | 26 | 34 => put_bool(mut out, true),
             7 | 16 => put_bool(mut out, false),
             8 => { put_u64(mut out, if f.fsid == 0 { 0 } else { 1 }); put_u64(mut out, f.fsid) },
             10 => put_u32(mut out, LEASE.to_u64().to_u32()),
@@ -97,7 +96,7 @@ pub fn put_values(mut out: std.bytes.Bytes, f: Facts, a: u32, b: u32) {
             29 => put_u32(mut out, 255),
             30 | 31 => put_u64(mut out, 1048576),
             33 => put_u32(mut out, f.mode),
-            35 => put_u32(mut out, if f.kind == DIR { 2 } else { 1 }),
+            35 => put_u32(mut out, if f.kind == DIR { 2 } else { f.links }),
             36 => put_number(mut out, f.uid),
             37 => put_number(mut out, f.gid),
             41 => { put_u32(mut out, 0); put_u32(mut out, 0) },
