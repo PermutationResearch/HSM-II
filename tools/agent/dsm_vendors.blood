@@ -115,7 +115,9 @@ pub fn vendor_view(action: str) -> bool { one_of(VENDOR_VIEWS, action) }
 pub fn Shop.vendor(s: Shop, which: str, a: Look, file: str, notes: DsmNotes) -> str needs { Machine } fails { Failed } {
     let target = if one_of(["decompile", "disasm", "xrefs"], a.action) { plain_target(a.target)? } else { "-" }
     let dir = std.path.join(s.scratch, ".$which-${std.sys.Clock.wall().ns}")
-    let copy = std.path.join(dir, "program")
+    // A saved database keeps its ending, which is how it is known.
+    let called: str = if database_owner(file).is_empty() { "program" } else { "program${file[file.len() - if file.ends_with(".bndb") { 5 } else { 4 }..file.len()]}" }
+    let copy = std.path.join(dir, called.clone())
     let script = std.path.join(dir, "view.py")
     let set = settings(s.root, "")?
     let library = if which == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
@@ -123,11 +125,11 @@ pub fn Shop.vendor(s: Shop, which: str, a: Look, file: str, notes: DsmNotes) -> 
     try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(script, text)?; std.sys.Fs.write_atomic(std.path.join(dir, "notes.json"), std.json.encode(notes))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
     let _ = s.told(["/bin/cp", "--", file.clone(), copy.clone()])?
     let ran = if which == "ida" && !library.is_empty() {
-        s.run(["/bin/bash", "-c", "cd \"$$2\" && \"$$1\" view.py program \"$$3\" \"$$4\" out.txt >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", library, dir.clone(), a.action.clone(), target], 900)?
+        s.run(["/bin/bash", "-c", "cd \"$$2\" && \"$$1\" view.py \"$$5\" \"$$3\" \"$$4\" out.txt >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", library, dir.clone(), a.action.clone(), target, called.clone()], 900)?
     } else if which == "ida" {
         let at = set.word("", "ida", "installDir", std.sys.Env.var("IDADIR") ?? "")
         let idat = std.path.join(if at.starts_with("/") { at } else { std.path.join(s.root, at) }, "idat64")
-        s.run(["/bin/bash", "-c", "cd \"$$2\" && HOME=\"$$2\" \"$$1\" -A -S\"view.py $$3 $$4 out.txt\" program >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", idat, dir.clone(), a.action.clone(), target], 900)?
+        s.run(["/bin/bash", "-c", "cd \"$$2\" && HOME=\"$$2\" \"$$1\" -A -S\"view.py $$3 $$4 out.txt\" \"$$5\" >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", idat, dir.clone(), a.action.clone(), target, called.clone()], 900)?
     } else {
         let words: Vec<str> = ["/usr/bin/env"]
         for w in s.binja_python()? { words.push(w.clone()) }

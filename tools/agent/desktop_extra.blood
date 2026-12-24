@@ -19,13 +19,13 @@ class Computer:
         if not v["ok"]: raise RuntimeError(v["said"])
         return v["said"]
     def __getattr__(self, name): return lambda **args: self.call(name, **args)
-def wait(what, timeout=10, interval=0.1):
+def wait(what, timeout=10, interval=0.1, label=""):
     if not callable(what): return time.sleep(what)
     until = time.time() + timeout
     while True:
         got = what()
         if got: return got
-        if time.time() > until: raise TimeoutError("waited in vain")
+        if time.time() > until: raise TimeoutError("waited in vain" + (" for " + label if label else ""))
         time.sleep(interval)
 scope = {"computer": Computer(), "wait": wait, "args": json.load(open(os.path.join(FOLDER, "args.json")))}
 tree = ast.parse(open(os.path.join(FOLDER, "code.py")).read())
@@ -68,13 +68,13 @@ function call(action, args = {}) {
 const computer = new Proxy({}, {
   get: (_, name) => (typeof name !== "string" || name === "then" ? undefined : (args) => call(name, args)),
 });
-async function wait(what, timeout = 10000, interval = 100) {
+async function wait(what, timeout = 10000, interval = 100, label = "") {
   if (typeof what !== "function") return sleep(what);
   const until = Date.now() + timeout;
   for (;;) {
     const got = await what();
     if (got) return got;
-    if (Date.now() > until) throw new Error("waited in vain");
+    if (Date.now() > until) throw new Error(`waited in vain${label && ` for ${label}`}`);
     await sleep(interval);
   }
 }
@@ -244,6 +244,8 @@ priv fn Shop.drag_path(s: Shop, a: Move) -> str needs { Machine } fails { Failed
 /// Puts text, or HTML, on the clipboard and pastes it with ctrl+v or cmd+v.
 priv fn Shop.paste_in(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if a.html.is_empty() && a.text.is_empty() { fail Failed { why: "paste needs text or html" } }
+    // Into a field of the tree: it gets the keyboard first.
+    if !a.element.is_empty() { let _ = s.accessible(Move { action: "act", element: a.element.clone(), act: "focus" })? }
     let kind = if a.html.is_empty() { "UTF8_STRING" } else { "text/html" }
     let body = if a.html.is_empty() { a.text.clone() } else { a.html.clone() }
     if !std.os.linux() {

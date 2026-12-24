@@ -59,7 +59,17 @@ pub fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     if set.word("", "disassembler", "backend", "auto") == "none" { return "" }
     let at = set.word("", "ghidra", "installDir", std.sys.Env.var("GHIDRA_INSTALL_DIR") ?? "")
     if !at.is_empty() { return std.path.join(at, "support/analyzeHeadless") }
-    std.text.trim(s.run(["/bin/bash", "-c", "command -v analyzeHeadless || true"], 10)?.text)
+    let found = std.text.trim(s.run(["/bin/bash", "-c", "command -v analyzeHeadless || true"], 10)?.text)
+    if !found.is_empty() { return found.clone() }
+    let managed = s.managed_ghidra()?
+    if !managed.is_empty() { return managed }
+    if set.value("ghidra", "download") is .Some(v) && (v.as_bool() ?? false) { s.fetch_ghidra()? } else { "" }
+}
+
+/// What the name of a saved database says it belongs to: `ida`, `binja` or nothing.
+pub fn database_owner(path: str) -> str {
+    let low = std.text.lower(path)
+    if low.ends_with(".i64") || low.ends_with(".idb") { "ida" } else if low.ends_with(".bndb") { "binja" } else { "" }
 }
 
 /// Names and addresses only: nothing a tool would take for a command.
@@ -196,7 +206,7 @@ priv fn Shop.ghidra_in(s: Shop, dir: str, ghidra: str, file: str, target: str) -
     try { std.sys.Fs.write_atomic(std.path.join(dir, "OneFunction.java"), ONE_FUNCTION)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
     let box = Shop { root: s.root.clone(), scratch: dir.clone(), network: .None, log: s.log.clone(), looking: true }
     // Ghidra keeps files under the home and temporary folders, which are closed here.
-    box.run(["/bin/bash", "-c", "export _JAVA_OPTIONS=\"-Duser.home=$$2 -Djava.io.tmpdir=$$2\" HOME=\"$$2\" XDG_CACHE_HOME=\"$$2\" XDG_CONFIG_HOME=\"$$2\"; \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target.clone()], 900)?
+    box.run(["/bin/bash", "-c", "[ -z \"$$5\" ] || export JAVA_HOME=\"$$5\" PATH=\"$$5/bin:$$PATH\"; export _JAVA_OPTIONS=\"-Duser.home=$$2 -Djava.io.tmpdir=$$2\" HOME=\"$$2\" XDG_CACHE_HOME=\"$$2\" XDG_CONFIG_HOME=\"$$2\"; \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target.clone(), s.managed_jdk()?], 900)?
 }
 
 priv fn Shop.ghidra_c(s: Shop, ghidra: str, a: Look, file: str) -> str needs { Machine } fails { Failed } {
@@ -218,6 +228,9 @@ pub fn Shop.look(s: Shop, a: Look, notes: DsmNotes = DsmNotes {}) -> str needs {
     for c in std.text.chars(a.arch) { if !(std.text.is_alphanumeric(c) || c == '_') { fail Failed { why: "arch is a name such as x86_64" } } }
     let backend = s.dsm_backend()?
     if backend == "none" { fail Failed { why: "binary analysis is off (disassembler.backend)" } }
+    let owner = database_owner(a.path)
+    if !owner.is_empty() && backend != owner { fail Failed { why: "${a.path} opens only under its own program: set disassembler.backend to $owner" } }
+    if a.action == "overview" && !owner.is_empty() { return s.look(Look { action: "functions", path: a.path.clone() }, notes)? }
     if a.action == "overview" {
         let part = Look { action: "headers", path: a.path.clone(), arch: a.arch.clone() }
         let head = s.look(part, notes)?

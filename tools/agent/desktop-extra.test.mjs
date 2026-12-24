@@ -479,3 +479,49 @@ test("a gesture stays held between steps, and a read-only run changes nothing", 
   });
   assert.ok(refused.bad && /read-only run may not click/.test(refused.text), refused.text);
 });
+
+test("what the desktop can do, the focused window and what changed are asked", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  assert.deepEqual(JSON.parse(await c({ action: "capabilities" })), {
+    platform: "x11",
+    capture: true,
+    input: true,
+    accessibility: true,
+    clipboard: true,
+    background_input: true,
+  });
+  assert.equal(JSON.parse(await c({ action: "features" })).gestures, true);
+  const first = (await c({ action: "windows" })).match(/^(\d+)/m)[1];
+  await c({ action: "focus", window: first });
+  assert.equal(JSON.parse(await c({ action: "focused_window" })).focused, true);
+  await c({ action: "tree_delta" });
+  assert.equal(await c({ action: "tree_delta" }), "nothing changed");
+  assert.equal(await c({ action: "close" }), "closed");
+});
+
+test("the tree is narrowed and walked, and keys are held with the mouse", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  const tree = await c({ action: "tree" });
+  const role = tree.match(/\] ([a-z ]*button) /)?.[1];
+  assert.ok(role, tree);
+  const found = (await c({ action: "find", role, limit: 1 })).split("\n");
+  assert.equal(found.length, 1, found.join("|"));
+  const id = found[0].match(/^\[([\d.]+)\]/)[1];
+  const up = await c({ action: "act", element: id, act: "parent" });
+  const parent = up.match(/^\[([\d.]+)\]/)[1];
+  assert.match(
+    await c({ action: "act", element: parent, act: "children" }),
+    new RegExp(`\\[${id}\\]`),
+  );
+  const shallow = await c({ action: "tree", depth: 1 });
+  assert.ok(
+    shallow.split("\n").every((l) => l.length - l.trimStart().length <= 2),
+    shallow,
+  );
+  assert.match(await c({ action: "hold", x: 40, y: 40, keys: "shift", seconds: 1 }), /held for 1/);
+  assert.match(await c({ action: "windows", seconds: 2 }), /^\d+ /);
+  assert.equal(await c({ action: "windows", app: "no-such-program" }), "");
+  assert.match(await c({ action: "scroll", x: 40, y: 40, dy: 250, pixels: true }), /./);
+});

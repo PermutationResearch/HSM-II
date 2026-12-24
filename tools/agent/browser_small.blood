@@ -1,0 +1,61 @@
+namespace agent
+
+/// The accessibility tree as the browser itself has it, a line an element.
+pub fn Shop.a11y_tree(s: Shop, target: str) -> str needs { Machine } fails { Failed } {
+    let _ = s.order(target, "Accessibility.enable")?
+    let got = dig(s.order(target, "Accessibility.getFullAXTree")?, ["nodes"])
+    let deep: std.Map<str, u64> = std.Map.new()
+    let out: str = ""
+    for i in 0..got.len() {
+        let node = got.at(i) ?? continue
+        let id = text_at(node, "nodeId")
+        let depth = deep.lookup(text_at(node, "parentId")) ?? 0
+        let role = text_at(dig(node, ["role"]), "value")
+        let name = text_at(dig(node, ["name"]), "value")
+        let value = text_at(dig(node, ["value"]), "value")
+        // Boxes that only hold others are left out; what they hold moves up.
+        let shown = !(dig(node, ["ignored"]).as_bool() ?? false) && !(one_of(["none", "generic", "InlineTextBox"], role) && name.is_empty())
+        deep.insert(id, if shown { depth + 1 } else { depth })
+        if !shown { continue }
+        for _ in 0..std.num.clamp(depth, 0, 30) { out.push("  ") }
+        out.push(role)
+        if !name.is_empty() { out.push(" ${std.json.encode(clip(name, 200))}") }
+        if !value.is_empty() { out.push(" = ${std.json.encode(clip(value, 200))}") }
+        out.push("\n")
+    }
+    s.shown(out, 30_000)?
+}
+
+/// The init scripts, numbered as `id` takes them.
+pub fn listed_scripts(scripts: [str]) -> str {
+    let out: str = "${scripts.len()} init script(s); they run first on the pages opened from now on"
+    for i in 0..scripts.len() { out.push("\n${i + 1}. ${clip(std.text.replace(std.text.trim(scripts[i]), "\n", " "), 100)}") }
+    out
+}
+
+/// Chrome comes forward by itself on a Mac: the person's program is put back
+/// after a tab of theirs was driven, and a window it drew over the tab is told.
+pub fn Shop.mac_before(s: Shop, relay: bool, shown: bool, action: str) -> Option<(str, str)> needs { Machine } fails { Failed } {
+    if std.os.linux() || !(relay || shown) || !one_of(["open", "click", "dblclick", "press", "type", "fill", "select", "check", "uncheck", "click_at", "mouse_down", "key_down", "upload", "evaluate"], action) { return .None }
+    let front = std.text.trim(desk_run(["/bin/bash", "-c", "lsappinfo info -only bundleid \"$$(lsappinfo front)\" | awk -F'\"' '{print $$4}'"])?)
+    let windows: str = desk_run([mac_hands()?, "windows"])?
+    .Some((front.clone(), windows))
+}
+
+pub fn Shop.mac_after(s: Shop, before: Option<(str, str)>, relay: bool) -> str needs { Machine } fails { Failed } {
+    let .Some((front, windows)) = before else { return "" }
+    std.sys.Clock.sleep(std.time.millis(500))
+    if relay && !front.is_empty() && std.sys.Env.var("PI_BROWSER_RELAY_KEEP_FRONT") != .Some("0") {
+        let _ = try desk_run(["/bin/bash", "-c", "[ \"$$(lsappinfo info -only bundleid \"$$(lsappinfo front)\" | awk -F'\"' '{print $$4}')\" = \"$$1\" ] || open -b \"$$1\"", "front", front.clone()])
+    }
+    let had: std.Map<str, bool> = std.Map.new()
+    for line in std.text.lines(windows) { had.insert(std.text.split(std.text.trim(line), " ")[0].clone(), true) }
+    let out: str = ""
+    for line in std.text.lines(desk_run([mac_hands()?, "windows"])?) {
+        let id = std.text.split(std.text.trim(line), " ")[0].clone()
+        if had.lookup(id) is .None && (line.contains("Chrome") || line.contains("Chromium") || line.contains("Edge") || line.contains("Brave")) {
+            out.push("\n[a native window opened over the page, which no page call can reach: computer window $id]")
+        }
+    }
+    out
+}

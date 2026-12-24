@@ -502,7 +502,7 @@ priv fn Shop.viewer_shot(s: Shop, a: Move) -> str needs { Machine } fails { Fail
     let id = window_id(a.window)?
     let (_, _, w, h) = window_box(id)?
     s.dismiss_canvas()?
-    asked("take a picture of window $id, to ${a.text}")?
+    asked("take a picture of ${if a.action == "capture_scoped" { "window" } else { "viewer window" }} $id, to ${a.text}")?
     s.capture(a)?
 }
 

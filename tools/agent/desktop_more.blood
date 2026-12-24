@@ -129,6 +129,10 @@ else:
         if first < 0 or not text: sys.exit("that text is not there")
         if said.find(whole, first + 1) >= 0: sys.exit("that text is there more than once; give prefix or suffix")
         start = first + len(before)
+        if extra[2] in ("start", "end"):
+            if not Atspi.Text.set_caret_offset(words, start + (len(text) if extra[2] == "end" else 0)): sys.exit("the caret cannot be put there")
+            print("done")
+            sys.exit(0)
         done = Atspi.Text.set_selection(words, 0, start, start + len(text)) if Atspi.Text.get_n_selections(words) else Atspi.Text.add_selection(words, start, start + len(text))
         if not done: sys.exit("its text cannot be selected")
     elif do == "set_text":
@@ -314,15 +318,22 @@ priv fn Shop.ocr(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 
 /// `tree` and `act`: what programs say of themselves to screen readers.
 pub fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, set_text, select_text, actions or perform" } }
+    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform", "parent", "children"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, set_text, select_text, actions, perform, parent or children" } }
     for c in std.text.chars(a.element) { if !(std.text.is_alphanumeric(c) || c == '.') { fail Failed { why: "element is an id from tree" } } }
+    if a.action == "act" && one_of(["parent", "children"], a.act) { return s.kin(a)? }
     let scale = if wayland() { 1.0 } else { scale_to_shown(s)? }
     if std.os.linux() {
-        return s.shown(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale", a.prefix.clone(), a.suffix.clone()])?, 30_000)?
+        return s.shown(to_depth(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale", a.prefix.clone(), a.suffix.clone(), a.select.clone()])?, a), 30_000)?
     }
     let words: Vec<str> = [mac_hands()?, a.action.clone()]
-    if a.action == "tree" { words.push(a.name.clone()); words.push("$scale") } else { for w in [a.element.clone(), a.act.clone(), a.text.clone(), a.prefix.clone(), a.suffix.clone()] { words.push(w.clone()) } }
-    s.shown(desk_run(words)?, 30_000)?
+    if a.action == "tree" { words.push(a.name.clone()); words.push("$scale") } else { for w in [a.element.clone(), a.act.clone(), a.text.clone(), a.prefix.clone(), a.suffix.clone(), a.select.clone()] { words.push(w.clone()) } }
+    s.shown(to_depth(desk_run(words)?, a), 30_000)?
+}
+
+/// A tree without what lies deeper than asked; two blanks are a step down.
+priv fn to_depth(tree: str, a: Move) -> str {
+    if a.action != "tree" || a.depth == 0 { return tree.clone() }
+    std.text.join([l.clone() for l in std.text.lines(tree) if l.len() - std.text.trim_start(l).len() <= 2 * a.depth], "\n")
 }
 
 /// Tells the person, once, that their desktop is about to be driven.
@@ -402,9 +413,14 @@ priv fn Shop.hold_down(s: Shop, a: Move) -> str needs { Machine } fails { Failed
         return "held for $pause second(s)"
     }
     let words: Vec<str> = ["xdotool"]
-    if a.keys.is_empty() {
+    if a.keys.is_empty() || a.x > 0 || a.y > 0 {
+        // With keys and a place, the button is held with the keys down.
+        let held: str = if a.keys.is_empty() { "" } else { x_keys(a.keys) }
+        if held.starts_with("-") { fail Failed { why: "hold needs keys, such as shift" } }
         let (x, y) = s.placed(a.x, a.y, a.window, a.display)?
+        if !held.is_empty() { words.push("keydown"); words.push(held.clone()) }
         for w in ["mousemove", "--sync", x.clone(), y.clone(), "mousedown", button.clone(), "sleep", "$pause", "mouseup", button] { words.push(w.clone()) }
+        if !held.is_empty() { words.push("keyup"); words.push(held.clone()) }
     } else {
         if a.keys.starts_with("-") { fail Failed { why: "hold needs keys, such as shift" } }
         let held = x_keys(a.keys)
@@ -435,7 +451,9 @@ priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if !std.os.linux() {
         if a.action == "launch" {
             if a.name.is_empty() || a.name.starts_with("-") { fail Failed { why: "launch needs the name of a program" } }
-            let _ = desk_run(["/usr/bin/open", "-g", "-a", a.name.clone()])?
+            let words: Vec<str> = ["/usr/bin/open", if a.activate { "-F" } else { "-g" }, "-a", a.name.clone()]
+            if !a.path.is_empty() { if a.reveal { words = ["/usr/bin/open", "-R", std.path.join(s.root, a.path)] } else { words.push(std.path.join(s.root, a.path)) } }
+            let _ = desk_run(words)?
             return "started ${a.name}"
         }
         let all = desk_run(["/bin/bash", "-c", "ls /Applications /System/Applications 2>/dev/null | sed -n 's/\\.app$$//p' | sort -u"])?
@@ -444,23 +462,28 @@ priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     let all = [std.text.split(l, "\t") for l in std.text.lines(desk_run(["/usr/bin/env", "python3", "-I", "-c", APPS.clone()])?)]
     if a.action == "apps" {
         let out: str = ""
-        for p in all { if p.len() == 3 && (std.text.lower(p[0]).contains(wanted) || std.text.lower(p[1]).contains(wanted)) { out.push("${p[0]}  ${p[1]}\n") } }
+        // A program is running where one of the screen reader's windows names it.
+        let running = if a.running { std.text.lower(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), "windows", "", "", "", "1"])?) } else { "" }
+        for p in all { if p.len() == 3 && (!a.running || running.contains(std.text.lower(p[0])) || running.contains(std.text.lower(p[1]))) && (std.text.lower(p[0]).contains(wanted) || std.text.lower(p[1]).contains(wanted)) { out.push("${p[0]}  ${p[1]}\n") } }
         return if out.is_empty() { "no program fits" } else { s.shown(out, 20_000)? }
     }
     let exact = [p.clone() for p in all if p.len() == 3 && (std.text.lower(p[0]) == wanted || std.text.lower(p[1]) == wanted)]
     if exact.len() != 1 { fail Failed { why: if exact.is_empty() { "there is no program ${a.name}; see `apps`" } else { "more than one program is called ${a.name}; give its id" } } }
     // It goes on by itself, so its output is let go.
-    let _ = desk_run(["/bin/bash", "-c", "setsid gtk-launch \"$$1\" >/dev/null 2>&1 </dev/null &", "launch", exact[0][0].clone()])?
+    let _ = desk_run(["/bin/bash", "-c", "[ -n \"$$2\" ] || set -- \"$$1\"; setsid gtk-launch \"$$@\" >/dev/null 2>&1 </dev/null &", "launch", exact[0][0].clone(), if a.path.is_empty() { "" } else { std.path.join(s.root, a.path) }])?
     "started ${exact[0][1]}"
 }
 
 /// The elements of the tree that mention a text.
 priv fn Shop.find_element(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.text.is_empty() { fail Failed { why: "find needs text" } }
+    if a.text.is_empty() && a.role.is_empty() { fail Failed { why: "find needs text or role" } }
     let part = std.text.lower(a.text)
+    let kind = "] ${std.text.lower(a.role)} "
     let all = s.accessible(Move { action: "tree", name: a.name.clone() })?
-    let out = std.text.join([std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part)], "\n")
-    if out.is_empty() { "nothing mentions ${a.text}" } else { out }
+    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part) && (a.role.is_empty() || std.text.lower(l).contains(kind))]
+    if found.is_empty() { return "nothing mentions ${if a.text.is_empty() { a.role } else { a.text }}" }
+    let most = if a.limit == 0 { found.len() } else { std.num.min(a.limit, found.len()) }
+    std.text.join([found[k].clone() for k in 0..most], "\n")
 }
 
 /// The actions added to the first set, or nothing for those.
