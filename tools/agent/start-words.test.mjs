@@ -134,3 +134,56 @@ test("--output-schema-mode: strict ends with 4, permissive takes what does not f
   assert.equal(taken.out.trim(), '{"n":"two"}');
   assert.match(taken.err, /does not fit the schema/);
 });
+
+test("--wait-async waits for a job in a piped run; shell --no-snapshot reads no start file", async (t) => {
+  const steps = [
+    { calls: [["bash", { command: "sleep 1; echo built", background: true }]] },
+    { say: "started" },
+    { say: "it is built" },
+  ];
+  const l = await lab(t, steps);
+  await new Promise((done) => {
+    const words = [
+      "chat",
+      l.src,
+      "--model",
+      "m",
+      "--url",
+      l.url,
+      "--wait-async",
+      "--approve",
+      "never",
+    ];
+    const child = spawn(BIN, words, { env: l.env });
+    child.stdin.end("go\n");
+    child.on("close", done);
+  });
+  assert.equal(l.asked.length, 3);
+  // Inside the folder, which the shell may read.
+  l.env.HOME = l.src;
+  writeFileSync(join(l.env.HOME, ".bashrc"), "echo FROM-BASHRC\n");
+  const shell = (...more) => {
+    const keys = JSON.stringify([["$ ", "exit\r"]]);
+    const words = ["-c", PTY, keys, BIN, "shell", l.src, ...more];
+    return spawnSync("python3", words, { env: l.env, encoding: "utf8" }).stdout;
+  };
+  assert.match(shell(), /FROM-BASHRC/);
+  assert.doesNotMatch(shell("--no-snapshot"), /FROM-BASHRC/);
+  const r = run(l, "stream", "--help");
+  assert.match(r.stdout, /no-tui/);
+});
+
+test("plugin list --json, and -l for the project's own", async (t) => {
+  const l = await lab(t);
+  const from = join(l.root, "mine");
+  mkdirSync(join(from, "commands"), { recursive: true });
+  writeFileSync(join(from, "commands", "hello.md"), "say hello\n");
+  writeFileSync(join(from, "package.json"), '{"name":"mine","version":"1.0.0"}');
+  const added = run(l, "plugin", "link", from, "-l", "--dir", l.src);
+  assert.equal(added.status, 0, added.stderr);
+  const r = run(l, "plugin", "list", "--json", "--dir", l.src);
+  assert.equal(r.status, 0, r.stderr);
+  const [one] = JSON.parse(r.stdout);
+  assert.equal(one.name, "mine");
+  assert.equal(one.project, true);
+});
