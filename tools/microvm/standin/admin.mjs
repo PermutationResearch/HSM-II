@@ -1489,6 +1489,18 @@ await step("a command left running is gone back to, given input, and left again"
   assert.equal(said.stdout, "one first\ntwo second\n");
   await box.kill();
 });
+await step("every file that is built into the program comes out whole", async () => {
+  const entry = (which) => execFileSync(process.env.MICROVM_BIN, ["built-in", String(which)]);
+  const top = process.env.MICROVM_BIN.replace(/[^/]*$/, "");
+  const files = ["page/page.html", "page/page.js", "page/page.css", "template/interpreter.py"];
+  files.push("template/tls.py", null, "template/uefi.sh");
+  for (const [which, file] of files.entries()) {
+    const got = entry(which);
+    if (file) assert.ok(got.equals(readFileSync(top + file)), `entry ${which} is not ${file}`);
+    else assert.equal(Buffer.from(got.toString(), "base64").readUInt16BE(0), 0x1f8b);
+  }
+  assert.equal(entry(files.length).length, 0);
+});
 await step("a sandbox paused to the store is gone here, and taken up from it", async () => {
   const store = await objectStore();
   const home = process.env.MICROVM_HOME;

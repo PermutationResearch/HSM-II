@@ -161,7 +161,6 @@ priv enum Command {
         @cli.Command(help: "Until it ends, and then with its exit code")
         follow: bool,
     },
-    /// Stop such a command.
     /// Come back to a command started with --detach and --terminal or --input:
     /// what it printed, then what it prints, with your keys going to it.
     /// Ctrl-] leaves it running.
@@ -171,6 +170,7 @@ priv enum Command {
         @cli.Command(positional: true)
         id: u8,
     },
+    /// Stop such a command.
     Kill {
         @cli.Command(positional: true)
         name: str,
@@ -422,16 +422,25 @@ priv enum Command {
         @cli.Command(help: "What it signs with; by default a new one, which is printed")
         secret: Option<str>,
     },
+    /// Internal: runs one template build for the server.
     @cli.Command(hidden: true)
     BuildJob { @cli.Command(positional: true) id: str },
+    /// Internal: serves one bucket or volume folder to a machine.
     @cli.Command(hidden: true)
     Mount { @cli.Command(positional: true) name: str, @cli.Command(positional: true) index: u64 },
+    /// Internal: is this server's member of a cluster.
     @cli.Command(hidden: true)
     Member { @cli.Command(positional: true) dir: str },
+    /// Internal: is the outgoing network of one machine.
     @cli.Command(hidden: true)
     Egress { @cli.Command(positional: true) name: str },
+    /// Internal: sends one event to one webhook.
     @cli.Command(hidden: true)
     Deliver { @cli.Command(positional: true) event: str, @cli.Command(positional: true) hook: str },
+    /// Internal: prints one of the files that are built into the program.
+    @cli.Command(hidden: true)
+    BuiltIn { @cli.Command(positional: true) which: i32 },
+    /// Internal: keeps one machine while it runs.
     @cli.Command(hidden: true)
     Hold { @cli.Command(positional: true) name: str },
 }
@@ -536,6 +545,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             }
         },
         .BuildJob { id } => build_job(id, me)?,
+        .BuiltIn { which } => std.sys.Stdio.write_out(built_in(which))?,
         .Egress { name } => egress(name, me)?,
         .Member { dir } => member(dir)?,
         .Mount { name, index } => serve_mount(name, index, me)?,

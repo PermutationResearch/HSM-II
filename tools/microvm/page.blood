@@ -6,7 +6,7 @@ namespace microvm
 priv const POLICY: str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 
 /// One of the files built into the program.
-priv fn built_in(which: i32) -> str needs { Door } {
+pub fn built_in(which: i32) -> str needs { Door } {
     let into: Vec<u8> = zeros(65_536u64)
     let n = Door.page(which, mut into)
     std.text.from_utf8_lossy(into[0u64..n])
