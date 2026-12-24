@@ -182,7 +182,8 @@ pub fn Line.bind(mut l: Line) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fail
 
 /// Keys of the lists and questions: an action, the name our lists know it by,
 /// and its chords.
-priv const PICKING: [(str, str, str); 13] = [
+priv const PICKING: [(str, str, str); 16] = [
+    ("app.tree.previousBranch", "@prevBranch", ""), ("app.tree.nextBranch", "@nextBranch", ""), ("app.tree.graph", "\u{1b}b", "alt+b"),
     ("app.session.family", "\u{1b}e", "alt+e"),
     ("tui.select.up", "\u{1b}[A", "up"), ("tui.select.down", "\u{1b}[B", "down"), ("tui.select.pageUp", "\u{1b}[5~", "pageup"),
     ("tui.select.pageDown", "\u{1b}[6~", "pagedown"), ("tui.select.confirm", "\r", "enter"), ("tui.select.cancel", "\u{1b}", "escape ctrl+c"),
