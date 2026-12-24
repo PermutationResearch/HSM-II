@@ -4,7 +4,7 @@
 //   js-debug-adapter: js-debug-dap of github.com/microsoft/vscode-js-debug
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -308,3 +308,18 @@ test(
     assert.match(await s.debug("attach", {}), /^BAD say which/);
   },
 );
+
+test("a debugger nobody uses is ended with its program, one it came to is not", PY, async (t) => {
+  const s = bench(t);
+  mkdirSync(join(s.root, "config"), { recursive: true });
+  writeFileSync(join(s.root, "config", "config.json"), '{"debug":{"idleTimeout":1}}');
+  s.put("forever.py", "import time\nn = 0\nwhile True:\n    n += 1\n    time.sleep(0.05)\n");
+  const running = () => spawnSync("pgrep", ["-f", "forever[.]py"]).status === 0;
+  await s.debug("start", { program: "forever.py" });
+  assert.match(await s.debug("go", { seconds: 1 }), /running/);
+  assert.ok(running());
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.match(await s.debug("status"), /was not used/);
+  for (let k = 0; k < 100 && running(); k += 1) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!running());
+});
