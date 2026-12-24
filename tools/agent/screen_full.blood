@@ -302,6 +302,8 @@ priv fn Full.go(mut f: Full, by: u64, up: bool) {
     f.up = if up { f.up + by } else if f.up > by { f.up - by } else { 0 }
     let most = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
     f.up = std.num.min(f.up, most)
+    // Keys that come together are all taken before the next drawing.
+    f.top = most - f.up
 }
 
 /// Moves the far end of the mark by rows and columns; the first key marks the
@@ -360,7 +362,7 @@ priv fn Full.seek_below(mut f: Full, from: u64) -> str {
 priv fn Full.asked(mut f: Full, above: bool) {
     let k = f.top
     while true {
-        if above { if k == 0 { return }; k -= 1 } else { k += 1; if k >= f.rows.len() { f.up = 0; return } }
+        if above { if k == 0 { return }; k -= 1 } else { k += 1; if k >= f.rows.len() { f.go(f.rows.len(), false); return } }
         if bare(f.rows[k]).starts_with("› ") { f.show(k); return }
     }
 }
@@ -479,7 +481,7 @@ pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std
             "app.transcript.halfPageUp" => f.go(half, true),
             "app.transcript.halfPageDown" => f.go(half, false),
             "app.transcript.top" => f.go(f.rows.len(), true),
-            "app.transcript.bottom" => { f.up = 0; f.marked = false },
+            "app.transcript.bottom" => { f.go(f.rows.len(), false); f.marked = false },
             "app.transcript.lineUp" => f.go(1, true),
             "app.transcript.lineDown" => f.go(1, false),
             "app.transcript.previousPrompt" => f.asked(true),
