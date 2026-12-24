@@ -37,12 +37,19 @@ pub fn keep_browser(chrome: str, folder: str, reach: Reachable, owner: i32, args
         }
         let done = try child.try_wait()
         if done is .Ok(.Some(_)) { break }
-        if owner > 0 && !Posix.alive(owner) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) { break }
+        if (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) { break }
+        // A tab opened to stay keeps the browser after its chat.
+        if owner > 0 && !Posix.alive(owner) && !stays(folder) { break }
     }
     let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
     child.abort()
     for name in ["ports", "profile/DevToolsActivePort", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
     0
+}
+
+priv fn stays(folder: str) -> bool needs { std.sys.Fs } {
+    for t in prefs_of(folder).tabs { if t.persist { return true } }
+    false
 }
 
 /// The same beside the person's own browser: nothing is started, gated or

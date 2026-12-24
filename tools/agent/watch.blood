@@ -29,6 +29,29 @@ pub struct Prefs {
     pub only: Vec<str> = []
     /// `accept` or `dismiss` for a confirm or prompt; empty leaves it open.
     pub dialogs: str = ""
+    /// What `open` asked for one tab, and the popups and frames it makes.
+    pub tabs: Vec<TabPrefs> = []
+}
+
+@derive(std.Json)
+pub struct TabPrefs {
+    pub target: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub scale: f64 = 1.0
+    pub mobile: bool = false
+    pub init: Vec<str> = []
+    pub only: Vec<str> = []
+    pub insecure: bool = false
+    /// The tab and its browser stay when the chat ends.
+    pub persist: bool = false
+    /// The browser context made for its limits.
+    pub context: str = ""
+}
+
+pub fn Prefs.of_tab(p: Prefs, target: str) -> TabPrefs {
+    for t in p.tabs { if t.target == target { return t.clone() } }
+    TabPrefs {}
 }
 
 pub fn prefs_of(folder: str) -> Prefs needs { std.sys.Fs } {
@@ -40,6 +63,7 @@ pub fn prefs_of(folder: str) -> Prefs needs { std.sys.Fs } {
 pub struct Fetched {
     pub id: str = ""
     pub session: str = ""
+    pub tab: str = ""
     pub url: str = ""
     pub method: str = ""
     pub kind: str = ""
@@ -58,7 +82,9 @@ pub struct Fetched {
 @derive(std.Json)
 pub struct Order { pub n: i64 = 0, pub target: str = "", pub method: str = "", pub params: str = "{}" }
 
-priv struct Sess { session: str, target: str, kind: str, scripts: Vec<str> = [] }
+/// `home` is the tab whose `open` options it takes: itself, or the one that
+/// made it.
+priv struct Sess { session: str, target: str, kind: str, home: str = "", scripts: Vec<str> = [] }
 
 /// The keeper's eye on every tab: it applies the settings, writes down what
 /// happens, and holds what only lasts as long as a connection.
@@ -96,7 +122,11 @@ pub fn watcher(url: str, folder: str, theirs: bool = false) -> Watcher needs { M
 /// Sends a session every setting that lasts with it.
 priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed } {
     let s = w.tabs[k].session.clone()
-    let p = w.prefs
+    let p = w.prefs.clone()
+    let own = p.of_tab(w.tabs[k].home)
+    if own.width > 0 { p.width = own.width; p.height = own.height; p.scale = own.scale; p.mobile = own.mobile }
+    for script in own.init { p.init.push(script.clone()) }
+    let _ = w.c.tell(s, "Security.setIgnoreCertificateErrors", "{\"ignore\":${own.insecure}}")?
     if p.width > 0 { let _ = w.c.tell(s, "Emulation.setDeviceMetricsOverride", "{\"width\":${p.width},\"height\":${p.height},\"deviceScaleFactor\":${p.scale},\"mobile\":${p.mobile}}")? } else { let _ = w.c.tell(s, "Emulation.clearDeviceMetricsOverride")? }
     let _ = w.c.tell(s, "Emulation.setTouchEmulationEnabled", "{\"enabled\":${p.mobile}}")?
     let _ = w.c.tell(s, "Network.setUserAgentOverride", "{\"userAgent\":${std.json.encode(p.user_agent)}}")?
@@ -118,11 +148,11 @@ priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed }
         let n = w.c.tell(s, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${std.json.encode(script)}}")?
         w.adding.insert("$n", s.clone())
     }
-    let held = !p.routes.is_empty() || !p.only.is_empty()
+    let held = !p.routes.is_empty() || !p.only.is_empty() || !own.only.is_empty()
     let _ = w.c.tell(s, if held { "Fetch.enable" } else { "Fetch.disable" }, if held { "{\"patterns\":[{\"urlPattern\":\"*\"}]}" } else { "{}" })?
 }
 
-priv fn Watcher.joined(mut w: Watcher, p: std.json.Value) needs { Machine } fails { Failed } {
+priv fn Watcher.joined(mut w: Watcher, from: str, p: std.json.Value) needs { Machine } fails { Failed } {
     let session = text_at(p, "sessionId")
     let info = dig(p, ["targetInfo"])
     let kind = text_at(info, "type")
@@ -133,7 +163,12 @@ priv fn Watcher.joined(mut w: Watcher, p: std.json.Value) needs { Machine } fail
         // Only a Chrome with WebMCP takes this; others say no, which is fine.
         let _ = w.c.tell(session, "WebMCP.enable")?
         let _ = w.c.tell(session, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
-        w.tabs.push(Sess { session: session.clone(), target: text_at(info, "targetId"), kind: kind.clone() })
+        let target = text_at(info, "targetId")
+        // A frame is heard of through its tab; a popup names who opened it.
+        let home = target.clone()
+        let opener = text_at(info, "openerId")
+        for t in w.tabs { if kind == "iframe" && t.session == from || kind == "page" && !opener.is_empty() && t.target == opener { home = t.home.clone() } }
+        w.tabs.push(Sess { session: session.clone(), target, kind: kind.clone(), home })
         w.apply(w.tabs.len() - 1)?
     }
     let _ = w.c.tell(session, "Runtime.runIfWaitingForDebugger")?
@@ -168,7 +203,9 @@ priv fn url_host(url: str) -> str {
 priv fn Watcher.held(mut w: Watcher, session: str, p: std.json.Value) needs { Machine } fails { Failed } {
     let id = std.json.encode(text_at(p, "requestId"))
     let url = text_at(dig(p, ["request"]), "url")
-    if url.starts_with("http") && !named_in(w.prefs.only, url_host(url)) {
+    let own: Vec<str> = []
+    for t in w.tabs { if t.session == session { own = w.prefs.of_tab(t.home).only.clone() } }
+    if url.starts_with("http") && !(named_in(w.prefs.only, url_host(url)) && named_in(own, url_host(url))) {
         let _ = w.c.tell(session, "Fetch.failRequest", "{\"requestId\":$id,\"errorReason\":\"BlockedByClient\"}")?
         return
     }
@@ -202,7 +239,7 @@ priv fn Watcher.event(mut w: Watcher, v: std.json.Value) needs { Machine } fails
                 for k in 0..w.tabs.len() { if w.tabs[k].session == s { w.tabs[k].scripts.push(text_at(dig(v, ["result"]), "identifier")) } }
             }
         },
-        "Target.attachedToTarget" => w.joined(p)?,
+        "Target.attachedToTarget" => w.joined(session, p)?,
         "Target.detachedFromTarget" => { let gone = text_at(p, "sessionId"); for k in 0..w.tabs.len() { if w.tabs[k].session == gone { let _ = try w.tabs.remove(k); break } } },
         "Fetch.requestPaused" => w.held(session, p)?,
         "Network.requestWillBeSent" => {
@@ -213,7 +250,7 @@ priv fn Watcher.event(mut w: Watcher, v: std.json.Value) needs { Machine } fails
                 w.note("requests.jsonl", std.json.encode(old))?
             }
             let q = dig(p, ["request"])
-            w.pending.insert(key.clone(), Fetched { id: text_at(p, "requestId"), session: session.clone(), url: text_at(q, "url"), method: text_at(q, "method"), kind: text_at(p, "type"), started: dig(p, ["wallTime"]).as_f64() ?? 0.0, millis: dig(p, ["timestamp"]).as_f64() ?? 0.0, request_headers: dig(q, ["headers"]).encode(), post: clip(text_at(q, "postData"), 20_000) })
+            w.pending.insert(key.clone(), Fetched { id: text_at(p, "requestId"), session: session.clone(), tab: for_target(w.tabs, session), url: text_at(q, "url"), method: text_at(q, "method"), kind: text_at(p, "type"), started: dig(p, ["wallTime"]).as_f64() ?? 0.0, millis: dig(p, ["timestamp"]).as_f64() ?? 0.0, request_headers: dig(q, ["headers"]).encode(), post: clip(text_at(q, "postData"), 20_000) })
         },
         "Network.responseReceived" => {
             if w.pending.lookup(key) is .Some(r) {
@@ -288,6 +325,12 @@ priv fn Watcher.obey(mut w: Watcher, mut gate: WebGate) needs { Machine } fails 
 }
 
 priv fn Watcher.order(mut w: Watcher, o: Order, mut gate: WebGate) -> str needs { Machine } fails { Failed } {
+    // `@door` is a way out of its own for a tab with a list of hosts.
+    if o.method == "@door" {
+        let only: Vec<str> = []
+        for v in parts_of(dig(std.json.Value.parse(o.params) ?? std.json.Value.Null, ["only"])) { only.push(v.as_str() ?? "") }
+        return "${gate.door(only)?}"
+    }
     // `@apply` takes up the settings again.
     if o.method == "@apply" {
         w.prefs = prefs_of(w.folder)

@@ -23,7 +23,7 @@ pub fn Shop.order(s: Shop, target: str, method: str, params: str = "{}") -> std.
     std.json.Value.Null
 }
 
-priv fn Shop.keep_prefs(s: Shop, p: Prefs) needs { Machine } fails { Failed } {
+pub fn Shop.keep_prefs(s: Shop, p: Prefs) needs { Machine } fails { Failed } {
     try { std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), "prefs.json"), std.json.encode(p))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let _ = s.order("", "@apply")?
 }

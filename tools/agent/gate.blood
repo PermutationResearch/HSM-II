@@ -26,6 +26,8 @@ pub fn allowed_at(host: str, r: Reachable) -> Vec<str> needs { std.sys.Dns } {
 /// One connection through us: from the browser, and on to the server.
 priv struct Way2 {
     client: i32
+    /// The door it came in by.
+    door: u64 = 0
     server: i32 = -1
     head: std.bytes.Bytes = std.bytes.Bytes.new()
     up: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -45,7 +47,7 @@ priv fn host_port(at: str, usual: u64) -> (str, u16) {
 }
 
 /// Reads the request that opens a connection, and dials where it may.
-priv fn Way2.open(mut w: Way2, r: Reachable, only: [str]) needs { std.sys.Net, std.sys.Dns } {
+priv fn Way2.open(mut w: Way2, r: Reachable, only: [str], own: [str]) needs { std.sys.Net, std.sys.Dns } {
     let text = std.text.from_utf8_lossy(w.head.view_of())
     let end = place(text, "\r\n\r\n", 0) ?? { if w.head.len() > 65_536 { w.closing = true }; return }
     let lines = std.text.split(text[0..end].clone(), "\r\n")
@@ -58,7 +60,7 @@ priv fn Way2.open(mut w: Way2, r: Reachable, only: [str]) needs { std.sys.Net, s
     let slash = std.text.find(rest, "/") ?? rest.len()
     let named = rest[0..slash].clone()
     let (host, port) = host_port(named, if tunnel { 443 } else { 80 })
-    let ips = if named_in(only, host) { allowed_at(host, r) } else { [] }
+    let ips = if named_in(only, host) && named_in(own, host) { allowed_at(host, r) } else { [] }
     for ip in ips {
         if dialled(ip, port) is .Some(sock) { w.server = sock; break }
     }
@@ -87,13 +89,13 @@ priv fn Way2.open(mut w: Way2, r: Reachable, only: [str]) needs { std.sys.Net, s
 }
 
 /// Moves what it can; true if anything moved.
-priv fn Way2.pump(mut w: Way2, r: Reachable, only: [str]) -> bool needs { std.sys.Net, std.sys.Dns } {
+priv fn Way2.pump(mut w: Way2, r: Reachable, only: [str], own: [str]) -> bool needs { std.sys.Net, std.sys.Dns } {
     let moved = false
     if !w.closing && w.up.len() < MOST_HELD {
         let opening = w.server < 0
         let said = if opening { came(w.client, mut w.head) } else { came(w.client, mut w.up) }
         if said is .End { w.closing = true }
-        if said is .Some { moved = true; if opening { w.open(r, only) } }
+        if said is .Some { moved = true; if opening { w.open(r, only, own) } }
     }
     if w.server >= 0 {
         if !w.closing && w.down.len() < MOST_HELD {
@@ -120,6 +122,19 @@ pub struct WebGate {
     priv reach: Reachable
     /// The only hosts allowed, as `example.com` or `*.example.com`; all if empty.
     pub only: Vec<str> = []
+    /// Further doors, each for a browser context with a list of its own.
+    priv doors: Vec<Door> = []
+}
+
+priv struct Door { fd: i32, only: Vec<str> }
+
+/// Another way in, held to its own list of hosts as well.
+pub fn WebGate.door(mut g: WebGate, only: Vec<str>) -> u16 needs { std.sys.Net } fails { Failed } {
+    let here = std.sys.SocketAddr.localhost(0u16)
+    let door = try { std.sys.Net.listen(here, std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
+    let port = std.sys.Net.local_port(door) ?? 0u16
+    g.doors.push(Door { fd: loose(move door), only: only.clone() })
+    port
 }
 
 pub fn gate_open(reach: Reachable) -> (WebGate, u16) needs { std.sys.Net } fails { Failed } {
@@ -139,7 +154,20 @@ pub fn WebGate.turn(mut g: WebGate) needs { std.sys.Net, std.sys.Dns, std.sys.Cl
         .Ok(line) => { g.ways.push(Way2 { client: loose(move line) }); moved = true },
         .Err(_) => {},
     }
-    for w in mut g.ways { if w.pump(g.reach, g.only) { moved = true } }
+    for k in 0..g.doors.len() {
+        let at = std.os.from_raw(g.doors[k].fd)
+        let found = try std.sys.Net.accept_nonblocking(at)
+        let _ = std.os.into_raw(move at)
+        match move found {
+            .Ok(line) => { g.ways.push(Way2 { client: loose(move line), door: k + 1 }); moved = true },
+            .Err(_) => {},
+        }
+    }
+    let all: Vec<str> = []
+    for w in mut g.ways {
+        let own = if w.door == 0 { all.clone() } else { g.doors[w.door - 1].only.clone() }
+        if w.pump(g.reach, g.only, own) { moved = true }
+    }
     let i = g.ways.len()
     while i > 0 {
         i -= 1

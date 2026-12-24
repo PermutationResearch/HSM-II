@@ -1,0 +1,69 @@
+namespace agent
+
+/// What `open` asks of one tab: its screen, its first scripts, the hosts it may
+/// reach. A tab that is not new keeps what it had where nothing else is said.
+pub fn Shop.tab_options(s: Shop, a: Act, target: str, only: Vec<str>, fresh: bool) needs { Machine } fails { Failed } {
+    let p = prefs_of(s.browser_folder())
+    let t = if fresh { TabPrefs {} } else { p.of_tab(target) }
+    t.target = target.clone()
+    if a.width > 0 {
+        if a.height == 0 || a.width > 10_000 || a.height > 10_000 { fail Failed { why: "give both width and height" } }
+        t.width = a.width; t.height = a.height
+        t.scale = if a.scale > 0.0 { a.scale } else { 1.0 }
+        t.mobile = a.mobile
+    }
+    if !a.init_scripts.is_empty() {
+        t.init = []
+        for x in a.init_scripts {
+            // A path of the project, or the script itself.
+            let file = !x.contains("\n") && x.ends_with(".js") && (std.sys.Fs.exists(std.path.join(s.root, x)) ?? false)
+            t.init.push(if file { s.text_of(x)? } else { x.clone() })
+        }
+    }
+    if fresh { t.only = only.clone(); t.context = s.context_of(target)? }
+    if a.insecure { t.insecure = true }
+    if a.persist { t.persist = true }
+    s.keep_tab(t)?
+}
+
+/// Writes one tab's options and has the keeper take them up.
+pub fn Shop.keep_tab(s: Shop, t: TabPrefs) needs { Machine } fails { Failed } {
+    let p = prefs_of(s.browser_folder())
+    p.tabs = [x.clone() for x in p.tabs if x.target != t.target]
+    p.tabs.push(t.clone())
+    s.keep_prefs(p)?
+    // The tab is watched before anything goes to it.
+    let _ = s.order(t.target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+}
+
+/// The context a tab is in, where it is not the browser's own.
+priv fn Shop.context_of(s: Shop, target: str) -> str needs { Machine } fails { Failed } {
+    let usual = s.order("", "Target.getBrowserContexts")?
+    let info = dig(s.order("", "Target.getTargetInfo", "{\"targetId\":${std.json.encode(target)}}")?, ["targetInfo"])
+    let context = text_at(info, "browserContextId")
+    for x in parts_of(dig(usual, ["browserContextIds"])) { if x.as_str() == .Some(context.clone()) { return context.clone() } }
+    ""
+}
+
+/// A browser context whose only way out is a door held to these hosts, so the
+/// limit also holds for its popups, workers and sockets.
+pub fn Shop.own_context(s: Shop, only: Vec<str>) -> str needs { Machine } fails { Failed } {
+    let port = s.order("", "@door", "{\"only\":${std.json.encode(only)}}")?.as_u64() ?? fail Failed { why: "the keeper made no door" }
+    let made = s.order("", "Target.createBrowserContext", "{\"proxyServer\":\"127.0.0.1:$port\",\"proxyBypassList\":\"<-loopback>\"}")?
+    let context = text_at(made, "browserContextId")
+    let saving = std.path.join(s.browser_folder(), "downloads")
+    let _ = s.order("", "Browser.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true,\"browserContextId\":${std.json.encode(context)}}")?
+    context
+}
+
+/// Closes a tab, and the context made for it.
+pub fn Shop.drop_tab(s: Shop, mut c: Cdp, target: str) needs { Machine } fails { Failed } {
+    let p = prefs_of(s.browser_folder())
+    let t = p.of_tab(target)
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(target)}}")?
+    if !t.context.is_empty() { let _ = try s.order("", "Target.disposeBrowserContext", "{\"browserContextId\":${std.json.encode(t.context)}}") }
+    if t.target == target {
+        p.tabs = [x.clone() for x in p.tabs if x.target != target]
+        s.keep_prefs(p)?
+    }
+}
