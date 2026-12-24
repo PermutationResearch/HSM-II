@@ -1,0 +1,46 @@
+/// Named volumes: folders that stay when machines go, and that any machine can
+/// be given. One has the size of the disk it is on.
+namespace microvm
+
+priv fn volumes() -> str needs { std.sys.Env } { std.path.join(home(), "volumes") }
+
+pub fn volume_dir(name: str) -> str needs { Stay } fails { Refused } {
+    let dir = named(volumes(), name)?
+    if !there(dir) { fail Refused { why: "there is no volume $name" } }
+    dir
+}
+
+pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(volumes(), name)?
+    if !there(volumes()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(volumes(), 448)? }
+    let made = try std.sys.Fs.create_dir_mode(dir, 448)
+    if made is .Err(_) { fail Refused { why: "there is a volume $name already" } }
+}
+
+pub fn list_of_volumes() -> Vec<str> needs { Stay } {
+    let all = std.sys.Fs.list(volumes()) ?? []
+    all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    let out: Vec<str> = []
+    for e in all { if good_name(e.name) { out.push(e.name.clone()) } }
+    out
+}
+
+/// NAME:/PLACE, or NAME:/PLACE:ro, as the folder it is.
+pub fn volume_share(text: str) -> Share needs { Stay } fails { Refused } {
+    let s = share_of(if text.ends_with(":ro") { text[0..text.len() - 3].clone() } else { "$text:rw" }) ?? fail Refused { why: "write --volume as NAME:/PLACE, or NAME:/PLACE:ro; not $text" }
+    let name = s.folder.clone()
+    s.folder = full(volume_dir(name)?)?
+    s.volume = name
+    s
+}
+
+/// A volume that a machine has, running or paused, stays.
+pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = volume_dir(name)?
+    for l in listed() {
+        if l.state == "snapshot" { continue }
+        let k = kind_in(std.path.join(machines(), l.name)) ?? continue
+        for s in k.shares { if s.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
+    }
+    std.sys.Fs.remove_tree(dir)?
+}

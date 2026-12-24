@@ -1,0 +1,151 @@
+/// Webhooks: each event is sent to the addresses that asked for it, signed with
+/// their secret. A program of its own sends, so that nothing waits for it.
+namespace microvm
+
+@derive(std.Json)
+pub struct Hook {
+    pub id: str = ""
+    pub name: str = ""
+    pub url: str = ""
+    pub events: Vec<str> = []
+    pub enabled: bool = true
+    pub signatureSecret: str = ""
+    pub createdAt: str = ""
+    pub teamId: str = "local"
+}
+
+@derive(std.Json)
+pub struct Delivery {
+    pub id: str = ""
+    pub webhookId: str = ""
+    pub eventId: str = ""
+    pub eventType: str = ""
+    pub sandboxId: str = ""
+    pub status: str = ""
+    pub responseStatus: u64 = 0u64
+    pub attempts: u64 = 0u64
+    pub durationMs: u64 = 0u64
+    pub timestamp: str = ""
+}
+
+priv fn hooks_file() -> str needs { std.sys.Env } { std.path.join(home(), "webhooks.json") }
+priv fn deliveries_file() -> str needs { std.sys.Env } { std.path.join(home(), "deliveries.jsonl") }
+
+pub fn hooks() -> Vec<Hook> needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(hooks_file())
+    let made = try std.json.decode<Vec<Hook>>(read ?? "[]")
+    match made { .Ok(h) => h.clone(), .Err(_) => [] }
+}
+
+/// The secrets are in the file, so only the owner reads it.
+priv fn note_private(path: str, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let new = "$path.${std.sys.Clock.wall().ns}"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 384u32)?
+    let went = try std.sys.Fs.write_at(fd, 0u64, std.bytes.of_str(text))
+    std.sys.Fs.close(move fd)?
+    let _ = went?
+    std.sys.Fs.rename(new, path)?
+}
+
+priv fn hooks_note(all: Vec<Hook>) needs { Stay } fails { std.sys.IoError } {
+    if !there(home()) { std.sys.Fs.make_dir_all(home())? }
+    note_private(hooks_file(), std.json.encode(all))?
+}
+
+priv fn good_url(url: str) -> bool {
+    if url.len() > 2000 || !(url.starts_with("http://") || url.starts_with("https://")) { return false }
+    for b in std.bytes.of_str(url) { if b <= 32u8 || b == 34u8 || b == 127u8 { return false } }
+    true
+}
+
+pub fn add_hook(mut h: Hook) -> Hook needs { Stay } fails { Refused, std.sys.IoError } {
+    if !good_url(h.url) { fail Refused { why: "a webhook needs an http or https address" } }
+    h.id = random_hex(16)
+    h.createdAt = time_text()
+    if h.signatureSecret.is_empty() { h.signatureSecret = random_hex(32) }
+    let all = hooks()
+    if all.len() >= 32 { fail Refused { why: "there are 32 webhooks already" } }
+    all.push(h.clone())
+    hooks_note(all)?
+    h.clone()
+}
+
+pub fn change_hook(h: Hook) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !good_url(h.url) { fail Refused { why: "a webhook needs an http or https address" } }
+    let all: Vec<Hook> = []
+    for o in hooks() { all.push(if o.id == h.id { h.clone() } else { o.clone() }) }
+    hooks_note(all)?
+}
+
+pub fn remove_hook(id: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all: Vec<Hook> = []
+    let found = false
+    for o in hooks() { if o.id == id { found = true } else { all.push(o.clone()) } }
+    if !found { fail Refused { why: "there is no webhook $id" } }
+    hooks_note(all)?
+}
+
+pub fn deliveries_of(hook: str) -> Vec<Delivery> needs { Stay } {
+    let out: Vec<Delivery> = []
+    for l in lines_in(deliveries_file()) {
+        let made = try std.json.decode<Delivery>(l)
+        if made is .Ok(d) && d.webhookId == hook { out.push(d.clone()) }
+    }
+    out
+}
+
+/// Starts the program that sends one event to one webhook.
+priv fn send_to_hook(event: str, hook: str) needs { Stay } {
+    let me = std.os.self_path() ?? return
+    let went: Option<()> = try alone(me, ["deliver", event.clone(), hook.clone()])
+}
+
+/// Starts a program that nothing waits for.
+priv fn alone(program: str, words: Vec<str>) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for w in words { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let a program go: ${error.kind.message()}" } },
+    }
+}
+
+/// As E2B signs them: SHA-256 of the secret and the body, in base64 without `=`.
+pub fn signature(secret: str, body: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(secret))
+    h.update(std.bytes.of_str(body))
+    let out: Vec<u8> = zeros(32)
+    h.finish_into(mut out)
+    std.enc.base64_str(out.view_of(), .StandardNoPad)
+}
+
+/// Sends one event, three times at most.
+pub fn deliver(event: str, hook: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let found: Option<Event> = .None
+    for e in events_of("") { if e.id == event { found = .Some(e.clone()) } }
+    let .Some(e) = found else { return }
+    for h in hooks() {
+        if h.id != hook { continue }
+        let body = std.json.encode(e)
+        let d = Delivery { id: random_hex(16), webhookId: h.id.clone(), eventId: e.id.clone(), eventType: e.r#type.clone(), sandboxId: e.sandboxId.clone(), status: "failed", timestamp: time_text() }
+        let began = std.sys.Clock.wall().ns
+        for n in 1..4u64 {
+            d.attempts = n
+            let cmd = std.sys.command("/usr/bin/curl")
+            for a in [
+                "-sS", "--max-time", "10", "--proto", "=http,https", "-o", "/dev/null", "-w", "%{http_code}",
+                "-H", "Content-Type: application/json", "-H", "e2b-webhook-id: ${h.id}", "-H", "e2b-delivery-id: ${d.id}",
+                "-H", "e2b-signature-version: v1", "-H", "e2b-signature: ${signature(h.signatureSecret, body)}",
+                "--data-binary", "@-", "--url", h.url.clone(),
+            ] { std.sys.arg(mut cmd, a) }
+            let ran = with_input(cmd, body)?
+            d.responseStatus = std.num.parse_u64(std.text.trim(ran.stdout)) ?? 0u64
+            if d.responseStatus >= 200u64 && d.responseStatus < 300u64 { d.status = "success"; break }
+            if n < 3u64 { std.sys.Clock.sleep(std.time.millis(n.to_i64() * 1000i64)) }
+        }
+        d.durationMs = ((std.sys.Clock.wall().ns - began) / 1_000_000).to_u64()
+        append_line(deliveries_file(), std.json.encode(d))
+    }
+}

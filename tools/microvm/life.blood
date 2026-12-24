@@ -1,0 +1,69 @@
+/// What a machine may do besides being made: how long it lives, its tags, and
+/// what the server was told about it. `life.json` in its folder, so that it can
+/// change while the machine runs; its keeper reads it.
+namespace microvm
+
+@derive(std.Json)
+pub struct Life {
+    /// When it was made, in seconds since 1970.
+    pub started: i64 = 0i64
+    /// How long it may run, 0 for as long as it likes; and when that is over.
+    pub seconds: u64 = 0u64
+    pub ends: i64 = 0i64
+    /// What happens then: "kill" or "pause".
+    pub at_end: str = "kill"
+    /// Each as KEY=VALUE.
+    pub tags: Vec<str> = []
+    /// What it was made from, as the maker named it.
+    pub template: str = ""
+    /// Each volume in it, as NAME:/PLACE.
+    pub mounts: Vec<str> = []
+    pub cpus: u32 = 0u32
+    pub memory: u64 = 0u64
+    /// For the server: traffic or a command wakes a paused machine.
+    pub auto_resume: bool = false
+    /// Its ports may be reached without a key.
+    pub public_traffic: bool = false
+    /// The Host header that its ports are to see.
+    pub mask_host: str = ""
+}
+
+priv fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+priv fn life_in(dir: str) -> Life needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "life.json"))
+    let .Some(text) = read else { return Life {} }
+    let made = try std.json.decode<Life>(text)
+    match made { .Ok(l) => l.clone(), .Err(_) => Life {} }
+}
+
+priv fn note_life(dir: str, l: Life) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(dir, "life.json"), std.bytes.of_str(std.json.encode(l)))?
+}
+
+/// A tag is KEY=VALUE; the key has no `=`.
+pub fn tag_of(text: str) -> Option<(str, str)> {
+    let at = std.text.find(text, "=") ?? return .None
+    if at == 0 || text.len() > 1024 { return .None }
+    .Some((text[0..at].clone(), text[at + 1..text.len()].clone()))
+}
+
+/// Whether all of `wanted` are among `tags`.
+pub fn tagged(tags: Vec<str>, wanted: Vec<str>) -> bool {
+    for w in wanted { if !tags.contains(w) { return false } }
+    true
+}
+
+/// Gives a running machine a new end, counted from now; 0 seconds takes the end away.
+pub fn set_lifetime(name: str, seconds: u64, at_end: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    if !(at_end.is_empty() || at_end == "kill" || at_end == "pause") { fail Refused { why: "--at-end is kill or pause" } }
+    if seconds > 31_536_000u64 { fail Refused { why: "a lifetime is at most a year" } }
+    let l = life_in(dir)
+    l.seconds = seconds
+    l.ends = if seconds == 0u64 { 0i64 } else { now_s() + seconds.to_i64() }
+    if !at_end.is_empty() { l.at_end = at_end.clone() }
+    note_life(dir, l)?
+    emit("sandbox.lifecycle.updated", name, l.template, "timeout")
+}

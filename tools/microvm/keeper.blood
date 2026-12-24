@@ -1,0 +1,362 @@
+/// The keeper of a machine: `microvm hold NAME`. It owns the machine, answers
+/// on a socket in its folder, and ends with it.
+namespace microvm
+
+/// A command that nobody waits for. Its output goes to `ID.log`.
+@derive(std.Json)
+pub struct Job { pub id: u8, pub what: str, pub over: bool = false, pub code: u8 = 0, pub kept: u64 = 0 }
+
+@derive(std.Json)
+pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
+
+/// Someone on a line. `channel` is 0 until they have a command.
+priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, held: bool = false, gone: bool = false, leaving: bool = false }
+
+priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
+
+/// What a command may print to its log.
+priv const MOST_LOG: u64 = 67_108_864u64
+
+priv enum End { Paused, Over }
+
+pub fn hold(name: str) needs { Stay } fails { Refused } {
+    let dir = named(machines(), name)?
+    try { hold_in(dir, name)? } catch {
+        Refused { why } => tell_trouble(dir, why),
+        std.sys.IoError { kind, path } => tell_trouble(dir, "$path: ${kind.message()}"),
+    }
+}
+
+priv fn tell_trouble(dir: str, why: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "trouble"), std.bytes.of_str(why))
+}
+
+priv fn doing_in(dir: str) -> Doing needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "jobs.json"))
+    let .Some(text) = read else { return Doing {} }
+    let made = try std.json.decode<Doing>(text)
+    match made { .Ok(d) => d.clone(), .Err(_) => Doing {} }
+}
+
+priv fn note_jobs(dir: str, d: Doing) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "jobs.json"), std.bytes.of_str(std.json.encode(d)))
+}
+
+/// The folders as the framework wants them.
+priv fn share_list(k: Kind) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for s in k.shares { out.push(if s.rw { 119u8 } else { 114u8 }); out.push_bytes(std.bytes.of_str(s.folder)); out.push(0u8) }
+    out
+}
+
+priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    let own = std.path.join(dir, "state")
+    // Paused without its memory: it starts afresh from its disk.
+    let cold = std.path.join(dir, "cold")
+    let from_disk = there(cold)
+    let paused = there(own)
+    let state = if paused { own.clone() } else if !from_disk && !k.from.is_empty() { std.path.join(std.path.join(snapshots(), k.from), "state") } else { "" }
+    let disk = if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }
+    if !k.own_disk {
+        if !state.is_empty() && disk_now(k.disk)? != k.disk_was { fail Refused { why: "${k.disk} has changed since the machine was saved" } }
+        k.disk_was = disk_now(k.disk)?
+    }
+    let initrd = std.path.join(dir, "initrd")
+    if !there(initrd) { std.sys.Fs.write_atomic(initrd, guest_archive(k))? }
+
+    let mark: Vec<u8> = zeros(256)
+    let old = if k.mark.is_empty() { zeros(0) } else { std.enc.hex_decode_vec(k.mark) ?? zeros(0) }
+    if old.len() > 256 { fail Refused { why: "about.json is damaged" } }
+    for i in 0..old.len() { mark[i] = old[i] }
+    let mark_n = old.len()
+    let log = zeros(4096)
+    let log_n: u64 = 0
+    let line: i32 = -1i32
+    let went = Machine.start(std.bytes.of_str(k.kernel), std.bytes.of_str(initrd), share_list(k), std.bytes.of_str(disk), k.own_disk, std.bytes.of_str(k.mac), k.cpus, k.memory, std.bytes.of_str(state), mut mark, mut mark_n, mut log, mut log_n, mut line)
+    if went != 0i32 { fail Refused { why: "the machine did not ${if state.is_empty() { "start" } else { "go on" }}. ${std.text.from_utf8_lossy(log[0..log_n])}" } }
+    let same: Vec<u8> = []
+    same.push_bytes(mark[0..mark_n])
+    k.mark = std.text.to_hex(same)
+
+    let box = Inbox {}
+    if !state.is_empty() {
+        let body: Vec<u8> = std.sys.Random.bytes(32) ?? fail Refused { why: "no random numbers" }
+        let now: u64 = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        for i in 0..8u64 { body.push(((now >> (8 * i)) & 255).to_u8()) }
+        for part in std.text.split(if k.mac.is_empty() { "0:0:0:0:0:0" } else { k.mac }, ":") { body.push((std.num.parse_u64_radix(part, 16) ?? 0).to_u8()) }
+        let _ = send(line, WAKE, body.view_of())
+    }
+    let up = answer(line, mut box, 30_000)
+    if !(up is .Some(f) && f.kind == READY) {
+        Machine.end()
+        let why = if up is .Some(f) && f.kind == REFUSAL { std.text.from_utf8_lossy(f.body.view_of()) } else { "nothing answers in it" }
+        fail Refused { why: "the machine started, but $why" }
+    }
+    note(dir, k)?
+    // It has gone on from there, so that is no longer where it stands.
+    if paused { std.sys.Fs.remove(own)? }
+    if from_disk { std.sys.Fs.remove(cold)? }
+    let life = life_in(dir)
+    if !k.quiet && !k.once { emit(if paused || from_disk { "sandbox.lifecycle.resumed" } else { "sandbox.lifecycle.created" }, name, life.template, "") }
+    log_line(dir, "info", if paused || from_disk { "the machine went on" } else { "the machine started" })
+
+    let at = std.path.join(dir, "line")
+    let _ = try std.sys.Fs.remove(at)
+    let door = std.sys.Unix.listen(at, 64i32)?
+    let ended = attend(Held { name: name.clone(), dir: dir.clone(), kind: k, line }, door, mut box)
+    let _ = try std.sys.Net.close(move door)
+    let _ = try std.sys.Fs.remove(at)
+    if ended is .Over && there(dir) { std.sys.Fs.remove_tree(dir)? }
+}
+
+priv fn say_to(mut p: Peer, kind: u8, body: [u8]) { p.out.bytes.push_bytes(frame(kind, 0u8, body).view_of()) }
+
+/// Answers, and hangs up once that has gone out.
+priv fn last_word(mut p: Peer, kind: u8, body: [u8]) { say_to(mut p, kind, body); p.leaving = true }
+
+priv fn who_has(peers: [Peer], channel: u8) -> Option<u64> {
+    if channel == 0u8 { return .None }
+    for i in 0..peers.len() { if peers[i].channel == channel { return .Some(i) } }
+    .None
+}
+
+priv fn free_channel(peers: [Peer], d: Doing) -> u8 {
+    for n in 1..64u64 {
+        let c = n.to_u8()
+        let taken = who_has(peers, c) is .Some(_)
+        for j in d.jobs { if j.id == c && !j.over { taken = true } }
+        if !taken { return c }
+    }
+    0u8
+}
+
+priv fn waited_for(peers: [Peer]) -> u64 {
+    let n: u64 = 0
+    for p in peers { if p.channel != 0u8 && !p.leaving { n += 1 } }
+    n
+}
+
+priv fn log_of(dir: str, id: u8) -> str { std.path.join(dir, "$id.log") }
+
+priv fn to_log(dir: str, mut j: Job, bytes: [u8]) needs { std.sys.Fs } {
+    if j.kept + bytes.len() > MOST_LOG { return }
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open(log_of(dir, j.id), .ReadWriteCreate)
+    let .Some(fd) = move opened else { return }
+    let went = try std.sys.Fs.write_at(fd, j.kept, bytes)
+    let _ = try std.sys.Fs.close(move fd)
+    if went is .Ok(n) { j.kept += n }
+}
+
+/// Serves until the machine is over or paused.
+priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { Stay } {
+    without_waiting(h.line)
+    let to_guest = queue()
+    let doing = doing_in(h.dir)
+    let peers: Vec<Peer> = []
+    let served = false
+    // The second in which its lifetime was last looked at, and why it ends.
+    let checked = 0i64
+    let reason = ""
+    let last_use = std.sys.Clock.wall().ns
+    while Machine.alive() {
+        let fds: Vec<i32> = [door.borrow().raw_fd(), h.line]
+        let wants: Vec<u8> = [if peers.len() < 100 { TO_READ } else { 0u8 }, TO_READ | (if to_guest.bytes.len() > 0 { TO_WRITE } else { 0u8 })]
+        for p in peers { fds.push(p.line); wants.push((if to_guest.bytes.len() < 4_194_304 { TO_READ } else { 0u8 }) | (if p.out.bytes.len() > 0 { TO_WRITE } else { 0u8 })) }
+        let came = wait(fds.view_of(), wants.view_of(), 1000i32)
+
+        // The guest
+        let over = false
+        if (came[1] & TO_READ) != 0u8 && !hear(h.line, mut from_guest) { break }
+        while next_frame(mut from_guest) is .Some(f) {
+            if who_has(peers.view_of(), f.channel) is .Some(i) {
+                say_to(mut peers[i], f.kind, f.body.view_of())
+                if f.kind == EXIT { peers[i].leaving = true; peers[i].channel = 0u8; if h.kind.once { over = true } }
+                continue
+            }
+            for i in 0..doing.jobs.len() {
+                if doing.jobs[i].id != f.channel || doing.jobs[i].over { continue }
+                if f.kind == OUT || f.kind == ERR { to_log(h.dir, mut doing.jobs[i], f.body.view_of()) }
+                if f.kind == EXIT {
+                    doing.jobs[i].over = true
+                    doing.jobs[i].code = if f.body.is_empty() { 125u8 } else { f.body[0] }
+                    note_jobs(h.dir, doing)
+                    if !doing.jobs[i].what.is_empty() { log_line(h.dir, "info", "command ${doing.jobs[i].id} ended with ${doing.jobs[i].code}") }
+                }
+            }
+        }
+
+        // Those with a line
+        let ending: Option<End> = if over { .Some(.Over) } else { .None }
+        for i in 0..peers.len() {
+            if (came.get(i + 2) ?? 0u8 & TO_READ) != 0u8 && !hear(peers[i].line, mut peers[i].box) { peers[i].gone = true }
+            while ending is .None && next_frame(mut peers[i].box) is .Some(f) {
+                let c = peers[i].channel
+                match f.kind {
+                    IN | SIZE | KILL => if c != 0u8 { to_guest.bytes.push_bytes(frame(f.kind, c, f.body.view_of()).view_of()) },
+                    RUN => {
+                        let id = free_channel(peers.view_of(), doing)
+                        if c != 0u8 || f.body.len() < 7 { peers[i].gone = true; continue }
+                        if id == 0u8 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("${h.name} runs 63 commands already")); continue }
+                        to_guest.bytes.push_bytes(frame(RUN, id, f.body.view_of()).view_of())
+                        served = true
+                        peers[i].quiet = (f.body[0] & QUIET) != 0u8
+                        if (f.body[0] & DETACHED) == 0u8 { peers[i].channel = id; continue }
+                        let kept: Vec<Job> = []
+                        for j in doing.jobs { if j.id != id { kept.push(j.clone()) } }
+                        kept.push(Job { id, what: words_of(f.body.view_of()) })
+                        doing.jobs = kept
+                        let _ = try std.sys.Fs.remove(log_of(h.dir, id))
+                        note_jobs(h.dir, doing)
+                        log_line(h.dir, "info", "command $id started: ${words_of(f.body.view_of())}")
+                        to_guest.bytes.push_bytes(frame(IN, id, []).view_of())
+                        last_word(mut peers[i], READY, std.bytes.of_str("$id"))
+                    },
+                    ASK => {
+                        doing.waited_for = waited_for(peers.view_of())
+                        last_word(mut peers[i], READY, std.bytes.of_str(std.json.encode(doing)))
+                    },
+                    STOP_JOB => {
+                        if f.body.len() == 2 { to_guest.bytes.push_bytes(frame(KILL, f.body[0], [f.body[1]]).view_of()) }
+                        last_word(mut peers[i], READY, [])
+                    },
+                    DROP => { last_word(mut peers[i], READY, []); ending = .Some(.Over); reason = "stopped" },
+                    PAUSE | SNAPSHOT => {
+                        let n = waited_for(peers.view_of())
+                        if n > 0 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("someone waits for a command in ${h.name}")); continue }
+                        let why = saved(h, doing, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
+                        if why is .Some(trouble) { last_word(mut peers[i], REFUSAL, std.bytes.of_str(trouble)); continue }
+                        last_word(mut peers[i], READY, [])
+                        if f.kind == PAUSE { ending = .Some(.Paused) } else if !h.kind.quiet { emit("sandbox.lifecycle.checkpointed", h.name, life_in(h.dir).template, "") }
+                    },
+                    _ => peers[i].gone = true,
+                }
+            }
+            if peers[i].box.bad { peers[i].gone = true }
+        }
+
+        let busy = false
+        for j in doing.jobs { if !j.over { busy = true } }
+        for p in peers { if !p.quiet { busy = true } }
+        if busy { last_use = std.sys.Clock.wall().ns }
+        let idle = (std.sys.Clock.wall().ns - last_use) / 1_000_000_000
+        // The one command has been run, or whoever wanted that never came.
+        if h.kind.once && peers.is_empty() && (served || idle >= 10) { ending = .Some(.Over) }
+        if ending is .None && h.kind.idle > 0 && idle >= h.kind.idle.to_i64() {
+            if saved(h, doing, "") is .None { ending = .Some(.Paused) } else { last_use = std.sys.Clock.wall().ns }
+        }
+        // Its lifetime, which may have changed since the last look.
+        let now = now_s()
+        if ending is .None && now != checked {
+            checked = now
+            let life = life_in(h.dir)
+            if life.ends > 0i64 && now >= life.ends {
+                if life.at_end == "pause" {
+                    // Those who wait lose their line; their commands stay as they are.
+                    for p in peers { if p.channel != 0u8 && !p.leaving { doing.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG }) } }
+                    if saved(h, doing, "") is .None { ending = .Some(.Paused); reason = "timeout" } else { life.ends = now + 60i64; let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false } }
+                } else { ending = .Some(.Over); reason = "timeout" }
+            }
+        }
+        if ending is .Some(e) {
+            note_jobs(h.dir, doing)
+            // Nobody may find a machine that is no longer there, so it goes before the answer.
+            let _ = try std.sys.Fs.remove(std.path.join(h.dir, "line"))
+            Machine.end()
+            if e is .Paused { log_line(h.dir, "info", "the machine was paused") }
+            if !h.kind.quiet && !h.kind.once { emit(if e is .Paused { "sandbox.lifecycle.paused" } else { "sandbox.lifecycle.killed" }, h.name, life_in(h.dir).template, reason) }
+            if e is .Over { let _ = try std.sys.Fs.remove_tree(h.dir) }
+            for i in 0..peers.len() {
+                while flush(peers[i].line, mut peers[i].out) && peers[i].out.bytes.len() > 0 { let _ = wait([peers[i].line], [TO_WRITE], 1000i32) }
+                leave(peers[i].line)
+            }
+            return e
+        }
+
+        // What goes out
+        // From the end, as some are taken out.
+        let i = peers.len()
+        while i > 0 {
+            i -= 1
+            if !peers[i].gone && peers[i].out.bytes.len() > 0 && !flush(peers[i].line, mut peers[i].out) { peers[i].gone = true }
+            let waiting = peers[i].out.bytes.len()
+            let c = peers[i].channel
+            if c != 0u8 && !peers[i].held && waiting > 1_048_576 { peers[i].held = true; to_guest.bytes.push_bytes(frame(HOLD, c, []).view_of()) }
+            if c != 0u8 && peers[i].held && (waiting < 262_144 || peers[i].gone) { peers[i].held = false; to_guest.bytes.push_bytes(frame(GO, c, []).view_of()) }
+            // Nobody waits for it any more, so the command is stopped. Its channel
+            // is free again when it has ended.
+            if peers[i].gone && c != 0u8 {
+                to_guest.bytes.push_bytes(frame(KILL, c, []).view_of())
+                doing.jobs.push(Job { id: c, what: "", kept: MOST_LOG })
+            }
+            if peers[i].gone || (peers[i].leaving && waiting == 0) { leave(peers[i].line); let _ = try peers.remove(i) }
+        }
+        let kept: Vec<Job> = []
+        for j in doing.jobs { if !(j.over && j.what.is_empty()) { kept.push(j.clone()) } }
+        doing.jobs = kept
+        if to_guest.bytes.len() > 0 && !flush(h.line, mut to_guest) { break }
+
+        if (came[0] & TO_READ) != 0u8 {
+            let new = try std.sys.Unix.accept(door)
+            if move new is .Ok(fd) {
+                let line = std.os.into_raw(move fd)
+                without_waiting(line)
+                peers.push(Peer { line, box: Inbox {}, out: queue() })
+            }
+        }
+    }
+    for p in peers { leave(p.line) }
+    .Over
+}
+
+/// The command in an order, for people.
+priv fn words_of(body: [u8]) -> str {
+    let all = std.text.split(std.text.from_utf8_lossy(body[5..body.len()]), "\0")
+    let out: Vec<str> = []
+    let past = false
+    for i in 2..all.len() {
+        if past { if !all[i].is_empty() { out.push(all[i].clone()) } } else if all[i].is_empty() { past = true }
+    }
+    std.text.join(out, " ")
+}
+
+/// Why the machine could not be saved, or nothing. A paused one stands still then.
+priv fn saved(h: Held, d: Doing, snapshot: str) -> Option<str> needs { Stay } {
+    try { keep_state(h, d, snapshot)?; .None } catch {
+        Refused { why } => .Some(why.clone()),
+        std.sys.IoError { kind, path } => .Some("$path: ${kind.message()}"),
+    }
+}
+
+/// Writes the machine to its own folder, or with a name to a snapshot. It takes
+/// its place only once it is whole.
+priv fn keep_state(h: Held, d: Doing, snapshot: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let pausing = snapshot.is_empty()
+    let to = if pausing { h.dir.clone() } else { named(snapshots(), snapshot)? }
+    if !pausing && there(to) { fail Refused { why: "there is a snapshot $snapshot already" } }
+    let work = if pausing { h.dir.clone() } else { "$to.new" }
+    if !pausing {
+        if there(work) { std.sys.Fs.remove_tree(work)? }
+        std.sys.Fs.create_dir_mode(work, 448)?
+        note(work, h.kind)?
+        note_jobs(work, d)
+    }
+    let file = std.path.join(work, if pausing { "state.new" } else { "state" })
+    let log = zeros(4096)
+    let log_n: u64 = 0
+    if Machine.save(std.bytes.of_str(file), mut log, mut log_n) != 0i32 {
+        if pausing { let _ = try std.sys.Fs.remove(file) } else { let _ = try std.sys.Fs.remove_tree(work) }
+        fail Refused { why: "the machine could not be saved, and runs on. ${std.text.from_utf8_lossy(log[0..log_n])}" }
+    }
+    if pausing {
+        let moved = try std.sys.Fs.rename(file, std.path.join(h.dir, "state"))
+        if moved is .Err(_) { let _ = Machine.go_on() }
+        moved?
+        return
+    }
+    // The disk as it was at the same moment.
+    let cloned = !h.kind.own_disk || Machine.clone(std.bytes.of_str(std.path.join(h.dir, "disk")), std.bytes.of_str(std.path.join(work, "disk")))
+    let _ = Machine.go_on()
+    if !cloned { let _ = try std.sys.Fs.remove_tree(work); fail Refused { why: "the machine's disk could not be copied" } }
+    std.sys.Fs.rename(work, to)?
+}

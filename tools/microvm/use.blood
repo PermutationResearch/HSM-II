@@ -1,0 +1,420 @@
+/// Using a machine: commands, their input and output, files and ports.
+namespace microvm
+
+/// Someone's command in a machine.
+priv struct Running { line: i32, box: Inbox, ahead: u64 = 0, over: bool = false, code: u8 = 125 }
+
+/// Fills in what the order leaves to the machine.
+priv fn as_set(name: str, mut o: Order) needs { Stay } {
+    let k = kind_in(std.path.join(machines(), name)) ?? Kind {}
+    if o.user.is_empty() { o.user = k.user.clone() }
+    if o.folder.is_empty() { o.folder = if k.place.is_empty() { "/work" } else { k.place.clone() } }
+    let env = k.env.clone()
+    for e in o.env { set_in(mut env, e) }
+    o.env = env
+}
+
+priv fn command_in(name: str, move o: Order, me: str) -> Running needs { Stay } fails { Refused, std.sys.IoError } {
+    let line = reach(name, me)?
+    as_set(name, mut o)
+    let _ = send(line, RUN, order_bytes(o).view_of())
+    Running { line, box: Inbox {} }
+}
+
+/// The next piece of output that has come. Everything else is dealt with here.
+priv fn next_piece(mut c: Running) -> Option<Frame> needs { Stay } fails { Refused } {
+    while next_frame(mut c.box) is .Some(f) {
+        match f.kind {
+            OUT | ERR => return .Some(f),
+            TOOK => c.ahead -= std.num.min(c.ahead, number(f.body.view_of())),
+            EXIT => { c.over = true; c.code = if f.body.is_empty() { 125u8 } else { f.body[0] }; return .None },
+            REFUSAL => { c.over = true; fail Refused { why: std.text.from_utf8_lossy(f.body.view_of()) } },
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn to_screen(kind: u8, bytes: [u8]) -> bool needs { std.os.Libc } {
+    let went = try std.os.write_raw_all(if kind == ERR { 2i32 } else { 1i32 }, bytes)
+    went is .Ok(_)
+}
+
+/// Input of our own, if there is any now. `None` at its end.
+priv fn own_input() -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let into = std.bytes.Bytes.new()
+    let got = try std.sys.read_fd_within(0i32, "the input", mut into, 0u64, true)
+    if got is .Ok(n) && n > 0 { .Some(into) } else { .None }
+}
+
+/// Sends input, never more at once than the guest has room for.
+priv fn give_input(mut c: Running, bytes: [u8]) -> bool needs { Stay } {
+    c.ahead += bytes.len()
+    send(c.line, IN, bytes)
+}
+
+/// Runs a command; its output becomes ours, and so does its exit code. `seconds`
+/// 0 is without a limit.
+pub fn exec(name: str, move o: Order, input: bool, seconds: u32, me: str) -> u8 needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if o.detached {
+        let line = reach(name, me)?
+        as_set(name, mut o)
+        let _ = send(line, RUN, order_bytes(o).view_of())
+        let id = answer_to(line)?
+        std.sys.Stdio.write_out("$id\n")?
+        return 0u8
+    }
+    let screen: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move screen) }
+    if o.terminal {
+        if !std.sys.Stdio.is_tty(0i32) { fail Refused { why: "--terminal needs a terminal" } }
+        let size = std.sys.Tty.winsize(screen)?
+        o.rows = size.rows
+        o.cols = size.cols
+    }
+    let size: Option<(u16, u16)> = if o.terminal { .Some((o.rows, o.cols)) } else { .None }
+    let c = command_in(name, move o, me)?
+    defer { leave(c.line) }
+    if size is .None { return follow(mut c, input, seconds, .None)? }
+    let before = std.sys.Tty.raw_mode(screen)?
+    defer { let _ = try std.sys.Tty.restore(screen, before) }
+    follow(mut c, true, seconds, size)?
+}
+
+priv fn follow(mut c: Running, input: bool, seconds: u32, size: Option<(u16, u16)>) -> u8 needs { Stay, std.sys.Tty } fails { Refused } {
+    let typing = input
+    let size = size
+    if !input { let _ = send(c.line, IN, []) }
+    let end = if seconds == 0u32 { i64.MAX } else { std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000 }
+    while true {
+        while next_piece(mut c)? is .Some(f) { if !to_screen(f.kind, f.body.view_of()) { return 125u8 } }
+        if c.over { return c.code }
+        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
+        if left <= 0 {
+            // It is over only when the guest says so.
+            let _ = send(c.line, KILL, [])
+            while !c.over && answer(c.line, mut c.box, 5000) is .Some(f) { if f.kind == EXIT { break } }
+            std.sys.Stdio.eprintln("microvm: stopped after $seconds seconds")
+            return 124u8
+        }
+        let came = wait([c.line, if typing && c.ahead < AHEAD - 65_536 { 0i32 } else { -1i32 }], [TO_READ, TO_READ], std.num.min(left, if size is .Some(_) { 250 } else { 1000 }).to_i32())
+        if came[1] != 0u8 {
+            if own_input() is .Some(b) {
+                let at: u64 = 0
+                while at < b.len() { let n = std.num.min(b.len() - at, 65_536); let _ = give_input(mut c, b.view_of()[at..at + n]); at += n }
+            } else { typing = false; let _ = send(c.line, IN, []) }
+        }
+        if size is .Some(was) {
+            let tty: std.os.Fd = std.os.from_raw(0i32)
+            let now = try std.sys.Tty.winsize(tty)
+            let _ = std.os.into_raw(move tty)
+            if now is .Ok(w) && (w.rows != was.0 || w.cols != was.1) {
+                size = .Some((w.rows, w.cols))
+                let body: Vec<u8> = []
+                body.push_bytes(two(w.rows)[0..2])
+                body.push_bytes(two(w.cols)[0..2])
+                let _ = send(c.line, SIZE, body.view_of())
+            }
+        }
+        if came[0] != 0u8 && !hear(c.line, mut c.box) {
+            while next_piece(mut c)? is .Some(f) { let _ = to_screen(f.kind, f.body.view_of()) }
+            if c.over { return c.code }
+            fail Refused { why: "the machine has ended" }
+        }
+    }
+    125u8
+}
+
+/// What the keeper says to one question.
+priv fn answer_to(line: i32) -> str needs { Stay } fails { Refused } {
+    let box = Inbox {}
+    let got = answer(line, mut box, 60_000)
+    leave(line)
+    match got {
+        .Some(f) if f.kind == READY => std.text.from_utf8_lossy(f.body.view_of()),
+        .Some(f) if f.kind == REFUSAL => fail Refused { why: std.text.from_utf8_lossy(f.body.view_of()) },
+        _ => fail Refused { why: "the machine's keeper has stopped" },
+    }
+}
+
+// Commands that nobody waits for ------------------------------------------------
+
+pub fn jobs_of(name: str) -> Vec<Job> needs { Stay } fails { Refused } {
+    let dir = named(machines(), name)?
+    if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    let d = doing(name) ?? doing_in(dir)
+    let out: Vec<Job> = []
+    for j in d.jobs { if !j.what.is_empty() { out.push(j.clone()) } }
+    out
+}
+
+priv fn job(name: str, id: u8) -> Job needs { Stay } fails { Refused } {
+    for j in jobs_of(name)? { if j.id == id { return j.clone() } }
+    fail Refused { why: "$name has no command $id" }
+}
+
+/// What a command has printed. Following it ends with it, and with its exit code.
+pub fn logs(name: str, id: u8, follow: bool) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
+    let path = log_of(named(machines(), name)?, id)
+    let at: u64 = 0
+    while true {
+        let j = job(name, id)?
+        if there(path) {
+            while true {
+                let into = piece_of(path, at, 262_144)?
+                if into.len() == 0 { break }
+                at += into.len()
+                if !to_screen(OUT, into.view_of()) { return 125u8 }
+            }
+        }
+        if !follow { return 0u8 }
+        if j.over && at >= j.kept { return j.code }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    0u8
+}
+
+pub fn stop_job(name: str, id: u8, sign: u8) needs { Stay } fails { Refused } {
+    if job(name, id)?.over { return }
+    let line = call(std.path.join(named(machines(), name)?, "line")) ?? fail Refused { why: "$name does not run" }
+    let _ = send(line, STOP_JOB, [id, sign])
+    let _ = answer_to(line)?
+}
+
+// Files -------------------------------------------------------------------------
+
+/// Copies a file or folder of the Mac into a machine.
+pub fn copy_in(name: str, from: str, to: str, user: str, me: str) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
+    if !there(from) { fail Refused { why: "there is no $from" } }
+    let c = command_in(name, Order { words: ["\x01take", to.clone(), std.path.file_name(std.sys.Fs.resolve(from)?) ?? "file", ""], user: user.clone(), folder: "/" }, me)?
+    defer { leave(c.line) }
+    pack(mut c, from, "", Without {})?
+    let _ = send(c.line, IN, [])
+    while !c.over { ahead_of(mut c, 0)? }
+    c.code
+}
+
+/// Waits until at most `most` of the input is still under way, or the command is over.
+priv fn ahead_of(mut c: Running, most: u64) needs { Stay } fails { Refused } {
+    while true {
+        while next_piece(mut c)? is .Some(f) { let _ = to_screen(ERR, f.body.view_of()) }
+        if c.over || (most > 0 && c.ahead <= most) { return }
+        if wait([c.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(c.line, mut c.box) {
+            while next_piece(mut c)? is .Some(f) { let _ = to_screen(ERR, f.body.view_of()) }
+            if !c.over { fail Refused { why: "the machine has ended" } }
+        }
+    }
+}
+
+priv fn record(kind: u8, mode: u16, size: u64, name: str) -> Vec<u8> {
+    let out: Vec<u8> = [kind]
+    out.push_bytes(two(mode & 4095u16)[0..2])
+    out.push_bytes([0u8, 0u8])
+    for i in 0..8u64 { out.push(((size >> (8 * i)) & 255).to_u8()) }
+    out.push_bytes(two(name.len().to_u16())[0..2])
+    out.push_bytes(std.bytes.of_str(name))
+    out
+}
+
+priv fn piece_of(path: str, at: u64, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let into = std.bytes.Bytes.new()
+    let _ = try std.sys.Fs.read_at(fd, at, most, mut into)
+    std.sys.Fs.close(move fd)?
+    into
+}
+
+priv fn pack(mut c: Running, path: str, name: str, w: Without) needs { Stay } fails { Refused, std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    if c.over { return }
+    ahead_of(mut c, 131_072)?
+    match s.kind {
+        .Dir => {
+            let _ = give_input(mut c, record(100u8, s.mode, 0, name).view_of())
+            let all = std.sys.Fs.list(path)?
+            all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+            for e in all {
+                let p = std.path.join(path, e.name)
+                if left_out(w, p) && !(has_exceptions(w) && std.sys.Fs.stat(p)?.kind is .Dir) { continue }
+                pack(mut c, p, "$name/${e.name}", w)?
+            }
+        },
+        .Symlink => {
+            let to = std.sys.Fs.read_link(path)?
+            let _ = give_input(mut c, record(108u8, s.mode, to.len(), name).view_of())
+            let _ = give_input(mut c, std.bytes.of_str(to))
+        },
+        .File => {
+            let _ = give_input(mut c, record(102u8, s.mode, s.len, name).view_of())
+            let at: u64 = 0
+            while at < s.len && !c.over {
+                let into = piece_of(path, at, std.num.min(65_536, s.len - at))?
+                // Exactly as much as was promised, even if the file changes meanwhile.
+                if into.len() == 0 { into = std.bytes.Bytes.from_vec(zeros(std.num.min(65_536, s.len - at))) }
+                at += into.len()
+                ahead_of(mut c, 131_072)?
+                let _ = give_input(mut c, into.view_of())
+            }
+        },
+        .Other => {},
+    }
+}
+
+/// Copies a file or folder out of a machine. The guest is not trusted: nothing
+/// it sends can land outside `to`.
+pub fn copy_out(name: str, from: str, to: str, user: str, me: str) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
+    let real: Option<std.sys.Stat> = if there(to) { try std.sys.Fs.stat(std.sys.Fs.resolve(to)?) } else { .None }
+    let top = if real is .Some(s) && s.kind is .Dir { std.path.join(to, std.path.file_name(from) ?? "root") } else { to.clone() }
+    let c = command_in(name, Order { words: ["\x01give", from.clone()], user: user.clone(), folder: "/" }, me)?
+    defer { leave(c.line) }
+    let _ = send(c.line, IN, [])
+    let got = Unpack { top }
+    while true {
+        while next_piece(mut c)? is .Some(f) { if f.kind == ERR { let _ = to_screen(ERR, f.body.view_of()) } else { unpack(mut got, f.body.view_of())? } }
+        if c.over { break }
+        if wait([c.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(c.line, mut c.box) && c.box.at >= c.box.held.len() { fail Refused { why: "the machine has ended" } }
+    }
+    if got.left > 0 || !got.held.is_empty() { fail Refused { why: "the copy is not complete" } }
+    c.code
+}
+
+priv struct Unpack {
+    top: str
+    held: Vec<u8> = []
+    /// The file that is being written, and how much of it is still to come.
+    path: str = ""
+    at: u64 = 0
+    left: u64 = 0
+    /// Folders that this copy made, or found to be real folders.
+    folders: Vec<str> = []
+}
+
+/// A name from the guest: "" for the top itself, else "/a/b" without tricks.
+pub fn plain_name(name: str) -> bool {
+    if name.is_empty() { return true }
+    if !name.starts_with("/") { return false }
+    for part in std.text.split(name[1..name.len()].clone(), "/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+priv fn unpack(mut u: Unpack, bytes: [u8]) needs { Stay } fails { Refused, std.sys.IoError } {
+    let rest: Vec<u8> = []
+    rest.push_bytes(u.held.view_of())
+    rest.push_bytes(bytes)
+    let at: u64 = 0
+    while true {
+        if u.left > 0 {
+            let n = std.num.min(u.left, rest.len() - at)
+            if n == 0 { break }
+            let fd = std.sys.Fs.open(u.path, .WriteOnlyNoFollow)?
+            let done: u64 = 0
+            while done < n {
+                let went = std.sys.Fs.write_at(fd, u.at + done, rest[at + done..at + n]) ?? 0
+                if went == 0 { break }
+                done += went
+            }
+            std.sys.Fs.close(move fd)?
+            if done < n { fail Refused { why: "cannot write ${u.path}" } }
+            u.at += n
+            u.left -= n
+            at += n
+            continue
+        }
+        let have = rest.len() - at
+        if have < 15 { break }
+        let kind = rest[at]
+        let mode = number(rest[at + 1..at + 3]).to_u32() & 511u32
+        let size = number(rest[at + 5..at + 13])
+        let n = number(rest[at + 13..at + 15])
+        let link = if kind == 108u8 { size } else { 0 }
+        if link > 4096 { fail Refused { why: "the machine sent a strange link" } }
+        if have < 15 + n + link { break }
+        let name = std.text.from_utf8_lossy(rest[at + 15..at + 15 + n])
+        if !plain_name(name) { fail Refused { why: "the machine sent a strange name" } }
+        let path = std.text.concat(u.top, name)
+        // Never through a link, not even one that was there before.
+        if !name.is_empty() && !u.folders.contains(std.path.parent(path) ?? "") { fail Refused { why: "the machine sent a file without its folder" } }
+        let was: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if kind == 100u8 {
+            match was { .Some(s) => if s.kind is .Dir {} else { fail Refused { why: "$path is in the way" } }, .None => std.sys.Fs.create_dir_mode(path, mode | 448u32)? }
+            u.folders.push(path.clone())
+        } else {
+            if was is .Some(s) { if s.kind is .Dir { fail Refused { why: "$path is in the way" } }; std.sys.Fs.remove(path)? }
+            if kind == 108u8 { std.sys.Fs.symlink(std.text.from_utf8_lossy(rest[at + 15 + n..at + 15 + n + link]), path)? } else {
+                std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode | 128u32)?)?
+                u.path = path
+                u.at = 0
+                u.left = size
+            }
+        }
+        at += 15 + n + link
+    }
+    let held: Vec<u8> = []
+    held.push_bytes(rest[at..rest.len()])
+    u.held = held
+}
+
+// Ports -------------------------------------------------------------------------
+
+priv struct Joined { sock: i32, out: Queue, c: Running, typing: bool = true }
+
+/// Makes a port of the machine one of this Mac, for programs on this Mac only,
+/// until it is stopped. Works without a network.
+pub fn forward(name: str, port: u16, own: u16, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    go_on(name, me)?
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(own), std.sys.ListenOptions {})?
+    std.sys.Stdio.eprintln("port $port of $name is http://localhost:${std.sys.Net.local_port(door) ?? own}")
+    let at_door = std.os.into_raw(move door)
+    let all: Vec<Joined> = []
+    while true {
+        let fds: Vec<i32> = [at_door]
+        let wants: Vec<u8> = [if all.len() < 60 { TO_READ } else { 0u8 }]
+        for j in all {
+            fds.push(j.sock)
+            wants.push((if j.typing && j.c.ahead < AHEAD - 65_536 { TO_READ } else { 0u8 }) | (if j.out.bytes.len() > 0 { TO_WRITE } else { 0u8 }))
+            // A slow reader is waited for: what is not taken in stays with the keeper.
+            fds.push(if j.out.bytes.len() < 1_048_576 && !j.c.over { j.c.line } else { -1i32 })
+            wants.push(TO_READ)
+        }
+        let came = wait(fds.view_of(), wants.view_of(), 1000i32)
+        // From the end, as some are taken out.
+        let i = all.len()
+        while i > 0 {
+            i -= 1
+            let fine = true
+            if (came[1 + 2 * i] & TO_READ) != 0u8 {
+                let into = std.bytes.Bytes.new()
+                let fd: std.os.Fd = std.os.from_raw(all[i].sock)
+                let got = try std.sys.Net.recv_upto(fd, mut into, 65_536)
+                let _ = std.os.into_raw(move fd)
+                match got {
+                    .Ok(n) => if n > 0 { let _ = give_input(mut all[i].c, into.view_of()) } else if all[i].typing { all[i].typing = false; let _ = send(all[i].c.line, IN, []) },
+                    .Err(std.sys.IoError { kind, .. }) => if kind is .WouldBlock {} else { fine = false },
+                }
+            }
+            if came[2 + 2 * i] != 0u8 && !hear(all[i].c.line, mut all[i].c.box) { all[i].c.over = true }
+            while true {
+                // A refusal, such as from a machine that is busy, ends this one connection.
+                let next = try next_piece(mut all[i].c)
+                match next {
+                    .Ok(.Some(f)) => if f.kind == OUT { all[i].out.bytes.push_bytes(f.body.view_of()) },
+                    .Ok(.None) => break,
+                    .Err(_) => { all[i].c.over = true; break },
+                }
+            }
+            if all[i].out.bytes.len() > 0 && !flush(all[i].sock, mut all[i].out) { fine = false }
+            if !fine || (all[i].c.over && all[i].out.bytes.len() == 0) { leave(all[i].sock); leave(all[i].c.line); let _ = try all.remove(i) }
+        }
+        if came[0] != 0u8 {
+            let listening: std.os.Fd = std.os.from_raw(at_door)
+            let new = try std.sys.Net.accept(listening)
+            let _ = std.os.into_raw(move listening)
+            if move new is .Ok(fd) {
+                let sock = std.os.into_raw(move fd)
+                without_waiting(sock)
+                let c: Option<Running> = try command_in(name, Order { words: ["\x01join", "$port"], folder: "/" }, me)
+                match c { .Some(made) => all.push(Joined { sock, out: queue(), c: move made }), .None => leave(sock) }
+            }
+        }
+    }
+}
