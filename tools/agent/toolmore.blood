@@ -24,7 +24,10 @@ pub fn Shop.tool_todo(s: Shop, input: str) -> str needs { Machine } fails { Fail
     let v = std.json.Value.parse(input) ?? fail Failed { why: "Invalid todo arguments: not JSON" }
     let a = given<ToolTodoCall>("todo", changed(v, "items", .None))?
     let items: Vec<str> = []
-    for x in parts_of(dig(v, ["items"])) { items.push(x.as_str() ?? "") }
+    for x in parts_of(dig(v, ["items"])) {
+        if std.text.trim(x.as_str() ?? "").is_empty() { fail Failed { why: "Invalid todo arguments: each of `items` is the text of a task" } }
+        items.push(x.as_str() ?? "")
+    }
     let op = a.op.clone()
     let t = s.steps()
     if op.is_empty() { op = if !a.list.is_empty() || !items.is_empty() && a.phase.is_empty() && t.items.is_empty() { "init" } else if !items.is_empty() && !a.phase.is_empty() { "append" } else { fail Failed { why: "Invalid todo arguments: say which `op`" } } }

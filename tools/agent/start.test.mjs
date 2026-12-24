@@ -10,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -56,8 +57,9 @@ test("read shows a file as the model would, with lines", (t) => {
   writeFileSync(join(l.src, "a.txt"), "one\ntwo\nthree\n");
   const out = l.run(["read", "a.txt:2-2"]);
   assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, /two/);
-  assert.doesNotMatch(out.stdout, /one|three/);
+  // One range comes with a line before it and three after, as omp gives it.
+  assert.equal(out.stdout, "1\tone\n2\ttwo\n3\tthree\n\n");
+  assert.equal(l.run(["read", "a.txt:raw:2-2"]).stdout.trim(), "two");
 });
 
 test("grep searches a folder, a file and ignored files when asked", (t) => {
@@ -150,4 +152,82 @@ test("mv moves a folder and the chats that belong to it", (t) => {
   renameSync(join(l.root, "new"), join(l.root, "third"));
   const after = l.run(["mv", join(l.root, "new"), join(l.root, "third"), "--virtual"]);
   assert.match(after.stdout, /^1 chats belong/, after.stderr);
+});
+
+test("gc puts cold chats away, strips and marks, and deletes no chat", (t) => {
+  const l = lab(t);
+  const state = join(l.root, "state");
+  const long_ago = new Date(Date.now() - 90 * 86_400_000);
+  const chat = (name, more = {}) => {
+    const desk = join(state, name);
+    mkdirSync(desk, { recursive: true });
+    const kept = { root: l.src, network: "None", engine: "Local", model: "m", url: "", ...more };
+    writeFileSync(join(desk, "chat.json"), JSON.stringify(kept));
+    writeFileSync(
+      join(desk, "talk.jsonl"),
+      '{"role":"assistant","content":"hi","reasoning_content":"SECRET"}\n',
+    );
+    for (const f of ["chat.json", "talk.jsonl", "."]) utimesSync(join(desk, f), long_ago, long_ago);
+    return desk;
+  };
+  const cold = chat("chat-cold");
+  chat("chat-pinned", { pinned: true });
+  const few = ["--retain-newest-global=0", "--retain-newest-per-cwd=0"];
+  const dry = l.run(["gc", ...few]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /archive {2}chat-cold/);
+  assert.doesNotMatch(dry.stdout, /chat-pinned/);
+  assert.ok(existsSync(cold));
+  assert.doesNotMatch(l.run(["gc"]).stdout, /chat-cold/, "the newest are kept");
+  const stripped = l.run(["gc", "--strip", "--apply", "--json"]);
+  assert.ok(
+    JSON.parse(stripped.stdout).actions.some((a) => a.phase === "strip"),
+    stripped.stderr,
+  );
+  assert.doesNotMatch(readFileSync(join(cold, "talk.jsonl"), "utf8"), /SECRET/);
+  utimesSync(join(cold, "talk.jsonl"), long_ago, long_ago);
+  for (const f of ["chat.json", "."]) utimesSync(join(cold, f), long_ago, long_ago);
+  assert.equal(l.run(["gc", "--apply", ...few]).status, 0);
+  assert.ok(!existsSync(cold) && existsSync(join(state, "archive/chat-cold/talk.jsonl")));
+  l.run(["sessions", "clean", "--days", "1", "--yes"]);
+  assert.ok(existsSync(join(state, "archive/chat-cold")), "clean leaves what was put away");
+  const shown = l.run(["sessions", "show", "chat-cold"]);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.ok(existsSync(cold), "naming it brings it back");
+});
+
+test("gc takes its phases and ages from the gc settings", (t) => {
+  const l = lab(t);
+  const desk = join(l.root, "state/chat-old");
+  mkdirSync(desk, { recursive: true });
+  writeFileSync(join(desk, "chat.json"), JSON.stringify({ root: l.src }));
+  const gc = (settings) => {
+    mkdirSync(join(l.root, "config"), { recursive: true });
+    writeFileSync(join(l.root, "config/config.json"), JSON.stringify({ gc: settings }));
+    return l.run(["gc"]).stdout;
+  };
+  const all = { retainNewestGlobal: 0, retainNewestPerCwd: 0, coldArchiveAfterDays: 0 };
+  assert.match(gc(all), /archive {2}chat-old/);
+  assert.doesNotMatch(gc({ ...all, archive: false }), /chat-old/);
+  assert.doesNotMatch(gc({ ...all, coldArchiveAfterDays: 5 }), /chat-old/);
+});
+
+test("agents lists the kinds and unpacks them where asked", (t) => {
+  const l = lab(t);
+  assert.ok(l.run(["agents"]).stdout.length > 0);
+  const first = JSON.parse(l.run(["agents", "unpack", "--project", "--json"]).stdout);
+  assert.equal(first.target, join(l.src, ".agent/agents"));
+  assert.ok(first.written.length > 0 && first.skipped.length === 0);
+  const again = JSON.parse(l.run(["agents", "unpack", "--project", "--json"]).stdout);
+  assert.equal(again.written.length, 0);
+  const forced = l.run(["agents", "unpack", "--dir", join(l.root, "k"), "-f"]);
+  assert.match(forced.stdout, /^wrote .*\/k\//);
+});
+
+test("bash, sh and zsh run with their own arguments and exit codes", (t) => {
+  const l = lab(t);
+  const out = l.run(["bash", "-c", 'echo "$0 $1"; exit 3', "name", "--flag"]);
+  assert.equal(out.stdout, "name --flag\n", out.stderr);
+  assert.equal(out.status, 3);
+  assert.equal(l.run(["sh", "-c", "echo hi"]).stdout, "hi\n");
 });

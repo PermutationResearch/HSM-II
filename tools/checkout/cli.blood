@@ -29,6 +29,10 @@ pub enum Command {
         take: Vec<str>,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
         rule: Vec<str>,
+        @cli.Command(help: "Mount it, and fail if that cannot be done; this is how a Git folder opens")
+        lazy: bool,
+        @cli.Command(help: "Copy the files up front, with no mount")
+        copy: bool,
     },
     /// Show which class a path gets, and which rule decided.
     Explain {
@@ -44,8 +48,48 @@ pub enum Command {
         @cli.Command(short: "p", help: "The changed lines, not only the files")
         patch: bool,
         binary: bool,
+        @cli.Command(positional: true, value_name: "SNAPSHOT")
+        snapshot: Option<u64>,
         @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
         since: Option<u64>,
+    },
+    /// What `send` runs here to keep a link to a machine.
+    @cli.Command(hidden: true)
+    LinkServe {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        socket: str,
+    },
+    /// What Git runs on the machine a checkout was sent to.
+    @cli.Command(hidden: true)
+    LinkPipe {
+        @cli.Command(positional: true)
+        socket: str,
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// What `share` leaves running.
+    @cli.Command(hidden: true)
+    ShareServe {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true)
+        mode: str,
+    },
+    /// What `send` runs on the other machine.
+    @cli.Command(hidden: true)
+    Receive {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        source: str,
+        @cli.Command(positional: true)
+        socket: str,
+        @cli.Command(positional: true)
+        tree: str,
+        @cli.Command(positional: true)
+        listing: str,
     },
     /// Save the files as they are now as a Git tree, and print its store and id.
     Tree {
@@ -69,12 +113,19 @@ pub enum Command {
         name: str,
         @cli.Command(short: "m", help: "What this moment is", default: "")
         label: str,
+        @cli.Command(help: "Return once it is saved, which `snap` always does")
+        wait: bool,
     },
     /// Open a second checkout that starts where this one is.
     Fork {
         @cli.Command(positional: true)
         from: str,
+        @cli.Command(positional: true)
+        to: Option<str>,
+        @cli.Command(help: "What the new one is called")
         name: Option<str>,
+        @cli.Command(short: "m", help: "Snapshot the files under this label first, and start there", value_name: "LABEL")
+        label: Option<str>,
         @cli.Command(help: "Start from this snapshot, not from the files as they are", value_name: "SNAPSHOT")
         at: Option<u64>,
     },
@@ -94,6 +145,10 @@ pub enum Command {
         keep: bool,
         @cli.Command(help: "Run it on another machine, over ssh", value_name: "HOST")
         on: Option<str>,
+        @cli.Command(help: "Run in a mounted checkout, and fail if that cannot be done")
+        lazy: bool,
+        @cli.Command(help: "Run in a copy of the files, with no mount")
+        copy: bool,
         @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
         words: Vec<str>,
     },
@@ -167,6 +222,8 @@ pub enum Command {
         within: str,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
         rule: Vec<str>,
+        @cli.Command(help: "Where it would be launched: cloud or peer", default: "cloud", value_name: "WHERE")
+        on: str,
     },
     /// Copy a checkout to another machine over ssh.
     Send {
@@ -174,6 +231,8 @@ pub enum Command {
         words: Vec<str>,
         @cli.Command(help: "The name of the checkout this opens for a folder")
         name: Option<str>,
+        @cli.Command(help: "Copy the files there, with no link back to here")
+        copy: bool,
     },
     /// The same as `send`, with the machine given as an option.
     Attach {
@@ -183,6 +242,8 @@ pub enum Command {
         to: str,
         @cli.Command(help: "The name of the checkout this opens for a folder")
         name: Option<str>,
+        /// Mount it there through ssh instead of copying it; needs a Mac there.
+        lazy: bool,
     },
     /// Merge what was changed on another machine into the checkout here.
     Pull {
@@ -204,6 +265,94 @@ pub enum Command {
     },
     /// Print what happens to checkouts, as JSON lines, until interrupted.
     Subscribe,
+    /// Take a newer build from the release address in the settings.
+    Update {
+        @cli.Command(help: "only say whether there is one")
+        check: bool,
+    },
     /// Print the version and the Blood it was built with.
     Version,
+    /// Show a checkout to another machine, or with no HOST serve it over
+    /// remote-fs on a Unix socket, in the background; read-only unless `--rw`.
+    Share {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true, value_name: "HOST[:PATH]")
+        to: Option<str>,
+        @cli.Command(help: "Let it write too")
+        rw: bool,
+    },
+    /// Machines that reach each other's checkouts through a relay:
+    /// setup, join TOKEN, ls, rm MEMBER, leave, up, down, relay.
+    Mesh {
+        @cli.Command(positional: true)
+        action: str,
+        @cli.Command(positional: true, value_name: "TOKEN|MEMBER")
+        arg: Option<str>,
+        @cli.Command(help: "For setup: the relay, ADDRESS:PORT, or off", value_name: "ADDRESS:PORT|off")
+        relay: Option<str>,
+        @cli.Command(help: "For setup and join: where others reach this machine itself", value_name: "ADDRESS:PORT")
+        direct: Option<str>,
+        @cli.Command(help: "What this machine is called in the mesh")
+        name: Option<str>,
+        @cli.Command(help: "For relay: where to listen", value_name: "ADDRESS:PORT", default: "0.0.0.0:4400")
+        listen: str,
+    },
+    /// Serves a checkout or snap:ID by SMB until stopped.
+    Smb {
+        @cli.Command(positional: true, help: "a checkout, or snap:ID")
+        what: str,
+        @cli.Command(help: "where to listen", value_name: "ADDRESS:PORT", default: "127.0.0.1:0")
+        listen: str,
+    },
+    /// Link a machine, or list the linked ones and their checkouts.
+    Link {
+        @cli.Command(positional: true)
+        host: Option<str>,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: str = "checkout",
+    },
+    /// Forget a linked machine.
+    Unlink {
+        @cli.Command(positional: true)
+        host: str,
+    },
+    /// The server that mounts are read from: start, stop, status or logs.
+    Serve {
+        @cli.Command(positional: true, default: "status", value_name: "start|stop|status|logs")
+        action: str,
+        @cli.Command(help: "Most to keep in memory of what was read, such as 64M", value_name: "SIZE")
+        memory: Option<str>,
+        @cli.Command(help: "Hold up to this much of small writes before writing them to disk", value_name: "SIZE")
+        write_memory: Option<str>,
+    },
+    /// `serve status`.
+    Status,
+    /// `serve start`.
+    Start,
+    /// `serve stop`.
+    Stop,
+    /// `serve restart`.
+    Restart,
+    /// Send one request to the running server and print its answer.
+    Ctl {
+        @cli.Command(positional: true, value_name: "status|limit|drop|stop")
+        op: str,
+        @cli.Command(positional: true)
+        arg: Option<str>,
+    },
+    /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.
+    Mount {
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        what: str,
+        @cli.Command(positional: true)
+        dir: str,
+        @cli.Command(help: "nfs, or fuse on Linux; nfs where `mount_nfs` is", value_name: "PROTO", default: "")
+        proto: str,
+    },
+    /// Unmount a folder.
+    Unmount {
+        @cli.Command(positional: true)
+        dir: str,
+    },
 }

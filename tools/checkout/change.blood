@@ -1,0 +1,244 @@
+namespace checkout
+
+// Changing what an export shows. Everything is written in the writable folder;
+// what is below is copied there first, or noted as gone.
+
+pub fn now_ns() -> i64 needs { Disk } { std.sys.Clock.wall().ns }
+
+/// The blobs read so far, the least lately added dropped first once they are
+/// more than `limit` bytes.
+pub struct Cache {
+    pub blobs: Map<str, Vec<u8>>
+    pub bytes: u64
+    pub limit: u64
+    pub dir: str
+    pub held: Unwritten
+}
+
+pub fn Cache.trim(mut c: Cache) {
+    while c.bytes > c.limit && !c.blobs.is_empty() {
+        let oldest = c.blobs.keys_view()[0].clone()
+        if c.blobs.shift_remove(oldest) is .Some(gone) { c.bytes -= gone.len() }
+    }
+}
+
+/// Gets a blob from Git if it is not held yet.
+pub fn Cache.load(mut c: Cache, store: str, oid: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if !c.blobs.contains(oid) { c.load_all(store, [oid.clone()])? }
+}
+
+/// Gets these blobs with one run of Git.
+priv fn Cache.load_all(mut c: Cache, store: str, oids: Vec<str>) needs { Disk } fails { Refused, std.sys.IoError } {
+    let want = std.path.join(c.dir, "want")
+    let got = std.path.join(c.dir, "blob")
+    write(want, std.text.join(["$oid\n" for oid in oids], ""))?
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "exec git --git-dir=\"$$1\" cat-file --batch <\"$$2\" >\"$$3\"", "sh", store.clone(), want.clone(), got.clone()] { std.sys.arg(mut cmd, a) }
+    let done = std.sys.Process.run_status(cmd)?
+    if !(done.status is .Code(code) && code == 0) { fail Refused { why: "git cat-file failed in $store" } }
+    let all = std.sys.Fs.read(got)?
+    // For each: `<oid> blob <size>`, a newline, the bytes, one more newline.
+    let at: u64 = 0
+    for oid in oids {
+        let end = at
+        while end < all.len() && all.view_of()[end] != '\n' { end += 1 }
+        let head = std.text.from_utf8_slice(all.view_of()[at..end]) catch { std.Malformed { .. } => "" }
+        let words = std.text.split(head, " ")
+        let size: Option<u64> = try std.num.parse_u64(words[words.len() - 1])
+        if words.len() != 3 || size.is_none() { fail Refused { why: "no blob $oid in $store" } }
+        let n = size ?? 0
+        c.bytes += n
+        c.blobs.insert(oid.clone(), all.view_of()[end + 1..end + 1 + n].to_vec())
+        at = end + 1 + n + 1
+    }
+}
+
+/// Gets the files that tend to be read next together with `path`: those beside
+/// it, then those of the folders after its own. Starting Git once for each
+/// file, or even for each folder, took much of the time of a first read.
+pub fn Cache.ahead(mut c: Cache, x: Export, path: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let asked = match x.tree.get_view(path) { .Some(found) => found.to_owned(), .None => return }
+    // Held already: nothing to look around for, on what is most reads.
+    if asked.kind != FILE || c.blobs.contains(asked.oid) { return }
+    let room = std.num.min(c.limit / 2, 33554432)
+    let total = asked.size
+    let oids: Vec<str> = [asked.oid.clone()]
+    let taken: Map<str, bool> = Map.new()
+    taken.insert(asked.oid.clone(), true)
+    let dir = parent_of(path)
+    let folders: Vec<str> = [dir.clone()]
+    if !dir.is_empty() {
+        let above = parent_of(dir)
+        let beside = match x.kids.get_view(above) { .Some(found) => found.to_owned(), .None => Vec.new<str>() }
+        let after = false
+        for name in beside {
+            let folder = join(above, name)
+            if after && x.kids.contains(folder) { folders.push(folder.clone()) }
+            if folder == dir { after = true }
+        }
+    }
+    for folder in folders {
+        if oids.len() >= 2000 || total >= room { break }
+        let names = match x.kids.get_view(folder) { .Some(found) => found.to_owned(), .None => continue }
+        for name in names {
+            let node = match x.tree.get_view(join(folder, name)) { .Some(found) => found.to_owned(), .None => continue }
+            if node.kind != FILE || c.blobs.contains(node.oid) || taken.contains(node.oid) || total + node.size > room { continue }
+            total += node.size
+            oids.push(node.oid.clone())
+            taken.insert(node.oid.clone(), true)
+        }
+    }
+    c.load_all(x.store, oids)?
+}
+
+/// The bytes of a file or link that is only in Git.
+pub fn Cache.content(mut c: Cache, store: str, oid: str) -> Vec<u8> needs { Disk } fails { Refused, std.sys.IoError } {
+    c.load(store, oid)?
+    let out = match c.blobs.get_view(oid) { .Some(b) => b.to_owned(), .None => fail Refused { why: "lost blob $oid" } }
+    c.trim()
+    out
+}
+
+pub fn set_mode(path: str, mode: u32) needs { Mac } fails { std.os.Errno } {
+    try { provide { std.mem.Arena } { let _ = Mac.lchmod(std.ffi.CStr.from_str(path)?, mode)? } } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+        _ => ?,
+    }
+}
+
+/// Sets the access and change times of a file, or of a link itself.
+pub fn set_times(path: str, atime: i64, mtime: i64) needs { Mac } fails { std.os.Errno } {
+    // Two `timeval`s: seconds, then microseconds in the low half of a word.
+    let times = std.bytes.Bytes.new()
+    for ns in [atime, mtime] {
+        times.push_u64_le((ns / 1_000_000_000).to_u64())
+        times.push_u64_le(((ns % 1_000_000_000) / 1000).to_u64())
+    }
+    try { provide { std.mem.Arena } { let _ = Mac.lutimes(std.ffi.CStr.from_str(path)?, times.view_of())? } } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+        _ => ?,
+    }
+}
+
+pub fn remove_dir(path: str) needs { Mac } fails { std.os.Errno } {
+    try { provide { std.mem.Arena } { let _ = Mac.rmdir(std.ffi.CStr.from_str(path)?)? } } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+        _ => ?,
+    }
+}
+
+/// Does `make` without the folder above `path` looking changed: what is copied
+/// up was there already.
+priv fn Export.quietly(e: Export, path: str) -> Option<i64> needs { Disk } {
+    match e.find(parent_of(path)) { .Some(above) => .Some(above.mtime), .None => .None }
+}
+
+priv fn Export.restore(e: Export, path: str, was: Option<i64>) needs { Disk } fails { std.os.Errno } {
+    if was is .Some(at) && at > 0 { set_times(join(e.upper, parent_of(path)), at, at)? }
+}
+
+/// Makes the folders of `path` in the writable folder.
+pub fn Export.own_dirs(e: Export, path: str) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    if path.is_empty() { return }
+    e.own_dirs(parent_of(path))?
+    let full = join(e.upper, path)
+    if kind_of(full) is .None {
+        let above = e.quietly(path)
+        let had = match e.find(path) { .Some(n) => n.mtime, .None => 0 }
+        std.sys.Fs.create_dir_mode(full, 493)?
+        if had > 0 { set_times(full, had, had)? }
+        e.restore(path, above)?
+    }
+}
+
+/// Copies what is below at `path` into the writable folder.
+pub fn Export.own(e: Export, path: str, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    let node = e.find(path) ?? fail std.os.Errno { code: std.os.ENOENT }
+    if node.own { return }
+    e.own_dirs(parent_of(path))?
+    let full = join(e.upper, path)
+    let above = e.quietly(path)
+    if node.kind == DIR {
+        e.own_dirs(path)?
+    } else if node.kind == LINK {
+        let target = if node.disk.is_empty() { std.text.from_utf8_slice(cache.content(e.store, node.oid)?.view_of()) catch { std.Malformed { .. } => "", _ => ? } } else { std.sys.Fs.read_link(node.disk)? }
+        std.sys.Fs.symlink(target, full)?
+    } else {
+        let bytes = if node.disk.is_empty() { cache.content(e.store, node.oid)? } else { std.sys.Fs.read(node.disk)? }
+        std.sys.Fs.write(full, bytes)?
+        set_mode(full, node.mode)?
+        if node.mtime > 0 { set_times(full, node.mtime, node.mtime)? }
+    }
+    e.restore(path, above)?
+}
+
+priv fn Export.own_tree(e: Export, path: str, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    e.own(path, mut cache)?
+    if (e.find(path) ?? return).kind != DIR { return }
+    for name in e.names(path) { e.own_tree(join(path, name), mut cache)? }
+}
+
+/// Makes a folder's change time new, so that the one who mounted looks again.
+pub fn Export.touch(e: Export, dir: str) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    e.own_dirs(dir)?
+    let at = now_ns()
+    set_times(join(e.upper, dir), at, at)?
+}
+
+/// Removes a file, a link or an empty folder, and the `._` file of macOS that
+/// went with it. macOS removes that one itself, and does not mind finding it
+/// gone.
+pub fn Export.erase(mut e: Export, path: str, dir: bool) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    let side = beside(path)
+    let along = e.side(side)
+    e.take_out(path, dir)?
+    if along && e.find(side).is_some() { e.take_out(side, false)? }
+}
+
+/// The same, leaving the `._` file where it is.
+priv fn Export.take_out(mut e: Export, path: str, dir: bool) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    let node = e.find(path) ?? fail std.os.Errno { code: std.os.ENOENT }
+    if dir && node.kind != DIR { fail std.os.Errno { code: std.os.ENOTDIR } }
+    if !dir && node.kind == DIR { fail std.os.Errno { code: std.os.EISDIR } }
+    if dir && !e.names(path).is_empty() { fail std.os.Errno { code: std.os.ENOTEMPTY } }
+    // What is left in it is not shown, so the one who removes it cannot.
+    if dir { for name in e.all_names(path) { e.take_out(join(path, name), false)? } }
+    e.note_dropped(path)?
+    if node.own {
+        if node.kind == DIR { remove_dir(node.disk)? } else { std.sys.Fs.remove(node.disk)? }
+    }
+    // Something may still be below it.
+    if e.find(path).is_some() { e.remember_gone(path)? }
+    e.touch(parent_of(path))?
+}
+
+/// Notes that `path` is no longer there.
+priv fn Export.note_dropped(mut e: Export, path: str) needs { Disk } fails { std.sys.IoError } {
+    if e.dropped.contains(path) { return }
+    e.dropped.insert(path.clone(), true)
+    // Only one with a `._` file has to be known after the server starts again.
+    if !e.dropped_file.is_empty() && e.find(beside(path)).is_some() { add_path(e.dropped_file, path)? }
+}
+
+/// Where the `._` file of `path` would be.
+priv fn beside(path: str) -> str { join(parent_of(path), "._${std.path.file_name(path) ?? path.clone()}") }
+
+pub fn Export.rename(mut e: Export, from: str, to: str, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    let node = e.find(from) ?? fail std.os.Errno { code: std.os.ENOENT }
+    if from == to { return }
+    if to.starts_with("$from/") { fail std.os.Errno { code: std.os.EINVAL } }
+    // macOS moves and removes `._` files itself, after it has renamed, and loses
+    // the attributes if one is not where it left it. So they are left alone.
+    if e.find(to) is .Some(old) { e.take_out(to, old.kind == DIR)? }
+    e.own_tree(from, mut cache)?
+    e.own_dirs(parent_of(to))?
+    std.sys.Fs.rename(join(e.upper, from), join(e.upper, to))?
+    // A folder must not come to show what was below where it now is.
+    if node.kind == DIR && (e.kids.contains(to) || e.lent(to).is_some()) { e.remember_gone(to)? }
+    if e.find(from).is_some() { e.remember_gone(from)? }
+    e.moved(from, to)
+    e.touch(parent_of(from))?
+    e.touch(parent_of(to))?
+    // Until its `._` file has followed, that one is still not shown.
+    e.note_dropped(from)?
+}

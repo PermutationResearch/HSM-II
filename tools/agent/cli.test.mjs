@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+import { PTY } from "./chat-bench.mjs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -295,27 +296,29 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const words = more.words
+    ? [...more.words, "--engine", "local", "--model", "m", "--url", url]
+    : resume
+      ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
+      : [
+          "run",
+          "--engine",
+          "local",
+          "--model",
+          "m",
+          "--url",
+          url,
+          "--dir",
+          l.src,
+          "--check",
+          check,
+          ...(more.args ?? []),
+          "Change the greeting",
+        ];
+  // In a terminal of its own, as in a tab the person has left to it.
   const child = spawn(
-    BIN,
-    more.words
-      ? [...more.words, "--engine", "local", "--model", "m", "--url", url]
-      : resume
-        ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
-        : [
-            "run",
-            "--engine",
-            "local",
-            "--model",
-            "m",
-            "--url",
-            url,
-            "--dir",
-            l.src,
-            "--check",
-            check,
-            ...(more.args ?? []),
-            "Change the greeting",
-          ],
+    more.terminal ? "python3" : BIN,
+    more.terminal ? ["-c", PTY, "[]", BIN, ...words] : words,
     {
       env: { ...l.env, AGENT_API_KEY: "k-1", ...more.env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -332,6 +335,14 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   const [code] = await once(child, "close");
   return { code, out, err, asked, name: /checkout rm (\S+)/.exec(err)?.[1] };
 }
+
+test("a run that fails tells the terminal it has stopped", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, [], "false", "", { terminal: true });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /\u001b\]99;i=agent:[^\u0007]*o=unfocused;/);
+  assert.ok(r.out.includes(Buffer.from("Agent has stopped").toString("base64")), r.out);
+});
 
 test("a run that passes prints the diff and leaves the folder alone", async (t) => {
   const l = lab(t);

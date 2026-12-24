@@ -2,7 +2,16 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +20,20 @@ import { BIN } from "./shop-bench.mjs";
 
 async function lab(t) {
   const got = [];
+  const thinks = { calls: [], reasoning: "" };
   const server = createServer(async (req, res) => {
     const text = (await req.setEncoding("utf8").toArray()).join("");
     got.push({ head: req.headers, body: JSON.parse(text) });
     res.setHeader("content-type", "text/event-stream");
+    const delta = thinks.calls.shift();
+    if (delta)
+      return res.end(
+        `data: ${JSON.stringify({ choices: [{ delta, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+      );
+    if (thinks.reasoning)
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: thinks.reasoning } }] })}\n\n`,
+      );
     res.end(
       `data: ${JSON.stringify({ choices: [{ delta: { content: "done" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
     );
@@ -65,7 +84,7 @@ async function lab(t) {
   };
   const sent = () => JSON.stringify(got.at(-1).body);
   const tools = () => (got.at(-1).body.tools ?? []).map((x) => x.function.name);
-  return { got, root, work, run, chat, sent, tools };
+  return { got, root, work, env, run, chat, sent, tools, thinks };
 }
 
 test("skills, context files and prompts are chosen for one run", async (t) => {
@@ -179,4 +198,191 @@ test("omp's names for the folder, the model and the limits", async (t) => {
   ]);
   assert.equal(r.code, 0, r.err);
   assert.equal(l.got.at(-1).body.model, "m2");
+});
+
+test("-p takes the question, --goal starts in goal mode, --no-judge changes nothing", async (t) => {
+  const l = await lab(t);
+  let r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "-p",
+    "why so?",
+    "--no-judge",
+    "--no-spotlight",
+  ]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(l.sent(), /why so\?/);
+  assert.equal((await l.run(["chat", "--model", "stand/m", "-p"])).code, 2);
+  await l.run(["chat", "--model", "stand/m", "--goal", "tests pass"]);
+  assert.match(l.sent(), /Work until this is reached[^"]*tests pass/);
+});
+
+test("--smol titles the chat, --no-title does not, --profile picks settings", async (t) => {
+  const l = await lab(t);
+  const models = () => l.got.map((x) => x.body.model);
+  const config = join(l.root, "config/config.json");
+  const kept = JSON.parse(readFileSync(config, "utf8"));
+  writeFileSync(config, JSON.stringify({ ...kept, chat: { titles: "true" } }));
+  await l.chat(["--smol", "stand/small"]);
+  assert.ok(models().includes("small"), String(models()));
+  const before = l.got.length;
+  await l.chat(["--smol", "stand/small", "--no-title"]);
+  assert.ok(!models().slice(before).includes("small"));
+  mkdirSync(join(l.root, "config/profiles"));
+  writeFileSync(join(l.root, "config/profiles/p.json"), '{"think":"high"}');
+  await l.chat(["--profile", "p"]);
+  assert.match(l.sent(), /"reasoning_effort":"high"/);
+});
+
+test("--add-dir, --offline, --no-rules and --tools change what is sent", async (t) => {
+  const l = await lab(t);
+  mkdirSync(join(l.root, "more"));
+  await l.chat(["--add-dir", join(l.root, "more")]);
+  assert.ok(l.sent().includes(join(l.root, "more")));
+  await l.chat(["--web"]);
+  assert.ok(l.tools().includes("web_search"));
+  await l.chat(["--web", "--offline"]);
+  assert.ok(!l.tools().includes("web_search"));
+  mkdirSync(join(l.work, ".agent"), { recursive: true });
+  writeFileSync(join(l.work, ".agent/RULES.md"), "RULE-KEPT-IN-VIEW\n");
+  await l.chat([]);
+  assert.match(l.sent(), /RULE-KEPT-IN-VIEW/);
+  await l.chat(["--no-rules"]);
+  assert.doesNotMatch(l.sent(), /RULE-KEPT-IN-VIEW/);
+});
+
+test("a pack of --plugin-dir and --agent-name choose the rules", async (t) => {
+  const l = await lab(t);
+  mkdirSync(join(l.root, "pack/rules"), { recursive: true });
+  const rule = (name, agents) =>
+    writeFileSync(
+      join(l.root, `pack/rules/${name}.md`),
+      `---\nalwaysApply: true\n${agents}---\nRULE-${name}\n`,
+    );
+  rule("all", "");
+  rule("scout", "agents: scout\n");
+  await l.chat(["--plugin-dir", join(l.root, "pack")]);
+  assert.match(l.sent(), /RULE-all/);
+  assert.doesNotMatch(l.sent(), /RULE-scout/);
+  await l.chat(["--plugin-dir", join(l.root, "pack"), "--agent-name", "scout"]);
+  assert.match(l.sent(), /RULE-scout/);
+});
+
+test("--provider-session-id is the provider's cache key, --no-session keeps nothing", async (t) => {
+  const l = await lab(t);
+  await l.chat(["--provider-session-id", "abc", "--no-session"]);
+  assert.equal(l.got[0].body.prompt_cache_key, "abc");
+  assert.equal((await l.run(["sessions"])).out, "");
+  await l.chat([]);
+  assert.match((await l.run(["sessions"])).out, /chat-/);
+});
+
+test("a chat started at home goes to an empty folder unless --allow-home", async (t) => {
+  const l = await lab(t);
+  const at = (more) =>
+    new Promise((done) => {
+      const child = execFile(
+        BIN,
+        ["chat", "--model", "stand/m", "--say", "hi", ...more],
+        { env: { ...l.env, HOME: l.work, TMPDIR: l.root }, cwd: l.work, timeout: 60_000 },
+        (e, out, err) => done({ out, err }),
+      );
+      child.stdin.end();
+    });
+  await at([]);
+  assert.ok(readdirSync(l.root).some((n) => n.startsWith("agent-home-")));
+  assert.doesNotMatch(l.sent(), /RULE-OF-THE-PROJECT/);
+  await at(["--allow-home"]);
+  assert.match(l.sent(), /RULE-OF-THE-PROJECT/);
+});
+
+test("--hide-thinking hides what the model thought, --print-thoughts shows it", async (t) => {
+  const l = await lab(t);
+  l.thinks.reasoning = "A-PRIVATE-THOUGHT";
+  assert.match((await l.chat([])).out, /A-PRIVATE-THOUGHT/);
+  assert.doesNotMatch((await l.chat(["--hide-thinking"])).out, /A-PRIVATE-THOUGHT/);
+  assert.match((await l.chat(["--print-thoughts"])).out, /A-PRIVATE-THOUGHT/);
+});
+
+test("--auto-approve writes without asking, always-ask does not", async (t) => {
+  const l = await lab(t);
+  const write = (path) => ({
+    tool_calls: [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: { name: "write", arguments: JSON.stringify({ path, content: "x" }) },
+      },
+    ],
+  });
+  l.thinks.calls.push(write("a.txt"));
+  await l.chat(["--auto-approve"]);
+  assert.ok(existsSync(join(l.work, "a.txt")));
+  l.thinks.calls.push(write("b.txt"));
+  await l.chat(["--approval-mode", "always-ask"]);
+  assert.ok(!existsSync(join(l.work, "b.txt")));
+});
+
+test("--export writes a session as a page, --fork and --resume take a path or a start of the name", async (t) => {
+  const l = await lab(t);
+  await l.chat(["--session-id", "0b7c1f3e-0000-4000-8000-000000000002"]);
+  const name = readdirSync(join(l.root, "state")).find((n) => n.startsWith("chat-"));
+  const r = await l.run(["chat", "--export", name]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(readFileSync(join(l.work, `${name}.html`), "utf8"), /<!doctype html>[^]*hello/i);
+  await l.chat(["--fork", name]);
+  assert.equal(readdirSync(join(l.root, "state")).filter((n) => n.startsWith("chat-")).length, 2);
+});
+
+test("--from-claude imports, --no-pty starts commands without a terminal", async (t) => {
+  const l = await lab(t);
+  const r = await l.run(["chat", "--from-claude"], { HOME: l.root });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /claude/i);
+  const call = {
+    tool_calls: [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: {
+          name: "bash",
+          arguments: JSON.stringify({
+            command: "test -t 1 && echo TTY || echo NOTTY",
+            terminal: true,
+          }),
+        },
+      },
+    ],
+  };
+  l.thinks.calls.push(call);
+  await l.chat(["--auto-approve"]);
+  assert.match(l.sent(), /"content":"TTY/);
+  l.thinks.calls.push(call);
+  await l.chat(["--auto-approve", "--no-pty"]);
+  assert.match(l.sent(), /"content":"NOTTY/);
+});
+
+test("commit asks the model to commit, with the context, and a dry run changes nothing", async (t) => {
+  const l = await lab(t);
+  const ran = await l.run(["commit", "--model", "stand/m", "-c", "the reason", "--no-changelog"]);
+  assert.equal(ran.code, 0, ran.err + ran.out);
+  assert.match(l.sent(), /Commit what has changed here[^]*Leave CHANGELOG files[^]*the reason/);
+  l.thinks.calls.push({
+    tool_calls: [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: { name: "write", arguments: '{"path":"made.txt","content":"x"}' },
+      },
+    ],
+  });
+  const dry = await l.run(["commit", "--model", "stand/m", "--dry-run"]);
+  assert.equal(dry.code, 0, dry.err + dry.out);
+  assert.match(l.sent(), /Commit nothing/);
+  assert.ok(!existsSync(join(l.work, "made.txt")));
+  assert.equal((await l.run(["commit", "--legacy"])).code, 2);
 });

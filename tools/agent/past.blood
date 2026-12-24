@@ -43,6 +43,9 @@ pub struct Exchange {
 
 pub fn kept_of(name: str) -> Kept needs { Machine } fails { Failed } {
     if name.contains("/") || !name.starts_with("chat-") { fail Failed { why: "give the name of a chat, such as chat-20261223-101500-321, or `last`" } }
+    // One that `gc` put away comes back when it is named.
+    let put_away = std.path.join(std.path.join(std.path.parent(desk_of(name)) ?? ".", "archive"), name)
+    if (std.sys.Fs.exists(put_away) ?? false) && !(std.sys.Fs.exists(desk_of(name)) ?? true) { let _ = try std.sys.Fs.rename(put_away, desk_of(name)) }
     std.json.decode<Kept>(std.sys.Fs.read_text(std.path.join(desk_of(name), "chat.json")) ?? fail Failed { why: "there is no chat $name" }) ?? fail Failed { why: "the record of $name is not understood" }
 }
 

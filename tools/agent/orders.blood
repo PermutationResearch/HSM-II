@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 88] = [
+priv const ORDERS: [(str, str); 89] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -37,7 +37,7 @@ priv const ORDERS: [(str, str); 88] = [
     ("/copy", "copy the last answer; /copy all for the whole chat"),
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
-    ("/links", "the links of extensions in the replies; also alt-o"),
+    ("/links", "open a link of the replies; also alt-o"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
     ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
     ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
@@ -46,6 +46,7 @@ priv const ORDERS: [(str, str); 88] = [
     ("/forget", "forget what you allowed for good"),
     ("/web", "let the model search and read the web, on or off"),
     ("/computer", "whether the model may see and drive your desktop: on, off, or how it stands"),
+    ("/browser", "whether the browser shows its window: visible, headless, or how it stands"),
     ("/add", "let the tools change another folder too"),
     ("/move", "go on in another folder, with a summary"),
     ("/context", "what fills the model's memory"),
@@ -286,7 +287,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(all[all.len() - 1].asked, mut v)?
         },
         "/diff" => { t.by_hand("git --no-pager diff --color=always HEAD ${if rest.is_empty() { "" } else { "-- ${quoted(rest)}" }}; git ls-files -o --exclude-standard | sed 's/^/new: /'", v)? },
-        "/links" => t.links(mut v)?,
+        "/links" => t.links(rest, mut v)?,
         "/todo" => { let s = t.shop.steps(); v.say(if s.items.is_empty() { "${DIM}no list$OFF\n" } else { s.shown() })? },
         "/jobs" => {
             if rest.starts_with("stop ") { v.say("${plain(t.shop.job("{\"action\":\"stop\",\"name\":${std.json.encode(std.text.trim(rest[5..rest.len()]))}}")?)}\n")?; return .Stay }
@@ -330,6 +331,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/forget" => { let l = t.shop.leaves(); l.given = []; t.shop.keep_leaves(l)?; v.say("${DIM}forgotten$OFF\n")? },
         "/computer" => v.say("$DIM${t.shop.desktop_order(rest)?}$OFF\n")?,
+        "/browser" => v.say("$DIM${t.shop.browser_order(rest)?}$OFF\n")?,
         "/web" => {
             t.kept.web = if rest == "on" { true } else if rest == "off" { false } else { !t.kept.web }
             t.shop.web = t.kept.web

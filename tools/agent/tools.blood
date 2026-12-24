@@ -29,9 +29,11 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     s.permit(name, input)?
     wait_if_paused()?
     let leave = s.ask(id, name, input)?
+    s.debug_idle(mut far)
     let theirs = ext_has_tool(desk, name)
     if theirs && s.looking { fail Failed { why: "this is plan mode: the tools of extensions are off" } }
     let went = try { if theirs { ext_tool(desk, id, name, input)? } else { s.perform(name, input, mut far)? } }
+    if name == "debug" { far.debug_used() }
     let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
     let picture = said.starts_with(PICTURE)
     let text = if picture { said } else { hidden(said) }
@@ -56,6 +58,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         "bash" => {
             let a = given<Bash>(name, input)?
             if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
+            if a.terminal && !settings(s.root, "")?.on_or("bash", "pty", true) { a.terminal = false }
             if a.background { let name = s.begin_job(a.command, a.name, a.terminal, a.stays, a.ready, a.notify)?; return "started as $name; `job` shows its output" }
             if a.terminal && Person.there() { return s.with_person(a.command)? }
             let most = (knob_number(s.root, "tools", "artifactMaxBytes", 16.0) * 1_048_576.0).to_u64()

@@ -55,6 +55,7 @@ pub fn Places.next_snap(p: Places) -> u64 needs { Disk } fails { Refused, std.sy
 /// record goes last, so that a stopped removal can be repeated.
 pub fn Places.retire(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
     let own = std.path.join(p.state, r.name)
+    if r.lazy { p.detach_lazy(r)? }
     if r.snaps.is_empty() {
         discard(p.work, r.path)?
         std.sys.Fs.remove_tree(own)?
@@ -69,6 +70,7 @@ pub fn Places.retire(p: Places, r: Record) needs { Disk } fails { Refused, std.s
     let done = call(["--git-dir=$store", "pack-objects", "-q", "--revs", std.path.join(store, "objects/pack/kept")], "", wanted, false)?
     if done.0 != 0 { fail Refused { why: "cannot keep the snapshots of ${r.name}: ${std.text.trim(done.2)}" } }
     discard(p.work, r.path)?
+    if r.lazy { std.sys.Fs.remove_tree(p.upper(r.name))? }
     std.sys.Fs.rename(own, std.path.join(p.state, "$KEPT${std.sys.Clock.wall().ns}"))?
     p.note("rm", r.name)?
 }

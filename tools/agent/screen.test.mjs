@@ -1,6 +1,6 @@
 // How the screen and its keys follow the settings.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lab } from "./chat-bench.mjs";
@@ -186,4 +186,71 @@ test("a rule of a pack with a condition stops the answer that breaks it", async 
   assert.equal(l.asked.length, 2, r.err + r.out);
   assert.match(JSON.stringify(l.asked[1].body.messages), /Use let, never var/);
   assert.doesNotMatch(JSON.stringify(l.asked[0].body.messages), /Use let, never var/);
+});
+
+const noted = (l, name) => {
+  writeFileSync(
+    join(l.root, `${name}.ts`),
+    `import { writeFileSync } from "node:fs";
+export default () => writeFileSync(${JSON.stringify(join(l.root, "loaded-"))} + "${name}", "");`,
+  );
+  return join(l.root, `${name}.ts`);
+};
+
+test("--hook loads like -e, and --trusted-extension loads exactly its files", async (t) => {
+  const l = await lab(t, []);
+  mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "extensions", "found.ts"),
+    readFileSync(noted(l, "found"), "utf8"),
+  );
+  const end = [["› ", String.fromCharCode(4)]];
+  const loaded = (name) => existsSync(join(l.root, `loaded-${name}`));
+  await l.type([...end], "--hook", noted(l, "hooked"));
+  assert.deepEqual([loaded("hooked"), loaded("found")], [true, true]);
+  rmSync(join(l.root, "loaded-found"));
+  const exact = await l.type([...end], "--trusted-extension", noted(l, "trusted"));
+  assert.deepEqual([loaded("trusted"), loaded("found")], [true, false], exact.err + exact.out);
+  const both = await l.pipe(
+    "",
+    "--trusted-extension",
+    noted(l, "trusted"),
+    "-e",
+    noted(l, "hooked"),
+  );
+  assert.notEqual(both.code, 0);
+  assert.match(both.err + both.out, /cannot go with/);
+  const gone = await l.pipe("", "--trusted-extension", join(l.root, "none.ts"));
+  assert.match(gone.err + gone.out, /full path of a file/);
+});
+
+test("--motion, --spinner-interval and --hide-thinking", async (t) => {
+  const step = { think: "quiet-musing", say: "answer" };
+  const l = await lab(t, [step, step]);
+  const ask = () => [
+    ["› ", "hi" + String.fromCharCode(13)],
+    ["answer", String.fromCharCode(4)],
+  ];
+  settings(l, { chat: { hide_thinking: false } });
+  const still = await l.type(ask(), "--motion", "none", "--hide-thinking");
+  assert.match(still.out, /. 0s . Ctrl-C/);
+  assert.ok(still.out.includes(String.fromCharCode(0xb7) + " 0s"), still.out);
+  assert.doesNotMatch(still.out, /quiet-musing.*\n/);
+  const zero = await l.type(ask(), "--spinner-interval", "0", "--max-fps", "5");
+  assert.ok(zero.out.includes(String.fromCharCode(0xb7) + " 0s"), zero.out);
+  assert.match(zero.out, /quiet-musing/);
+});
+
+test("token, rate and cache segments, and the arrows of a Nerd font", async (t) => {
+  const l = await lab(t, [{ say: "answer" }]);
+  settings(l, {
+    symbolPreset: "nerd",
+    statusLine: { leftSegments: ["token_in", "token_out", "cache_read", "cache_hit"], rightSegments: [], separator: "powerline" },
+  });
+  const r = await l.type([
+    ["› ", "hi" + String.fromCharCode(13)],
+    ["answer", ""],
+    ["cached", String.fromCharCode(4)],
+  ]);
+  assert.ok(r.out.includes("in 100  out 7  cached 60  60% cached"), r.err + r.out);
 });

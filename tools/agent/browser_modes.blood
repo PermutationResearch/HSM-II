@@ -1,0 +1,223 @@
+namespace agent
+
+// Which browser an `open` gets where the call names none, the person's choices
+// about our tabs, and cmux's browser.
+
+/// An on/off choice that a variable of the environment, `0` or `1`, overrides.
+priv fn switched(set: Settings, key: str, variable: str, usual: bool) -> bool needs { std.sys.Env } {
+    match std.sys.Env.var(variable) ?? "" {
+        "0" => false,
+        "1" | "only" => true,
+        _ => match set.value("browser", key) { .Some(v) => v.as_bool() ?? usual, .None => usual },
+    }
+}
+
+/// `~/` is the person's home.
+priv fn home_path(path: str) -> str needs { std.sys.Env } {
+    if path.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", path[2..path.len()].clone()) } else { path.clone() }
+}
+
+/// The configured debugging endpoint, or nothing.
+pub fn Shop.cdp_url(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } { std.text.trim(settings(s.root, "")?.word("", "browser", "cdpUrl", "")) }
+
+/// Settles `app` for a call: what it names, or for a new tab the person's
+/// choice. Gives back a note where a choice could not be followed. `app` ends
+/// as `webkit`, `cmux`, `attached`, `relay`, an address, a program, or empty
+/// for our own Chrome.
+pub fn Shop.choose_browser(s: Shop, mut a: Act, held: bool) -> str needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let only = (std.sys.Env.var("AGENT_BROWSER_RELAY") ?? "") == "only"
+    if only && !a.app.is_empty() && a.app != "relay" { fail Failed { why: "only your own Chrome through the relay is open here (AGENT_BROWSER_RELAY=only)" } }
+    if a.app == "tern" { fail Failed { why: "there is no tern browser here: how Tern is driven is its maker's own" } }
+    let named = a.app.clone()
+    if one_of(["auto", "own", "chromium"], named) { a.app = "" }
+    if held || a.action != "open" || !one_of(["", "auto"], named) { return "" }
+    let notes: str = ""
+    let whole = s.network is .All
+    if named.is_empty() && switched(set, "relay", "AGENT_BROWSER_RELAY", false) {
+        if whole || only { a.app = "relay"; return "" }
+        notes = "browser.relay needs the network `all`, so this is our own browser"
+    }
+    let cdp = s.cdp_url()?
+    if !cdp.is_empty() {
+        if whole { a.app = cdp; return "" }
+        notes = "browser.cdpUrl needs the network `all`, so this is our own browser"
+    }
+    if switched(set, "cmux", "AGENT_BROWSER_CMUX", false) && whole && !cmux_socket().is_empty() { a.app = "cmux" }
+    else if switched(set, "webkit", "AGENT_BROWSER_WEBKIT", false) && !s.webkit_driver()?.is_empty() { a.app = "webkit" }
+    notes
+}
+
+/// The WebDriver of a WebKit: what the person names (a program, or a folder
+/// that holds one), else one that is installed.
+pub fn Shop.webkit_driver(s: Shop) -> str needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    if (std.sys.Env.var("AGENT_BROWSER_WEBKIT") ?? "") == "0" { return "" }
+    let given = home_path(std.sys.Env.var("AGENT_BROWSER_WEBKIT_PATH") ?? set.word("", "browser", "webkitPath", ""))
+    let names: [str; 2] = ["WPEWebDriver", "WebKitWebDriver"]
+    if !given.is_empty() {
+        for name in names { let inside = std.path.join(given, name); if std.sys.Fs.exists(inside) ?? false { return inside } }
+        return given
+    }
+    for name in names { if std.sys.which(name, .AllowScripts) is .Some(found) { return found } }
+    if !std.os.linux() && (std.sys.Fs.exists("/usr/bin/safaridriver") ?? false) { return "/usr/bin/safaridriver" }
+    ""
+}
+
+/// Where a screenshot with no path of its own is also kept.
+pub fn Shop.screenshot_folder(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } { home_path(settings(s.root, "")?.word("", "browser", "screenshotDir", "")) }
+
+/// Writes a picture of the page into browser.screenshotDir.
+pub fn Shop.keep_picture(s: Shop, coded: str, kind: str) needs { Machine } fails { Failed } {
+    let folder = s.screenshot_folder()?
+    if folder.is_empty() { return }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(coded), .Standard) ?? fail Failed { why: "the browser gave no picture" }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "shot-${std.sys.Clock.wall().ns}.$kind"), bytes)?
+    } catch { std.sys.IoError { kind: why, .. } => fail Failed { why: "cannot write to browser.screenshotDir: ${why.message()}" } }
+}
+
+/// Whether our own Chrome shows a window.
+pub fn Shop.headless(s: Shop, headed: Option<bool>) -> bool needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if headed is .Some(shown) { return !shown }
+    match settings(s.root, "")?.value("browser", "headless") { .Some(v) => v.as_bool() ?? true, .None => true }
+}
+
+/// `/browser`: whether our Chrome shows its window, or the person's word on
+/// it. A browser that runs is ended, so the next call starts it the new way.
+pub fn Shop.browser_order(s: Shop, word: str) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
+    match word {
+        "visible" | "headless" => {
+            try { let _ = configure("browser.headless", "${word == "headless"}", false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write the settings: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+            s.quit_browser()?
+        },
+        "" | "status" => {},
+        _ => fail Failed { why: "it is /browser visible, headless or status" },
+    }
+    "the browser's window is ${if s.headless(.None)? { "hidden" } else { "shown" }}"
+}
+
+/// Whether the browser that was started shows no window.
+pub fn Shop.runs_hidden(s: Shop) -> bool needs { std.sys.Fs } { !(file_text(std.path.join(s.browser_folder(), "rule")) ?? "").ends_with("false") }
+
+/// Seconds a tab of ours may lie unused before it is closed; 0 is never.
+pub fn Shop.tab_idle_seconds(s: Shop) -> u64 needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    std.num.max(settings(s.root, "")?.number(-1.0, "browser", "idleCloseSec", 1800.0), 0.0).to_u64()
+}
+
+/// The keeper closes a tab by when it was last marked here.
+pub fn Shop.mark_used(s: Shop, target: str) needs { Machine } fails { Failed } {
+    let folder = std.path.join(s.browser_folder(), "used")
+    try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(std.path.join(folder, target), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+/// The turn is over: our hidden tabs stop running until they are used again,
+/// so an animated page costs nothing meanwhile.
+pub fn Shop.freeze_tabs(s: Shop) needs { Machine } {
+    let set = settings(s.root, "") ?? return
+    let wanted = match set.value("browser", "freezeOnTurnEnd") { .Some(v) => v.as_bool() ?? true, .None => true }
+    let folder = s.browser_folder()
+    if !wanted || !(std.sys.Fs.exists(std.path.join(folder, "ports")) ?? false) || !s.runs_hidden() { return }
+    let kept = prefs_of(folder)
+    let frozen: Vec<str> = []
+    for target in s.own_tabs() {
+        if kept.of_tab(target).persist { continue }
+        let done = try s.order(target, "Page.setWebLifecycleState", "{\"state\":\"frozen\"}")
+        if done is .Ok(_) { frozen.push(target.clone()) }
+    }
+    if !frozen.is_empty() { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "frozen"), std.text.join(frozen, "\n")) }
+}
+
+/// Before a tab is used again.
+pub fn Shop.thaw_tabs(s: Shop) needs { Machine } {
+    let file = std.path.join(s.browser_folder(), "frozen")
+    for target in std.text.lines(file_text(file) ?? "") { let _ = try s.order(target, "Page.setWebLifecycleState", "{\"state\":\"active\"}") }
+    let _ = try std.sys.Fs.remove(file)
+}
+
+priv fn cmux_socket() -> str needs { std.sys.Fs, std.sys.Env } {
+    if (std.sys.Env.var("AGENT_BROWSER_CMUX") ?? "") == "0" { return "" }
+    let at = std.sys.Env.var("CMUX_SOCKET_PATH") ?? "/tmp/cmux.sock"
+    if std.sys.Fs.exists(at) ?? false { at } else { "" }
+}
+
+@derive(std.Json)
+priv struct Surface { name: str, id: str }
+
+priv fn Shop.surfaces(s: Shop) -> Vec<Surface> needs { std.sys.Fs } {
+    std.json.decode<Vec<Surface>>(file_text(std.path.join(s.browser_folder(), "cmux.json")) ?? "[]") ?? []
+}
+
+priv fn Shop.keep_surfaces(s: Shop, all: Vec<Surface>) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.make_dir_all(s.browser_folder())?; std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), "cmux.json"), std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+/// Whether this name is a tab of cmux.
+pub fn Shop.in_cmux(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces() { if x.name == name { return true } }; false }
+
+/// One action in cmux's browser, through its command line.
+pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Failed } {
+    if !(s.network is .All) { fail Failed { why: "cmux's browser is not held by our network rule, so it needs the network `all`" } }
+    if cmux_socket().is_empty() { fail Failed { why: "there is no cmux here: its socket is not there" } }
+    s.person_allows("cmux's browser")?
+    let program = std.sys.Env.var("AGENT_CMUX") ?? "cmux"
+    let all = s.surfaces()
+    let at = std.Vec.find_index(all) { x => x.name == a.name }
+    if at is .None {
+        if a.action != "open" { fail Failed { why: "there is no tab ${a.name}; `open` it first" } }
+        let said = desk_run([program.clone(), "browser", "open", if a.url.is_empty() { "about:blank" } else { a.url.clone() }])?
+        let id: str = ""
+        for word in std.text.split_whitespace(said) { if word.contains("surface:") { id = word[std.text.find(word, "surface:") ?? 0..word.len()].clone(); break } }
+        if id.is_empty() { fail Failed { why: "cmux named no surface: ${clip(said, 300)}" } }
+        all.push(Surface { name: a.name.clone(), id: id.clone() })
+        s.keep_surfaces(all)?
+        return "tab ${a.name}: $id in cmux"
+    }
+    let i = match at { .Some(i) => i, .None => 0 }
+    let id = all[i].id.clone()
+    let words: Vec<str> = [program.clone(), "browser", id.clone()]
+    let sel = a.selector.clone()
+    match a.action {
+        "close" => {
+            let _ = desk_run([program, "browser", "tab", "close", id])?
+            let _ = try all.remove(i)
+            s.keep_surfaces(all)?
+            return "closed ${a.name}"
+        },
+        "open" => { if a.url.is_empty() { return "tab ${a.name}: $id in cmux" }; words.push("navigate"); words.push(a.url.clone()) },
+        "back" | "forward" | "reload" | "url" => words.push(a.action.clone()),
+        "observe" | "aria_snapshot" => { words.push("snapshot"); words.push("--interactive") },
+        "click" | "dblclick" | "hover" | "focus" | "check" | "uncheck" => { words.push(a.action.clone()); words.push(sel) },
+        "scroll_into_view" => { words.push("scroll-into-view"); words.push(sel) },
+        "type" => { words.push("type"); words.push(sel); words.push(a.text.clone()) },
+        "fill" => { words.push("fill"); words.push(sel); words.push("--text"); words.push(a.text.clone()) },
+        "press" => { words.push("press"); words.push(a.key.clone()) },
+        "select" => { words.push("select"); words.push(sel); words.push(if a.values.is_empty() { "" } else { a.values[0].clone() }) },
+        "scroll" => { for w in ["scroll", "--dx", "${a.dx}", "--dy", "${a.dy}"] { words.push(w.clone()) } },
+        "wait" => {
+            words.push("wait")
+            if !a.text.is_empty() { words.push("--text"); words.push(a.text.clone()) } else if !a.url.is_empty() { words.push("--url-contains"); words.push(a.url.clone()) } else { words.push("--selector"); words.push(sel) }
+            words.push("--timeout-ms"); words.push("${std.num.clamp(a.timeout_seconds, 1, 300) * 1000}")
+        },
+        "evaluate" => { words.push("eval"); words.push(a.script.clone()) },
+        "title" => { words.push("get"); words.push("title") },
+        "text" | "html" | "value" | "count" | "box" | "styles" => { words.push("get"); words.push(a.action.clone()); words.push(if sel.is_empty() { "html" } else { sel }) },
+        "attr" => { words.push("get"); words.push("attr"); words.push(sel); words.push(a.key.clone()) },
+        "console" | "errors" => { words.push(a.action.clone()); words.push("list") },
+        "cookies" => { words.push("cookies"); words.push("get") },
+        "screenshot" => {
+            let out = std.path.join(s.scratch, ".cmux-${std.sys.Clock.wall().ns}.png")
+            words.push("screenshot"); words.push("--out"); words.push(out.clone())
+            let _ = desk_run(words)?
+            let data = std.text.replace(desk_run(["/usr/bin/base64", "-i", out.clone()])?, "\n", "")
+            let _ = try std.sys.Fs.remove(out)
+            s.keep_picture(data, "png")?
+            if a.path.is_empty() { return "${PICTURE}image/png $data" }
+            s.put_coded(data, a.path)?
+            return "wrote ${a.path}"
+        },
+        _ => fail Failed { why: "cmux's browser cannot ${a.action}; open the tab with app chromium" },
+    }
+    s.shown(desk_run(words)?, 30_000)?
+}

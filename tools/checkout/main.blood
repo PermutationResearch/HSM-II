@@ -1,7 +1,7 @@
 namespace checkout
 
 @derive(std.Json)
-priv struct Listed { name: str, path: str, source: str, created: str, dirty: bool }
+pub struct Listed { name: str, path: str, source: str, created: str, dirty: bool }
 
 @derive(std.Json)
 pub struct Named { pub path: str, pub status: str }
@@ -15,36 +15,75 @@ pub fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 pub fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.path}" for c in changes], "\n") }
 
+/// From about here a mounted checkout is the slower one to read through.
+priv const MANY_FILES: u64 = 5000
+
 priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
 
 priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if json { say("{\"snapshots\":${std.json.encode(snaps)}}")? } else { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? } }
 }
 
-priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
+priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { Refused, std.sys.IoError } {
     // Before `places`, which makes the folders.
     if c.command is .Version {
-        // As in package.blood.
-        say(if c.json { "{\"version\":\"0.1.0\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout 0.1.0, built with blood 0.0.19" })?
+        say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
         return 0
     }
+    // Git runs this from inside a server that is waiting for its answer, so it
+    // must not ask the server anything.
+    if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
     let p = places(c.mount, c.state)?
+    // What the server holds of small writes has to be in the folders before
+    // anything here reads them.
+    if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) { let _ = p.control("flush") }
     match c.command {
         .Version => {},
+        .Update { check } => p.update(check)?,
+        .Serve { action, memory, write_memory } => {
+            let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
+            if write_memory is .Some(m) { p.write_memory = size_of(m)? }
+            return p.serve_command(action, limit, c.json)?
+        },
+        .Status => { return p.serve_command("status", p.memory, c.json)? },
+        .Start => { return p.serve_command("start", p.memory, c.json)? },
+        .Stop => { return p.serve_command("stop", p.memory, c.json)? },
+        .Restart => { return p.serve_command("restart", p.memory, c.json)? },
+        .Ctl { op, arg } => say(p.ctl(op, arg)?)?,
+        .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
+        .Smb { what, listen } => p.smb(what, listen)?,
+        .Unmount { dir } => p.unmount(dir)?,
         .Subscribe => p.subscribe()?,
-        .New { dir, name, rev, with, from, take, rule } => {
-            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone() })?
+        .Share { checkout, to, rw } => {
+            let _ = p.record(checkout)?
+            match to {
+                .Some(there) => p.attach_there(checkout, there, .None, !rw)?,
+                .None => p.share(checkout, rw)?,
+            }
+        },
+        .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,
+        .Link { host, remote_bin } => p.link(host, remote_bin)?,
+        .Unlink { host } => p.unlink(host)?,
+        .New { dir, name, rev, with, from, take, rule, lazy, copy } => {
+            if p.linked(dir)? is .Some(found) {
+                let r = p.open_linked(found.0, found.1, name.clone())?
+                say(if c.json { "{\"checkout\":${std.json.encode(listed(r, false))}}" } else { "${r.name}  <-  ${r.source}\n  ${r.path}" })?
+                return 0
+            }
+            let made = p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone(), lazy }, copy)?
             let r = made.record
             if c.json {
                 say("{\"checkout\":${std.json.encode(listed(r, false))},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
             } else {
                 say("${r.name}  <-  ${r.source}\n  ${r.path}\n  ${made.files} files, ${made.caches} package folders")?
                 if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
+                if r.lazy && made.files > MANY_FILES { std.sys.Stdio.eprintln("${made.files} tracked files: `--copy` takes longer to open, and reads them several times faster than this mount") }
             }
         },
-        .Diff { name, patch, binary, since } => {
+        .Diff { name, patch, binary, snapshot, since } => {
             let r = p.find(name)?.clone()
-            if since is .Some(id) { r.base = r.at(id)?.tree }
+            let from: Option<u64> = match since { .Some(n) => .Some(n), .None => snapshot }
+            if from is .Some(id) { r.base = r.at(id)?.tree }
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if patch || binary { p.patch(r, binary)?; return 0 }
@@ -52,12 +91,16 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
             say(if c.json { "{\"changes\":${std.json.encode(named(done.1))},\"kept_in_checkout\":${done.2}}" } else { lines_of(done.1) })?
             if done.2 > 0 && !c.json { std.sys.Stdio.eprintln("${done.2} changed in .beads, which stay in the checkout") }
         },
+        .LinkServe { name, socket } => p.link_serve(name, socket)?,
+        .LinkPipe { .. } => {},
+        .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
+        .Receive { name, source, socket, tree, listing } => p.receive(name, source, socket, tree, listing)?,
         .Tree { name } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             let store = p.store(name)
-            let tree = p.repo(r).snapshot()?
+            let tree = p.snapshot(r)?
             say(if c.json { "{\"store\":${std.json.encode(store)},\"tree\":\"$tree\"}" } else { "$store $tree" })?
         },
         .Apply { name, dry_run, force, branch } => {
@@ -87,26 +130,32 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
             } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { say(lines_of(done.written))? }
             if stuck { return 1 }
         },
-        .Snap { name, label } => {
+        .Snap { name, label, wait } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             let made = p.snap(r, label.clone())?
             say(if c.json { std.json.encode(made) } else { "${made.id}" })?
         },
-        .Fork { from, name, at } => {
+        .Fork { from, to, name, label, at } => {
             let r = p.find(from)?
             let lock = hold(std.path.join(p.state, "$from/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
-            let made = p.fork(r, name, at)?
+            if label is .Some(_) && at is .Some(_) { fail Refused { why: "-m labels a new snapshot, --at names an old one: give one of them" } }
+            let start: Option<u64> = if label is .Some(text) { .Some(p.snap(r, text.clone())?.id) } else { at }
+            let made = p.fork(p.find(from)?, match name { .Some(n) => Option.Some(n.clone()), .None => to.clone() }, start)?
             say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
         },
-        .Run { dir, rev, with, name, take, rule, keep, on, words } => {
+        .Run { dir, rev, with, name, take, rule, keep, on, lazy, copy, words } => {
             if words.is_empty() { fail Refused { why: "say what to run: checkout run -- COMMAND" } }
             // From here on, being stopped must not leave the checkout behind.
             let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
             defer { let _ = try std.sys.Signals.close(move watch) }
-            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone() })?.record
+            let made = match p.linked(dir)? {
+                .Some(found) => p.open_linked(found.0, found.1, name.clone())?,
+                // Another machine gets all the files, so nothing is gained by a mount.
+                .None => p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone(), lazy }, copy || (on.is_some() && !lazy))?.record,
+            }
             if on is .Some(host) { return p.run_on(made, host, words, keep, watch)? }
             let code = try attend(words, made.path, watch)
             // The command may have taken snapshots, which outlive it.
@@ -145,13 +194,13 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
                 for l in found { say("${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}\n  ${l.path}")? }
             }
         },
-        .Plan { within, rule } => p.plan(within, rule, c.json)?,
-        .Send { words, name } => {
+        .Plan { within, rule, on } => p.plan(within, rule, on, c.json)?,
+        .Send { words, name, copy } => {
             if words.is_empty() || words.len() > 2 { fail Refused { why: "checkout send [DIR|CHECKOUT] HOST[:PATH]" } }
             let within = if words.len() == 2 { words[0].clone() } else { "." }
-            p.send(within, words[words.len() - 1], name, c.json)?
+            p.send(within, words[words.len() - 1], name, copy, c.json)?
         },
-        .Attach { within, to, name } => p.send(within, to, name, c.json)?,
+        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, false, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
         .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,
@@ -161,7 +210,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
         .Glob { pattern, within, kind, limit, mtime } => p.glob(pattern, within, kind.clone(), limit, mtime, c.json)?,
         .Drop { snapshot } => p.release(snapshot)?,
         .Rm { name, force } => {
-            let r = p.find(name)?
+            let r = p.record(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if !force {
@@ -175,11 +224,49 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Mac, std.tasks.Tasks = std.tasks.PoolTasks } { try { run(cli.parse<Cli>(std.os.args())?)? } catch {
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+    provide { Mac, Passing, std.tasks.Tasks = std.tasks.PoolTasks } { try { run(cli.parse<Cli>(std.os.args())?)? } catch {
         Refused { why, exit } => { std.sys.Stdio.eprintln("checkout: $why"); exit },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("checkout: ${kind.message()}"); 1 },
         u => cli.report(u),
     } }
+}
+
+priv fn needed(arg: Option<str>, what: str) -> str fails { Refused } {
+    match arg { .Some(a) => a.clone(), .None => fail Refused { why: "checkout mesh $what" } }
+}
+
+/// `checkout mesh ACTION`. The last five are what members run on each other.
+priv fn Places.mesh_command(p: Places, action: str, arg: Option<str>, at: Option<str>, direct: str, name: Option<str>, listen: str, json: bool) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let called = match name { .Some(n) => n.clone(), .None => host_name()? }
+    match action {
+        "up" => { let _ = p.joined()?; p.mesh_up()? },
+        "relay" => relay(listen)?,
+        "setup" => p.setup(match at { .Some(a) => a.clone(), .None => match p.me()? { .Some(m) => m.relay.clone(), .None => fail Refused { why: "checkout mesh setup --relay ADDRESS:PORT, or --relay off --direct ADDRESS:PORT" } } }, called, direct)?,
+        "join" => p.join_mesh(needed(arg, "join TOKEN")?, called, direct)?,
+        "ls" => p.list_mesh(json)?,
+        "rm" => p.remove_member(needed(arg, "rm MEMBER")?)?,
+        "leave" => p.leave()?,
+        "run" => p.mesh_run()?,
+        "down" => p.mesh_down(),
+        "admit" => p.admit(needed(arg, "admit TICKET")?)?,
+        "members" => say(read(p.mesh_file("members"))?)?,
+        "forget" => p.expel(needed(arg, "forget MEMBER")?, false)?,
+        "sync" => p.sync()?,
+        "accept" => {
+            let got = try std.sys.Stdio.read_all_bytes(1048576)?.to_str()
+            p.accept(match got { .Ok(t) => t.clone(), .Err(_) => fail Refused { why: "not a list of members" } })?
+        },
+        _ => fail Refused { why: "checkout mesh setup|join|ls|rm|leave|up|down|relay" },
+    }
+}
+
+/// The short name of this machine, to join a mesh under.
+priv fn host_name() -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    if std.sys.Env.var("HOSTNAME") is .Some(set) { return set.clone() }
+    let cmd = std.sys.command("hostname")
+    cmd.stdout = .Capture
+    let done = std.sys.Process.run_status(cmd)?
+    std.text.split(std.text.trim(done.stdout), ".")[0].clone()
 }

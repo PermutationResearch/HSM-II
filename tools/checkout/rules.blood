@@ -47,7 +47,8 @@ pub fn rules_of(source: str, given: Vec<str>) -> Vec<Rule> needs { Disk } fails 
 priv fn add_lines(mut out: Vec<Rule>, lines: Vec<str>, file: str) fails { Refused } {
     for line in lines {
         let text = std.text.trim(line)
-        if !text.is_empty() && !text.starts_with("#") { out.push(rule(text, file)?) }
+        // `open:` says how `new` opens the folder; `prefers_copy` reads it.
+        if !text.is_empty() && !text.starts_with("#") && !text.starts_with("open:") { out.push(rule(text, file)?) }
     }
 }
 

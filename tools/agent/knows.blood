@@ -86,10 +86,11 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
 
 /// The rules of a pack: one that always holds is given whole; the others are
 /// named, with what they are about, to be read when they fit.
-priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs } {
+priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
     let listed: str = ""
     for f in pack_rules(pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
+        if !rule_for_agent(text) { continue }
         // One with a `condition` is said when it is broken, and not before.
         if !head_value(text, "condition").is_empty() { continue }
         if head_value(text, "alwaysApply") == "true" { out.push("\n\nA rule of a pack, from $f:\n\n${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}"); continue }
@@ -169,6 +170,16 @@ pub struct Skill {
     pub own: bool = false
 }
 
+/// A rule with `agents: a, b` is only for those, by the name `--agent-name`
+/// gives this one.
+priv fn rule_for_agent(text: str) -> bool needs { std.sys.Env } {
+    let listed = std.text.trim_matches(head_value(text, "agents"), "[]")
+    if listed.is_empty() { return true }
+    let me = std.sys.Env.var("AGENT_NAME") ?? "main"
+    for one in std.text.split(listed, ",") { if std.text.trim_matches(std.text.trim(one), "\"'") == me { return true } }
+    false
+}
+
 /// One value from the head of a file.
 /// The rules of packs that have a `condition`, as patterns and what to say.
 pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
@@ -178,7 +189,7 @@ pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
             let text = std.sys.Fs.read_text(f) ?? continue
             let when = std.text.trim_matches(head_value(text, "condition"), "'")
             // Between double quotes a backslash is written twice.
-            if when.is_empty() { continue }
+            if when.is_empty() || !rule_for_agent(text) { continue }
             out.push(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of a pack, from $f: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
         }
     }
@@ -380,6 +391,26 @@ priv fn run_words(root: str, part: str, key: str) -> Vec<str> needs { std.sys.Fs
 
 /// A setting for one command, such as `chat`, or for all.
 pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value> {
+    let own = s.stored(part, key)
+    for a in OMP_NAMES {
+        if a.0 != part || a.1 != key { continue }
+        // omp's group of the same name, such as `spelling`, is not a value of ours.
+        if own is .Some(v) && !(v is .Object { .. }) { return .Some(v.clone()) }
+        return s.stored(a.2, a.3)
+    }
+    own
+}
+
+priv const OMP_NAMES: [(str, str, str, str); 13] = [
+    ("chat", "spelling", "spelling", "typoDetection"), ("chat", "autocorrect", "spelling", "autocorrect"),
+    ("chat", "words", "spelling", "autocomplete"), ("chat", "emoji", "chat", "emojiAutocomplete"),
+    ("voice", "aloud", "speech", "enabled"), ("voice", "speed", "speech", "speed"), ("voice", "voice", "speech", "voice"),
+    ("voice", "language", "stt", "language"), ("voice", "submit", "stt", "submitTrigger"),
+    ("voice", "live", "live", "model"), ("voice", "live_voice", "live", "voice"),
+    ("voice", "input", "live", "inputDevice"), ("voice", "live_minutes", "live", "idleStopMinutes"),
+]
+
+priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Value> {
     if setting_in(s.over, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.run, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.profile, part, key) is .Some(v) { return .Some(v.clone()) }
