@@ -721,14 +721,32 @@ test(
     assert.deepEqual(status().exports, ["c"]);
     l.ok("ctl", "limit", "1M");
     assert.equal(status().limit, 1048576);
+    // What the kernel keeps of a file goes once it is seen to have changed.
+    writeFileSync(join(l.work, "a"), "changed beside the mount\n");
+    execFileSync("sleep", ["1.2"]);
+    assert.equal(l.read("a"), "changed beside the mount\n");
     process.kill(status().pid, "SIGKILL");
-    assert.throws(() => l.read("a"), /ENOTCONN|ECONNABORTED|not connected/);
+    // A file not read yet: what was read, the kernel may still hold.
+    assert.throws(() => l.read("d/b"), /ENOTCONN|ECONNABORTED|not connected/);
     l.ok("unmount", l.at);
     l.ok("mount", "c", l.at, "--proto", "fuse");
-    assert.equal(l.read("a"), "hello\n");
+    assert.equal(l.read("a"), "changed beside the mount\n");
     l.ok("ctl", "drop", "c");
     assert.deepEqual(status().exports, []);
     assert.throws(() => l.read("d/b"));
     l.ok("unmount", l.at);
   },
 );
+
+test("a first read of many folders gives every file its own content", (t) => {
+  // Some files are alike: one blob, asked for under several names.
+  const files = {};
+  for (let d = 0; d < 30; d++) {
+    for (let f = 0; f < 80; f++) files[`src/d${d}/f${f}`] = `${d % 7} ${f}\n`;
+  }
+  const l = mounts(t, files);
+  l.ok("new", ".", "--name", "c", "--lazy");
+  for (const [path, text] of Object.entries(files)) {
+    assert.equal(readFileSync(join(l.work, path), "utf8"), text, path);
+  }
+});

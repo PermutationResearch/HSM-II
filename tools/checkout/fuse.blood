@@ -263,8 +263,9 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
             let dir = f.path_of(to) ?? return ENOENT
             f.x.rename(join(path, from.0), join(dir, name), mut cache)?
         },
-        // OPEN
-        14 => open_reply(0, mut out),
+        // OPEN and FLUSH: nothing to do for either, and being told so once
+        // the kernel stops asking, and keeps what it read of a file.
+        14 | 25 => return ENOSYS,
         // READ
         15 => {
             let at = word64(body, 8)
@@ -303,8 +304,8 @@ priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: 
             add32(mut out, 4096)
             for _ in 0..7 { add32(mut out, 0) }
         },
-        // RELEASE, FSYNC, FLUSH, FSYNCDIR: all is on disk already
-        18 | 20 | 25 | 30 => {},
+        // RELEASE, FSYNC, FSYNCDIR: all is on disk already
+        18 | 20 | 30 => {},
         // OPENDIR
         27 => {
             f.next += 1
@@ -375,7 +376,9 @@ priv fn Fused.answer(mut f: Fused, mut cache: Cache, request: [u8]) -> Option<st
         add32(mut out, 7)
         add32(mut out, std.num.min(word32(body, 4), 31))
         add32(mut out, word32(body, 8))
-        add32(mut out, 0)
+        // Of what the kernel offers: read several at once, forget what was
+        // read of a file whose time changed, and no call to open one.
+        add32(mut out, word32(body, 12) & (1 | 4096 | 131072))
         add32(mut out, 0)
         add32(mut out, 131072)
         add32(mut out, 1)

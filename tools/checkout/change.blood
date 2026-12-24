@@ -52,25 +52,42 @@ priv fn Cache.load_all(mut c: Cache, store: str, oids: Vec<str>) needs { Disk } 
     }
 }
 
-/// Gets the files beside `path` together with it: they tend to be read next,
-/// and starting Git once for each took most of the time of a first read.
+/// Gets the files that tend to be read next together with `path`: those beside
+/// it, then those of the folders after its own. Starting Git once for each
+/// file, or even for each folder, took much of the time of a first read.
 pub fn Cache.ahead(mut c: Cache, x: Export, path: str) needs { Disk } fails { Refused, std.sys.IoError } {
-    let dir = parent_of(path)
-    let names = match x.kids.get_view(dir) { .Some(found) => found.to_owned(), .None => return }
+    let asked = match x.tree.get_view(path) { .Some(found) => found.to_owned(), .None => return }
+    // Held already: nothing to look around for, on what is most reads.
+    if asked.kind != FILE || c.blobs.contains(asked.oid) { return }
     let room = std.num.min(c.limit / 2, 33554432)
-    let total: u64 = 0
-    let oids: Vec<str> = []
-    // The one asked for comes first, whatever its size.
-    let first: Vec<str> = [std.path.file_name(path) ?? path.clone()]
-    for name in names { first.push(name.clone()) }
-    for name in first {
-        let node = match x.tree.get_view(join(dir, name)) { .Some(found) => found.to_owned(), .None => continue }
-        if node.kind != FILE || c.blobs.contains(node.oid) || oids.contains(node.oid) { continue }
-        if !oids.is_empty() && total + node.size > room { continue }
-        total += node.size
-        oids.push(node.oid.clone())
+    let total = asked.size
+    let oids: Vec<str> = [asked.oid.clone()]
+    let taken: Map<str, bool> = Map.new()
+    taken.insert(asked.oid.clone(), true)
+    let dir = parent_of(path)
+    let folders: Vec<str> = [dir.clone()]
+    if !dir.is_empty() {
+        let above = parent_of(dir)
+        let beside = match x.kids.get_view(above) { .Some(found) => found.to_owned(), .None => Vec.new<str>() }
+        let after = false
+        for name in beside {
+            let folder = join(above, name)
+            if after && x.kids.contains(folder) { folders.push(folder.clone()) }
+            if folder == dir { after = true }
+        }
     }
-    if !oids.is_empty() { c.load_all(x.store, oids)? }
+    for folder in folders {
+        if oids.len() >= 2000 || total >= room { break }
+        let names = match x.kids.get_view(folder) { .Some(found) => found.to_owned(), .None => continue }
+        for name in names {
+            let node = match x.tree.get_view(join(folder, name)) { .Some(found) => found.to_owned(), .None => continue }
+            if node.kind != FILE || c.blobs.contains(node.oid) || taken.contains(node.oid) || total + node.size > room { continue }
+            total += node.size
+            oids.push(node.oid.clone())
+            taken.insert(node.oid.clone(), true)
+        }
+    }
+    c.load_all(x.store, oids)?
 }
 
 /// The bytes of a file or link that is only in Git.

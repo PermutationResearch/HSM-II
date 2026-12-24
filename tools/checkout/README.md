@@ -326,14 +326,28 @@ applied nor in a snapshot.
 A Git repository of 20,001 tracked files (80 MB) and 60,000 package files (240 MB),
 made for this, on an 8-CPU Linux machine with ext4, medians of three runs:
 
-|                              | mounted | `--copy` |
-| ---------------------------- | ------- | -------- |
-| `new`                        | 0.22 s  | 1.8 s    |
-| `diff`                       | 0.06 s  | 0.03 s   |
-| `rm`                         | 0.14 s  | 0.03 s   |
-| read all tracked files, once | 5.2 s   | 0.4 s    |
-| the same again               | 1.5 s   | 0.4 s    |
-| first `git status` inside    | 2.0 s   |          |
+|        | mounted | `--copy` |
+| ------ | ------- | -------- |
+| `new`  | 0.22 s  | 1.8 s    |
+| `diff` | 0.06 s  | 0.03 s   |
+| `rm`   | 0.14 s  | 0.03 s   |
+
+Reading is what a mount pays for. The 20,001 tracked files alone:
+
+|                              | NFS mount | FUSE mount | copy   |
+| ---------------------------- | --------- | ---------- | ------ |
+| read all tracked files, once | 4.5 s     | 2.1 s      | 0.37 s |
+| the same again               | 1.4 s     | 1.0 s      | 0.37 s |
+| first `git status` inside    | 2.1 s     | 0.3 s      |        |
+
+An NFS mount asks three things for each file read the first time (`GETATTR`,
+`ACCESS`, `READ`: 62,000 requests here), one round trip after another, so it
+stays about twelve times slower than a copy however quick the server is. **Where
+a job will read most of the tracked files, such as a full build, a test run or a
+search with another tool, open it with `--copy`.** The mount pays off where a job
+touches a part of the files, or where package folders are large. `checkout grep`
+and `glob` do not go through the mount. To always copy, give `--copy`; there is
+no setting for it.
 
 `rm` of a copy leaves the deleting to a process of its own. Linux copies the data,
 where macOS shares it, so a copy on a Mac may well be quicker than here, and
