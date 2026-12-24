@@ -204,6 +204,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         }
         if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
         if !(asked is .Complete) { offers = []; turn = 0 }
+        if help.emoji && asked is .Nothing && left.len() == 1 && left[0] == 32 { line.emoticon() }
     }
     .End
 }

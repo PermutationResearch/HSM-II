@@ -73,6 +73,22 @@ pub fn Line.escaped(mut l: Line, now: i64) -> bool {
     false
 }
 
+priv const EMOTICONS: [(str, str); 7] = [(":D", "😄"), (":)", "🙂"), (":-)", "🙂"), (":(", "🙁"), (":-(", "🙁"), (";)", "😉"), (":P", "😛")]
+
+/// `:D` or `:-)` before the cursor, a word by itself, becomes its emoji.
+pub fn Line.emoticon(mut l: Line) {
+    if l.at == 0 || l.at > l.text.len() || l.text.byte(l.at - 1) != 32 { return }
+    let before = l.text[0..l.at - 1].clone()
+    for e in EMOTICONS {
+        if !before.ends_with(e.0) { continue }
+        let from = before.len() - e.0.len()
+        if from > 0 && before.byte(from - 1) != 32 && before.byte(from - 1) != 10 { continue }
+        l.text = "${l.text[0..from]}${e.1}${l.text[l.at - 1..l.text.len()]}"
+        l.at = from + e.1.len() + 1
+        return
+    }
+}
+
 /// What a line of words alone stands for: leaving, going on, or a command. None
 /// if it is to be taken as it is; empty if it is to be asked for again.
 pub fn Line.bare_words(mut l: Line, words: str, started: bool, commands: [str]) -> Option<str> {

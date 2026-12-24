@@ -1,0 +1,21 @@
+namespace agent
+
+test "a setting under omp's name means what ours means, and ours comes first" {
+    let own = std.json.Value.parse("{\"spelling\":{\"typoDetection\":false},\"speech\":{\"enabled\":true,\"speed\":1.2},\"live\":{\"inputDevice\":\"mic\",\"voice\":\"eve\"},\"voice\":{\"live_voice\":\"marin\"}}") ?? std.json.Value.Null
+    let s = Settings { own, profile: .Null, project: .Null }
+    assert !memory_yes(s, "chat", "spelling")
+    assert s.yes("voice", "aloud")
+    assert s.number(-1.0, "voice", "speed", 1.0) == 1.2
+    assert s.word("", "voice", "input", "default") == "mic"
+    assert s.word("", "voice", "live_voice", "x") == "marin"
+}
+
+test "text emoticons become emoji once the word is done" {
+    let l = Line {}
+    l.put("good :D ")
+    l.emoticon()
+    assert l.text == "good 😄 "
+    l.put("a:D ")
+    l.emoticon()
+    assert l.text == "good 😄 a:D "
+}
