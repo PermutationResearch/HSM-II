@@ -21,6 +21,14 @@ sub keep {
 
 sub run {
     my ($verb, @words) = @_;
+    if (open my $seen, '>>', "$folder/bench-keychain.log") { print $seen "$verb\n" }
+    if ($verb eq 'dump-keychain') {
+        for my $name (sort keys %kept) {
+            my ($service, $account) = split m{/}, $name, 2;
+            print qq(keychain: "bench"\nattributes:\n    "acct"<blob>="$account"\n    "svce"<blob>="$service"\n);
+        }
+        return 0;
+    }
     my %given = ('-s' => '', '-a' => '');
     while (defined(my $w = shift @words)) { $given{$w} = shift @words if $w =~ /^-[saX]$/ }
     my $name = "$given{-s}/$given{-a}";

@@ -168,6 +168,10 @@ priv enum Command {
         account: u64 = 0,
         @cli.Command(short: "l", help: "Say which there are, not what they are")
         list: bool = false,
+        @cli.Command(help: "As omp takes it: our keys are printed as they are kept anyway")
+        raw: bool = false,
+        @cli.Command(help: "Renew a sign-in first, though it has not run out")
+        force_refresh: bool = false,
     },
     /// Print what a new chat in a folder sends first.
     RenderSystem {
@@ -337,14 +341,28 @@ priv enum Command {
         @cli.Command(positional: true, trailing_var_arg: true, help: "A file, a folder, or what to say")
         words: Vec<str>,
     },
-    /// The person's skills: list, add (from a folder or a Git address), remove.
+    /// Skills: list, add, remove; and from a registry: install, update, uninstall,
+    /// search, info, publish, version, tag, yank, deprecate.
     Skill {
         @cli.Command(positional: true)
         what: str = "list",
-        @cli.Command(positional: true)
-        from: str = "",
-        @cli.Command(positional: true, help: "For add: only this one")
-        name: str = "",
+        @cli.Command(positional: true, help: "Names, folders or addresses")
+        words: Vec<str>,
+        @cli.Command(short: "g", help: "The person's own skills, not this project's")
+        global: bool = false,
+        @cli.Command(short: "y", help: "Take skills that ship scripts")
+        yes: bool = false,
+        json: bool = false,
+        @cli.Command(help: "name or updated")
+        sort: str = "",
+        @cli.Command(help: "Who publishes; your user name if not said")
+        scope: str = "",
+        tag: str = "",
+        dry_run: bool = false,
+        allow_secrets: bool = false,
+        @cli.Command(help: "A folder or Git address; else skills.registry_url")
+        registry: str = "",
+        undo: bool = false,
     },
     /// Other machines the model may run commands on, with your ssh: list, add, remove, test.
     Ssh {
@@ -531,6 +549,8 @@ priv enum Command {
         @cli.Command(help: "Make a new token")
         regenerate: bool = false,
         json: bool = false,
+        @cli.Command(help: "For check: also ask each key for a completion, which costs a little")
+        strict: bool = false,
     },
     /// Take part in a chat somebody shares, by its link.
     Join {
@@ -607,8 +627,19 @@ priv enum Command {
     },
     /// What is left of a balance, where the server tells it.
     Usage {
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, help: "A provider, or invalidate, clients, accounts")
+        first: str = "",
+        @cli.Command(positional: true, help: "The provider an action is about")
+        target: str = "",
+        @cli.Command(short: "p")
         provider: str = "",
+        @cli.Command(short: "r", help: "Shorten account names, for a picture to share")
+        redact: bool = false,
+        @cli.Command(help: "What was recorded before, not what is now")
+        history: bool = false,
+        @cli.Command(short: "d", help: "How far back --history and clients look; 7 if not said")
+        days: u64 = 0,
+        @cli.Command(short: "j")
         json: bool = false,
     },
     /// What the servers were asked for, by model and by day.
@@ -646,6 +677,12 @@ priv enum Command {
         prefix: str = "",
         max_tokens: u64 = 0,
         service_tier: str = "",
+        @cli.Arg(help: "Which of several keys, from 1, as `token PROVIDER --list` shows them")
+        account: u64 = 0,
+        @cli.Arg(help: "How many cold and warm pairs for --cache")
+        cache_pairs: u64 = 0,
+        @cli.Arg(help: "How many of those pairs at once")
+        cache_concurrency: u64 = 0,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
     },
@@ -1001,7 +1038,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
         },
         .Post { name } => post(name)?,
-        .Token { provider, account, list } => token_cli(provider, account, list)?,
+        .Token { provider, account, list, raw: _, force_refresh } => token_cli(provider, account, list, force_refresh)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
         .Auth { what, file, show } => auth_cli(what, file, show)?,
         .Search { query, provider, limit, dir, compact } => search_cli(query, limit, provider, dir, compact)?,
@@ -1035,7 +1072,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from, more, force, enable, disable, fix, scope, dry_run, dir } => pack(PackWords { what: what.clone(), from: from.clone(), more: more.clone(), force, scope: scope.clone(), dry: dry_run, root: dir.clone(), enable: enable.clone(), disable: disable.clone(), fix })?,
         .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
-        .Skill { what, from, name } => manage_skills(what, from, name)?,
+        .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo }, sort)?,
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
         .Setup => setup()?,
@@ -1078,7 +1115,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, _ => fail Failed { why: "browser-relay install, serve or chill" } },
         .Models { first, pattern, json } => start_models(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
-        .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,
+        .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, strict } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me, strict)?,
         .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
         .Join { link, name } => join_cli(link, name)?,
         .Collab { what, id, view: look, json } => collab_cli(what, id, look, json)?,
@@ -1090,9 +1127,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             let set = settings(root, "")?
             hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word("", "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
         },
-        .Usage { provider, json } => usage_left(provider, json)?,
+        .Usage { first, target, provider, redact, history, days, json } => usage_cli(first, if provider.is_empty() { target.clone() } else { provider.clone() }, redact, history, days, json)?,
         .Stats { days, json, serve, bind, port, host: at, summary } => if (serve || port > 0) && !summary && !json { stand("usage", if port > 0 { "$at:$port" } else { bind.clone() }, .Usage, false)?; 0 } else { stats(days, json)? },
-        .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, json, url } => bench(BenchWords { what: "speed", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
+        .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, account, cache_pairs, cache_concurrency, json, url } => bench(BenchWords { what: "speed", account, pairs: std.num.min(cache_pairs, 1000), together: std.num.min(cache_concurrency, 64), models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
         .IfBench { models, turns, length, nya_max, seed, max_tokens, par, json, url } => bench(BenchWords { what: "follow", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, turns: std.num.clamp(turns, 1, 200), length, sound: std.num.clamp(nya_max, 1, 100), seed })?,
         .WmBench { models, start, max, refine, seed, max_tokens, par, json, url } => bench(BenchWords { what: "span", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, start, end: max, refine: std.num.min(refine, 10), seed })?,
         .SizeBench { models, probes, par, json, url } => bench(BenchWords { what: "recall", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(par, 1, 64), probes: std.num.clamp(probes, 6, 96) })?,

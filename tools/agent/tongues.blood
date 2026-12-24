@@ -300,6 +300,7 @@ pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool
 }
 
 priv fn Mind.body_as(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
+    if c.place.native { return pi_from_chat(c, with_more(m.how.ask.into_body(c, chat_body(c, messages, tools, live)), c.more), live) }
     let body = match c.place.tongue {
         .Chat => chat_body(c, messages, tools, live),
         .Claude => claude_body(c, messages, tools, live),
@@ -319,6 +320,7 @@ pub fn for_cloud(c: Choice, out: str) -> str {
 /// Where such a request goes.
 pub fn Choice.road(c: Choice, live: bool) -> str {
     if c.place.cloud is .Google && c.place.tongue is .Claude { return "${c.place.url}/anthropic/models/${c.model}:${if live { "streamRawPredict" } else { "rawPredict" }}" }
+    if c.place.native { return "${pi_base(c.place.url)}/v1/pi/stream" }
     let whose: str = if c.place.cloud is .Google { "/google" } else { "" }
     let end: str = match c.place.tongue {
         .Chat => "/chat/completions",
@@ -341,6 +343,8 @@ pub struct Ear {
     end: str = ""
     /// What went wrong.
     trouble: str = ""
+    /// It hears a gateway in pi-native.
+    native: bool = false
 }
 
 priv fn Growing.json(g: Growing) -> std.json.Value {
@@ -437,13 +441,14 @@ pub fn Ear.hear(mut e: Ear, mut a: Answer, piece: str) -> Vec<(bool, str)> {
     let show: Vec<(bool, str)> = []
     let read = try std.json.Value.parse(piece)
     let .Ok(v) = read else { return show }
+    if e.native { e.pi(mut a, v, mut show); return show }
     match e.tongue { .Claude => e.claude(mut a, v, mut show), .Replies => e.replies(mut a, v, mut show), .Gemini => e.gemini(mut a, v, mut show), .Chat => {} }
     show
 }
 
 /// Puts the parts together, once all are there.
 pub fn Ear.finish(mut e: Ear, mut a: Answer, model: str) {
-    if e.tongue is .Chat { return }
+    if e.tongue is .Chat || e.native { return }
     // It never says that it is done, only why it stopped.
     if e.tongue is .Gemini { a.whole = !e.end.is_empty() }
     if e.tongue is .Gemini && !one_of(["STOP", "", "MAX_TOKENS"], e.end) && e.trouble.is_empty() { e.trouble = "the model stopped: ${e.end}" }
@@ -490,6 +495,8 @@ priv fn joined(parts: [std.json.Value]) -> std.json.Value {
 /// An answer that came in one piece.
 pub fn whole_answer(t: Tongue, model: str, text: str) -> Answer fails { Failed } {
     let v = std.json.Value.parse(text) ?? fail Failed { why: "the model server gave an answer that is not understood: ${clip(text, 400)}" }
+    let message = dig(v, ["message"])
+    if text_at(message, "role") == "assistant" { return pi_whole(message)? }
     let a = Answer {}
     let e = Ear { tongue: t }
     let none: Vec<(bool, str)> = []

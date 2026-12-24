@@ -1,0 +1,192 @@
+namespace agent
+
+// The delta tunnel: a WebSocket between a chat and a gateway, on which a request
+// after the first uploads only what changed since the one before. A small process
+// of the chat's holds the socket, so the chat itself asks as it always does.
+
+priv const TUNNEL_PROTOCOL: str = "agent-tunnel.v1"
+priv const TUNNEL_IDLE_NS: i64 = 300_000_000_000
+priv const TUNNEL_LONGEST_NS: i64 = 3_600_000_000_000
+/// Routes that may come in through it.
+priv const TUNNEL_ROUTES: [str; 4] = ["/v1/pi/stream", "/v1/chat/completions", "/v1/messages", "/v1/responses"]
+
+priv fn follows(b: u8) -> bool { b >= 128 && b < 192 }
+
+/// How much of the beginning and of the end of `old` is in `new` too, on whole
+/// characters.
+priv fn same_ends(old: str, new: str) -> (u64, u64) {
+    let most = std.num.min(old.len(), new.len())
+    let head: u64 = 0
+    while head < most && old.byte(head) == new.byte(head) { head += 1 }
+    while head > 0 && head < new.len() && follows(new.byte(head)) { head -= 1 }
+    let tail: u64 = 0
+    while tail < most - head && old.byte(old.len() - 1 - tail) == new.byte(new.len() - 1 - tail) { tail += 1 }
+    while tail > 0 && follows(new.byte(new.len() - tail)) { tail -= 1 }
+    (head, tail)
+}
+
+/// A text frame of a server to the socket, without waiting for more than it takes.
+priv fn tunnel_frame(sock: i32, body: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(129u8)
+    let n = body.len()
+    if n < 126 { out.push_byte(n.to_u8()) } else if n < 65_536 { out.push_byte(126u8); out.push_u16_be(n.to_u16()) } else { out.push_byte(127u8); out.push_u64_be(n) }
+    out.push_bytes(body)
+    let sent: u64 = 0
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    while sent < out.len() {
+        let n = gave(sock, out, sent) ?? return false
+        sent += n
+        if n == 0 {
+            if std.sys.Clock.wall().ns > until { return false }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+    }
+    true
+}
+
+/// Sends on the whole lines of what a caller was answered, or all of it.
+pub fn Caller.tunnel_flush(mut c: Caller, all: bool) needs { std.sys.Net, std.sys.Clock } {
+    let end = c.held.len()
+    if !all { while end > 0 && c.held.view_of()[end - 1] != 10 { end -= 1 } }
+    if end == 0 || c.gone { return }
+    if !tunnel_frame(c.tunnel, c.held.view_of()[0..end]) { c.gone = true }
+    c.held.consume(end)
+}
+
+/// The gateway's side of `GET /v1/tunnel`: takes the socket and serves what comes.
+pub fn Gate.tunnel(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
+    let key = c.header("sec-websocket-key")
+    if c.raw < 0 || key.is_empty() || std.text.lower(c.header("upgrade")) != "websocket" { fail Wrong { status: 426, why: "this is a WebSocket, $TUNNEL_PROTOCOL" } }
+    let proof = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+    c.status = 101
+    c.send(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $proof\r\nSec-WebSocket-Protocol: $TUNNEL_PROTOCOL\r\n\r\n"))
+    let ws = Ws { sock: c.raw, serving: true }
+    let had: str = ""
+    let ends = std.sys.Clock.wall().ns + TUNNEL_LONGEST_NS
+    while !c.gone && std.sys.Clock.wall().ns < ends {
+        let read = try ws.read(std.num.min(ends, std.sys.Clock.wall().ns + TUNNEL_IDLE_NS))
+        let .Ok(text) = read else { break }
+        let v = std.json.Value.parse(text) ?? std.json.Value.Null
+        let keep = number_at(v, "keep")
+        let tail = number_at(v, "tail")
+        if keep + tail > had.len() || !std.text.is_char_boundary(had, keep) || !std.text.is_char_boundary(had, had.len() - tail) { break }
+        had = "${had[0..keep]}${text_at(v, "add")}${had[had.len() - tail..had.len()]}"
+        std.sys.Stdio.eprintln("tunnel ${plain(clip(text_at(v, "path"), 60))}: ${text_at(v, "add").len()} of ${had.len()} bytes were new")
+        let turn = Caller { method: "POST", path: text_at(v, "path"), names: [n.clone() for n in c.names], values: [x.clone() for x in c.values], tunnel: c.raw }
+        turn.body.push_bytes(std.bytes.of_str(had))
+        let went: std.Result<(), Wrong> = if one_of(TUNNEL_ROUTES, turn.path) && had.len() <= MOST_BODY { try g.route(mut turn) } else { .Err(Wrong { status: 404, why: "the tunnel does not carry that" }) }
+        if went is .Err(w) && turn.status == 0 { turn.answer(w.status, trouble_as(.Chat, w.status, w.why)) }
+        turn.tunnel_flush(true)
+        turn.end()
+        // An empty frame ends the answer.
+        if !tunnel_frame(c.raw, []) { c.gone = true }
+    }
+    c.gone = true
+}
+
+// ---- The chat's side. ----
+
+/// What the holding process keeps of one gateway.
+priv struct TunnelHold { base: str, token: str, had: str = "", ws: i32 = -1, plain_until: i64 = 0 }
+
+priv fn TunnelHold.open(mut h: TunnelHold) -> Option<Ws> needs { Machine } {
+    if h.ws >= 0 { return .Some(Ws { sock: h.ws }) }
+    if std.sys.Clock.wall().ns < h.plain_until { return .None }
+    let rest = h.base[7..h.base.len()].clone()
+    let slash = std.text.find(rest, "/") ?? rest.len()
+    let host = rest[0..slash].clone()
+    let colon = std.text.rfind(host, ":") ?? host.len()
+    let port = std.num.parse_u64(host[std.num.min(colon + 1, host.len())..host.len()]) ?? 80
+    let ips = allowed_at(host[0..colon].clone(), Reachable { near: true, far: true })
+    let sock = if ips.is_empty() { -1 } else { dialled(ips[0], (port % 65_536).to_u16()) ?? -1 }
+    let made: std.Result<Ws, Failed> = if sock < 0 { .Err(Failed { why: "nothing listens" }) } else { try ws_on(sock, host, "${rest[slash..rest.len()]}/v1/tunnel", "Authorization: Bearer ${h.token}\r\nSec-WebSocket-Protocol: $TUNNEL_PROTOCOL\r\n", h.base) }
+    match made {
+        .Ok(ws) => { h.ws = ws.sock; h.had = ""; .Some(ws.clone()) },
+        // Refused: plain requests for five minutes.
+        .Err(_) => { h.plain_until = std.sys.Clock.wall().ns + TUNNEL_IDLE_NS; .None },
+    }
+}
+
+/// One request of the chat: over the socket if there is one, else as it is.
+priv fn TunnelHold.carry(mut h: TunnelHold, mut c: Caller, desk: str) needs { Machine } {
+    let body = std.text.from_utf8_lossy(c.body.view_of())
+    if h.open() is .Some(ws) {
+        let (keep, tail) = same_ends(h.had, body)
+        let line = "{\"path\":${std.json.encode(c.path)},\"keep\":$keep,\"tail\":$tail,\"add\":${std.json.encode(body[keep..body.len() - tail].clone())}}"
+        let sent = try ws.send(line)
+        if sent is .Ok(_) {
+            h.had = body.clone()
+            let begun = false
+            while true {
+                let read = try ws.read(std.sys.Clock.wall().ns + TUNNEL_IDLE_NS)
+                let .Ok(said) = read else { shut(h.ws); h.ws = -1; return }
+                if said.is_empty() { return }
+                if !begun && said.starts_with("{\"status\":") {
+                    let v = std.json.Value.parse(said) ?? std.json.Value.Null
+                    c.begin(number_at(v, "status"), text_at(v, "type"), [])
+                    begun = true
+                } else { c.send(std.bytes.of_str(said)) }
+            }
+        }
+        // It went away between two requests: this one goes as it is.
+        shut(h.ws)
+        h.ws = -1
+    }
+    let file = std.path.join(desk, "tunnel-request")
+    if (try std.sys.Fs.write_atomic(file, body)) is .Err(_) { c.answer(500, "{\"error\":\"cannot write\"}"); return }
+    let got = try reach("${h.base}${c.path}", "POST", file, "header = \"Content-Type: application/json\"\nheader = \"Authorization: Bearer ${h.token}\"")
+    let _ = try std.sys.Fs.remove(file)
+    match move got {
+        .Err(w) => c.answer(w.status, trouble_as(.Chat, w.status, w.why)),
+        .Ok(f) => {
+            c.begin(f.status, f.header("content-type"), [])
+            while true {
+                if f.got.len() > 0 { c.send(f.got.view_of()); f.got.clear() }
+                if !f.more() { break }
+            }
+            f.end()
+        },
+    }
+}
+
+/// Waits for the chat's requests until the chat is gone.
+priv fn TunnelHold.hold(mut h: TunnelHold, door: i32, parent: i32, desk: str) needs { Machine } {
+    while Posix.parent() == parent {
+        let fd = std.os.from_raw(door)
+        let new = try std.sys.Net.accept_nonblocking(fd)
+        let _ = std.os.into_raw(move fd)
+        let .Ok(line) = move new else { std.sys.Clock.sleep(std.time.millis(10)); continue }
+        let raw = std.os.into_raw(move line)
+        let again = std.os.from_raw(raw)
+        let _ = try std.sys.Net.set_nonblocking(again, false)
+        let _ = std.os.into_raw(move again)
+        let c = Caller { line: .Some(std.os.from_raw(raw)) }
+        if (try c.read()) is .Ok(_) && same_secret(c.bearer(), h.token) { h.carry(mut c, desk) }
+        c.end()
+    }
+}
+
+/// Where to send a request for the gateway at `base`: through a process that
+/// holds the tunnel, or `base` itself where there can be none.
+pub fn tunnel_road(base: str, token: str, desk: str) -> str needs { Machine } {
+    // There is no TLS for a socket of ours.
+    if !base.starts_with("http://") || token.is_empty() || (dig(own_part("providers") ?? std.json.Value.Null, ["delta_tunnel"]).as_bool() ?? true) == false { return base.clone() }
+    let name = "tunnel ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$base\n$token")))}"
+    let had = std.text.split(Addons.noted(name), " ")
+    if had.len() == 2 && Posix.ended((std.num.parse_u64(had[0]) ?? 0).to_i32(), 0, 1, 0) == 0 { return "http://127.0.0.1:${had[1]}" }
+    let made = try std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})
+    let .Ok(listening) = move made else { return base.clone() }
+    let port = std.sys.Net.local_port(listening) ?? 0u16
+    let door = loose(move listening)
+    let parent = Posix.pid()
+    let pid = Posix.copy()
+    if pid == 0 {
+        let holder = TunnelHold { base: base.clone(), token: token.clone() }
+        holder.hold(door, parent, desk)
+        std.sys.Process.exit(0)
+    }
+    shut(door)
+    Addons.note(name, "$pid $port")
+    "http://127.0.0.1:$port"
+}
