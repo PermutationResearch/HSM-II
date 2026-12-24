@@ -198,6 +198,68 @@ class Keep(unittest.TestCase):
         self.assertEqual(os.stat(self.home).st_mode & 0o777, 0o700)
         w.shut()
 
+    def start(self, name, script, *more):
+        r = self.keep("start", name, *more, "--", "/bin/sh", "-c", script)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_a_script_can_start_read_type_and_wait_without_a_window(self):
+        self.start("a", "stty size; read x; echo got $x; read y; exit 7", "--size", "90x30")
+        self.assertEqual(self.keep("wait", "a", "--text", "30 90", "--timeout", "5").returncode, 0)
+        self.assertEqual(self.keep("type", "a", "h\u00e9 there", "--enter").returncode, 0)
+        self.assertEqual(self.keep("wait", "a", "--text", "got h\u00e9 there", "--timeout", "5").returncode, 0)
+        self.assertEqual(self.keep("show", "a").stdout, "30 90\nh\u00e9 there\ngot h\u00e9 there\n")
+        end = subprocess.Popen([BIN, "wait", "a", "--end"], env={**os.environ, "HSM_KEEP_DIR": self.home})
+        time.sleep(0.3)
+        self.assertIsNone(end.poll())
+        self.keep("press", "a", "enter")
+        self.assertEqual(end.wait(5), 7)
+        self.assertEqual(self.list(), [])
+
+    def test_a_script_shares_a_program_with_its_window(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; read x; echo got $x; sleep 60")
+        w.until("here")
+        self.keep("type", "a", "hello", "--enter")
+        w.until("got hello")
+        self.assertEqual(self.keep("start", "a", "--", "/bin/sh").returncode, 1)
+        w.type("x")
+        w.until("x")
+        w.shut()
+
+    def test_waiting_for_quiet_a_state_or_too_long(self):
+        self.start("a", r"printf '\033]7501;state=working\007'; sleep 1; printf '\033]2;Job\007\033]7501;state=blocked:msg=T2s/\007'; sleep 60")
+        self.assertEqual(self.keep("wait", "a", "--state", "blocked", "--timeout", "5").returncode, 0)
+        a = self.list()[0]
+        self.assertEqual((a["state"], a["said"], a["title"], a["attached"]), ("blocked", "Ok?", "Job", False))
+        self.assertIn("[blocked: Ok?]", self.keep("list").stdout)
+        start = time.time()
+        self.assertEqual(self.keep("wait", "a", "--idle", "1", "--timeout", "5").returncode, 0)
+        self.assertGreater(time.time() - start, 0.5)
+        self.assertEqual(self.keep("wait", "a", "--text", "never", "--timeout", "1").returncode, 124)
+        for wrong in [[], ["--state", "fine"], ["--text"], ["--idle", "x"]]:
+            self.assertEqual(self.keep("wait", "a", *wrong).returncode, 1, wrong)
+        ended = subprocess.Popen([BIN, "wait", "a", "--text", "never"], env={**os.environ, "HSM_KEEP_DIR": self.home}, stderr=subprocess.PIPE)
+        time.sleep(0.3)
+        self.keep("end", "a")
+        self.assertIn(b"ended first", ended.communicate(timeout=5)[1])
+        self.assertEqual(ended.returncode, 1)
+
+    def test_keys_are_sent_as_the_program_wants_them(self):
+        self.start("a", r"stty raw -echo; echo ready; head -c 9 | od -An -c; printf '\033[?1h'; echo again; head -c 3 | od -An -c; sleep 60")
+        self.keep("wait", "a", "--text", "ready", "--timeout", "5")
+        self.assertEqual(self.keep("press", "a", "up", "ctrl-c", "alt-b", "tab").returncode, 0)
+        self.assertEqual(self.keep("press", "a", "nonsense").returncode, 1)
+        self.keep("press", "a", "esc", "esc")
+        self.keep("wait", "a", "--text", "again", "--timeout", "5")
+        self.keep("press", "a", "up")
+        self.assertEqual(self.keep("wait", "a", "--text", "033   O   A", "--timeout", "5").returncode, 0)
+        self.assertRegex(self.keep("show", "a").stdout, r"033 +\[ +A 003 033 +b +\\t 033")
+
+    def test_what_a_script_reads_includes_the_lines_above_and_a_flood_does_not_stop_it(self):
+        self.start("a", "yes flood | head -n 200000; seq 1 500; echo last; sleep 60")
+        self.assertEqual(self.keep("wait", "a", "--text", "last", "--timeout", "15").returncode, 0)
+        self.assertNotIn("\n250\n", self.keep("show", "a").stdout)
+        self.assertIn("\n250\n", self.keep("show", "a", "--all").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

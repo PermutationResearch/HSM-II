@@ -42,8 +42,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 
 ## What Tern has and this does not
 
-Browser, file and Git panes, tabs down the side, control from other programs or a
-phone, and plugins. A split comes back as separate tabs after a restart of the
+Browser, file and Git panes, tabs down the side, control from a phone, and
+plugins. Scripts control its programs with [`keep`](../keep/README.md), but not
+its windows, tabs and splits. A split comes back as separate tabs after a restart of the
 app, where Tern keeps the layout.
 
 ## Changing it

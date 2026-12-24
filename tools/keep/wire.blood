@@ -14,11 +14,18 @@ priv const SIZE: u8 = 115u8 // s: the same
 priv const INPUT: u8 = 105u8 // i
 priv const ASK: u8 = 113u8 // q: answered with ABOUT
 priv const FINISH: u8 = 107u8 // k: end the program
+priv const START: u8 = 98u8 // b: as ATTACH, to start the program with no window
+priv const SHOW: u8 = 118u8 // v: one byte, 1 for the lines above too; answered with SCREEN
+priv const TYPE: u8 = 119u8 // w: bytes as if typed, by someone who shows nothing
+priv const PRESS: u8 = 112u8 // p: the name of a key, the same
+priv const WATCH: u8 = 101u8 // e: stay to hear ENDED
 // From the keeper.
 priv const OUTPUT: u8 = 111u8 // o
 priv const ENDED: u8 = 120u8 // x: one byte, the exit code
 priv const TAKEN: u8 = 116u8 // t: another window shows the program now
 priv const ABOUT: u8 = 98u8 // b: JSON
+priv const SCREEN: u8 = 99u8 // c: text
+priv const HEARD: u8 = 104u8 // h: it was done
 
 priv const MOST_FRAME: u64 = 16_777_216u64
 

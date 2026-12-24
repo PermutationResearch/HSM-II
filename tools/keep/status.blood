@@ -38,6 +38,8 @@ pub struct News {
 
 pub const ANSWER: str = "\u{1b}]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\u{1b}\\"
 
+pub fn mood_word(m: Mood) -> str { match m { .Idle => "idle", .Working => "working", .Done => "done", .Error => "error", .Blocked => "blocked" } }
+
 priv fn rank(m: Mood) -> u64 { match m { .Idle => 0, .Working => 1, .Done => 2, .Error => 3, .Blocked => 4 } }
 
 /// The one that matters most, the newest first among equals.

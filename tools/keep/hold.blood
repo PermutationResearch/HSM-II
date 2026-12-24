@@ -6,7 +6,13 @@ priv const MOST_AT_ONCE: u64 = 65_536u64
 priv const LINES_KEPT: u64 = 3000u64
 
 @derive(std.Json)
-pub struct About { pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str> }
+pub struct About {
+    pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str>
+    /// What the program says of itself: idle, working, done, error, blocked, or nothing.
+    pub state: str = "", pub said: str = "", pub title: str = ""
+    /// For how long it has printed nothing.
+    pub quiet_ms: i64 = 0
+}
 
 /// Runs one program and stays until it ends, whoever comes and goes. It starts
 /// when the first window attaches, so that no output comes before.
@@ -52,7 +58,8 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
     let guest: i32 = -1i32
     let box = Inbox {}
     let size = pty.WinSize.new(24u16, 80u16)
-    while guest < 0i32 {
+    let begun = false
+    while guest < 0i32 && !begun {
         // Nobody came for the program, so nobody wants it.
         if wait([door.borrow().raw_fd()], [false], 15_000i32)[0] == 0i16 { return }
         guest = meet(door)
@@ -61,6 +68,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
         match first_frame(guest, mut box) {
             .Some(f) if f.kind == ATTACH => size = size_of(f.body.view_of()),
             .Some(f) if f.kind == FINISH => { leave(guest); return },
+            .Some(f) if f.kind == START => { size = size_of(f.body.view_of()); begun = true; let _ = send(guest, HEARD, []); leave(guest); guest = -1i32 },
             // Someone who only asks what is kept.
             _ => { leave(guest); guest = -1i32 },
         }
@@ -74,6 +82,9 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
     let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
     let seen = Seen { cwd: std.sys.Env.var("PWD") ?? "" }
     let typed: Vec<u8> = []
+    // Those who want to hear how it ends.
+    let watchers: Vec<i32> = []
+    let printed = std.sys.Clock.wall().ns
     let over = false
     let events: Vec<vt.Event> = []
     while !over {
@@ -83,7 +94,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
         let wants: Vec<bool> = [!typed.is_empty(), false, false, false]
         let came = wait(fds.view_of(), wants[0..fds.len()], -1i32)
         // The program printed.
-        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) }
+        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) }
         if !over && came[2] != 0i16 && hush(children) && p.try_wait() is .Some(_) {
             // What it left behind may hold the terminal open, so only what is there is read.
             while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) {}
@@ -132,16 +143,30 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                     over = true
                 },
                 .Some(f) if f.kind == ASK => {
-                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words) }
+                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words), title: seen.title.clone(), quiet_ms: (std.sys.Clock.wall().ns - printed) / 1_000_000 }
+                    if most_urgent(seen.reports) is .Some(r) { about.state = mood_word(r.mood); about.said = r.said.clone() }
                     let _ = send(who, ABOUT, std.bytes.of_str(std.json.encode(about)).view_of())
                     leave(who)
                 },
+                .Some(f) if f.kind == SHOW => {
+                    let text = vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { LINES_KEPT })
+                    let _ = send(who, SCREEN, std.bytes.of_str(text).view_of())
+                    leave(who)
+                },
+                .Some(f) if f.kind == TYPE || f.kind == PRESS => {
+                    let bytes: Vec<u8> = if f.kind == TYPE { f.body.clone() } else { key_bytes(utf8(f.body.view_of()) ?? "", screen.modes.app_cursor) }
+                    typed.push_bytes(bytes.view_of())
+                    let _ = send(who, HEARD, [])
+                    leave(who)
+                },
+                .Some(f) if f.kind == WATCH && watchers.len() < 64u64 => { let _ = send(who, HEARD, []); watchers.push(who) },
                 _ => leave(who),
             }
         }
     }
     let code: u8 = match p.close() { .Exited(c) => (c & 255u32).to_u8(), .Signaled(s) => (128u32 + (s & 127u32)).to_u8(), .Unknown => 1u8 }
     if guest >= 0i32 { let _ = send(guest, ENDED, [code]); leave(guest) }
+    for w in watchers { let _ = send(w, ENDED, [code]); leave(w) }
 }
 
 priv fn seen_words(words: [str]) -> Vec<str> { let out: Vec<str> = []; for w in words { out.push(w.clone()) }; out }

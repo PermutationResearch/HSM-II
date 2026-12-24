@@ -9,6 +9,22 @@ nothing; the next start brings the programs back as tabs.
     keep list [--json]              what is kept
     keep end NAME                   end it
 
+A script or an agent can use the same programs, whether or not a window shows them:
+
+    keep start NAME [--size 120x40] -- PROGRAM ARGS    start it with no window
+    keep show NAME [--all]                             its screen as text; --all adds the lines above
+    keep type NAME TEXT [--enter]                      type into it
+    keep press NAME KEY...                             enter, tab, esc, up, page-down, f5, ctrl-c, alt-b
+    keep wait NAME --text TEXT                         until it shows TEXT
+                   --idle SECONDS                      until it has printed nothing for that long
+                   --state blocked                     until it says so: idle, working, done, blocked, error
+                   --end                               until it ends, with its exit code
+                   [--timeout SECONDS]                 give up after that, with exit code 124
+
+`list --json` has each program's state, its last message, title and how long it
+has been quiet. A program started by an older `keep` must be started again
+before `show`, `type`, `press` and `wait` work with it.
+
 `run` starts a keeper for each program: a small process of its own that holds
 the program's terminal and draws its screen in memory. When a window attaches,
 the keeper sends that screen with its last 3,000 lines, its modes, title, folder
