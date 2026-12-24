@@ -155,5 +155,9 @@ priv fn Shop.patch_edit(s: Shop, path: str, edits: [std.json.Value]) -> str need
 
 /// Tidies a changed file where the run or `lsp.formatOnWrite` asks for it.
 pub fn Shop.formatted(s: Shop, path: str, mut far: Outside) needs { Machine } {
-    if s.tidy || knob_on(s.root, "lsp", "formatOnWrite", false) { let _ = try s.tidied(path, mut far) }
+    if !(s.tidy || knob_on(s.root, "lsp", "formatOnWrite", false)) { return }
+    let had = try s.text_of(path)
+    let _ = try s.tidied(path, mut far)
+    // The formatter's change is part of this one.
+    if had is .Ok(before) && (try s.text_of(path)) is .Ok(after) { s.commit_wrote(path, before, after, false) }
 }
