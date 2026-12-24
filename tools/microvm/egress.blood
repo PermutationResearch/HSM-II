@@ -4,7 +4,7 @@
 /// read anew for each connection, so a change holds from the next one on.
 namespace microvm
 
-pub bundle Out = { Stay, std.sys.Dns, std.os.Libc }
+pub bundle Out = { Stay, std.sys.Dns, std.os.Libc, Door }
 
 /// One connection of a program in the machine.
 priv struct Way {
@@ -154,7 +154,7 @@ priv fn header_in(lines: Vec<str>, name: str) -> str {
 /// now, if any, and whether the connection goes on.
 priv struct Began { back: Vec<u8> = [], on: i32 = -1i32, ahead: Vec<u8> = [], waiting: bool = false }
 
-priv fn begin_way(dir: str, asked: [u8]) -> Began needs { Out } {
+priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
     let blank = std.bytes.of_str("\r\n\r\n")
     let end = std.bytes.find(asked, 0u64, asked.len(), blank)
     if end == asked.len() {
@@ -168,7 +168,9 @@ priv fn begin_way(dir: str, asked: [u8]) -> Began needs { Out } {
     let body = asked[end + 4u64..asked.len()]
     if first[0] == "CONNECT" {
         let t = target_of(first[1], 443u16)
-        let (fd, why) = dial(p, t.host, t.port)
+        // Only HTTPS to a host with header rules is opened and looked into.
+        let ruled_host = t.port == 443u16 && !rule_name(p, t.host).is_empty()
+        let (fd, why) = if ruled_host { opened(dir, me, p, t.host) } else { dial(p, t.host, t.port) }
         if fd < 0i32 { return Began { back: refusal(why) } }
         let step = Began { on: fd }
         step.back.push_bytes(std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
@@ -188,6 +190,23 @@ priv fn begin_way(dir: str, asked: [u8]) -> Began needs { Out } {
     let (fd, why) = dial(p, t.host, t.port)
     if fd < 0i32 { return Began { back: refusal(why) } }
     sent_on(fd, first[0], t.path, lines, body)
+}
+
+/// A way to the helper that answers as `host` with a certificate of the
+/// sandbox's own CA, adds what the rules say and passes the request on.
+priv fn opened(dir: str, me: str, p: Policy, host: str) -> (i32, str) needs { Out } {
+    let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
+    if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
+    let helper: Option<Option<i32>> = try mitm(dir, me)
+    let .Some(helper) = helper else { return (-1i32, "502 the header rules cannot be applied") }
+    let .Some(fd) = helper else { return (-1i32, "502 the header rules cannot be applied") }
+    if !send_raw(fd, std.bytes.of_str("$host\n")) { close_raw(fd); return (-1i32, "502 the header rules cannot be applied") }
+    (fd, "")
+}
+
+priv fn mitm(dir: str, me: str) -> Option<i32> needs { Out } fails { Refused, std.sys.IoError } {
+    let words: Vec<str> = ["mitm", dir.clone(), me.clone(), std.path.file_name(dir) ?? ""]
+    tls_helper(dir, "tls.sock", words)?
 }
 
 /// Passes a request on, one for each connection, so that each is looked at.
@@ -280,6 +299,11 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
     let _ = send(line, RUN, order_bytes(o).view_of())
     let cmd = Running { line, box: Inbox {} }
     defer { leave(cmd.line) }
+    // The sandbox's CA is in place before the first program asks for it.
+    if !policy_in(dir).rules.is_empty() {
+        let warm: Option<Option<i32>> = try mitm(dir, me)
+        if warm is .Some(.Some(fd)) { close_raw(fd) }
+    }
     let came = std.bytes.Bytes.new()
     // What the machine is still to get.
     let back = std.bytes.Bytes.new()
@@ -291,7 +315,7 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
             let id = h[1].to_u64() | (h[2].to_u64() << 8)
             let n = h[3].to_u64() | (h[4].to_u64() << 8)
             if came.len() < 5u64 + n { break }
-            heard(dir, mut ways, mut back, h[0], id, came.view_of()[5u64..5u64 + n])
+            heard(dir, me, mut ways, mut back, h[0], id, came.view_of()[5u64..5u64 + n])
             came.consume(5u64 + n)
         }
         while !back.is_empty() && cmd.ahead < AHEAD - 65_536 {
@@ -322,7 +346,7 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
 }
 
 /// One piece from the machine: `o` a new connection, `d` bytes, `c` its end.
-priv fn heard(dir: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, kind: u8, id: u64, body: [u8]) needs { Out } {
+priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, kind: u8, id: u64, body: [u8]) needs { Out } {
     if kind == 111u8 {
         if ways.len() < WAYS { ways.push(Way { id }) }
         return
@@ -335,7 +359,7 @@ priv fn heard(dir: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, kind: u8,
             return
         }
         ways[i].asked.push_bytes(body)
-        let step = begin_way(dir, ways[i].asked.view_of())
+        let step = begin_way(dir, me, ways[i].asked.view_of())
         if step.waiting {
             if ways[i].asked.len() > MOST_RULED + MOST_ASKED { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
             return

@@ -318,6 +318,56 @@ await step("deleting a team ends what it had", async () => {
   assert.doesNotMatch(cli("team", "list"), new RegExp(id));
   assert.throws(() => execSync(`sudo test -e ${process.env.MICROVM_HOME}/t/${id}`));
 });
+await step("header rules over HTTPS, and only for their hosts", async () => {
+  const ruled = await Sandbox.create("base", {
+    timeoutMs: 60_000,
+    network: {
+      rules: { "postman-echo.com": [{ transform: { headers: { "x-token": "made-up" } } }] },
+    },
+  });
+  const run = async (cmd) => (await ruled.commands.run(cmd)).stdout;
+  const echoed = JSON.parse(await run("curl -sS -m 30 https://postman-echo.com/headers"));
+  assert.equal(echoed.headers["x-token"], "made-up");
+  const issuer = (host) =>
+    run(`curl -sSv -m 30 -o /dev/null https://${host} 2>&1 | grep -i ' issuer:'`);
+  assert.match(await issuer("postman-echo.com"), /microvm sandbox/);
+  assert.doesNotMatch(await issuer("example.com"), /microvm sandbox/);
+  // Python checks it too, with the CAs the system trusts.
+  const py = `python3 -c 'import urllib.request as u;print(u.urlopen(u.Request("https://postman-echo.com/get",headers={"User-Agent":"curl/8"})).status)'`;
+  assert.equal(await run(`${py} 2>&1 | tail -1`), "200\n");
+  await ruled.kill();
+});
+await step("a port of a sandbox that speaks TLS", async () => {
+  const sandbox = await Sandbox.create("base", {
+    timeoutMs: 60_000,
+    network: { httpsPorts: [8443] },
+  });
+  await sandbox.commands.run(
+    "cd /tmp && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=in -days 1 -keyout k.pem -out c.pem",
+  );
+  await sandbox.files.write(
+    "/tmp/tls.js",
+    `const fs = require("fs");
+require("https")
+  .createServer({ key: fs.readFileSync("/tmp/k.pem"), cert: fs.readFileSync("/tmp/c.pem") }, (q, s) =>
+    q.pipe(s.writeHead(200, { "x-over": "tls" })),
+  )
+  .listen(8443);`,
+  );
+  await sandbox.commands.run(`${process.execPath} /tmp/tls.js`, { background: true });
+  await pause(700);
+  const at = `/sandboxes/${sandbox.sandboxId}/ports/8443/`;
+  const r = await api("POST", at, user, "sent over TLS");
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.text, "sent over TLS");
+  assert.equal(r.headers.get("x-over"), "tls");
+  const bad = await api("POST", "/sandboxes", user, {
+    templateID: "base",
+    network: { httpsPorts: [49983] },
+  });
+  assert.equal(bad.status, 400);
+  await sandbox.kill();
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);

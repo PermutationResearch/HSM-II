@@ -8,9 +8,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$here/native/guest.inc
 # The web page and the code interpreter, as arrays of bytes in the program.
 page=$here/native/page.inc
-for part in "$here"/page/page.* "$here"/template/interpreter.py "$0"; do
+for part in "$here"/page/page.* "$here"/template/*.py "$0"; do
   if [[ ! $page -nt $part ]]; then
-    { (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i interpreter.py); } >"$page.new"
+    { (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i interpreter.py && xxd -i tls.py); } >"$page.new"
     mv "$page.new" "$page"
     break
   fi

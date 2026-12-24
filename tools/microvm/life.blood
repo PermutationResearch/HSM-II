@@ -26,6 +26,8 @@ pub struct Life {
     pub public_traffic: bool = false
     /// The Host header that its ports are to see.
     pub mask_host: str = ""
+    /// Its ports that speak TLS; their certificates are not checked.
+    pub https_ports: Vec<u64> = []
 }
 
 priv fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }

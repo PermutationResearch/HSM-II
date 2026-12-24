@@ -39,6 +39,17 @@ priv fn forwarded(r: Request, path: str, port: u16, mask: str, upgrade: bool) ->
     "$out\r\n"
 }
 
+/// Like the command that joins a port, for a port that speaks TLS: the helper
+/// takes the same frames and speaks TLS to the port.
+priv fn tls_join(id: str, port: u16, me: str) -> Running needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    // A paused sandbox goes on first.
+    leave(reach(id, me)?)
+    let dir = named(machines(), id)?
+    let words: Vec<str> = ["to", dir.clone(), me.clone(), id.clone(), "$port"]
+    let line = tls_helper(dir, "tls-$port.sock", words)? ?? fail Wrong { status: 502u16, why: "cannot speak TLS to port $port" }
+    Running { line, box: Inbox {} }
+}
+
 /// `guarded`: the page is shown under the server's own address, so it may not
 /// act as the server's page does.
 priv fn proxy(s: Server, mut c: Conn, r: Request, id: str, port: u16, path: str, guarded: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -50,7 +61,9 @@ priv fn proxy(s: Server, mut c: Conn, r: Request, id: str, port: u16, path: str,
     }
     if doing(id) is .None && !life.auto_resume { fail Wrong { status: 502u16, why: "the sandbox is paused" } }
     let upgrade = !r.header("upgrade").is_empty()
-    let cmd = command_in(id, Order { words: ["\x01join", "$port"], folder: "/", user: "root" }, s.me)?
+    let cmd = if life.https_ports.contains(port.to_u64()) { tls_join(id, port, s.me)? } else {
+        command_in(id, Order { words: ["\x01join", "$port"], folder: "/", user: "root" }, s.me)?
+    }
     defer { leave(cmd.line) }
     let head = forwarded(r, path, port, life.mask_host, upgrade)
     let _ = give_input(mut cmd, std.bytes.of_str(head))

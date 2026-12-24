@@ -15,12 +15,11 @@
 
 #include "page.inc"
 
-// One file built into the program, a part of the web page or the code
-// interpreter: its bytes and length.
+// One file built into the program, a part of the web page or a Python helper: its bytes and length.
 size_t mv_page(int32_t which, uint8_t *out, size_t cap) {
-  const unsigned char *all[] = {page_html, page_js, page_css, interpreter_py};
-  size_t lengths[] = {page_html_len, page_js_len, page_css_len, interpreter_py_len};
-  if (which < 0 || which > 3 || lengths[which] > cap) return 0;
+  const unsigned char *all[] = {page_html, page_js, page_css, interpreter_py, tls_py};
+  size_t lengths[] = {page_html_len, page_js_len, page_css_len, interpreter_py_len, tls_py_len};
+  if (which < 0 || which > 4 || lengths[which] > cap) return 0;
   memcpy(out, all[which], lengths[which]);
   return lengths[which];
 }

@@ -249,6 +249,14 @@ priv enum Command {
         @cli.Command(help: "The domain sandboxes are told; MICROVM_DOMAIN, else localhost:PORT")
         domain: Option<str>,
     },
+    /// For the TLS helper: passes on one request of a sandbox to a host with
+    /// header rules.
+    Ruled {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        host: str,
+    },
     /// Fetch the guest kernel and check it against its hash.
     Kernel {
         @cli.Command(help: "From this address in place of the pinned one")
@@ -405,6 +413,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .BuildJob { id } => build_job(id, me)?,
         .Egress { name } => egress(name, me)?,
+        .Ruled { name, host } => ruled_from_input(name, host)?,
         .Images { json, remove, prune } => {
             if remove is .Some(gone) { remove_image(gone)? } else if prune { if there(steps()) { std.sys.Fs.remove_tree(steps())? } } else { list_images(json)? }
         },

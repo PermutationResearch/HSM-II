@@ -13,6 +13,7 @@ priv struct Mount { name: str = "", path: str = "" }
 priv struct Network {
     allowPublicTraffic: Option<bool> = .None
     maskRequestHost: Option<str> = .None
+    httpsPorts: Vec<u64> = []
     allowOut: Option<Vec<str>> = .None
     denyOut: Option<Vec<str>> = .None
     egressProxy: Option<Upstream> = .None
@@ -33,6 +34,9 @@ priv fn policy_of(n: Network, internet: bool) -> Option<Policy> fails { Wrong } 
 priv fn proxy_vars(mut env: Vec<str>) {
     for n in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] { set_in(mut env, "$n=http://127.0.0.1:3128") }
     for n in ["NO_PROXY", "no_proxy"] { set_in(mut env, "$n=localhost,127.0.0.1,::1") }
+    // Python and Node bring their own CAs; a host with header rules answers with
+    // one of the sandbox, which is put among the system's.
+    for n in ["REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"] { set_in(mut env, "$n=$CA_BUNDLE") }
 }
 
 /// Takes a machine's network device away and puts it behind the proxy, for
@@ -41,6 +45,19 @@ priv fn guard(mut k: Kind) {
     k.mac = ""
     k.egress = std.json.encode(Policy {})
     proxy_vars(mut k.env)
+}
+
+/// The ports that are spoken to with TLS, checked.
+priv fn https_ports(ports: Vec<u64>) -> Vec<u64> fails { Wrong } {
+    if ports.len() > 128u64 { fail wrong("httpsPorts may list at most 128 ports") }
+    let out: Vec<u64> = []
+    for p in ports {
+        if p == 0u64 || p > 65_535u64 { fail wrong("invalid https port $p") }
+        if p == 49_983u64 { fail wrong("port 49983 cannot be an https port") }
+        if out.contains(p) { fail wrong("duplicate https port $p") }
+        out.push(p)
+    }
+    out
 }
 
 /// The rules as they are told: without the proxy's password and the headers.
@@ -258,6 +275,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     }
     let public = false
     let mask = ""
+    let https: Vec<u64> = []
     let internet = ask.allow_internet_access ?? true
     // No sandbox gets a network device: what leaves it goes through the proxy,
     // which keeps the Mac and its network shut and follows the rules. Root in
@@ -266,6 +284,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     if ask.network is .Some(n) {
         if n.allowPublicTraffic is .Some(p) { public = p }
         if n.maskRequestHost is .Some(h) { mask = h.clone() }
+        https = https_ports(n.httpsPorts)?
         if policy_of(n, internet)? is .Some(p) { rules = .Some(p.clone()) }
     }
     let volume: Vec<str> = []
@@ -296,6 +315,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     let life = life_of(0u64, ask.timeout ?? 15u64, if ask.autoPause ?? false { "pause" } else { "kill" }, tags, volume, ask.templateID)?
     life.public_traffic = public
     life.mask_host = mask
+    life.https_ports = https
     if ask.autoResume is .Some(a) { life.auto_resume = !a.enabled.is_null() && a.enabled.as_bool() != .Some(false) && a.enabled.as_str() != .Some("off") }
     let id = new_id("sbx")
     begin_with(id, k, life, s.me)?

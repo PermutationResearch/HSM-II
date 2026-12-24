@@ -172,12 +172,23 @@ address of the Mac that is not a private one, if it has such, counts as the
 internet. Machines started from the command line with `--net` have a network of
 their own, which no rule reaches.
 
-Header `rules` add headers to requests for a domain. The program asks with
-`http://`, and the proxy sends the request on over HTTPS, so what is added never
-travels in the clear; a request the program sends over `https://` itself passes
-untouched, as the proxy cannot look into it. Secrets (`/secrets`) are for these
-headers: `${e2b.secrets.NAME}` in a rule becomes the value on the way out, and
-the value is never inside the sandbox or sent back by the server.
+Header `rules` add headers to requests for a domain, over `https://` and
+`http://` alike; an `http://` request to such a domain goes on over HTTPS, so
+what is added never travels in the clear. To do this the proxy opens the HTTPS of
+those domains only: it answers with a certificate of a CA made for that sandbox,
+which is put into the sandbox's `/etc/ssl/certs/ca-certificates.crt`, and the
+key stays on the Mac. Programs that keep their own list of CAs are pointed there
+by `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`; one that pins a certificate
+will refuse. Such a connection carries one HTTP/1.1 request of at most 8 MiB.
+Secrets (`/secrets`) are for these headers: `${e2b.secrets.NAME}` in a rule
+becomes the value on the way out, and the value is never inside the sandbox or
+sent back by the server.
+
+`network.httpsPorts` names ports of the sandbox that speak TLS themselves; the
+server speaks TLS to them and does not check their certificates.
+
+Both use `/usr/bin/python3` (it comes with Apple's command line tools) and
+`/usr/bin/openssl`, through `template/tls.py`.
 
 Served, under `/`, `/v2` or `/v3` as E2B has them:
 
