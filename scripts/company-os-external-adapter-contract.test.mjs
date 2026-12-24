@@ -45,15 +45,17 @@ test("Rust external adapter contract is cost-safe and bounded", () => {
 });
 
 test("HTTP API exposes external adapter contract and diagnostics", () => {
-  const api = read("src/company_os/http_api/families.rs");
-  const routes = read("src/company_os/external_adapter.rs");
+  const api = read("src/company_os/http_api.rs");
+  const families = read("src/company_os/http_api/families.rs");
+  const adapter = read("src/company_os/external_adapter.rs");
   const module = read("src/company_os/mod.rs");
   const manifest = JSON.parse(read("docs-site/sync-manifest.json"));
 
   assert.match(module, /external_adapter/);
-  assert.match(api, /external_adapter::router\(\)/);
-  assert.match(routes, /external-adapter\/contract/);
-  assert.match(routes, /external-adapter\/diagnose/);
+  assert.match(api, /external_adapter_routes\(\)/);
+  assert.match(families, /external_adapter::router\(\)/);
+  assert.match(adapter, /external-adapter\/contract/);
+  assert.match(adapter, /external-adapter\/diagnose/);
   assert.ok(
     manifest.entries.some(
       (entry) =>
@@ -68,7 +70,7 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
   const doc = read("docs/company-os/EXTERNAL_ADAPTER_LANE.md");
   const externalAdapter = read("src/company_os/external_adapter.rs");
   const worker = read("src/company_os/http_worker.rs");
-  const dispatch = read("src/company_os/http_worker/external_dispatch.rs");
+  const externalDispatch = read("src/company_os/http_worker/external_dispatch.rs");
 
   [
     "/api/company/companies/:company_id/external-adapter/wake",
@@ -97,8 +99,8 @@ test("Company OS runtime dispatches external adapter runs with receipts", () => 
   assert.match(externalAdapter, /emits_usage_or_cost": false/);
   assert.match(externalAdapter, /"cost_usd": Value::Null/);
   assert.match(worker, /resolve_run_profile_for_task/);
-  assert.match(dispatch, /adapter_type[\s\S]*eq_ignore_ascii_case\("external"\)/);
-  assert.match(externalAdapter, /execution_mode": "external_adapter"/);
+  assert.match(externalDispatch, /adapter_type[\s\S]*eq_ignore_ascii_case\("external"\)/);
+  assert.match(externalDispatch, /execution_mode": "external_adapter"/);
   assert.match(doc, /Runtime Wake API/);
   assert.match(doc, /Runner Relay API/);
   assert.match(doc, /Bridged Recovery API/);
