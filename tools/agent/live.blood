@@ -174,7 +174,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
 
 /// The next line a program prints, showing meanwhile that it is at work. None
 /// at its end, or when the person stops it.
-priv fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let seen: u64 = 0
     while true {
         for k in seen..got.len() {
@@ -201,7 +201,7 @@ priv fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: Vie
     .None
 }
 
-priv fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild needs { Machine } fails { Failed } {
+pub fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild needs { Machine } fails { Failed } {
     try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch {
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${cmd.program}: ${kind.message()}" },
     }

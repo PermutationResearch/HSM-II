@@ -159,6 +159,15 @@ priv struct CodexError { message: str = "" }
 @derive(std.Json)
 priv struct CodexEvent { type: str = "", thread_id: str = "", item: CodexItem = CodexItem {}, message: str = "", error: CodexError = CodexError {} }
 
+/// What Codex may do, however it is started.
+pub fn Mind.codex_limits(m: Mind, s: Shop) -> Vec<str> needs { Machine } fails { Failed } {
+    ["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
+        "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
+        "-c", "mcp_servers.agent.command=${std.json.encode(m.me)}", "-c", "mcp_servers.agent.args=${std.json.encode(s.server_words())}",
+        "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
+        "-c", "developer_instructions=${std.json.encode(m.rules)}"]
+}
+
 /// Codex runs its own loop. Its shell is turned off, and its own sandbox
 /// allows no writes, so changes go through our tools.
 priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Turn needs { Machine } fails { Failed } {
@@ -166,11 +175,8 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
     let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "exec")
     if !talk.is_empty() { std.sys.arg(mut cmd, "resume") }
-    for a in ["--json", "--ignore-user-config", "--skip-git-repo-check", "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent",
-        "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
-        "-c", "mcp_servers.agent.command=${std.json.encode(m.me)}", "-c", "mcp_servers.agent.args=${std.json.encode(s.server_words())}",
-        "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
-        "-c", "developer_instructions=${std.json.encode(m.rules)}"] { std.sys.arg(mut cmd, a) }
+    for a in ["--json", "--ignore-user-config", "--skip-git-repo-check"] { std.sys.arg(mut cmd, a) }
+    for a in m.codex_limits(s)? { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
     if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(m.think)}") }
     std.sys.arg(mut cmd, "--")
@@ -196,19 +202,18 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
 }
 
 @derive(std.Json)
-priv struct OmpPart { type: str = "", text: str = "" }
+pub struct OmpPart { type: str = "", text: str = "" }
 @derive(Copy, std.Json)
-priv struct OmpCost { total: f64 = 0.0 }
+pub struct OmpCost { total: f64 = 0.0 }
 @derive(Copy, std.Json)
-priv struct OmpUsage { cost: OmpCost = OmpCost {} }
+pub struct OmpUsage { cost: OmpCost = OmpCost {} }
 @derive(std.Json)
-priv struct OmpMessage { role: str = "", content: Vec<OmpPart> = [], usage: OmpUsage = OmpUsage {}, errorMessage: str = "" }
+pub struct OmpMessage { role: str = "", content: Vec<OmpPart> = [], usage: OmpUsage = OmpUsage {}, errorMessage: str = "" }
 @derive(std.Json)
-priv struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {} }
+pub struct OmpEvent { type: str = "", message: OmpMessage = OmpMessage {}, assistantMessageEvent: std.json.Value = .Null, toolName: str = "", args: std.json.Value = .Null, result: std.json.Value = .Null }
 
-/// omp runs its own loop, with any model it is logged in to and no tools but
-/// ours. It works in our folder, where it finds them and keeps its session.
-priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+/// omp's command, with its folder made ready.
+pub fn Mind.omp_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64) -> std.sys.Command needs { Machine } fails { Failed } {
     let named = std.sys.Env.var("OMP_BIN") ?? ""
     let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
     let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())},\"timeout\":900000}}}"
@@ -227,6 +232,13 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, home)
+    cmd
+}
+
+/// omp runs its own loop, with any model it is logged in to and no tools but
+/// ours. It works in our folder, where it finds them and keeps its session.
+priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let cmd = m.omp_command(s, prompt, talk, budget)?
     let out = listen(cmd, seconds)?
     let turn = Turn { said: "", talk: "", cost: 0.0 }
     for line in std.text.lines(out.stdout) {

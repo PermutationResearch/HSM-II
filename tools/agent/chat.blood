@@ -483,11 +483,11 @@ pub fn Talk.money_left(t: Talk) -> f64 needs { Machine } fails { Failed } {
 /// A turn with an engine that runs its own loop. Gives back what it cost.
 pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let left = t.money_left()?
-    let turn = if t.kept.engine is .Claude { t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)? } else {
-        if v.screen { v.say("${DIM}working · Ctrl-C stops$OFF\n")? }
-        let got = t.mind.turn(t.shop, prompt, t.kept.talk, left, if t.mind.until > 0 { std.num.clamp((t.mind.until - std.sys.Clock.wall().ns) / 1_000_000_000, 1, 3_600).to_u64() } else { 3_600 })?
-        if !got.said.is_empty() { v.speak(got.said)?; v.rest()? }
-        got
+    let turn = match t.kept.engine {
+        .Claude => t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)?,
+        .Codex => t.mind.codex_live(t.shop, prompt, t.kept.talk, mut v)?,
+        .Omp => t.mind.omp_live(t.shop, prompt, t.kept.talk, left, mut v)?,
+        .Local => fail Failed { why: "this engine has its loop here" },
     }
     t.spent += turn.cost
     if !turn.talk.is_empty() && turn.talk != t.kept.talk { t.kept.talk = turn.talk.clone(); t.kept.branch = false; t.settle()? }

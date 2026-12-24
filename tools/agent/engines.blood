@@ -1,0 +1,171 @@
+namespace agent
+
+// Codex and omp in a chat: their answers are shown word by word, and what they
+// do as they do it.
+
+/// The person's own tool servers of Codex, which must stay off here. None when
+/// this Codex cannot tell, or one cannot be turned off by its name.
+priv fn codex_others(program: str) -> Option<Vec<str>> needs { Machine } {
+    let cmd = std.sys.command(program)
+    for a in ["mcp", "list", "--json"] { std.sys.arg(mut cmd, a) }
+    let ran = try hear_all(cmd, 10)
+    let .Ok(r) = ran else { return .None }
+    if r.code != 0 { return .None }
+    let read = try std.json.Value.parse(r.text)
+    let .Ok(v) = read else { return .None }
+    if !v.is_array() { return .None }
+    let names = [text_at(x, "name") for x in parts_of(v)]
+    // Codex takes a name in a setting as it stands, so these cannot be written.
+    for n in names { if n.contains(".") || n.contains("=") || n.contains("\"") { return .None } }
+    .Some(names)
+}
+
+/// A turn of Codex through its app server, which tells each word as it comes.
+pub fn Mind.codex_live(m: Mind, s: Shop, prompt: str, talk: str, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed" }
+    let .Some(others) = codex_others(program) else { return m.codex_whole(s, prompt, talk, mut v)? }
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "app-server")
+    for a in m.codex_limits(s)? { std.sys.arg(mut cmd, a) }
+    // The app server reads the person's settings, so what could act outside our
+    // cage is turned off by name.
+    for a in ["-c", "notify=[]", "--disable", "hooks"] { std.sys.arg(mut cmd, a) }
+    for n in others { if n != "agent" { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "mcp_servers.$n.enabled=false") } }
+    std.sys.in_dir(mut cmd, s.root)
+    let child = start(cmd, .Pipe)?
+    let turn = Turn { said: "", talk: talk.clone(), cost: 0.0, trouble: "it ended without an answer" }
+    let went = try m.hear_codex(s, prompt, mut child, mut turn, mut v)
+    child.abort()
+    v.rest()?
+    went?
+    if Halt.asked() { turn.trouble = "stopped" }
+    turn
+}
+
+/// The older way, which tells the answer at its end.
+priv fn Mind.codex_whole(m: Mind, s: Shop, prompt: str, talk: str, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if v.screen { v.say("${DIM}working · Ctrl-C stops$OFF\n")? }
+    let got = m.turn(s, prompt, talk, 0.0, if m.until > 0 { std.num.clamp((m.until - std.sys.Clock.wall().ns) / 1_000_000_000, 1, 3_600).to_u64() } else { 3_600 })?
+    if !got.said.is_empty() { v.speak(got.said)?; v.rest()? }
+    got
+}
+
+priv fn tell_line(mut child: std.sys.IoChild, line: str) fails { Failed } {
+    try { child.write_all(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "codex ended: ${kind.message()}" } }
+}
+
+priv fn Mind.hear_codex(m: Mind, s: Shop, prompt: str, mut child: std.sys.IoChild, mut turn: Turn, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    tell_line(mut child, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"agent\",\"version\":\"1\"}}}")?
+    let model = if m.model.is_empty() { "" } else { ",\"model\":${std.json.encode(m.model)}" }
+    let place_words = "\"cwd\":${std.json.encode(s.root)},\"approvalPolicy\":\"never\",\"sandbox\":\"read-only\"$model"
+    let got = std.bytes.Bytes.new()
+    // What came word by word is not said again when it is whole.
+    let heard: Vec<str> = []
+    let other: str = ""
+    while true {
+        let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
+        if line.is_empty() { continue }
+        if m.until > 0 && std.sys.Clock.wall().ns > m.until { turn.trouble = LATE.clone(); return }
+        let read = try std.json.Value.parse(line)
+        let .Ok(e) = read else { other = clip(line, 600); continue }
+        let method = text_at(e, "method")
+        let p = dig(e, ["params"])
+        let id = dig(e, ["id"])
+        if !id.is_null() && method.is_empty() {
+            if !dig(e, ["error"]).is_null() { fail Failed { why: "codex: ${clip(text_at(dig(e, ["error"]), "message"), 600)}" } }
+            match id.as_u64() ?? 0 {
+                1 => {
+                    tell_line(mut child, "{\"method\":\"initialized\"}")?
+                    if turn.talk.is_empty() { tell_line(mut child, "{\"id\":2,\"method\":\"thread/start\",\"params\":{$place_words}}")? } else { tell_line(mut child, "{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":${std.json.encode(turn.talk)},\"excludeTurns\":true,$place_words}}")? }
+                },
+                2 => {
+                    turn.talk = text_at(dig(e, ["result", "thread"]), "id")
+                    if turn.talk.is_empty() { fail Failed { why: "codex did not name its talk" } }
+                    let think = if m.think.is_empty() { "" } else { ",\"effort\":${std.json.encode(m.think)}" }
+                    tell_line(mut child, "{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":${std.json.encode(turn.talk)},\"input\":[{\"type\":\"text\",\"text\":${std.json.encode(prompt)}}]$think}}")?
+                },
+                _ => {},
+            }
+            continue
+        }
+        // It asks us for something: everything goes through our tools, so no.
+        if !id.is_null() { tell_line(mut child, "{\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"nobody can answer that here\"}}")?; continue }
+        // It may have helpers with talks of their own.
+        if !text_at(p, "threadId").is_empty() && text_at(p, "threadId") != turn.talk { continue }
+        let item = dig(p, ["item"])
+        let kind = text_at(item, "type")
+        match method {
+            "item/agentMessage/delta" => { let i = text_at(p, "itemId"); if !heard.contains(i) { heard.push(i) }; v.speak(text_at(p, "delta"))? },
+            "item/reasoning/summaryTextDelta" => v.think(text_at(p, "delta"))?,
+            "item/started" => if kind == "mcpToolCall" { v.rest()?; v.call(text_at(item, "tool"), dig(item, ["arguments"]).encode())? },
+            "item/completed" => {
+                if kind == "agentMessage" {
+                    turn.said = text_at(item, "text")
+                    if !heard.contains(text_at(item, "id")) { v.speak(turn.said)? }
+                    v.rest()?
+                } else if kind == "mcpToolCall" {
+                    let failed = text_at(dig(item, ["error"]), "message")
+                    v.result(text_at(item, "tool"), if failed.is_empty() { std.text.join([text_at(c, "text") for c in parts_of(dig(item, ["result", "content"]))], "") } else { failed })?
+                } else if kind == "reasoning" { v.rest()? }
+            },
+            // It tries again by itself unless it says otherwise.
+            "error" => turn.trouble = text_at(dig(p, ["error"]), "message"),
+            "turn/completed" => {
+                turn.trouble = if text_at(dig(p, ["turn"]), "status") == "completed" { "" } else { let why = text_at(dig(p, ["turn", "error"]), "message"); if why.is_empty() { "codex stopped: ${text_at(dig(p, ["turn"]), "status")}" } else { why } }
+                return
+            },
+            _ => {},
+        }
+    }
+    if !Halt.asked() && turn.talk.is_empty() { fail Failed { why: "codex: ${if other.is_empty() { "it ended at once" } else { other }}" } }
+}
+
+/// A turn of omp, showing everything as it happens.
+pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let child = start(m.omp_command(s, prompt, talk, budget)?, .Null)?
+    let turn = Turn { said: "", talk: "", cost: 0.0 }
+    let went = try hear_omp(mut child, mut turn, mut v, m.until)
+    child.abort()
+    v.rest()?
+    went?
+    if Halt.asked() { turn.trouble = "stopped" }
+    turn
+}
+
+priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let got = std.bytes.Bytes.new()
+    let other: str = ""
+    let spoke = false
+    while true {
+        let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
+        if line.is_empty() { continue }
+        if until > 0 && std.sys.Clock.wall().ns > until { turn.trouble = LATE.clone(); return }
+        let read = try std.json.decode<OmpEvent>(line)
+        let .Ok(e) = read else { other = clip(line, 600); continue }
+        match e.type {
+            "message_update" => match text_at(e.assistantMessageEvent, "type") {
+                "text_delta" => { spoke = true; v.speak(text_at(e.assistantMessageEvent, "delta"))? },
+                "thinking_delta" => v.think(text_at(e.assistantMessageEvent, "delta"))?,
+                "text_end" | "thinking_end" => v.rest()?,
+                _ => {},
+            },
+            "tool_execution_start" => { v.rest()?; v.call(omp_tool(e.toolName), e.args.encode())? },
+            "tool_execution_end" => v.result(omp_tool(e.toolName), std.text.join([text_at(c, "text") for c in parts_of(dig(e.result, ["content"]))], ""))?,
+            "message_end" => {
+                if e.message.role != "assistant" { continue }
+                turn.talk = "omp"
+                turn.cost += e.message.usage.cost.total
+                // An answer after an error means that trying again worked.
+                turn.trouble = e.message.errorMessage.clone()
+                for part in e.message.content { if part.type == "text" { turn.said = part.text.clone(); if !spoke { v.speak(part.text)? } } }
+                v.rest()?
+                spoke = false
+            },
+            _ => {},
+        }
+    }
+    if !Halt.asked() && turn.talk.is_empty() { fail Failed { why: "omp: ${if other.is_empty() { "it ended without an answer" } else { other }}" } }
+}
+
+/// Our tools as omp calls them: `mcp__agent_read`.
+priv fn omp_tool(name: str) -> str { for p in ["mcp__agent__", "mcp__agent_", "agent_"] { if name.starts_with(p) { return name[p.len()..name.len()].clone() } }; name.clone() }

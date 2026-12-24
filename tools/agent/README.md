@@ -844,7 +844,10 @@ without blaming the model, and `code-agent resume` goes on with it.
   its own tools are off. It is found on the `PATH`, in `$CLAUDE_BIN`, or in the
   desktop app. `--budget` stops it by cost.
 - `--engine codex` does the same with Codex. It does not say what it costs, so
-  only `--minutes` limits it.
+  only `--minutes` limits it. In a chat your own Codex tool servers and hooks are
+  turned off.
+- `--engine omp` does the same with omp and its models. In a chat all three show
+  their words and tool calls as they come.
 - `--engine local --model NAME --url URL` talks to an OpenAI-style server such
   as Ollama, and runs the loop itself. `$AGENT_API_KEY` is its key.
 
