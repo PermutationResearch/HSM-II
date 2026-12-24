@@ -458,7 +458,7 @@ priv fn Shop.browse(s: Shop, mut c: Cdp, a: Act, mut h: Holding, attached: bool,
     if a.action == "targets" {
         if !attached { fail Failed { why: "targets lists the pages of your own browser: app relay, or an address" } }
         let out: str = ""
-        for t in all { out.push("${text_at(t, "targetId")}  ${text_at(t, "url")} — ${clip(text_at(t, "title"), 100)}\n") }
+        for t in all { out.push("${text_at(t, "targetId")}  ${text_at(t, "url")} — ${clip(text_at(t, "title"), 100)}${if relay { " (relay)" } else { "" }}\n") }
         return if out.is_empty() { "no pages" } else { out }
     }
     // The tab of this name, if it is still there.
