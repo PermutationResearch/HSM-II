@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.capability_graph.v1",
-  "source_revision": "sha256:d716018a326e2bdb30661e5048ae292dcda3a3f40f4d23b188c19d84dc1c9253",
+  "source_revision": "sha256:39e3d3ad7d397fe681e1520c595f45a843da2b59340b617a01467f7d8ae7d30f",
   "generated_by": "scripts/company-os-capability-graph.mjs",
   "authority_note": "diagnostic projection only; Company OS policy, receipts, and PostgreSQL remain authoritative",
   "seams": [
@@ -1298,6 +1298,12 @@
     ],
     "orphan_providers": [],
     "undocumented_interfaces": [
+      {
+        "interface": "Embedder",
+        "path": "crates/company-os-code-index/src/embed.rs",
+        "evidence": "pub trait Embedder {",
+        "reason": "public trait is not present in the canonical seam catalog"
+      },
       {
         "interface": "CommandExecutor",
         "path": "crates/company-os-command-runner/src/lib.rs",

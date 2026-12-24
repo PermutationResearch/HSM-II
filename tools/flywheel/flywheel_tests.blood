@@ -1,0 +1,38 @@
+namespace flywheel
+
+test "a policy keeps labels with their gates, in either style" {
+    let p = parse_policy("workflow:\n  gates:\n    \"open -> closed\":\n      require_if:\n        - label: a\n          gate: x\n        - {label: b, gate: y}\n        - gate: z\n")?
+    assert p.gates.len() == 3
+    assert p.gates[0].label == "a" && p.gates[0].gate == "x"
+    assert p.gates[1].label == "b" && p.gates[1].gate == "y"
+    assert p.gates[2].label == "" && p.gates[2].to == "closed"
+}
+
+test "a policy with a rule this program does not know is refused" {
+    let r = try parse_policy("workflow:\n  gates:\n    \"open -> closed\":\n      require_two_people: true\n")
+    assert r is .Err(_)
+}
+
+test "citations are whole tokens with twelve digits" {
+    assert citations("see bead:hsm-a.1@0123456789ab, and xbead:hsm-a@0123456789ab") == ["bead:hsm-a.1@0123456789ab"]
+    assert citations("bead:hsm-a@0123456789abc bead:hsm-a@012 mail@0123456789ab").is_empty()
+}
+
+test "headings become the anchors GitHub gives them" {
+    assert slug("1. `Adapt` contracts & admission") == "1-adapt-contracts-admission"
+    assert slug("***") == ""
+}
+
+test "old calls for reports become new ones" {
+    let r = from_bv(["-robot-capacity", "-agents", "2", "-format", "json"])? ?? []
+    assert r == ["--json", "capacity", "--agents", "2"]
+    assert from_bv(["ready", "--json"])? is .None
+    let gone = try from_bv(["-robot-recipes"])
+    assert gone is .Err(_)
+}
+
+test "options that apply everywhere go before the command" {
+    assert tidy(["comments", "t-1", "--json"])? == ["--json", "comments", "list", "t-1"]
+    let other = try tidy(["list", "--db", "x"])
+    assert other is .Err(_)
+}

@@ -1,0 +1,211 @@
+namespace flywheel
+
+/// Whether a plan and the issues under its epic say the same thing. A plan
+/// item is a heading, or a match of a pattern such as `G[0-9]+`. An issue
+/// covers an item by saying `Plan: <path>#<item>`, or by naming a pattern's
+/// item in its title. An issue outside the plan says `Plan-addition: <why>`.
+@derive(std.Json)
+priv struct PlanItem { item: str, label: str, line: u64 }
+
+@derive(std.Json)
+priv struct Matched { item: str, beads: Vec<str> }
+
+@derive(std.Json)
+priv struct Loose { bead: str, title: str, status: str }
+
+@derive(std.Json)
+priv struct Dangling { bead: str, anchor: str }
+
+@derive(std.Json)
+priv struct Addition { bead: str, title: str, reason: str }
+
+@derive(std.Json)
+pub struct Audit {
+    pub plan: str
+    priv item_pattern: Option<str>
+    priv items: u64
+    priv beads: u64
+    priv matched: Vec<Matched>
+    priv uncovered_items: Vec<PlanItem>
+    priv unanchored_beads: Vec<Loose>
+    priv dangling_anchors: Vec<Dangling>
+    priv additions: Vec<Addition>
+}
+
+pub fn Audit.passed(a: Audit) -> bool { a.uncovered_items.is_empty() && a.unanchored_beads.is_empty() && a.dangling_anchors.is_empty() }
+
+pub fn Audit.json(a: Audit) -> str {
+    let counts = "{\"plan_items\":${a.items},\"beads\":${a.beads},\"matched\":${a.matched.len()},\"uncovered_items\":${a.uncovered_items.len()},\"unanchored_beads\":${a.unanchored_beads.len()},\"dangling_anchors\":${a.dangling_anchors.len()},\"additions\":${a.additions.len()}}"
+    plus(plus(std.json.encode(a), "passed", "${a.passed()}"), "counts", counts)
+}
+
+pub fn Audit.note(a: Audit) -> str {
+    let bare = std.text.join([i.item.clone() for i in a.uncovered_items], ", ")
+    let loose = std.text.join([b.bead.clone() for b in a.unanchored_beads], ", ")
+    "evidence: ${a.items} plan items, ${a.beads} beads; matched ${a.matched.len()}, uncovered ${a.uncovered_items.len()} [$bare], unanchored ${a.unanchored_beads.len()} [$loose], dangling ${a.dangling_anchors.len()}, additions ${a.additions.len()}"
+}
+
+priv fn pattern(text: str) -> regex.Matcher fails { Refused } {
+    try { regex.Matcher.from_parsed(regex.parse_runtime(text)?, regex.CompileOptions { budget: .Runtime })? } catch {
+        regex.Refused { why, .. } => fail against("not a valid pattern: $text: $why"),
+    }
+}
+
+/// Whole-word matches of `m` in `line`, so `G1` is not found in `G10`.
+priv fn words_of(m: regex.Matcher, line: str) -> Vec<str> {
+    let b: [u8] = line
+    let out: Vec<str> = []
+    for s in regex.find_all(m, line).view_of() {
+        if s.lo > 0 && wordy(b[s.lo - 1]) || s.hi < b.len() && wordy(b[s.hi]) || s.lo == s.hi { continue }
+        out.push(line[s.lo..s.hi].clone())
+    }
+    out
+}
+
+/// The lines outside code fences; a line inside one is left empty.
+priv fn unfenced(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let mark: str = ""
+    for line in std.text.lines(text) {
+        let bare = std.text.trim(line)
+        let run = fence(bare)
+        if mark.is_empty() {
+            if run.is_empty() { out.push(line.clone()); continue }
+            mark = run
+        } else if run == bare && !run.is_empty() && run.starts_with(mark) { mark = "" }
+        out.push("")
+    }
+    out
+}
+
+/// The run of three or more backticks or tildes a line starts with.
+priv fn fence(line: str) -> str {
+    let b: [u8] = line
+    let n: u64 = 0
+    while n < b.len() && b[n] == b[0] && (b[0] == '`' || b[0] == '~') { n += 1 }
+    if n < 3 { "" } else { line[0..n].clone() }
+}
+
+/// GitHub's anchor for a heading.
+pub fn slug(text: str) -> str {
+    let out: str = ""
+    let gap = false
+    let lower = std.text.ascii_lower_str(text)
+    let bytes: [u8] = lower
+    for b in bytes {
+        if b == '`' || b == '*' || b == '_' || b == '~' { continue }
+        if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+            if gap && !out.is_empty() { out.push("-") }
+            gap = false
+            std.text.push_byte(mut out, b)
+        } else { gap = true }
+    }
+    out
+}
+
+priv fn headings(lines: [str], levels: Vec<u64>) -> Vec<PlanItem> {
+    let out: Vec<PlanItem> = []
+    // Repeats get GitHub's `-1`, `-2`, counted over headings of every level.
+    let seen: Map<str, u64> = Map.new()
+    for k in 0..lines.len() {
+        let line: view str = lines[k]
+        let level: u64 = 0
+        while level < line.len() && line[level..level + 1] == "#" { level += 1 }
+        if level == 0 || level > 6 || level == line.len() || !(line[level..level + 1] == " " || line[level..level + 1] == "\t") { continue }
+        let label = std.text.trim(std.text.trim_matches(std.text.trim(line[level..line.len()]), "#"))
+        let base = slug(label)
+        if base.is_empty() { continue }
+        let id = base.clone()
+        while seen.contains(id) {
+            let n = (seen.lookup(base) ?? 0) + 1
+            seen.insert(base.clone(), n)
+            id = "$base-$n"
+        }
+        seen.insert(id.clone(), 0)
+        if levels.contains(level) { out.push(PlanItem { item: id, label, line: k + 1 }) }
+    }
+    out
+}
+
+/// Items named by `Plan: <plan>#<item>` in an issue.
+priv fn anchors(text: str, plan: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in std.text.split(text, "$plan#") {
+        // The piece before the first anchor names nothing.
+        let end: u64 = 0
+        let b: [u8] = piece
+        while end < b.len() && b[end] > ' ' && !",;`)]\"'".contains(piece[end..std.num.min(end + 1, b.len())]) { end += 1 }
+        out.push(std.text.trim_matches(piece[0..end].clone(), "."))
+    }
+    let named: Vec<str> = []
+    let before = std.text.split(text, "$plan#")
+    for k in 1..out.len() {
+        let lead = std.text.trim_matches(before[k - 1], "`")
+        if std.text.trim_end(lead).ends_with("Plan:") && !named.contains(out[k]) && !out[k].is_empty() { named.push(out[k].clone()) }
+    }
+    named
+}
+
+pub fn Ledger.audit(l: Ledger, epic: str, plan: str, item_pattern: Option<str>, levels: Vec<u64>, exclude: Option<str>) -> Audit needs { Disk } fails { Refused } {
+    let root = std.path.parent(l.dir) ?? "."
+    let whole = std.sys.Fs.resolve(plan) ?? plan.clone()
+    // Anchors are written from the repository's top folder.
+    let name = if whole.starts_with("$root/") { whole[root.len() + 1..whole.len()].clone() } else { plan.clone() }
+    let text = read_text(whole)? ?? read_text(std.path.join(root, plan))? ?? fail Refused { code: "IO_ERROR", why: "cannot read plan $plan", exit: 2 }
+    let lines = unfenced(text)
+    let titles: Option<regex.Matcher> = match item_pattern { .Some(p) => .Some(pattern(p)?), .None => .None }
+    let items: Vec<PlanItem> = []
+    if titles is .Some(m) {
+        for k in 0..lines.len() {
+            for id in words_of(m, lines[k]) {
+                let known = false
+                for i in items { known = known || i.item == id }
+                if !known { items.push(PlanItem { item: id.clone(), label: id.clone(), line: k + 1 }) }
+            }
+        }
+    } else { items = headings(lines, levels) }
+    if exclude is .Some(p) {
+        let skip = pattern("(?i)$p")?
+        items = [i.clone() for i in items if !regex.is_match(skip, i.item)]
+    }
+    if items.is_empty() { fail Refused { code: "NO_PLAN_ITEMS", why: "no plan items found in $name; check --levels or --item-pattern", exit: 2 } }
+
+    let covered: Map<str, Vec<str>> = Map.new()
+    let ids = [i.item.clone() for i in items]
+    let out = Audit { plan: name.clone(), item_pattern: item_pattern.clone(), items: items.len(), beads: 0, matched: [], uncovered_items: [], unanchored_beads: [], dangling_anchors: [], additions: [] }
+    for i in l.under(epic) {
+        out.beads += 1
+        let said = "${i.description}\n${i.acceptance_criteria}\n${i.notes}"
+        let covers: Vec<str> = []
+        for a in anchors(said, name) {
+            if !ids.contains(a) { out.dangling_anchors.push(Dangling { bead: i.id.clone(), anchor: a.clone() }) }
+            else if !covers.contains(a) { covers.push(a.clone()) }
+        }
+        if titles is .Some(m) { for id in words_of(m, i.title) { if ids.contains(id) && !covers.contains(id) { covers.push(id.clone()) } } }
+        for id in covers { note(mut covered, id, i.id) }
+        if !covers.is_empty() { continue }
+        let parts = std.text.split(said, "Plan-addition:")
+        if parts.len() > 1 { out.additions.push(Addition { bead: i.id.clone(), title: i.title.clone(), reason: std.text.trim(std.text.split(parts[1], "\n")[0]) }) }
+        else { out.unanchored_beads.push(Loose { bead: i.id.clone(), title: i.title.clone(), status: i.status.clone() }) }
+    }
+    for i in items {
+        if covered.lookup(i.item) is .Some(beads) { out.matched.push(Matched { item: i.item.clone(), beads }) } else { out.uncovered_items.push(i.clone()) }
+    }
+    out
+}
+
+/// Everything under `epic`, its children's children too, without deleted issues.
+pub fn Ledger.under(l: Ledger, epic: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let seen: Vec<str> = [epic.clone()]
+    let todo = l.kids(epic)
+    while true {
+        let id = todo.pop() ?? break
+        if seen.contains(id) { continue }
+        seen.push(id.clone())
+        if l.find(id) is .Some(i) && i.status != "tombstone" { out.push(i.to_owned()) }
+        todo.append_move(l.kids(id))
+    }
+    out.sort_by { a, b => a.id.cmp(b.id) }
+    out
+}

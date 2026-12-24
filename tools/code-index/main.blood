@@ -1,0 +1,167 @@
+namespace codeindex
+
+/// Local code search. Nothing leaves this machine.
+@derive(cli.Command)
+@cli.Command(name: "code-index", version: "0.2.0")
+priv struct Cli {
+    @cli.Command(help: "Checkout to work on", value_name: "DIR")
+    priv root: str = "."
+    @cli.Command(help: "Index file (default: $$CODE_INDEX_DB, else the user state directory)", value_name: "FILE")
+    priv db: Option<str> = .None
+    priv command: Command
+}
+
+@derive(cli.Command)
+priv enum Command {
+    /// Index what changed.
+    Sync {
+        @cli.Command(help: "Also compute missing vectors. Slow the first time; safe to interrupt")
+        embed: bool,
+        @cli.Command(help: "Stop after this many vectors")
+        max_chunks: Option<u64>,
+    },
+    /// Find code by meaning or keywords.
+    Search {
+        @cli.Command(positional: true)
+        query: str,
+        @cli.Command(help: "How to rank")
+        mode: Mode = .Hybrid,
+        @cli.Command(help: "Only this file or directory, relative to the checkout")
+        path: Option<str>,
+        limit: u64 = 8,
+        json: bool,
+    },
+    /// Find lines matching exact text, or a regular expression with -e.
+    Grep {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(short: "e")
+        regex: bool,
+        @cli.Command(help: "Only this file or directory, relative to the checkout")
+        path: Option<str>,
+        limit: u64 = 1000,
+    },
+    /// Show what is indexed.
+    Status,
+    /// Keep the index fresh until interrupted.
+    Watch {
+        interval_secs: u64 = 180,
+        embed: bool,
+    },
+    /// Serve the index to an agent over stdio (Model Context Protocol).
+    Mcp,
+    /// Forget this checkout.
+    Remove,
+}
+
+/// Moves `--root` and `--db` to the front, so they may also follow the command.
+pub fn globals_first(words: [str]) -> Vec<str> {
+    let first: Vec<str> = []
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let word: view str = words[i]
+        if word == "--" { break }
+        if word.starts_with("--root=") || word.starts_with("--db=") {
+            first.push(word.to_owned())
+        } else if (word == "--root" || word == "--db") && i + 1 < words.len() {
+            first.push(word.to_owned())
+            first.push(words[i + 1].clone())
+            i += 1
+        } else {
+            rest.push(word.to_owned())
+        }
+        i += 1
+    }
+    first.append_move(move rest)
+    for word in words[i..words.len()] { first.push(word.clone()) }
+    first
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn run(cli: Cli) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(cli.root) ?? fail Failed { why: "no such checkout: ${cli.root}" }
+    if !(std.sys.Fs.exists(root) ?? false) { fail Failed { why: "no such checkout: ${cli.root}" } }
+    let path = if cli.db is .Some(given) { given.clone() } else { default_db()? }
+    let db = open_store(path)?
+    defer db.close()
+    match cli.command {
+        .Sync { embed, max_chunks } => {
+            let synced = sync(mut db, root)?
+            say("${synced.files} files; ${synced.updated} updated, ${synced.removed} removed")?
+            if embed {
+                let limit: i64 = if max_chunks is .Some(n) { n.to_i64() } else { -1 }
+                let done = embed_missing(mut db, synced.checkout, root, limit) { done, total =>
+                    std.sys.Stdio.eprintln("embedded $done/$total")
+                }?
+                say("$done vectors added")?
+            }
+        },
+        .Search { query, mode, path, limit, json } => {
+            let synced = sync(mut db, root)?
+            let wanted = Query { text: query.clone(), mode, within: path.clone(), limit }
+            let results = search(mut db, synced.checkout, root, move wanted)?
+            if json {
+                say(std.json.encode(results))?
+            } else {
+                for hit in results.hits { say(place(hit))? }
+                if results.note is .Some(note) { std.sys.Stdio.eprintln("note: $note") }
+            }
+        },
+        .Grep { pattern, regex: as_regex, path, limit } => {
+            let wanted = if as_regex { Pattern.regex(pattern)? } else { Pattern.literal(pattern) }
+            let synced = sync(mut db, root)?
+            let out: str = ""
+            for hit in grep(mut db, synced.checkout, root, wanted, path, limit)? {
+                out.push("${hit.path}:${hit.line}:${hit.text}\n")
+            }
+            std.sys.Stdio.write_out(out)?
+        },
+        .Status => {
+            if find_checkout(mut db, root)? is .Some(id) {
+                say(show_status(read_status(mut db, id, Embedder.space())?)?)?
+            } else {
+                say("not indexed: $root")?
+            }
+        },
+        .Watch { interval_secs, embed } => {
+            let wait = std.time.seconds(std.num.max(interval_secs, 1).to_i64())
+            while true {
+                // One bad pass (a file vanishing, Ollama restarting) must not
+                // end the watch.
+                let pass = try watch_pass(mut db, root, embed)
+                if pass is .Err(e) { std.sys.Stdio.eprintln("sync failed: ${e.why}") }
+                std.sys.Clock.sleep(wait)
+            }
+        },
+        .Mcp => serve(mut db, root)?,
+        .Remove => {
+            if find_checkout(mut db, root)? is .Some(id) { forget(mut db, id)? }
+            say("forgot $root")?
+        },
+    }
+}
+
+priv fn watch_pass(mut db: Db, root: str, embed: bool) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let synced = sync(mut db, root)?
+    if synced.updated + synced.removed > 0 {
+        let _ = try say("${synced.updated} updated, ${synced.removed} removed")
+    }
+    if embed { let _ = embed_missing(mut db, synced.checkout, root, -1, { _, _ => () })? }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Sqlite, TreeSitter, Embedder.Ollama, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            run(cli.parse<Cli>(globals_first(std.os.args()))?)?
+            0
+        } catch {
+            Failed { why } => { std.sys.Stdio.eprintln("Error: $why"); 1 },
+            // The reader hung up, as `code-index grep x | head` does.
+            std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Error: ${kind.message()}"); 1 },
+            u => cli.report(u),
+        }
+    }
+}

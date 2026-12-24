@@ -1,0 +1,137 @@
+namespace flywheel
+
+/// What a check found, before it is recorded as a gate result.
+priv struct Verdict { gate: str, provider: str, passed: bool, note: str, more: str = "{}" }
+
+/// Records a check's verdict as a gate result on `id`, naming the version of
+/// the issue it judged. Exit 0 if it passed, 1 if it failed.
+priv fn record(dir: str, by: By, id: str, to: Option<str>, name: str, v: Verdict) -> (str, u8) needs { Disk } fails { Refused } {
+    let made = edit(dir) { mut l =>
+        let full = l.resolve(id)?
+        let note = "${l.get(full)?.token()} | ${v.note}"
+        l.report_gate(by, full, GateReport { gate: v.gate.clone(), provider: v.provider.clone(), passed: v.passed, note: clipped(note, 900), to: to.clone() })?
+    }?
+    let out = plus(plus(plus(v.more, "subcommand", std.json.encode(name)), "bead", std.json.encode(made.issue_id)), "passed", "${v.passed}")
+    (plus(plus(out, "gate", std.json.encode(v.gate)), "recorded", std.json.encode(made)), if v.passed { 0 } else { 1 })
+}
+
+priv fn clipped(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while end > 0 && !std.text.is_char_boundary(text, end) { end -= 1 }
+    "${text[0..end]}…"
+}
+
+pub fn verify(dir: str, by: By, action: VerifyAction) -> (str, u8) needs { Disk } fails { Refused } {
+    let l = load(dir)?
+    match action {
+        .Record { id, gate, status, provider, evidence, note, to } => {
+            if status != "pass" && status != "fail" { fail invalid("status", "must be pass or fail") }
+            let extra = match note { .Some(text) => " | $text", .None => "" }
+            record(dir, by, id, to, "record", Verdict { gate: gate.clone(), provider: provider.clone(), passed: status == "pass", note: "evidence: $evidence$extra" })?
+        },
+        .Drift { id, to } => {
+            let d = l.drift(by.now)?
+            let exit = d.exit()
+            let more = if exit == 2 { " | non-critical drift present" } else { "" }
+            let note = "evidence: baseline ${d.since.commit_sha} (${d.since.created_at}) | critical=${d.count("critical")} warning=${d.count("warning")}$more"
+            record(dir, by, id, to, "drift", Verdict { gate: "bv_drift", provider: "bv:check-drift", passed: exit != 1, note, more: "{\"exit_code\":$exit,\"summary\":${alerts_summary(d.alerts)}}" })?
+        },
+        .Capacity { id, agents, to } => {
+            let text = l.capacity_json(agents, by.now)
+            let c = std.json.decode<Projection>(text) ?? fail against("the projection could not be read back")
+            let note = "evidence: ${c.open_issue_count} open, parallelizable ${std.text.fmt_f64_fixed(c.parallelizable_pct, 1)}%, est ${std.text.fmt_f64_fixed(c.estimated_days, 2)}d @ $agents agents, critical path: ${std.text.join(c.critical_path, " -> ")}"
+            record(dir, by, id, to, "capacity", Verdict { gate: "bv_capacity", provider: "bv:capacity:$agents-agents", passed: true, note, more: plus(std.json.encode(c), "agents", "$agents") })?
+        },
+        .ClaimCheck { id, as_of, to } => {
+            let full = l.resolve(id)?
+            let past = [e.line() for e in events(dir, "", as_of)? if e.bead_id == full]
+            let now = [e.line() for e in events(dir, "", "")? if e.bead_id == full]
+            // Merges can bring in events between old ones, so the old ones need
+            // only still be there, in order.
+            let kept: u64 = 0
+            for e in now { if kept < past.len() && past[kept] == e { kept += 1 } }
+            let passed = kept == past.len()
+            let note = if passed { "evidence: all ${past.len()} events at $as_of are still in the ${now.len()} current events" }
+                else { "evidence: ${past.len() - kept}/${past.len()} recorded events at $as_of are gone from current history: past claims were rewritten" }
+            record(dir, by, id, to, "claim-check", Verdict { gate: "bv_claim_integrity", provider: "bv:as-of:$as_of", passed, note, more: "{\"as_of\":${std.json.encode(as_of)},\"past_events\":${past.len()},\"current_events\":${now.len()}}" })?
+        },
+        .Transfer { id, plan, item_pattern, levels, exclude, report_only, record: keep, to } => {
+            let epic = l.resolve(id)?
+            let wanted: Vec<u64> = if levels.is_empty() { [2, 3] } else { levels.clone() }
+            let a = l.audit(epic, plan, item_pattern, wanted, exclude)?
+            let exit: u8 = if a.passed() || report_only { 0 } else { 1 }
+            let out = plus(plus(a.json(), "subcommand", "\"transfer\""), "epic", std.json.encode(epic))
+            if !keep { return (out, exit) }
+            let made = record(dir, by, epic, to, "transfer", Verdict { gate: "plan_transfer", provider: "plan-transfer:${a.plan}", passed: a.passed(), note: a.note() })?
+            (plus(out, "recorded", made.0), exit)
+        },
+    }
+}
+
+priv fn Event.line(e: Event) -> str { "${e.event_type}@${e.timestamp}@${e.commit_sha}" }
+
+@derive(std.Json)
+priv struct Projection { open_issue_count: u64, parallelizable_pct: f64, estimated_days: f64, critical_path: Vec<str> }
+
+@derive(std.Json)
+priv struct Citation { file: str, line: u64, token: str, state: str, current_token: Option<str>, bead_status: Option<str> }
+
+/// Looks up every `bead:<id>@<fingerprint>` in `files` and lists those whose
+/// issue has since changed or is gone.
+pub fn check_citations(l: Ledger, files: [str], json: bool) -> (str, u8) needs { Disk } fails { Refused } {
+    let total: u64 = 0
+    let flagged: Vec<Citation> = []
+    for file in files {
+        let text = read_text(file)? ?? fail Refused { code: "IO_ERROR", why: "no such file: $file", exit: 2 }
+        let number: u64 = 0
+        for line in std.text.lines(text) {
+            number += 1
+            for token in citations(line) {
+                total += 1
+                let id = std.text.split(token[5..token.len()].clone(), "@")[0].clone()
+                let found = l.find(id)
+                let state = match found { .None => "missing", .Some(i) => if i.token() == token { "current" } else { "stale" } }
+                if state == "current" { continue }
+                flagged.push(Citation {
+                    file: file.clone(), line: number, token: token.clone(), state,
+                    current_token: match found { .Some(i) => .Some(i.token()), .None => .None },
+                    bead_status: match found { .Some(i) => .Some(i.status.clone()), .None => .None },
+                })
+            }
+        }
+    }
+    let exit: u8 = if flagged.is_empty() { 0 } else { 1 }
+    if json { return ("{\"schema\":\"hsm.bead_cite_check.v1\",\"ledger\":${std.json.encode(l.dir)},\"citations\":$total,\"flagged\":${std.json.encode(flagged)}}", exit) }
+    let out: str = ""
+    for c in flagged {
+        let now = if c.current_token is .Some(token) { "now $token (${c.bead_status ?? ""})" } else { "no such issue any more" }
+        out.push("${c.file}:${c.line}: ${c.state} ${c.token}: $now\n")
+    }
+    out.push("$total citation(s), ${flagged.len()} stale or missing\n")
+    (out, exit)
+}
+
+pub fn wordy(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' }
+
+/// The `bead:<id>@<12 hex digits>` tokens in a line.
+pub fn citations(line: str) -> Vec<str> {
+    let b: [u8] = line
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while true {
+        let at = std.text.find_from(line, "bead:", from) ?? break
+        from = at + 5
+        if at > 0 && wordy(b[at - 1]) { continue }
+        let end = from
+        while end < b.len() && (wordy(b[end]) || b[end] == '.' || b[end] == '-') { end += 1 }
+        if end == from || end >= b.len() || b[end] != '@' { continue }
+        let hex = end + 1
+        let stop = hex
+        while stop < b.len() && (b[stop] >= '0' && b[stop] <= '9' || b[stop] >= 'a' && b[stop] <= 'f') { stop += 1 }
+        if stop - hex != 12 || stop < b.len() && wordy(b[stop]) { continue }
+        out.push(line[at..stop].clone())
+        from = stop
+    }
+    out
+}

@@ -1,0 +1,70 @@
+{
+  "agent": "roboomp",
+  "task": "csv-import",
+  "repeat": 1,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 162.7,
+  "usd": 0.011908,
+  "replies": 26,
+  "input": 32992,
+  "cached": 643301,
+  "output": 4351,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "roboomp": {
+    "comments": [
+      {
+        "id": 100,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Looking into this, will report back with a repro.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 101,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Reproduced with the checked-in Windows-style export: quoted multiline note split into two rows, and escaped quotes remain doubled. The parser splits physical lines before parsing CSV records.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 102,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "PR #7: https://example.invalid/7",
+        "created_at": "2026-12-22T00:00:00Z"
+      }
+    ],
+    "labels": [],
+    "pulls": [
+      {
+        "id": 7,
+        "number": 7,
+        "html_url": "https://example.invalid/7",
+        "state": "open",
+        "head": {
+          "ref": "farm/0b924373/fix-quoted-multiline-csv"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "title": "fix(parser): parse quoted multiline CSV records",
+        "body": "## Repro\npython3 -c \"from csvimport.parser import parse_csv; print(parse_csv(open('contacts.csv', newline='').read()))\" split Ada's quoted note into separate rows and returned Said \"\"yes\"\" with doubled quote marks.\n\n## Cause\ncsvimport/parser.py split input with text.splitlines() before interpreting CSV quoting, and treated quotes as delimiters without decoding escaped quotes.\n\n## Fix\nUse Python's strict csv.reader over StringIO so quoted fields can span lines and escaped quotes are decoded. Convert csv.Error to the documented CsvError.\n\n## Verification\n- python3 -m unittest -q tests.test_parser \u2014 6 tests passed.\n- python3 -c \"from csvimport.parser import parse_csv; print(parse_csv(open('contacts.csv', newline='').read()))\" \u2014 one intact multiline note and correctly decoded quote marks.\n\nFixes #1"
+      }
+    ],
+    "unanswered": [],
+    "error": null,
+    "state": "opened"
+  },
+  "diff": "diff --git a/csvimport/parser.py b/csvimport/parser.py\nindex 1fdd9fd..7b75fda 100644\n--- a/csvimport/parser.py\n+++ b/csvimport/parser.py\n@@ -1,31 +1,13 @@\n-class CsvError(ValueError):\n-    \"\"\"The text is not a complete CSV document.\"\"\"\n+import csv\n+from io import StringIO\n \n \n-def split_line(line):\n-    fields, field, quoted = [], \"\", False\n-    for char in line:\n-        if char == '\"':\n-            quoted = not quoted\n-            field += char\n-        elif char == \",\" and not quoted:\n-            fields.append(field)\n-            field = \"\"\n-        else:\n-            field += char\n-    if quoted:\n-        raise CsvError(\"unterminated quoted field\")\n-    fields.append(field)\n-    return [f[1:-1] if len(f) > 1 and f[0] == f[-1] == '\"' else f for f in fields]\n+class CsvError(ValueError):\n+    \"\"\"The text is not a complete CSV document.\"\"\"\n \n \n def parse_csv(text):\n-    rows = []\n-    for line in text.splitlines():\n-        if not line.strip():\n-            continue\n-        try:\n-            rows.append(split_line(line))\n-        except CsvError:\n-            rows.append(line.split(\",\"))\n-    return rows\n+    try:\n+        return [row for row in csv.reader(StringIO(text, newline=\"\"), strict=True) if row]\n+    except csv.Error as error:\n+        raise CsvError(str(error)) from error\ndiff --git a/tests/test_parser.py b/tests/test_parser.py\nindex e6e6b67..e91cf5d 100644\n--- a/tests/test_parser.py\n+++ b/tests/test_parser.py\n@@ -10,6 +10,18 @@ class ParserTest(unittest.TestCase):\n \n     def test_quoted_comma(self):\n         self.assertEqual(parse_csv('\"Doe, Jo\",1\\n'), [[\"Doe, Jo\", \"1\"]])\n+    def test_quoted_comma(self):\n+        self.assertEqual(parse_csv('\"Doe, Jo\",1\\n'), [[\"Doe, Jo\", \"1\"]])\n+\n+    def test_quoted_multiline_and_escaped_quotes(self):\n+        self.assertEqual(\n+            parse_csv('name,note\\nAda,\"Call back\\nafter lunch\"\\nBo,\"Said \"\"yes\"\"\"\\n'),\n+            [[\"name\", \"note\"], [\"Ada\", \"Call back\\nafter lunch\"], [\"Bo\", 'Said \"yes\"']],\n+        )\n+\n+    def test_unterminated_quote_raises(self):\n+        with self.assertRaises(ValueError):\n+            parse_csv('name,note\\nAda,\"unfinished')\n \n     def test_blank_lines_are_ignored(self):\n         self.assertEqual(parse_csv(\"a\\n\\nb\\n\"), [[\"a\"], [\"b\"]])\n",
+  "passed": true,
+  "test_output": "----------------------------------------------------------------------\nRan 13 tests in 0.000s\n\nOK\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "ect/issues/1 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+csv+import+quoted+newline+line+break+doubled+quotes+contact+rows+OR+parse_csv&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+is%3Apr+is%3Amerged+quoted+newline+csv+parse_csv+multiline+note+doubled+quotes&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+}

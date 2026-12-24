@@ -1,0 +1,122 @@
+namespace flywheel
+
+@derive(std.Json)
+priv struct Suggestion {
+    @std.Json(rename: "type") kind: str
+    target_bead: str
+    @std.Json(omit_empty) related_bead: str = ""
+    summary: str
+    reason: str
+    argv: Vec<str>
+}
+
+priv const FILLER: str = " with from that this into when then make "
+
+/// The words of `text` that say something, in lower case, each once.
+pub fn telling(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: Vec<u8> = []
+    for b in std.bytes.of_str("$text ") {
+        let c = std.text.ascii_lower(b)
+        // Bytes past 127 are parts of letters with accents.
+        if c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c > 127 { word.push(c); continue }
+        let w = std.text.from_utf8_lossy(word.view_of())
+        word = []
+        if w.len() > 3 && !FILLER.contains(" $w ") && !out.contains(w) { out.push(w) }
+    }
+    out
+}
+
+/// Unlabelled issues whose title names a label in use, and unfinished issues
+/// whose titles share most of their words but which are not linked.
+pub fn Ledger.suggest_json(l: Ledger, now: str) -> str {
+    let open = [row.issue.clone() for row in l.rows if row.issue.open()]
+    let labels: Vec<str> = []
+    for row in l.rows { for label in row.issue.labels { if label.len() > 3 && !labels.contains(label) { labels.push(label.clone()) } } }
+    labels.sort()
+    let words = [telling(i.title) for i in open]
+    let out: Vec<Suggestion> = []
+    for k in 0..open.len() {
+        let i: view Issue = open[k]
+        if i.labels.is_empty() {
+            for label in labels {
+                if words[k].contains(label) { out.push(Suggestion { kind: "label_suggestion", target_bead: i.id.clone(), summary: "Consider the label $label", reason: "The title names it", argv: ["flywheel", "label", "add", i.id.clone(), label.clone()] }) }
+            }
+        }
+        for m in k + 1..open.len() {
+            let other: view Issue = open[m]
+            let shared: u64 = 0
+            for w in words[k] { if words[m].contains(w) { shared += 1 } }
+            let all = words[k].len() + words[m].len() - shared
+            if shared < 3 || shared * 10 < all * 6 || linked(i, other.id) || linked(other, i.id) { continue }
+            out.push(Suggestion { kind: "similar_issues", target_bead: i.id.clone(), related_bead: other.id.clone(), summary: "May be about the same thing as ${other.id}", reason: "$shared of $all telling words in the titles are the same", argv: ["flywheel", "dep", "add", i.id.clone(), other.id.clone(), "--type", "related"] })
+        }
+    }
+    "${l.origin(now)},\"suggestions\":{\"suggestions\":${std.json.encode(out)},\"stats\":{\"total\":${out.len()}}}}"
+}
+
+priv fn linked(i: Issue, to: str) -> bool {
+    for e in i.dependencies { if e.depends_on_id == to { return true } }
+    false
+}
+
+@derive(std.Json)
+priv struct Flow { from_label: str, to_label: str, issue_count: u64, issue_ids: Vec<str> }
+
+/// Which labels hold up which: unfinished work under `from_label` that
+/// unfinished work under `to_label` waits for.
+pub fn Ledger.label_flow_json(l: Ledger, now: str) -> str {
+    let waiting: Map<str, Vec<str>> = Map.new()
+    let keys: Vec<str> = []
+    for row in l.rows {
+        let i: view Issue = row.issue
+        if !i.open() { continue }
+        for h in l.holders(i.id) {
+            let .Some(blocker) = l.find(h) else { continue }
+            for a in blocker.labels { for b in i.labels {
+                if a == b { continue }
+                let key = "$a\t$b"
+                let ids = waiting.lookup(key) ?? []
+                if ids.is_empty() { keys.push(key.clone()) }
+                if !ids.contains(i.id) { note(mut waiting, key, i.id) }
+            } }
+        }
+    }
+    let out: Vec<Flow> = []
+    for key in keys {
+        let ends = std.text.split(key, "\t")
+        let ids = waiting.lookup(key) ?? []
+        out.push(Flow { from_label: ends[0].clone(), to_label: ends[1].clone(), issue_count: ids.len(), issue_ids: ids })
+    }
+    out.sort_by { a, b => if a.issue_count != b.issue_count { b.issue_count.cmp(a.issue_count) } else { "${a.from_label} ${a.to_label}".cmp("${b.from_label} ${b.to_label}") } }
+    "${l.origin(now)},\"flow\":{\"dependencies\":${std.json.encode(out)},\"total_cross_label_deps\":${out.len()}}}"
+}
+
+/// When each unfinished issue would be done if they are taken in order of
+/// score at the pace of the last thirty days.
+pub fn Ledger.forecast_json(l: Ledger, only: str, now: str) -> str {
+    let done: u64 = 0
+    for row in l.rows { if row.issue.status == "closed" && minutes_between(row.issue.closed_at, now) is .Some(age) && age < 30 * 1440 { done += 1 } }
+    let out: Vec<str> = []
+    let place: u64 = 0
+    for w in l.weigh(now) {
+        if w.issue.issue_type == "epic" { continue }
+        place += 1
+        if !only.is_empty() && w.issue.id != only { continue }
+        let when = if done == 0 { "null" } else { "\"${days_before(now, -((place * 30 + done - 1) / done).to_i64())}\"" }
+        out.push("{\"issue_id\":\"${w.issue.id}\",\"title\":${std.json.encode(w.issue.title)},\"place\":$place,\"eta_date\":$when,\"ready\":${w.ready}}")
+    }
+    "${l.origin(now)},\"basis\":\"issues in order of score, at the $done closed in the last 30 days\",\"closed_last_30_days\":$done,\"forecast_count\":${out.len()},\"forecasts\":${listed(out)}}"
+}
+
+/// How long this program takes on this ledger.
+pub fn metrics_json(dir: str, now: str) -> str needs { Disk } fails { Refused } {
+    let t0 = std.sys.Clock.wall().ns
+    let l = load(dir)?
+    let t1 = std.sys.Clock.wall().ns
+    let works = l.weigh(now)
+    let t2 = std.sys.Clock.wall().ns
+    let _ = l.page_rank()
+    let t3 = std.sys.Clock.wall().ns
+    "${l.origin(now)},\"issues\":${l.rows.len()},\"unfinished\":${works.len()},\"timing\":[{\"name\":\"load\",\"ms\":${(t1 - t0) / 1_000_000}},{\"name\":\"rank\",\"ms\":${(t2 - t1) / 1_000_000}},{\"name\":\"pagerank\",\"ms\":${(t3 - t2) / 1_000_000}}]}"
+}

@@ -1,0 +1,65 @@
+namespace codeindex
+
+/// A function long enough to stand as its own chunk.
+priv fn function(name: str, salt: str) -> str {
+    let out: str = "/// Does $name.\nfn $name() {\n"
+    for i in 0u64..20 { out.push("    let value_$i = compute_$salt($i) + offset;\n") }
+    out.push("}\n")
+    out
+}
+
+priv fn covers(path: str, text: str) needs { TreeSitter, std.test.Asserts } {
+    let lines = Lines.of(text)
+    let covered: Vec<u64> = Vec.filled(lines.len(), 0u64)
+    let last: u64 = 0
+    for chunk in chunks(path, text) {
+        assert chunk.first > last
+        last = chunk.last
+        assert chunk.text == lines.join(text, chunk.first - 1, chunk.last)
+        for i in chunk.first - 1..chunk.last { covered[i] += 1 }
+    }
+    for i in 0..lines.len() {
+        let blank = lines.get(text, i).trim_view().is_empty()
+        if !(covered[i] == 1 || (covered[i] == 0 && blank)) {
+            std.test.fail_msg("$path: line ${i + 1} covered ${covered[i]} times")
+        }
+    }
+}
+
+test "every line is in exactly one chunk" {
+    provide { TreeSitter } {
+        let a = function("a", "x")
+        let b = function("b", "y")
+        covers("a.rs", "$a\n$b")
+        let steps: str = std.text.repeat("    step();\n", 2_000)
+        covers("huge.rs", "fn huge() {\n$steps}\n")
+        covers("a.py", "import os\n\n@cache\ndef a(x):\n    return x\n\nclass B:\n    def m(self):\n        pass\n")
+        covers("a.ts", "export const f = (x: number) => x;\n\ninterface T { a: string }\n")
+        covers("a.tsx", "export const V = () => <div>hi</div>;\n")
+        covers("a.js", "function f() { return 1 }\n")
+        covers("a.go", "package main\n\nfunc main() {\n}\n")
+        covers("A.java", "class A {\n  void m() {}\n}\n")
+        covers("a.c", "int main(void) {\n  return 0;\n}\n")
+        covers("a.cpp", "namespace n {\nclass C {};\n}\n")
+        covers("broken.rs", "fn ( { ]] let\n\nstruct\n")
+        covers("notes.md", std.text.repeat("text\n\n", 100))
+        covers("crlf.rs", "fn a() {}\r\n\r\nfn b() {}\r\n")
+        covers("empty.rs", "")
+        covers("blank.rs", "\n\n\n")
+    }
+}
+
+test "editing one function changes only its chunk" {
+    provide { TreeSitter } {
+        let a = function("a", "x")
+        let c = function("c", "z")
+        let before = chunks("a.rs", "$a\n${function("b", "y")}\n$c")
+        let after = chunks("a.rs", "$a\n${function("b", "edited")}\n$c")
+        assert before.len() == 3
+        assert after.len() == 3
+        assert before[0].hash == after[0].hash
+        assert before[1].hash != after[1].hash
+        assert before[2].hash == after[2].hash
+        assert before[1].text.starts_with("/// Does b.")
+    }
+}

@@ -1,0 +1,45 @@
+namespace e2b
+
+test "messages come out whole, however they were cut" {
+    let all: Vec<u8> = frame("{\"event\":{\"data\":{\"stdout\":\"aGk=\"}}}")
+    for b in frame("{\"event\":{\"end\":{\"exitCode\":3,\"exited\":true}}}") { all.push(b) }
+    for cut in 0..all.len() {
+        let (first, used) = frames(all[0..cut])?
+        let (rest, more) = frames(all[used..all.len()])?
+        assert first.len() + rest.len() == 2
+        assert used + more == all.len()
+    }
+}
+
+test "a length that cannot be right is refused" {
+    let bytes: Vec<u8> = [60, 104, 116, 109, 108, 62]
+    let read = try frames(bytes)
+    assert read.is_err()
+}
+
+test "events carry output and the exit code" {
+    let (all, _) = frames(frame("{\"event\":{\"end\":{\"exitCode\":3, \"exited\":true, \"status\":\"exit status 3\", \"error\":\"x\"}}}"))?
+    let e = all[0].event()?
+    let .Some(end) = e.end else { assert false; return }
+    assert end.exitCode == 3
+    assert plain("aGk=")? == std.bytes.of_str("hi")
+}
+
+test "the closing message names its trouble" {
+    let ok = Frame { last: true, text: "{}" }
+    assert ok.trouble() == ""
+    let bad = Frame { last: true, text: "{\"error\":{\"code\":\"not_found\",\"message\":\"no such user\"}}" }
+    assert bad.trouble() == "not_found: no such user"
+}
+
+test "a line in pieces is marked once" {
+    let m = Marker { mark: "[1] " }
+    let out = m.lines(std.bytes.of_str("ab"))
+    for b in m.lines(std.bytes.of_str("c\nd\n")) { out.push(b) }
+    assert std.text.from_utf8_lossy(out) == "[1] abc\n[1] d\n"
+}
+
+test "words survive the URL and the shell" {
+    assert escaped("/tmp/a b&c=é") == "/tmp/a%20b%26c%3D%C3%A9"
+    assert quoted("it's") == "'it'\\''s'"
+}

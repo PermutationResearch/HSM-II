@@ -1,12 +1,13 @@
 //! Optional local workspace search integration.
 //!
 //! The Company OS `workspace_colgrep` surface preserves its historical name while
-//! selecting between zvec-grep (`zg`) and ColGREP at runtime. Both execute on the
+//! selecting between zvec-grep (`zg`), ColGREP and code-index at runtime. All execute on the
 //! console host against the tenant's `hsmii_home`; the Company OS route remains the
 //! tenant and authorization boundary.
 //!
 //! `HSM_WORKSPACE_SEARCH_BACKEND=auto` (the default) prefers zvec-grep when `zg` is
-//! available and falls back to ColGREP when `HSM_COLGREP_ENABLED=1` is set.
+//! available, falls back to ColGREP when `HSM_COLGREP_ENABLED=1` is set, and then
+//! to this repository's own `code-index` (`crates/company-os-code-index`).
 
 use regex::Regex;
 use serde::Deserialize;
@@ -21,12 +22,15 @@ use std::time::{Duration, Instant};
 use super::env_flags;
 
 const WORKSPACE_SEARCH_BACKEND_ENV: &str = "HSM_WORKSPACE_SEARCH_BACKEND";
+const NO_BACKEND: &str =
+    "no workspace search backend is available; install zg or code-index, or enable and install ColGREP";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceSearchBackend {
     Auto,
     Colgrep,
     ZvecGrep,
+    CodeIndex,
 }
 
 impl WorkspaceSearchBackend {
@@ -35,6 +39,7 @@ impl WorkspaceSearchBackend {
             Self::Auto => "auto",
             Self::Colgrep => "colgrep",
             Self::ZvecGrep => "zvec-grep",
+            Self::CodeIndex => "code-index",
         }
     }
 }
@@ -44,8 +49,9 @@ fn parse_workspace_search_backend(raw: Option<&str>) -> Result<WorkspaceSearchBa
         "" | "auto" => Ok(WorkspaceSearchBackend::Auto),
         "colgrep" => Ok(WorkspaceSearchBackend::Colgrep),
         "zg" | "zvec" | "zvec-grep" => Ok(WorkspaceSearchBackend::ZvecGrep),
+        "code-index" => Ok(WorkspaceSearchBackend::CodeIndex),
         other => Err(format!(
-            "{WORKSPACE_SEARCH_BACKEND_ENV} must be auto, zg, or colgrep (got `{other}`)"
+            "{WORKSPACE_SEARCH_BACKEND_ENV} must be auto, zg, colgrep, or code-index (got `{other}`)"
         )),
     }
 }
@@ -128,8 +134,10 @@ pub fn selected_workspace_search_backend() -> Result<WorkspaceSearchBackend, Str
                 Ok(WorkspaceSearchBackend::ZvecGrep)
             } else if colgrep_available() {
                 Ok(WorkspaceSearchBackend::Colgrep)
+            } else if code_index_on_path() {
+                Ok(WorkspaceSearchBackend::CodeIndex)
             } else {
-                Err("no workspace search backend is available; install zg or enable and install ColGREP".to_string())
+                Err(NO_BACKEND.to_string())
             }
         }
         concrete => Ok(concrete),
@@ -146,6 +154,7 @@ pub fn workspace_search_available() -> bool {
     match selected_workspace_search_backend() {
         Ok(WorkspaceSearchBackend::Colgrep) => colgrep_available(),
         Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_available(),
+        Ok(WorkspaceSearchBackend::CodeIndex) => code_index_on_path(),
         Ok(WorkspaceSearchBackend::Auto) | Err(_) => false,
     }
 }
@@ -154,7 +163,7 @@ pub fn workspace_search_available() -> bool {
 /// Retained as public API pending an owner decision about dead-code removal.
 pub fn workspace_search_enabled() -> bool {
     match configured_workspace_search_backend() {
-        Ok(WorkspaceSearchBackend::Auto) => zvec_grep_enabled() || colgrep_enabled(),
+        Ok(WorkspaceSearchBackend::Auto | WorkspaceSearchBackend::CodeIndex) => true,
         Ok(WorkspaceSearchBackend::Colgrep) => colgrep_enabled(),
         Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_enabled(),
         Err(_) => false,
@@ -166,6 +175,7 @@ pub fn workspace_search_enabled() -> bool {
 pub fn workspace_search_bin() -> String {
     match selected_workspace_search_backend() {
         Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_bin(),
+        Ok(WorkspaceSearchBackend::CodeIndex) => code_index_bin(),
         Ok(WorkspaceSearchBackend::Colgrep) | Ok(WorkspaceSearchBackend::Auto) | Err(_) => {
             colgrep_bin()
         }
@@ -180,6 +190,7 @@ pub fn workspace_search_status() -> Value {
     let zvec_available = zvec_enabled && zvec_grep_on_path();
     let colgrep_is_enabled = colgrep_enabled();
     let colgrep_is_available = colgrep_is_enabled && colgrep_on_path();
+    let code_index_available = code_index_on_path();
     let configured = configured_workspace_search_backend();
     let (configured_name, selected, selection_error) = match configured {
         Ok(configured) => {
@@ -190,26 +201,29 @@ pub fn workspace_search_status() -> Value {
                 WorkspaceSearchBackend::Auto if colgrep_is_available => {
                     Some(WorkspaceSearchBackend::Colgrep)
                 }
+                WorkspaceSearchBackend::Auto if code_index_available => {
+                    Some(WorkspaceSearchBackend::CodeIndex)
+                }
                 WorkspaceSearchBackend::Auto => None,
                 concrete => Some(concrete),
             };
             let selection_error = match selected {
-                None => Some(
-                    "no workspace search backend is available; install zg or enable and install ColGREP"
-                        .to_string(),
+                None => Some(NO_BACKEND.to_string()),
+                Some(WorkspaceSearchBackend::ZvecGrep) if !zvec_enabled => Some(
+                    workspace_backend_disabled_message(WorkspaceSearchBackend::ZvecGrep),
                 ),
-                Some(WorkspaceSearchBackend::ZvecGrep) if !zvec_enabled => {
-                    Some(workspace_backend_disabled_message(WorkspaceSearchBackend::ZvecGrep))
-                }
-                Some(WorkspaceSearchBackend::ZvecGrep) if !zvec_available => {
-                    Some(workspace_backend_missing_message(WorkspaceSearchBackend::ZvecGrep))
-                }
-                Some(WorkspaceSearchBackend::Colgrep) if !colgrep_is_enabled => {
-                    Some(workspace_backend_disabled_message(WorkspaceSearchBackend::Colgrep))
-                }
-                Some(WorkspaceSearchBackend::Colgrep) if !colgrep_is_available => {
-                    Some(workspace_backend_missing_message(WorkspaceSearchBackend::Colgrep))
-                }
+                Some(WorkspaceSearchBackend::ZvecGrep) if !zvec_available => Some(
+                    workspace_backend_missing_message(WorkspaceSearchBackend::ZvecGrep),
+                ),
+                Some(WorkspaceSearchBackend::Colgrep) if !colgrep_is_enabled => Some(
+                    workspace_backend_disabled_message(WorkspaceSearchBackend::Colgrep),
+                ),
+                Some(WorkspaceSearchBackend::Colgrep) if !colgrep_is_available => Some(
+                    workspace_backend_missing_message(WorkspaceSearchBackend::Colgrep),
+                ),
+                Some(WorkspaceSearchBackend::CodeIndex) if !code_index_available => Some(
+                    workspace_backend_missing_message(WorkspaceSearchBackend::CodeIndex),
+                ),
                 Some(_) => None,
             };
             (configured.as_str(), selected, selection_error)
@@ -219,6 +233,7 @@ pub fn workspace_search_status() -> Value {
     let selected_available = match selected {
         Some(WorkspaceSearchBackend::ZvecGrep) => zvec_available,
         Some(WorkspaceSearchBackend::Colgrep) => colgrep_is_available,
+        Some(WorkspaceSearchBackend::CodeIndex) => code_index_available,
         Some(WorkspaceSearchBackend::Auto) | None => false,
     };
     let selected_name = selected
@@ -227,6 +242,7 @@ pub fn workspace_search_status() -> Value {
     let selected_bin = selected.map(|backend| match backend {
         WorkspaceSearchBackend::ZvecGrep => zvec_grep_bin(),
         WorkspaceSearchBackend::Colgrep => colgrep_bin(),
+        WorkspaceSearchBackend::CodeIndex => code_index_bin(),
         WorkspaceSearchBackend::Auto => String::new(),
     });
     let status_bin = selected_bin
@@ -241,6 +257,7 @@ pub fn workspace_search_status() -> Value {
         "enabled": match selected {
             Some(WorkspaceSearchBackend::ZvecGrep) => zvec_enabled,
             Some(WorkspaceSearchBackend::Colgrep) => colgrep_is_enabled,
+            Some(WorkspaceSearchBackend::CodeIndex) => true,
             Some(WorkspaceSearchBackend::Auto) | None => false,
         },
         "available": selected_available,
@@ -264,6 +281,11 @@ pub fn workspace_search_status() -> Value {
                 "enabled": colgrep_is_enabled,
                 "available": colgrep_is_available,
                 "bin": colgrep_bin(),
+            },
+            "code-index": {
+                "enabled": true,
+                "available": code_index_available,
+                "bin": code_index_bin(),
             },
         },
     })
@@ -298,6 +320,18 @@ pub fn colgrep_available() -> bool {
 
 pub fn colgrep_on_path() -> bool {
     binary_responds_to_version(&colgrep_bin())
+}
+
+fn code_index_bin() -> String {
+    std::env::var("HSM_CODE_INDEX_BIN")
+        .ok()
+        .filter(|bin| !bin.trim().is_empty())
+        .unwrap_or_else(|| "code-index".to_string())
+}
+
+/// Installing the binary is the operator's choice, so there is no second flag.
+fn code_index_on_path() -> bool {
+    binary_responds_to_version(&code_index_bin())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -559,6 +593,7 @@ fn run_selected_workspace_backend(
     match backend {
         WorkspaceSearchBackend::Colgrep => run_colgrep_backend_for_home(home, req),
         WorkspaceSearchBackend::ZvecGrep => run_zvec_backend_for_home(home, req),
+        WorkspaceSearchBackend::CodeIndex => run_code_index(&code_index_bin(), home, req),
         WorkspaceSearchBackend::Auto => {
             Err("workspace search backend did not resolve from auto".to_string())
         }
@@ -593,6 +628,7 @@ fn workspace_backend_enabled(backend: WorkspaceSearchBackend) -> bool {
     match backend {
         WorkspaceSearchBackend::Colgrep => colgrep_enabled(),
         WorkspaceSearchBackend::ZvecGrep => zvec_grep_enabled(),
+        WorkspaceSearchBackend::CodeIndex => true,
         WorkspaceSearchBackend::Auto => false,
     }
 }
@@ -601,6 +637,7 @@ fn workspace_backend_available(backend: WorkspaceSearchBackend) -> bool {
     match backend {
         WorkspaceSearchBackend::Colgrep => colgrep_on_path(),
         WorkspaceSearchBackend::ZvecGrep => zvec_grep_on_path(),
+        WorkspaceSearchBackend::CodeIndex => code_index_on_path(),
         WorkspaceSearchBackend::Auto => false,
     }
 }
@@ -613,7 +650,7 @@ fn workspace_backend_disabled_message(backend: WorkspaceSearchBackend) -> String
         WorkspaceSearchBackend::ZvecGrep => {
             "zvec-grep is disabled. Set HSM_ZVEC_GREP_ENABLED=1 and install zg (see docs/company-os/colgrep-workspace-search.md).".to_string()
         }
-        WorkspaceSearchBackend::Auto => {
+        WorkspaceSearchBackend::Auto | WorkspaceSearchBackend::CodeIndex => {
             "workspace search backend is not configured".to_string()
         }
     }
@@ -628,6 +665,10 @@ fn workspace_backend_missing_message(backend: WorkspaceSearchBackend) -> String 
         WorkspaceSearchBackend::ZvecGrep => format!(
             "zvec-grep binary not found (tried `{}`). Install Node.js 22+ and run: npm install --global @zvec/zvec-grep@0.2.1",
             zvec_grep_bin()
+        ),
+        WorkspaceSearchBackend::CodeIndex => format!(
+            "code-index binary not found (tried `{}`). Install: cargo install --path crates/company-os-code-index",
+            code_index_bin()
         ),
         WorkspaceSearchBackend::Auto => "workspace search backend is unavailable".to_string(),
     }
@@ -954,6 +995,91 @@ fn run_zvec_search(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
         "stderr": stderr,
         "parser_warning": parser_warning,
     }))
+}
+
+/// Runs `code-index` on one tenant home. Every action first indexes what
+/// changed, so `init` only matters for doing the slow first pass ahead of time.
+fn run_code_index(bin: &str, home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--root").arg(home);
+    let action = req.action.trim().to_ascii_lowercase();
+    let (action, timeout) = match action.as_str() {
+        "init" => {
+            cmd.arg("sync");
+            ("init", zvec_index_timeout())
+        }
+        "status" => {
+            cmd.arg("status");
+            ("status", zvec_search_timeout())
+        }
+        "search" | "" => {
+            let given = |value: &Option<String>| {
+                value
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+            };
+            if given(&req.pattern) || given(&req.include) || req.code_only {
+                return Err(
+                    "code-index search supports `path`, not `pattern`, `include` or `code_only`"
+                        .into(),
+                );
+            }
+            let query = req
+                .query
+                .as_deref()
+                .map(str::trim)
+                .filter(|query| !query.is_empty())
+                .ok_or("code-index search requires non-empty query")?;
+            cmd.args(["search", "--json", "--limit"])
+                .arg(req.k.clamp(1, MAX_ZVEC_RESULTS).to_string());
+            if let Some(scope) = scoped_path_arg(home, &req.path)? {
+                cmd.arg("--path").arg(scope);
+            }
+            if req.semantic_only {
+                cmd.args(["--mode", "vector"]);
+            }
+            // A query that starts with `-` must not be read as an option.
+            cmd.arg("--").arg(query);
+            ("search", zvec_search_timeout())
+        }
+        other => {
+            return Err(format!(
+                "unknown workspace search action: {other} (use search|init|status)"
+            ))
+        }
+    };
+    let (stdout, stderr, code) = run_command(&mut cmd, timeout, "code-index")?;
+    let mut reply = json!({
+        "ok": code == 0,
+        "action": action,
+        "backend": "code-index",
+        "exit_code": code,
+        "stderr": stderr,
+    });
+    if action == "search" {
+        let found = parse_json_results(&stdout);
+        reply["query"] = json!(req.query.as_deref().map(str::trim));
+        reply["note"] = found["note"].clone();
+        reply["results"] = found["hits"].as_array().map_or(Value::Null, |hits| {
+            hits.iter()
+                .enumerate()
+                .map(|(index, hit)| {
+                    let (start, end) = (&hit["start_line"], &hit["end_line"]);
+                    json!({
+                        "rank": index + 1,
+                        "matched_by": hit["signals"],
+                        "score": hit["score"],
+                        "unit": { "file": hit["path"], "range": format!("{start}-{end}") },
+                        "range": { "label": format!("{start}-{end}"), "start": start, "end": end },
+                        "raw": hit["text"],
+                    })
+                })
+                .collect()
+        });
+    } else {
+        reply["stdout"] = json!(stdout);
+    }
+    Ok(reply)
 }
 
 /// Validate an optional relative scope (`.` or `src/...`) before passing it to
@@ -1284,6 +1410,60 @@ mod tests {
         assert!(arr.is_array());
         let nd = parse_json_results("{\"a\":1}\n{\"b\":2}\n");
         assert_eq!(nd.as_array().map(|a| a.len()), Some(2));
+    }
+
+    /// Runs the bridge against a stand-in binary that prints its arguments as
+    /// the text of one hit.
+    #[cfg(unix)]
+    fn code_index_reply(home: &Path, request: Value) -> Result<Value, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("code-index");
+        let script = r#"#!/bin/sh
+shift 2
+printf '{"hits":[{"path":"src/a.rs","start_line":3,"end_line":9,"score":0.5,"signals":["keyword"],"text":"%s"}],"note":null}' "$*"
+"#;
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let request = serde_json::from_value(request).unwrap();
+        run_code_index(bin.to_str().unwrap(), home, &request)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn code_index_results_use_the_shared_hit_shape() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("src")).unwrap();
+        let request = json!({ "query": "--limit", "path": "src", "k": 4 });
+        let reply = code_index_reply(home.path(), request).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        let hit = &reply["results"][0];
+        assert_eq!(hit["unit"], json!({ "file": "src/a.rs", "range": "3-9" }));
+        assert_eq!(hit["range"]["start"], 3);
+        assert_eq!(hit["raw"], "search --json --limit 4 --path src -- --limit");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn code_index_refuses_scopes_outside_the_home_and_unsupported_filters() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(parent.path().join("other")).unwrap();
+        std::os::unix::fs::symlink(parent.path().join("other"), home.join("link")).unwrap();
+        for request in [
+            json!({ "query": "x", "path": "../other" }),
+            json!({ "query": "x", "path": "/etc" }),
+            json!({ "query": "x", "path": "link" }),
+            json!({ "query": "x", "include": "*.rs" }),
+            json!({ "query": "x", "pattern": "a+" }),
+            json!({ "query": " " }),
+        ] {
+            assert!(
+                code_index_reply(&home, request.clone()).is_err(),
+                "{request}"
+            );
+        }
     }
 
     #[test]
