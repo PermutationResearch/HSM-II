@@ -43,6 +43,7 @@ function fixture(t, packages) {
     writeFileSync(path, "#!/bin/sh\nexit 0\n");
     chmodSync(path, 0o755);
   }
+  writeFileSync(join(scripts, "security-review.mjs"), "");
   writeFileSync(join(root, ".gitignore"), "node_modules/\ntypechecks.jsonl\n");
   const env = {
     ...cleanEnv,
