@@ -345,13 +345,15 @@ test("a machine has a network only with --net, and each copy one of its own", (t
   b.ok("resume", "on");
   const router = (m) => b.probe(m, "read", "/etc/resolv.conf");
   assert.notEqual(router("on"), router("copy"));
+  // Ranges that macOS chooses are never given back; ours are.
+  for (const m of ["on", "copy"]) assert.match(router(m), /^nameserver 10\.213\./);
   for (const m of ["on", "copy"])
     assert.equal(b.vm("exec", m, "--", "/work/probe", "reach").code, 0, m);
 });
 
 test("the process that runs a machine is held by the Mac's sandbox", (t) => {
   const b = box(t);
-  b.ok("start", "jailed", "--dir", b.folder("w"));
+  b.ok("start", "jailed", "--dir", b.folder("w"), "--rw");
   const [pid] = execFileSync("/usr/bin/pgrep", ["-f", "hold jailed$"]).toString().split("\n");
   const held = "import ctypes,sys;print(ctypes.CDLL(None).sandbox_check(int(sys.argv[1]),None,0))";
   assert.equal(execFileSync("/usr/bin/python3", ["-c", held, pid]).toString().trim(), "1");
