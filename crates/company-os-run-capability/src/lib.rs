@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 pub mod desktop;
 pub mod host_proof;
+#[cfg(feature = "shell-effect")]
 pub mod shell_effect;
 
 pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";
@@ -317,6 +318,24 @@ fn retain_allowlisted(values: &[String], allowlist: &[&str]) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "shell-effect")]
+fn require_read_only_shell(command: &str) -> Result<(), String> {
+    let classification = shell_effect::classify(command);
+    if classification.effect == shell_effect::ShellEffect::ReadOnly {
+        return Ok(());
+    }
+    Err(format!(
+        "shell is outside the read-only subagent role ceiling: command classified {} ({})",
+        classification.effect.as_str(),
+        classification.reason_code
+    ))
+}
+
+#[cfg(not(feature = "shell-effect"))]
+fn require_read_only_shell(_command: &str) -> Result<(), String> {
+    Err("shell is outside the read-only subagent role ceiling: this build has no classifier".into())
+}
+
 /// Exact alternate transport names for the same world tool capability.
 /// Human acceptance/rejection names are intentionally absent.
 pub fn canonical_world_tool_name(name: &str) -> &str {
@@ -372,14 +391,7 @@ pub fn eligible_native_action(
                     .command
                     .as_deref()
                     .ok_or_else(|| "shell action requires a command".to_owned())?;
-                let classification = shell_effect::classify(command);
-                if classification.effect != shell_effect::ShellEffect::ReadOnly {
-                    return Err(format!(
-                        "shell is outside the read-only subagent role ceiling: command classified {} ({})",
-                        classification.effect.as_str(),
-                        classification.reason_code
-                    ));
-                }
+                require_read_only_shell(command)?;
             }
             _ => {
                 return Err(format!(

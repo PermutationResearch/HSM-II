@@ -1,0 +1,16 @@
+/// One command in a throwaway Linux machine. See README.md.
+Package {
+    name: "microvm"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "microvm.main"
+    ffi: Ffi {
+        symbols: ["mv_*", "getuid"]
+        macos: Link {
+            c_sources: ["native/vm.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["Foundation", "Virtualization"]
+        }
+    }
+}

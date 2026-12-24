@@ -1,0 +1,116 @@
+namespace flywheel
+
+/// One line of `issues.jsonl`. The fields are in the order the file keeps them.
+@derive(std.Json)
+pub struct Issue {
+    pub id: str
+    pub title: str
+    @std.Json(omit_empty) pub description: str = ""
+    @std.Json(omit_empty) pub design: str = ""
+    @std.Json(omit_empty) pub acceptance_criteria: str = ""
+    @std.Json(omit_empty) pub prerequisites: str = ""
+    @std.Json(omit_empty) pub notes: str = ""
+    pub status: str = "open"
+    pub priority: u64 = 2
+    pub issue_type: str = "task"
+    @std.Json(omit_empty) pub assignee: str = ""
+    @std.Json(omit_empty) pub owner: str = ""
+    @std.Json(omit_empty) pub estimated_minutes: Option<i64> = .None
+    pub created_at: str
+    @std.Json(omit_empty) pub created_by: str = ""
+    pub updated_at: str
+    @std.Json(omit_empty) pub closed_at: str = ""
+    @std.Json(omit_empty) pub close_reason: str = ""
+    @std.Json(omit_empty) pub closed_by_session: str = ""
+    @std.Json(omit_empty) pub due_at: str = ""
+    @std.Json(omit_empty) pub defer_until: str = ""
+    @std.Json(omit_empty) pub external_ref: str = ""
+    @std.Json(omit_empty) pub source_system: str = ""
+    @std.Json(omit_empty) pub source_repo: str = ""
+    @std.Json(omit_empty) pub source_repo_path: str = ""
+    @std.Json(omit_empty) pub agent_context: str = ""
+    @std.Json(omit_empty) pub deleted_at: str = ""
+    @std.Json(omit_empty) pub deleted_by: str = ""
+    @std.Json(omit_empty) pub delete_reason: str = ""
+    @std.Json(omit_empty) pub original_type: str = ""
+    @std.Json(omit_empty) pub compaction_level: Option<i64> = .Some(0)
+    @std.Json(omit_empty) pub original_size: Option<i64> = .Some(0)
+    @std.Json(omit_empty) pub ephemeral: Option<bool> = .None
+    @std.Json(omit_empty) pub labels: Vec<str> = []
+    @std.Json(omit_empty) pub dependencies: Vec<Edge> = []
+    @std.Json(omit_empty) pub comments: Vec<Comment> = []
+}
+
+/// `issue_id` relates to `depends_on_id`. For `parent-child`, `issue_id` is the child.
+@derive(std.Json)
+pub struct Edge {
+    pub issue_id: str
+    pub depends_on_id: str
+    @std.Json(rename: "type") pub kind: str
+    pub created_at: str
+    pub created_by: str
+    pub metadata: str = "{}"
+    pub thread_id: str = ""
+}
+
+@derive(std.Json)
+pub struct Comment {
+    pub id: u64
+    pub issue_id: str
+    pub author: str
+    pub text: str
+    pub created_at: str
+}
+
+pub const EDGE_KINDS: [str; 11] = [
+    "blocks", "parent-child", "conditional-blocks", "waits-for", "related", "discovered-from",
+    "replies-to", "relates-to", "duplicates", "supersedes", "caused-by",
+]
+
+pub fn is_over(status: str) -> bool { status == "closed" || status == "tombstone" }
+
+/// Whether an open target of this kind holds the issue back.
+pub fn holds(kind: str) -> bool { kind == "blocks" || kind == "conditional-blocks" || kind == "waits-for" }
+
+pub fn Issue.open(i: Issue) -> bool { !is_over(i.status) }
+
+pub fn Issue.parent(i: Issue) -> Option<str> {
+    for edge in i.dependencies { if edge.kind == "parent-child" { return .Some(edge.depends_on_id.clone()) } }
+    .None
+}
+
+pub fn Issue.labelled(i: Issue, label: str) -> bool {
+    for own in i.labels { if own == label { return true } }
+    false
+}
+
+/// Why a command did not do what was asked. `context` is JSON.
+pub struct Refused {
+    pub code: str
+    pub why: str
+    pub exit: u8
+    pub context: str = "null"
+}
+
+pub fn missing(id: str) -> Refused {
+    Refused { code: "ISSUE_NOT_FOUND", why: "Issue not found: $id", exit: 3, context: "{\"searched_id\":${std.json.encode(id)}}" }
+}
+
+pub fn invalid(field: str, reason: str) -> Refused {
+    let context = "{\"field\":${std.json.encode(field)},\"reason\":${std.json.encode(reason)}}"
+    Refused { code: "VALIDATION_FAILED", why: "$field: $reason", exit: 4, context }
+}
+
+/// A rule of ours, rather than bad input.
+pub fn against(why: str) -> Refused { Refused { code: "REFUSED", why: why.clone(), exit: 4 } }
+
+pub fn unreadable(what: str, e: std.sys.IoError) -> Refused {
+    Refused { code: "IO_ERROR", why: "cannot $what: ${e.kind.message()}", exit: 1 }
+}
+
+/// The JSON object `object` with one more member.
+pub fn plus(object: str, key: str, value: str) -> str {
+    let body: view str = object[0..object.len() - 1]
+    let comma = if body.len() > 1 { "," } else { "" }
+    "$body$comma${std.json.encode(key)}:$value}"
+}

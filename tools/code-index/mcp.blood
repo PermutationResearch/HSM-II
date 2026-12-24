@@ -1,0 +1,149 @@
+namespace codeindex
+
+pub const VERSION: str = "0.2.0"
+priv const PROTOCOL: str = "2025-06-18"
+priv const MAX_RESULTS: u64 = 50
+priv const MAX_LINE_CHARS: u64 = 400
+
+priv const TOOLS: str = r#"{"tools":[{"name":"code_search","description":"Find code by meaning or keywords. Use when you do not know the exact name. Returns whole functions or types with their path and lines.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},{"name":"code_grep","description":"Find every line matching exact text or a regular expression. Use when you know the name or string.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean","description":"Treat pattern as a regular expression (default false)"},"path":{"type":"string","description":"Only this file or directory, relative to the checkout"},"limit":{"type":"integer","minimum":1,"maximum":50}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},{"name":"code_index_status","description":"How many files and chunks are indexed, and how many have vectors.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]}"#
+
+/// Everything answering a request may touch.
+pub bundle Machine = { Sqlite, TreeSitter, Embedder, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks }
+
+/// An MCP server over stdio, limited to the checkout it was started in.
+pub fn serve(mut db: Db, root: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    // No line ends before `seen`, so long lines are not searched twice.
+    let seen: u64 = 0
+    let open = true
+    while open {
+        open = std.sys.Stdio.read_in(mut input)? > 0
+        // The last line may lack a line ending.
+        if !open && input.len() > 0 { input.push_byte('\n') }
+        let start: u64 = 0
+        let end = std.bytes.find_byte(input, seen, input.len(), '\n')
+        while end < input.len() {
+            let line = std.text.from_utf8_lossy(input.view_range(start, end))
+            if !line.trim_view().is_empty() {
+                if answer(mut db, root, line) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
+            }
+            start = end + 1
+            end = std.bytes.find_byte(input, start, input.len(), '\n')
+        }
+        input.consume(start)
+        seen = input.len()
+    }
+}
+
+/// The reply to one message, or none for a notification.
+pub fn answer(mut db: Db, root: str, line: str) -> Option<str> needs { Machine } {
+    let request = std.json.Value.parse(line) ?? return .Some(r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#)
+    let .Some(id) = request.get_view("id") else { return .None }
+    let head = "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()}"
+    let result: str = match text_at(request, "method") ?? "" {
+        "initialize" => "{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"code-index\",\"version\":\"$VERSION\"}}",
+        "ping" => "{}",
+        "tools/list" => TOOLS.clone(),
+        "tools/call" => {
+            let outcome = try call(mut db, root, request)
+            match outcome {
+                .Ok(text) => "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":false}",
+                .Err(e) => "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(e.why)}}],\"isError\":true}",
+            }
+        },
+        _ => return .Some("$head,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"),
+    }
+    .Some("$head,\"result\":$result}")
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = v.get_view(key) else { return .None }
+    found.as_str()
+}
+
+/// What a tool was called with.
+priv struct Arguments { priv given: std.json.Value }
+
+priv fn Arguments.text(a: Arguments, key: str) -> str fails { Failed } {
+    let found = text_at(a.given, key) ?? ""
+    if found.is_empty() { fail Failed { why: "`$key` is required" } }
+    found
+}
+
+priv fn Arguments.limit(a: Arguments, default: u64) -> u64 {
+    let .Some(given) = a.given.get_view("limit") else { return default }
+    std.num.clamp(given.as_u64() ?? default, 1, MAX_RESULTS)
+}
+
+priv fn call(mut db: Db, root: str, request: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let .Some(params) = request.get_view("params") else { fail Failed { why: "`params` is required" } }
+    let given: std.json.Value = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => .Null }
+    let a = Arguments { given }
+    match text_at(params, "name") ?? "" {
+        "code_search" => {
+            let query = Query { text: a.text("query")?, limit: a.limit(8) }
+            let synced = sync(mut db, root)?
+            show_results(search(mut db, synced.checkout, root, move query)?)
+        },
+        "code_grep" => {
+            let text = a.text("pattern")?
+            let within = text_at(a.given, "path")
+            if within is .Some(path) && !is_plain_path(path) {
+                fail Failed { why: "`path` must be a plain path inside the checkout" }
+            }
+            let as_regex = match a.given.get_view("regex") { .Some(v) => v.as_bool() ?? false, .None => false }
+            let pattern = if as_regex { Pattern.regex(text)? } else { Pattern.literal(text) }
+            let limit = a.limit(MAX_RESULTS)
+            let synced = sync(mut db, root)?
+            show_matches(grep(mut db, synced.checkout, root, pattern, within, limit + 1)?, limit)
+        },
+        "code_index_status" => {
+            let synced = sync(mut db, root)?
+            show_status(read_status(mut db, synced.checkout, Embedder.space())?)?
+        },
+        name => fail Failed { why: "unknown tool `$name`" },
+    }
+}
+
+/// Whether `path` stays inside the checkout: relative, with no `.` or `..`.
+pub fn is_plain_path(path: str) -> bool {
+    if path.starts_with("/") { return false }
+    for part in std.text.split(path, "/") {
+        if part == ".." || part == "." { return false }
+    }
+    true
+}
+
+priv fn show_results(results: Results) -> str {
+    let out: str = ""
+    for hit in results.hits { out.push("${place(hit)}\n${hit.text}\n\n") }
+    if results.hits.is_empty() { out.push("No matches.\n") }
+    if results.note is .Some(note) { out.push("Note: $note\n") }
+    out
+}
+
+pub fn place(hit: Hit) -> str {
+    "${hit.path}:${hit.start_line}-${hit.end_line}  [${std.text.join(hit.signals, "+")}]"
+}
+
+priv fn show_matches(found: [Match], limit: u64) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(found.len(), limit) {
+        let hit: view Match = found[i]
+        let end: u64 = 0
+        let count: u64 = 0
+        for c in hit.text.chars() {
+            if count == MAX_LINE_CHARS { break }
+            count += 1
+            end += std.text.from_scalar(c).len()
+        }
+        out.push("${hit.path}:${hit.line}: ${hit.text[0..end]}\n")
+    }
+    if found.len() == 0 { out.push("No matches.\n") }
+    if found.len() > limit { out.push("Stopped at $limit matches; there are more.\n") }
+    out
+}
+
+pub fn show_status(status: Status) -> str fails { Failed } {
+    std.json.format_pretty(std.json.encode(status)) ?? fail Failed { why: "cannot show the status" }
+}

@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { invokeCompanyOsAction, registeredCommandRequest, type RegisteredCommandInput } from "./action-system.js";
+import {
+  invokeCompanyOsAction,
+  registeredCommandRequest,
+  type RegisteredCommandInput,
+} from "./action-system.js";
 
 export type JsonValue =
   | string
@@ -64,7 +68,8 @@ export type RemoteMcpRefusalObservation = {
 
 const MAX_RESPONSE_BODY_BYTES = Math.max(
   1024,
-  Number.parseInt(process.env["HSM_COMPANY_MCP_MAX_RESPONSE_BODY_BYTES"] ?? "1048576", 10) || 1_048_576,
+  Number.parseInt(process.env["HSM_COMPANY_MCP_MAX_RESPONSE_BODY_BYTES"] ?? "1048576", 10) ||
+    1_048_576,
 );
 
 export class CompanyOsMcpApiError extends Error {
@@ -110,7 +115,9 @@ export class RemoteApprovalPendingError extends ApprovalRequiredError {
 /** Bound mode: a person rejected this exact request recently. Nothing was sent. */
 export class RemoteApprovalRejectedError extends Error {
   constructor(action: string, approvalRequestId: string, decidedBy: string) {
-    super(`A person (${decidedBy || "unknown"}) rejected ${action} (approval request ${approvalRequestId}); it was not sent.`);
+    super(
+      `A person (${decidedBy || "unknown"}) rejected ${action} (approval request ${approvalRequestId}); it was not sent.`,
+    );
     this.name = "RemoteApprovalRejectedError";
   }
 }
@@ -146,7 +153,9 @@ export function remoteMcpApprovalKey(request: {
   const body =
     request.body && typeof request.body === "object" && !Array.isArray(request.body)
       ? Object.fromEntries(
-          Object.entries(request.body as Record<string, unknown>).filter(([key]) => !VOLATILE_REQUEST_KEYS.has(key)),
+          Object.entries(request.body as Record<string, unknown>).filter(
+            ([key]) => !VOLATILE_REQUEST_KEYS.has(key),
+          ),
         )
       : request.body;
   const canonical = JSON.stringify(
@@ -187,7 +196,10 @@ function firstEnv(env: Env, keys: string[]): string | undefined {
   return undefined;
 }
 
-async function responseTextLimited(res: Response, maxBytes = MAX_RESPONSE_BODY_BYTES): Promise<string> {
+async function responseTextLimited(
+  res: Response,
+  maxBytes = MAX_RESPONSE_BODY_BYTES,
+): Promise<string> {
   if (!res.body) return "";
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -226,7 +238,10 @@ function rejectsPresentedPrincipalToken(body: unknown): boolean {
   const fields = [error, code].filter((value): value is string => typeof value === "string");
   if (fields.some((value) => value.startsWith("run_capability_"))) return false;
   if (fields.includes("principal_token_invalid")) return true;
-  return typeof error === "string" && /\b(?:invalid|expired|revoked)\b[^.]*\bprincipal token\b/i.test(error);
+  return (
+    typeof error === "string" &&
+    /\b(?:invalid|expired|revoked)\b[^.]*\bprincipal token\b/i.test(error)
+  );
 }
 
 function parseJsonResponse(text: string): unknown {
@@ -239,7 +254,10 @@ function parseJsonResponse(text: string): unknown {
 }
 
 export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
-  const approvalMode = firstEnv(env, ["HSM_COMPANY_MCP_APPROVAL_MODE", "COMPANY_OS_MCP_APPROVAL_MODE"]);
+  const approvalMode = firstEnv(env, [
+    "HSM_COMPANY_MCP_APPROVAL_MODE",
+    "COMPANY_OS_MCP_APPROVAL_MODE",
+  ]);
   const defaultCompanyId = firstEnv(env, ["HSM_COMPANY_ID", "COMPANY_OS_COMPANY_ID"]);
   return {
     apiBase: (
@@ -258,10 +276,13 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
     ]),
     principalToken: firstEnv(env, ["HSM_COMPANY_PRINCIPAL_TOKEN", "HSM_PRINCIPAL_TOKEN"]),
     principalCompanyId:
-      firstEnv(env, ["HSM_COMPANY_PRINCIPAL_COMPANY_ID", "COMPANY_OS_PRINCIPAL_COMPANY_ID"]) ?? defaultCompanyId,
+      firstEnv(env, ["HSM_COMPANY_PRINCIPAL_COMPANY_ID", "COMPANY_OS_PRINCIPAL_COMPANY_ID"]) ??
+      defaultCompanyId,
     defaultCompanyId,
-    actor: firstEnv(env, ["OUROBOROS_ACTOR_ID", "HSM_COMPANY_TASK_ACTOR", "COMPANY_OS_ACTOR"]) ?? "mcp",
-    approvalMode: approvalMode === "permissive" ? "permissive" : approvalMode === "bound" ? "bound" : "strict",
+    actor:
+      firstEnv(env, ["OUROBOROS_ACTOR_ID", "HSM_COMPANY_TASK_ACTOR", "COMPANY_OS_ACTOR"]) ?? "mcp",
+    approvalMode:
+      approvalMode === "permissive" ? "permissive" : approvalMode === "bound" ? "bound" : "strict",
   };
 }
 
@@ -274,7 +295,9 @@ export type ClientCredentials = { bearerToken?: string; principalToken?: string 
  * shared credential store, refreshing only if no other process already did),
  * or undefined when there is nothing newer to try.
  */
-export type ClientReauthorizer = (rejected: ClientCredentials) => Promise<ClientCredentials | undefined>;
+export type ClientReauthorizer = (
+  rejected: ClientCredentials,
+) => Promise<ClientCredentials | undefined>;
 
 export class CompanyOsMcpClient {
   readonly apiBase: string;
@@ -288,9 +311,19 @@ export class CompanyOsMcpClient {
   readonly approvalMode: ApprovalMode;
   /** When true, every non-GET request throws PlannedMutationError instead of reaching the server. */
   planMutations = false;
-  private governedRunAction?: { grant: string; signature: string; actionId: string; toolName: string };
+  private governedRunAction?: {
+    grant: string;
+    signature: string;
+    actionId: string;
+    toolName: string;
+  };
 
-  bindGovernedRunAction(binding?: { grant: string; signature: string; actionId: string; toolName: string }): void {
+  bindGovernedRunAction(binding?: {
+    grant: string;
+    signature: string;
+    actionId: string;
+    toolName: string;
+  }): void {
     this.governedRunAction = binding;
   }
   /** Bound-mode approval named by the current tool call; consumed by the next mutating request. */
@@ -436,20 +469,39 @@ export class CompanyOsMcpClient {
    * intent is consumed whether or not admission succeeds, so one confirmation
    * cannot ride along on a second request.
    */
-  private async admitBoundWrite(method: string, path: string, options: RequestOptions): Promise<void> {
+  private async admitBoundWrite(
+    method: string,
+    path: string,
+    options: RequestOptions,
+  ): Promise<void> {
     const intent = this.boundIntent;
     this.boundIntent = undefined;
     if (!intent) throw new ApprovalRequiredError(`${method} ${path}`);
     const companyId = this.requireCompanyId(options.principalCompanyId ?? this.principalCompanyId);
-    const approvalKey = remoteMcpApprovalKey({ companyId, method, path, query: options.query, body: options.body });
-    const bodyPreview = options.body === undefined ? "" : ` ${JSON.stringify(canonicalJson(options.body))}`;
-    const summary = `${intent.tool ?? "remote MCP"} via ${this.actor}: ${method} ${path}${bodyPreview}`.slice(0, 1_900);
+    const approvalKey = remoteMcpApprovalKey({
+      companyId,
+      method,
+      path,
+      query: options.query,
+      body: options.body,
+    });
+    const bodyPreview =
+      options.body === undefined ? "" : ` ${JSON.stringify(canonicalJson(options.body))}`;
+    const summary =
+      `${intent.tool ?? "remote MCP"} via ${this.actor}: ${method} ${path}${bodyPreview}`.slice(
+        0,
+        1_900,
+      );
     try {
       await this.send(
         "POST",
         `/api/company/companies/${encodeURIComponent(companyId)}/external-effect-approvals`,
         {
-          body: { approval_key: approvalKey, tool_name: `remote_mcp:${intent.tool ?? "write"}`.slice(0, 128), summary },
+          body: {
+            approval_key: approvalKey,
+            tool_name: `remote_mcp:${intent.tool ?? "write"}`.slice(0, 128),
+            summary,
+          },
           principalCompanyId: companyId,
         },
         false,
@@ -458,7 +510,11 @@ export class CompanyOsMcpClient {
       if (error instanceof CompanyOsMcpApiError) {
         const body = (error.body ?? {}) as Record<string, unknown>;
         if (error.status === 428 && typeof body.approval_request_id === "string") {
-          throw new RemoteApprovalPendingError(intent.action, body.approval_request_id, approvalKey);
+          throw new RemoteApprovalPendingError(
+            intent.action,
+            body.approval_request_id,
+            approvalKey,
+          );
         }
         if (error.status === 403 && body.status === "approval_rejected") {
           throw new RemoteApprovalRejectedError(
@@ -473,7 +529,10 @@ export class CompanyOsMcpClient {
   }
 
   /** Read one workflow approval from the authoritative inbox, paging as the server directs. */
-  async findApprovalRow(companyId: string, approvalId: string): Promise<Record<string, unknown> | undefined> {
+  async findApprovalRow(
+    companyId: string,
+    approvalId: string,
+  ): Promise<Record<string, unknown> | undefined> {
     let approval: Record<string, unknown> | undefined;
     let offset: number | undefined;
     for (let pageNumber = 0; pageNumber < 51 && !approval; pageNumber += 1) {
@@ -482,14 +541,18 @@ export class CompanyOsMcpClient {
         { query: { limit: 200, offset }, principalCompanyId: companyId },
       );
       approval = Array.isArray(inbox.approvals)
-        ? inbox.approvals.find((candidate) => {
-            return candidate !== null && typeof candidate === "object" &&
-              (candidate as { id?: unknown }).id === approvalId;
-          }) as Record<string, unknown> | undefined
+        ? (inbox.approvals.find((candidate) => {
+            return (
+              candidate !== null &&
+              typeof candidate === "object" &&
+              (candidate as { id?: unknown }).id === approvalId
+            );
+          }) as Record<string, unknown> | undefined)
         : undefined;
-      const page = inbox.page !== null && typeof inbox.page === "object"
-        ? inbox.page as Record<string, unknown>
-        : undefined;
+      const page =
+        inbox.page !== null && typeof inbox.page === "object"
+          ? (inbox.page as Record<string, unknown>)
+          : undefined;
       const nextOffset = page?.next_offset;
       if (approval || typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset)) break;
       if (nextOffset < 0 || nextOffset > 10_000 || nextOffset <= (offset ?? -1)) break;
@@ -502,15 +565,27 @@ export class CompanyOsMcpClient {
     return this.request<T>("GET", path, options);
   }
 
-  async post<T = unknown>(path: string, body?: unknown, options: Omit<RequestOptions, "body"> = {}): Promise<T> {
+  async post<T = unknown>(
+    path: string,
+    body?: unknown,
+    options: Omit<RequestOptions, "body"> = {},
+  ): Promise<T> {
     return this.request<T>("POST", path, { ...options, body });
   }
 
-  async patch<T = unknown>(path: string, body?: unknown, options: Omit<RequestOptions, "body"> = {}): Promise<T> {
+  async patch<T = unknown>(
+    path: string,
+    body?: unknown,
+    options: Omit<RequestOptions, "body"> = {},
+  ): Promise<T> {
     return this.request<T>("PATCH", path, { ...options, body });
   }
 
-  async put<T = unknown>(path: string, body?: unknown, options: Omit<RequestOptions, "body"> = {}): Promise<T> {
+  async put<T = unknown>(
+    path: string,
+    body?: unknown,
+    options: Omit<RequestOptions, "body"> = {},
+  ): Promise<T> {
     return this.request<T>("PUT", path, { ...options, body });
   }
 
@@ -519,12 +594,22 @@ export class CompanyOsMcpClient {
    */
   isBrokeredWorldCall(companyId: string): boolean {
     const action = this.governedRunAction;
-    return Boolean(this.principalToken && this.principalCompanyId &&
+    return Boolean(
+      this.principalToken &&
+      this.principalCompanyId &&
       this.normalizeCompanyId(companyId) === this.normalizeCompanyId(this.principalCompanyId) &&
-      action?.grant && action.signature && action.actionId && action.toolName === "company_os_world_call");
+      action?.grant &&
+      action.signature &&
+      action.actionId &&
+      action.toolName === "company_os_world_call",
+    );
   }
 
-  async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+  async request<T = unknown>(
+    method: string,
+    path: string,
+    options: RequestOptions = {},
+  ): Promise<T> {
     if (this.planMutations && method !== "GET") {
       // Captured before any auth header assembly so a plan never carries credentials.
       throw new PlannedMutationError({
@@ -536,7 +621,9 @@ export class CompanyOsMcpClient {
       });
     }
     const worldCompany = /^\/api\/company\/companies\/([^/]+)\/world\/calls$/.exec(path)?.[1];
-    const brokeredWorldCall = method === "POST" && worldCompany !== undefined &&
+    const brokeredWorldCall =
+      method === "POST" &&
+      worldCompany !== undefined &&
       options.principalCompanyId === decodeURIComponent(worldCompany) &&
       this.isBrokeredWorldCall(decodeURIComponent(worldCompany));
     if (this.approvalMode === "bound" && method !== "GET" && !brokeredWorldCall) {
@@ -552,7 +639,10 @@ export class CompanyOsMcpClient {
 
   /** Replace rejected credentials once, shared by every request that saw the same rejection. */
   private async refreshRejectedCredentials(rejected: ClientCredentials): Promise<boolean> {
-    if (this.bearerToken !== rejected.bearerToken || this.principalToken !== rejected.principalToken) {
+    if (
+      this.bearerToken !== rejected.bearerToken ||
+      this.principalToken !== rejected.principalToken
+    ) {
       return true;
     }
     if (!this.reauthorize) return false;
@@ -560,7 +650,11 @@ export class CompanyOsMcpClient {
       const reauthorize = this.reauthorize;
       this.reauthorizing = (async () => {
         const next = await reauthorize(rejected);
-        if (!next || (next.bearerToken === rejected.bearerToken && next.principalToken === rejected.principalToken)) {
+        if (
+          !next ||
+          (next.bearerToken === rejected.bearerToken &&
+            next.principalToken === rejected.principalToken)
+        ) {
           return false;
         }
         this.bearerToken = next.bearerToken;
@@ -573,8 +667,16 @@ export class CompanyOsMcpClient {
     return await this.reauthorizing;
   }
 
-  private async send<T>(method: string, path: string, options: RequestOptions, retried: boolean): Promise<T> {
-    const presented: ClientCredentials = { bearerToken: this.bearerToken, principalToken: this.principalToken };
+  private async send<T>(
+    method: string,
+    path: string,
+    options: RequestOptions,
+    retried: boolean,
+  ): Promise<T> {
+    const presented: ClientCredentials = {
+      bearerToken: this.bearerToken,
+      principalToken: this.principalToken,
+    };
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
     headers.delete("x-hsm-principal-token");
@@ -588,11 +690,19 @@ export class CompanyOsMcpClient {
     }
     const requestCompanyId = this.requestCompanyId(url, options);
     const cliProxyPath = "/api/cli-proxy/api/company/";
-    const isCliProxyRequest = this.apiBase.endsWith("/api/cli-proxy") &&
-      url.origin === this.apiOrigin && url.pathname.startsWith(cliProxyPath);
-    if (isCliProxyRequest && requestCompanyId && this.principalCompanyId &&
-        requestCompanyId !== this.normalizeCompanyId(this.principalCompanyId)) {
-      throw new Error(`Company OS principal is bound to ${this.principalCompanyId}; refusing company ${requestCompanyId}.`);
+    const isCliProxyRequest =
+      this.apiBase.endsWith("/api/cli-proxy") &&
+      url.origin === this.apiOrigin &&
+      url.pathname.startsWith(cliProxyPath);
+    if (
+      isCliProxyRequest &&
+      requestCompanyId &&
+      this.principalCompanyId &&
+      requestCompanyId !== this.normalizeCompanyId(this.principalCompanyId)
+    ) {
+      throw new Error(
+        `Company OS principal is bound to ${this.principalCompanyId}; refusing company ${requestCompanyId}.`,
+      );
     }
     if (
       this.principalToken &&
@@ -620,9 +730,13 @@ export class CompanyOsMcpClient {
     const contentType = res.headers.get("content-type") ?? "";
     const text = await responseTextLimited(res);
     const parsed = contentType.includes("application/json") ? parseJsonResponse(text) : text;
-    if (res.status === 401 && !retried && (presented.bearerToken || presented.principalToken)
-        && rejectsPresentedPrincipalToken(parsed)
-        && await this.refreshRejectedCredentials(presented)) {
+    if (
+      res.status === 401 &&
+      !retried &&
+      (presented.bearerToken || presented.principalToken) &&
+      rejectsPresentedPrincipalToken(parsed) &&
+      (await this.refreshRejectedCredentials(presented))
+    ) {
       // The host refuses a revoked credential before acting on the request,
       // so presenting the session's current credential once more is safe.
       return await this.send<T>(method, path, options, true);
@@ -644,13 +758,16 @@ export class CompanyOsMcpClient {
     return (
       url.origin === this.apiOrigin &&
       (url.pathname.startsWith("/api/company/") ||
-        (this.apiBase.endsWith("/api/cli-proxy") && url.pathname.startsWith("/api/cli-proxy/api/company/"))) &&
+        (this.apiBase.endsWith("/api/cli-proxy") &&
+          url.pathname.startsWith("/api/cli-proxy/api/company/"))) &&
       !url.pathname.endsWith("/setup-readiness/observations")
     );
   }
 
   private url(path: string, query?: Record<string, unknown>): URL {
-    const url = new URL(path.startsWith("/") ? `${this.apiBase}${path}` : `${this.apiBase}/${path}`);
+    const url = new URL(
+      path.startsWith("/") ? `${this.apiBase}${path}` : `${this.apiBase}/${path}`,
+    );
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value === undefined || value === null || value === "") continue;
       url.searchParams.set(key, String(value));
@@ -659,7 +776,9 @@ export class CompanyOsMcpClient {
   }
 
   private requestCompanyId(url: URL, options: RequestOptions): string | undefined {
-    const pathMatch = url.pathname.match(/^\/(?:api\/cli-proxy\/)?api\/company\/companies\/([^/]+)(?:\/|$)/);
+    const pathMatch = url.pathname.match(
+      /^\/(?:api\/cli-proxy\/)?api\/company\/companies\/([^/]+)(?:\/|$)/,
+    );
     if (pathMatch?.[1]) return this.normalizeCompanyId(decodeURIComponent(pathMatch[1]));
     const queryCompanyId = options.query?.company_id;
     if (typeof queryCompanyId === "string" && queryCompanyId.trim()) {
@@ -671,7 +790,8 @@ export class CompanyOsMcpClient {
         return this.normalizeCompanyId(bodyCompanyId);
       }
     }
-    if (options.principalCompanyId?.trim()) return this.normalizeCompanyId(options.principalCompanyId);
+    if (options.principalCompanyId?.trim())
+      return this.normalizeCompanyId(options.principalCompanyId);
     return undefined;
   }
 
@@ -699,7 +819,11 @@ type WithConfirm = { confirm?: boolean; approval_id?: string };
  * Use `bound` when the MCP client itself must not mutate without a human
  * approval id.
  */
-export function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
+export function requireConfirmation(
+  client: CompanyOsMcpClient,
+  action: string,
+  params: WithConfirm & WithCompany,
+): void {
   if (client.approvalMode === "permissive") return;
   if (client.approvalMode === "strict") {
     if (params.confirm !== true) throw new ApprovalRequiredError(action);
@@ -715,7 +839,6 @@ export function requireConfirmation(client: CompanyOsMcpClient, action: string, 
 function encode(value: string): string {
   return encodeURIComponent(value);
 }
-
 
 function assertPhoneHandoffMetadataSafe(value: JsonObject | undefined, field: string): void {
   const visit = (candidate: JsonValue, path: string): void => {
@@ -882,7 +1005,9 @@ function runtimeControlCapability(operation: RuntimeControlOperation): string {
 }
 
 function runtimeControlNeedsConfirmation(operation: RuntimeControlOperation): boolean {
-  return !["inspect_context", "permission_preview", "mcp_status", "rewind_preview"].includes(operation);
+  return !["inspect_context", "permission_preview", "mcp_status", "rewind_preview"].includes(
+    operation,
+  );
 }
 
 type McpLifecycleAction = "enable" | "disable" | "reconnect" | "oauth_begin";
@@ -942,17 +1067,23 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     });
   };
 
-  const publishSurface = (params: WithConfirm & WithCompany & {
-    run_id?: string;
-    surface_id?: string;
-    expected_revision?: number;
-    content: JsonObject;
-    idempotency_key?: string;
-  }) => {
+  const publishSurface = (
+    params: WithConfirm &
+      WithCompany & {
+        run_id?: string;
+        surface_id?: string;
+        expected_revision?: number;
+        content: JsonObject;
+        idempotency_key?: string;
+      },
+  ) => {
     requireConfirmation(client, "publishing a Company OS Surface", params);
     const companyId = client.requireCompanyId(params.company_id);
     const idempotencyKey = params.idempotency_key?.trim() || randomUUID();
-    if (params.surface_id && (!Number.isSafeInteger(params.expected_revision) || Number(params.expected_revision) < 1)) {
+    if (
+      params.surface_id &&
+      (!Number.isSafeInteger(params.expected_revision) || Number(params.expected_revision) < 1)
+    ) {
       throw new Error("updating a Surface requires its expected_revision");
     }
     if (!params.surface_id && params.expected_revision !== undefined) {
@@ -962,31 +1093,37 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       throw new Error("run_id must match content.runId");
     }
     return client.request(
-      params.surface_id
-        ? "PUT"
-        : "POST",
+      params.surface_id ? "PUT" : "POST",
       params.surface_id
         ? `/api/company/companies/${encode(companyId)}/surfaces/${encode(params.surface_id)}`
         : `/api/company/companies/${encode(companyId)}/surfaces`,
-      { principalCompanyId: companyId, body: {
-        idempotencyKey,
-        ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
-        content: params.content,
-      } },
+      {
+        principalCompanyId: companyId,
+        body: {
+          idempotencyKey,
+          ...(params.expected_revision !== undefined
+            ? { expectedRevision: params.expected_revision }
+            : {}),
+          content: params.content,
+        },
+      },
     );
   };
 
-  const openUI = (params: WithConfirm & WithCompany & {
-    operation: "compile" | "read" | "publish";
-    source?: string;
-    is_streaming?: boolean;
-    surface_id?: string;
-    title?: string;
-    run_id?: string;
-    task_id?: string;
-    idempotency_key?: string;
-    state?: JsonObject;
-  }) => {
+  const openUI = (
+    params: WithConfirm &
+      WithCompany & {
+        operation: "compile" | "read" | "publish";
+        source?: string;
+        is_streaming?: boolean;
+        surface_id?: string;
+        title?: string;
+        run_id?: string;
+        task_id?: string;
+        idempotency_key?: string;
+        state?: JsonObject;
+      },
+  ) => {
     const companyId = client.requireCompanyId(params.company_id);
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const identity = (value: string | undefined, field: string) => {
@@ -998,7 +1135,10 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     if (params.operation === "read") {
       body.surfaceId = identity(params.surface_id, "surface_id");
     } else if (params.operation === "compile" || params.operation === "publish") {
-      if (typeof params.source !== "string" || Buffer.byteLength(params.source, "utf8") > 256 * 1024) {
+      if (
+        typeof params.source !== "string" ||
+        Buffer.byteLength(params.source, "utf8") > 256 * 1024
+      ) {
         throw new Error("source must be text of at most 256 KiB");
       }
       body.source = params.source;
@@ -1006,7 +1146,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         body.isStreaming = params.is_streaming === true;
       } else {
         body.runId = identity(params.run_id, "run_id");
-        if (typeof params.title !== "string" || !params.title.trim() || Buffer.byteLength(params.title, "utf8") > 160) {
+        if (
+          typeof params.title !== "string" ||
+          !params.title.trim() ||
+          Buffer.byteLength(params.title, "utf8") > 160
+        ) {
           throw new Error("publish requires a title of at most 160 UTF-8 bytes");
         }
         const key = params.idempotency_key;
@@ -1022,7 +1166,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       throw new Error("Unsupported OpenUI operation; operators own save and submit");
     }
     requireConfirmation(client, "requesting an authenticated Company OS OpenUI projection", params);
-    return client.post(`/api/company/companies/${encode(companyId)}/openui`, body, { principalCompanyId: companyId });
+    return client.post(`/api/company/companies/${encode(companyId)}/openui`, body, {
+      principalCompanyId: companyId,
+    });
   };
 
   const queryTraces = (params: TraceQueryParams) => {
@@ -1070,23 +1216,23 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
   const findApproval = async (params: WithCompany & { approval_id: string }) => {
     const companyId = client.requireCompanyId(params.company_id);
     const approval = await client.findApprovalRow(companyId, params.approval_id);
-    if (!approval) throw new Error(`approval ${params.approval_id} was not present in the authoritative inbox`);
+    if (!approval)
+      throw new Error(`approval ${params.approval_id} was not present in the authoritative inbox`);
     return { approval, companyId };
   };
 
-
   const dispatchRegisteredCommand = (params: RegisteredCommandInput) => {
-      requireConfirmation(client, "dispatching a governed Company OS command", params);
-      const companyId = client.requireCompanyId(params.company_id);
-      const idempotencyKey = params.idempotency_key?.trim();
-      return client.post(
-        `/api/company/companies/${encode(companyId)}/commands/dispatch`,
-        registeredCommandRequest(params, "mcp"),
-        {
-          principalCompanyId: companyId,
-          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
-        },
-      );
+    requireConfirmation(client, "dispatching a governed Company OS command", params);
+    const companyId = client.requireCompanyId(params.company_id);
+    const idempotencyKey = params.idempotency_key?.trim();
+    return client.post(
+      `/api/company/companies/${encode(companyId)}/commands/dispatch`,
+      registeredCommandRequest(params, "mcp"),
+      {
+        principalCompanyId: companyId,
+        ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+      },
+    );
   };
 
   return {
@@ -1159,11 +1305,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_mcp_elicitation: (
-      params: WithConfirm & WithCompany & {
-        connector_id: string;
-        idempotency_key?: string;
-        response?: JsonObject;
-      },
+      params: WithConfirm &
+        WithCompany & {
+          connector_id: string;
+          idempotency_key?: string;
+          response?: JsonObject;
+        },
     ) => {
       requireConfirmation(client, "MCP elicitation response", params);
       const companyId = client.requireCompanyId(params.company_id);
@@ -1193,8 +1340,14 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       const requestId = params.request_id?.trim() || randomUUID();
       const issuedAt = params.issued_at_ms ?? now - 1_000;
       const expiresAt = params.expires_at_ms ?? now + 60_000;
-      if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= issuedAt) {
-        throw new Error("runtime control authentication window must be a valid increasing millisecond range");
+      if (
+        !Number.isSafeInteger(issuedAt) ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= issuedAt
+      ) {
+        throw new Error(
+          "runtime control authentication window must be a valid increasing millisecond range",
+        );
       }
       const payload = params.payload ?? {};
       const principal = {
@@ -1258,10 +1411,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_get_document_profile: (params: WithCompany) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(
-        `/api/company/companies/${encode(companyId)}/document-profile`,
-        { principalCompanyId: companyId },
-      );
+      return client.get(`/api/company/companies/${encode(companyId)}/document-profile`, {
+        principalCompanyId: companyId,
+      });
     },
 
     company_os_set_document_profile: (
@@ -1287,10 +1439,17 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       return { service: snapshot.service, ...snapshot };
     },
 
-    company_os_list_tasks: (params: WithCompany & { state?: string; agent?: string; limit?: number; offset?: number }) => {
+    company_os_list_tasks: (
+      params: WithCompany & { state?: string; agent?: string; limit?: number; offset?: number },
+    ) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/tasks`, {
-        query: { state: params.state, agent: params.agent, limit: params.limit, offset: params.offset },
+        query: {
+          state: params.state,
+          agent: params.agent,
+          limit: params.limit,
+          offset: params.offset,
+        },
       });
     },
 
@@ -1329,7 +1488,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_decide_approval: async (
-      params: WithConfirm & WithCompany & { approval_id: string; decision: "approved" | "rejected"; reason?: string },
+      params: WithConfirm &
+        WithCompany & { approval_id: string; decision: "approved" | "rejected"; reason?: string },
     ) => {
       if (client.approvalMode === "bound") {
         throw new Error(
@@ -1339,17 +1499,20 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       requireConfirmation(client, `deciding workflow approval ${params.approval_id}`, params);
       const { approval, companyId } = await findApproval(params);
       const decisionContract = approval.decision_contract;
-      const contract = decisionContract !== null && typeof decisionContract === "object"
-        ? decisionContract as Record<string, unknown>
-        : undefined;
+      const contract =
+        decisionContract !== null && typeof decisionContract === "object"
+          ? (decisionContract as Record<string, unknown>)
+          : undefined;
       const envelopeValue = contract?.envelope;
-      const envelope = envelopeValue !== null && typeof envelopeValue === "object"
-        ? envelopeValue as Record<string, unknown>
-        : undefined;
+      const envelope =
+        envelopeValue !== null && typeof envelopeValue === "object"
+          ? (envelopeValue as Record<string, unknown>)
+          : undefined;
       const digestsValue = envelope?.digests;
-      const digests = digestsValue !== null && typeof digestsValue === "object"
-        ? digestsValue as Record<string, unknown>
-        : undefined;
+      const digests =
+        digestsValue !== null && typeof digestsValue === "object"
+          ? (digestsValue as Record<string, unknown>)
+          : undefined;
       const revision = envelope?.presentation_revision;
       const verifiable = contract?.classification === "verifiable";
       if (
@@ -1359,7 +1522,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           typeof digests.request !== "string" ||
           typeof revision !== "number")
       ) {
-        throw new Error(`approval ${params.approval_id} has an incomplete authoritative decision envelope`);
+        throw new Error(
+          `approval ${params.approval_id} has an incomplete authoritative decision envelope`,
+        );
       }
       return client.post(
         `/api/company/companies/${encode(companyId)}/workflow-approvals/${encode(params.approval_id)}/decision`,
@@ -1381,11 +1546,20 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
-    company_os_list_receipts: (params: WithCompany) => {
+    company_os_list_receipts: async (params: WithCompany & { limit?: number }) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/receipts`, {
+      const reply = await client.get(`/api/company/companies/${encode(companyId)}/receipts`, {
         principalCompanyId: companyId,
       });
+      // The host always sends its newest few hundred, which is far too much for an agent to read.
+      const receipts = (reply as { receipts?: unknown } | null)?.receipts;
+      if (params.limit === undefined || !Array.isArray(receipts) || receipts.length <= params.limit)
+        return reply;
+      return {
+        ...(reply as object),
+        receipts: receipts.slice(0, params.limit),
+        omitted: receipts.length - params.limit,
+      };
     },
 
     company_os_show_receipt: (params: WithCompany & { receipt_id: string }) => {
@@ -1411,7 +1585,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           : await client.get(`${base}/state?prefix=${encode(params.state_prefix)}`, {
               principalCompanyId: companyId,
             });
-      return { world, ...(guide === undefined ? {} : { guide }), ...(state === undefined ? {} : { state }) };
+      return {
+        world,
+        ...(guide === undefined ? {} : { guide }),
+        ...(state === undefined ? {} : { state }),
+      };
     },
 
     company_os_world_history: async (params: WithCompany & { name: string; limit?: number }) => {
@@ -1454,19 +1632,26 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_world_call: (
-      params: WithConfirm & WithCompany & { name?: string; args?: JsonValue[]; expression?: string; dry_run?: boolean },
+      params: WithConfirm &
+        WithCompany & { name?: string; args?: JsonValue[]; expression?: string; dry_run?: boolean },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
-      if (!client.isBrokeredWorldCall(companyId)) requireConfirmation(client, "calling a living-world definition", params);
+      if (!client.isBrokeredWorldCall(companyId))
+        requireConfirmation(client, "calling a living-world definition", params);
       const hasName = typeof params.name === "string" && params.name.trim() !== "";
-      const hasExpression = typeof params.expression === "string" && params.expression.trim() !== "";
+      const hasExpression =
+        typeof params.expression === "string" && params.expression.trim() !== "";
       if (hasName === hasExpression) {
         throw new Error("give either a definition name (with args) or an expression");
       }
       return client.post(
         `/api/company/companies/${encode(companyId)}/world/calls`,
-        { ...(hasName ? { name: params.name, args: params.args ?? [] } : { expression: params.expression }),
-          ...(params.dry_run !== undefined ? { dry_run: params.dry_run } : {}) },
+        {
+          ...(hasName
+            ? { name: params.name, args: params.args ?? [] }
+            : { expression: params.expression }),
+          ...(params.dry_run !== undefined ? { dry_run: params.dry_run } : {}),
+        },
         { principalCompanyId: companyId },
       );
     },
@@ -1522,17 +1707,21 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       requireConfirmation(client, "creating a governed Company OS task", params);
       const companyId = client.requireCompanyId(params.company_id);
       const idempotencyKey = params.idempotency_key?.trim();
-      return client.post(`/api/company/companies/${encode(companyId)}/tasks`, {
-        title: params.title,
-        specification: params.specification,
-        owner_persona: params.owner_persona,
-        priority: params.priority,
-        capability_refs: params.capability_refs,
-        source: params.source,
-        source_ref: params.source_ref,
-        dedupe_keys: params.dedupe_keys,
-        actor: client.actor,
-      }, idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {});
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/tasks`,
+        {
+          title: params.title,
+          specification: params.specification,
+          owner_persona: params.owner_persona,
+          priority: params.priority,
+          capability_refs: params.capability_refs,
+          source: params.source,
+          source_ref: params.source_ref,
+          dedupe_keys: params.dedupe_keys,
+          actor: client.actor,
+        },
+        idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {},
+      );
     },
 
     company_os_execute_task: (
@@ -1574,30 +1763,44 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_dispatch_command: dispatchRegisteredCommand,
 
-    company_os_action: async (params: WithCompany & WithConfirm & {
-      action: "cockpit.refresh" | "workspace.start" | "command.dispatch";
-      command?: RegisteredCommandInput;
-    }) => {
+    company_os_action: async (
+      params: WithCompany &
+        WithConfirm & {
+          action: "cockpit.refresh" | "workspace.start" | "command.dispatch";
+          command?: RegisteredCommandInput;
+        },
+    ) => {
       if (params.action === "workspace.start") {
         throw new Error("workspace.start requires a trusted local operator host");
       }
       const companyId = client.requireCompanyId(params.company_id);
-      if (params.action === "command.dispatch" && !params.command) throw new Error("command.dispatch requires command");
-      const input = params.action === "command.dispatch"
-        ? { action: params.action, command: { ...params.command!, company_id: companyId, confirm: params.confirm } }
-        : { action: params.action };
+      if (params.action === "command.dispatch" && !params.command)
+        throw new Error("command.dispatch requires command");
+      const input =
+        params.action === "command.dispatch"
+          ? {
+              action: params.action,
+              command: { ...params.command!, company_id: companyId, confirm: params.confirm },
+            }
+          : { action: params.action };
       const completion = await invokeCompanyOsAction(input, {
         refreshCockpit: async () => {
           const [health, status] = await Promise.all([
             client.get("/api/company/health"),
             client.get(`/api/company/companies/${encode(companyId)}/operator/status`),
           ]);
-          return { source: "authenticated_host", company_id: companyId, health, status,
-            local_provider_credentials: "not_observed" };
+          return {
+            source: "authenticated_host",
+            company_id: companyId,
+            health,
+            status,
+            local_provider_credentials: "not_observed",
+          };
         },
         dispatchCommand: dispatchRegisteredCommand,
       }).completion;
-      if (completion.status === "failed") throw new Error(completion.error ?? "Company OS action failed");
+      if (completion.status === "failed")
+        throw new Error(completion.error ?? "Company OS action failed");
       return completion;
     },
 
@@ -1687,10 +1890,13 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       params: WithCompany & { task_id: string; after_seq?: number; limit?: number },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}/events`, {
-        query: { after_seq: params.after_seq, limit: params.limit },
-        principalCompanyId: companyId,
-      });
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/tasks/${encode(params.task_id)}/events`,
+        {
+          query: { after_seq: params.after_seq, limit: params.limit },
+          principalCompanyId: companyId,
+        },
+      );
     },
 
     company_os_append_task_evidence: (
@@ -1703,7 +1909,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           actor?: string;
         },
     ) => {
-      requireConfirmation(client, "recording verified operation evidence in the canonical task trail", params);
+      requireConfirmation(
+        client,
+        "recording verified operation evidence in the canonical task trail",
+        params,
+      );
       const companyId = client.requireCompanyId(params.company_id);
       return client.post(
         `/api/company/tasks/${encode(params.task_id)}/stigmergic-note`,
@@ -1728,7 +1938,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_get_agent_run: (params: WithCompany & { run_id: string }) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}`);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}`,
+      );
     },
 
     company_os_run_story: readRunStory,
@@ -1785,7 +1997,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       }
       return client.post(
         base,
-        { model: params.model, provider: params.provider, effort: params.effort, reason: params.reason },
+        {
+          model: params.model,
+          provider: params.provider,
+          effort: params.effort,
+          reason: params.reason,
+        },
         { principalCompanyId: companyId },
       );
     },
@@ -1805,7 +2022,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_pause_run: (
       params: WithConfirm &
-        WithCompany & { run_id: string; reason?: string; deadline_ms?: number; idempotency_key?: string },
+        WithCompany & {
+          run_id: string;
+          reason?: string;
+          deadline_ms?: number;
+          idempotency_key?: string;
+        },
     ) => {
       requireConfirmation(client, `pausing governed Company OS run ${params.run_id}`, params);
       const companyId = client.requireCompanyId(params.company_id);
@@ -1821,7 +2043,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_resume_run: (
-      params: WithConfirm & WithCompany & { run_id: string; reason?: string; idempotency_key?: string },
+      params: WithConfirm &
+        WithCompany & { run_id: string; reason?: string; idempotency_key?: string },
     ) => {
       requireConfirmation(client, `resuming governed Company OS run ${params.run_id}`, params);
       const companyId = client.requireCompanyId(params.company_id);
@@ -1907,9 +2130,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       });
     },
 
-    company_os_get_beads_outbox_operation: (
-      params: WithCompany & { operation_id: string },
-    ) => {
+    company_os_get_beads_outbox_operation: (params: WithCompany & { operation_id: string }) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(
         `/api/company/companies/${encode(companyId)}/beads/outbox/${encode(params.operation_id)}`,
@@ -2004,9 +2225,18 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_promote_customer_request_to_task: (
       params: WithConfirm &
-        WithCompany & { request_id: string; owner_persona?: string; priority?: number; created_by?: string },
+        WithCompany & {
+          request_id: string;
+          owner_persona?: string;
+          priority?: number;
+          created_by?: string;
+        },
     ) => {
-      requireConfirmation(client, "promoting a phone customer request into the canonical task and Bead ledger", params);
+      requireConfirmation(
+        client,
+        "promoting a phone customer request into the canonical task and Bead ledger",
+        params,
+      );
       const companyId = client.requireCompanyId(params.company_id);
       return client.post(
         `/api/company/companies/${encode(companyId)}/customer-requests/${encode(params.request_id)}/promote-task`,
@@ -2074,7 +2304,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       },
     ) => {
       requireConfirmation(client, "recording a task policy decision", params);
-      const headers = params.idempotency_key ? { "Idempotency-Key": params.idempotency_key } : undefined;
+      const headers = params.idempotency_key
+        ? { "Idempotency-Key": params.idempotency_key }
+        : undefined;
       return client.post(
         `/api/company/tasks/${encode(params.task_id)}/decision`,
         {
@@ -2087,7 +2319,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_set_task_requires_human: (
-      params: WithConfirm & { task_id: string; requires_human: boolean; reason?: string; actor?: string },
+      params: WithConfirm & {
+        task_id: string;
+        requires_human: boolean;
+        reason?: string;
+        actor?: string;
+      },
     ) => {
       requireConfirmation(client, "changing the task human-review queue", params);
       return client.post(
@@ -2102,7 +2339,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_search_memory: (
-      params: WithCompany & { q?: string; scope?: string; latest_only?: boolean; artifact_type?: string },
+      params: WithCompany & {
+        q?: string;
+        scope?: string;
+        latest_only?: boolean;
+        artifact_type?: string;
+      },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}/memory`, {
@@ -2158,7 +2400,9 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
     company_os_describe_tool: (params: WithCompany & { tool_key: string }) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/tools/${encode(params.tool_key)}/describe`);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/tools/${encode(params.tool_key)}/describe`,
+      );
     },
 
     company_os_call_tool: (
@@ -2173,7 +2417,8 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         },
     ) => {
       const dryRun = params.dry_run ?? true;
-      if (!dryRun) requireConfirmation(client, "calling a Company OS catalog tool with dry_run=false", params);
+      if (!dryRun)
+        requireConfirmation(client, "calling a Company OS catalog tool with dry_run=false", params);
       const companyId = client.requireCompanyId(params.company_id);
       const body: JsonObject = {
         args: params.args ?? {},
@@ -2185,7 +2430,10 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
         dry_run: dryRun,
       };
       if (params.simulate_pause) body.simulate_pause = params.simulate_pause;
-      return client.post(`/api/company/companies/${encode(companyId)}/tools/${encode(params.tool_key)}/call`, body);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/tools/${encode(params.tool_key)}/call`,
+        body,
+      );
     },
 
     company_os_resume_tool_execution: (
@@ -2200,7 +2448,12 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_hitl_should_pause: (
-      params: WithCompany & { user_ref?: string; action_kind: string; risk_score?: number; context?: JsonObject },
+      params: WithCompany & {
+        user_ref?: string;
+        action_kind: string;
+        risk_score?: number;
+        context?: JsonObject;
+      },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.post("/api/company/hitl/should-pause", {
@@ -2246,16 +2499,29 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_list_run_events: (
-      params: WithCompany & { run_id: string; after_seq?: number; through_seq?: number; limit?: number },
+      params: WithCompany & {
+        run_id: string;
+        after_seq?: number;
+        through_seq?: number;
+        limit?: number;
+      },
     ) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/execution-events`, {
-        query: { after_seq: params.after_seq, through_seq: params.through_seq, limit: params.limit },
-      });
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/execution-events`,
+        {
+          query: {
+            after_seq: params.after_seq,
+            through_seq: params.through_seq,
+            limit: params.limit,
+          },
+        },
+      );
     },
 
     company_os_instance_send: (
-      params: WithCompany & WithConfirm & { to: string; body: string; subject?: string; idempotency_key?: string },
+      params: WithCompany &
+        WithConfirm & { to: string; body: string; subject?: string; idempotency_key?: string },
     ) => {
       requireConfirmation(client, "sending a message to a Company OS address", params);
       const companyId = client.requireCompanyId(params.company_id);
@@ -2267,18 +2533,28 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       });
     },
 
-    company_os_instance_events: (params: WithCompany & { agent: string; limit?: number; before?: string }) => {
+    company_os_instance_events: (
+      params: WithCompany & { agent: string; limit?: number; before?: string },
+    ) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/events`, {
-        query: { limit: params.limit, before: params.before },
-      });
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/events`,
+        {
+          query: { limit: params.limit, before: params.before },
+        },
+      );
     },
 
-    company_os_instance_journal: (params: WithCompany & { agent: string; limit?: number; before?: string }) => {
+    company_os_instance_journal: (
+      params: WithCompany & { agent: string; limit?: number; before?: string },
+    ) => {
       const companyId = client.requireCompanyId(params.company_id);
-      return client.get(`/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/journal`, {
-        query: { limit: params.limit, before: params.before },
-      });
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/instance/agents/${encode(params.agent)}/journal`,
+        {
+          query: { limit: params.limit, before: params.before },
+        },
+      );
     },
   };
 }

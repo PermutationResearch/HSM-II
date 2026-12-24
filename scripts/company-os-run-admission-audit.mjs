@@ -73,6 +73,9 @@ function classify(rel, source, hitIndex) {
   }
   if (rel === "src/company_os/workflow_economics/backfill.rs") return "backfill";
   if (rel === "src/bin/hsm_vcs_broker_probe.rs") return "probe";
+  // The operator's sandbox self-test: a fixed diagnostic run, with no agent,
+  // prompt or model whose composition could be recorded.
+  if (rel === "src/company_os/workspace_baseline/store.rs") return "probe";
   if (isFixtureFile(rel)) return "fixture";
   const before = source.slice(0, hitIndex);
   // Any SQL in a source file after a cfg(test) item is fixture setup. This

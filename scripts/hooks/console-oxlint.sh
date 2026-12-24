@@ -6,7 +6,7 @@
 console="$(git rev-parse --show-toplevel)/web/company-console"
 if [ ! -x "$console/node_modules/.bin/oxlint" ]; then
   printf '%s\n' 'console-oxlint: web/company-console/node_modules is missing.' \
-    '  Install it: npm --prefix web/company-console ci' >&2
+    '  Install it: (cd web/company-console && bun install --frozen-lockfile)' >&2
   exit 1
 fi
 

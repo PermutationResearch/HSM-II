@@ -26,7 +26,7 @@ use anyhow::{anyhow, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use company_os_run_capability::{verify_encoded, VerificationTime};
 use std::fs::{self, OpenOptions};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -51,6 +51,10 @@ pub struct ServerConfig {
     pub run_id: Uuid,
     pub company_id: Uuid,
     pub verifying_key: [u8; 32],
+    /// Run commands as this uid and gid instead of the server's own. A guest
+    /// server is root, so ownership keeps commands off the memory projection,
+    /// the artifacts, and the server.
+    pub command_uid: Option<u32>,
 }
 
 impl ServerConfig {
@@ -83,25 +87,43 @@ struct State {
     exec: Mutex<Totals>,
 }
 
-enum After {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum After {
     Continue,
     Exit,
 }
 
+/// One run's exec server, independent of how requests reach it.
+pub struct Server(State);
+
+impl Server {
+    pub fn load(config: ServerConfig) -> Result<Self> {
+        let projection = fs::read(config.memory().join(PROJECTION_FILE))
+            .context("memory projection is missing; the provider writes it before boot")?;
+        Ok(Self(State {
+            memory_projection_digest: format!("sha256:{}", sha256_hex(&projection)),
+            config,
+            exec: Mutex::new(Totals::default()),
+        }))
+    }
+
+    /// Read one request, authorize it, and act on it.
+    pub fn answer<R: BufRead>(&self, reader: &mut R) -> (Response, After) {
+        match read_authorized(&self.0, reader) {
+            Ok(request) => route(&self.0, &request),
+            Err(response) => (response, After::Continue),
+        }
+    }
+}
+
 /// Serve until a `POST /v1/shutdown`. The caller owns lifetime limits.
-pub fn serve(listener: TcpListener, config: ServerConfig) -> Result<()> {
-    let projection = fs::read(config.memory().join(PROJECTION_FILE))
-        .context("memory projection is missing; the provider writes it before boot")?;
-    let state = Arc::new(State {
-        memory_projection_digest: format!("sha256:{}", sha256_hex(&projection)),
-        config,
-        exec: Mutex::new(Totals::default()),
-    });
+pub fn serve(listener: TcpListener, server: Server) -> Result<()> {
+    let server = Arc::new(server);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let state = Arc::clone(&state);
+        let server = Arc::clone(&server);
         thread::spawn(move || {
-            if let Ok(After::Exit) = handle_connection(&state, stream) {
+            if let Ok(After::Exit) = handle_connection(&server, stream) {
                 std::process::exit(0);
             }
         });
@@ -109,22 +131,21 @@ pub fn serve(listener: TcpListener, config: ServerConfig) -> Result<()> {
     Ok(())
 }
 
-fn handle_connection(state: &State, stream: TcpStream) -> Result<After> {
+fn handle_connection(server: &Server, stream: TcpStream) -> Result<After> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let (response, after) = match read_authorized(state, &stream) {
-        Ok(request) => route(state, &request),
-        Err(response) => (response, After::Continue),
-    };
+    let (response, after) = server.answer(&mut BufReader::new(&stream));
     http::write_response(&stream, &response)?;
     Ok(after)
 }
 
 /// Authorize on headers alone, then read a body sized for the route. An
 /// unauthenticated caller cannot make the server buffer an artifact-sized body.
-fn read_authorized(state: &State, stream: &TcpStream) -> std::result::Result<Request, Response> {
-    let mut reader = BufReader::new(stream);
-    let mut request = http::read_request_head(&mut reader)
+fn read_authorized<R: BufRead>(
+    state: &State,
+    reader: &mut R,
+) -> std::result::Result<Request, Response> {
+    let mut request = http::read_request_head(reader)
         .map_err(|error| Response::error(400, &format!("{error:#}")))?;
     authorize(&state.config, &request)?;
     let max_body = if request.path.starts_with("/v1/artifacts/") {
@@ -132,7 +153,7 @@ fn read_authorized(state: &State, stream: &TcpStream) -> std::result::Result<Req
     } else {
         MAX_JSON_BODY_BYTES
     };
-    http::read_request_body(&mut reader, &mut request, max_body)
+    http::read_request_body(reader, &mut request, max_body)
         .map_err(|error| Response::error(400, &format!("{error:#}")))?;
     Ok(request)
 }
@@ -332,6 +353,10 @@ fn exec(state: &State, body: &[u8]) -> Result<Response> {
         // Own process group so a timeout kills every descendant.
         .process_group(0);
 
+    if let Some(uid) = config.command_uid {
+        command.uid(uid).gid(uid);
+    }
+
     let cpu_before = children_cpu_ms();
     let started = Instant::now();
     let mut child = command.spawn().context("spawn artifact")?;
@@ -461,7 +486,8 @@ fn collect_proposals(config: &ServerConfig) -> ProposalsResponse {
 fn read_proposal(path: &Path) -> Result<(String, MemoryProposal)> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        // Non-blocking so a FIFO left here cannot hang the server.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .context("open proposal (symlinks are refused)")?;
     if !file.metadata()?.is_file() {
