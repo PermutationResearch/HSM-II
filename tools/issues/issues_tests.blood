@@ -1,0 +1,32 @@
+namespace issues
+
+test "a signature must be right, whole and made with a secret" {
+    let body = "Hello, World!"
+    // GitHub's own example.
+    let good = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+    assert verified("It's a Secret to Everybody", std.bytes.of_str(body), good)
+    assert !verified("It's a Secret to Everybody", std.bytes.of_str("Hello"), good)
+    assert !verified("", std.bytes.of_str(body), good)
+    assert !verified("It's a Secret to Everybody", std.bytes.of_str(body), "")
+}
+
+test "an order starts with our call, and may choose a model" {
+    assert order_in("/agent", "/agent: use a flag\n/model opus\nand test it") == .Some(("use a flag\nand test it", "opus"))
+    assert order_in("/agent", "/agents are nice") is .None
+    assert order_in("/agent", "please /agent do it") is .None
+}
+
+test "the lines of a diff are those of its new side" {
+    let d = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@ fn\n a\n-b\n+c\n d\n@@ -9 +9,2 @@\n-+++ b/evil\n+e\n+f\n\\ No newline at end of file\ndiff --git a/y b/y\n--- a/y\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n"
+    assert lines_shown(d) == ["x:1", "x:2", "x:3", "x:9", "x:10"]
+}
+
+test "one thing for each issue at a time, orders first" {
+    let e = Event { id: "a", kind: "triage", repo: "o/r", number: 1, made: 1 }
+    let all: Vec<Event> = [e.clone()]
+    let b = e.clone(); b.id = "b"; b.made = 2; all.push(b)
+    let c = e.clone(); c.id = "c"; c.number = 2; c.made = 3; c.order = true; all.push(c)
+    let d = e.clone(); d.id = "d"; d.number = 3; d.after = 99; all.push(d)
+    assert due(all, 5, 10) == ["c", "a"]
+    assert due(all, 1, 10) == ["c"]
+}

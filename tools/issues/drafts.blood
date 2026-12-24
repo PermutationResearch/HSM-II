@@ -1,0 +1,174 @@
+/// What could be posted. Only a person posts it, who reads it and types yes.
+namespace issues
+
+@derive(std.Json)
+pub struct Note { pub file: str, pub line: u64, pub body: str }
+
+@derive(std.Json)
+pub struct Draft {
+    /// That of the event it comes from.
+    pub id: str
+    pub repo: str
+    pub number: u64
+    /// comment, review, or run: a change that `code-agent` posts.
+    pub kind: str
+    pub title: str = ""
+    pub body: str = ""
+    pub labels: Vec<str> = []
+    /// Close the issue too, as `completed` or `not planned`.
+    pub close: str = ""
+    pub run: str = ""
+    /// For a review: the commit that was read, and notes on its lines.
+    pub rev: str = ""
+    pub notes: Vec<Note> = []
+    /// It answers a question, which can be closed after a quiet while.
+    pub question: bool = false
+    /// ready, posted or dropped.
+    pub state: str = "ready"
+    pub why: str = ""
+    pub made: i64 = 0
+    pub url: str = ""
+}
+
+priv fn draft_file(id: str) -> str needs { std.sys.Env } { std.path.join(home(), "drafts/$id.json") }
+
+pub fn draft_named(id: str) -> Draft needs { Own } fails { Refused } {
+    let text = std.sys.Fs.read_text(draft_file(sound(id)?)) ?? fail Refused { why: "there is no draft ${plain(id)}" }
+    std.json.decode<Draft>(text) ?? fail Refused { why: "the draft $id is not understood" }
+}
+
+pub fn drafts() -> Vec<Draft> needs { Own } {
+    let out: Vec<Draft> = []
+    for n in names_in("drafts") { let d = try draft_named(n); if d is .Ok(v) { out.push(v.clone()) } }
+    out
+}
+
+pub fn Draft.keep(d: Draft) needs { Own } fails { Refused } { put(draft_file(d.id), std.json.encode(d))? }
+
+/// Older drafts for the same issue say what is no longer so.
+pub fn Draft.offer(d: Draft) needs { Own } fails { Refused } {
+    drop_drafts(d.repo, d.number, "replaced by ${d.id}")?
+    let x = d.clone()
+    x.made = now()
+    x.keep()?
+}
+
+pub fn drop_drafts(repo: str, number: u64, why: str) needs { Own } fails { Refused } {
+    for o in drafts() {
+        if o.state == "ready" && o.repo == repo && o.number == number { let x = o.clone(); x.state = "dropped"; x.why = why.clone(); x.keep()? }
+    }
+}
+
+/// Text for others: without the folders of this computer, which name the person.
+pub fn public(text: str) -> str needs { std.sys.Env } {
+    let own = std.sys.Env.var("HOME") ?? ""
+    if own.is_empty() { plain(text) } else { std.text.replace(plain(text), own, "~") }
+}
+
+pub fn Draft.shown(d: Draft) -> str {
+    let out = "${d.repo} #${d.number}: ${plain(d.title)}\n\n"
+    if !d.body.is_empty() { out.push("${if d.kind == "review" { "A review" } else { "A comment" }}, in your name:\n\n${plain(d.body)}\n\n") }
+    for n in d.notes { out.push("On ${plain(n.file)}:${n.line}:\n\n${plain(n.body)}\n\n") }
+    if !d.labels.is_empty() { out.push("Labels to add: ${plain(std.text.join(d.labels, ", "))}\n") }
+    if !d.close.is_empty() { out.push("The issue is closed as ${d.close}.\n") }
+    if !d.run.is_empty() { out.push("The change of ${d.run}, which is shown and asked for by itself.\n") }
+    out
+}
+
+priv fn said_yes(what: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\n$what Type yes: ")?
+    let typed = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut typed)?
+    std.text.trim(std.text.from_utf8_lossy(typed.view_of())) == "yes"
+}
+
+priv fn need_person() needs { std.sys.Stdio } fails { Refused } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Refused { why: "posting needs a person at a terminal, who reads it and says yes" } }
+}
+
+@derive(std.Json)
+priv struct Inline { path: str, line: u64, side: str, body: str }
+@derive(std.Json)
+priv struct ReviewCall { commit_id: str, event: str, body: str, comments: Vec<Inline> }
+
+/// Shows a draft and posts it after a typed yes. No option leaves that out.
+pub fn post(id: str, s: Settings) -> u8 needs { Own, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let d = draft_named(id)?
+    if d.state != "ready" { fail Refused { why: "$id was ${d.state} already${if d.url.is_empty() { "" } else { ": ${d.url}" }}${if d.why.is_empty() { "" } else { ": ${d.why}" }}" } }
+    need_person()?
+    std.sys.Stdio.write_out(d.shown())?
+    if d.kind == "review" {
+        let head = text_at(gh(["pr", "view", "${d.number}", "--repo", d.repo.clone(), "--json", "headRefOid"])?, ["headRefOid"])
+        if head != d.rev { d.state = "dropped"; d.why = "the pull request has changed since"; d.keep()?; fail Refused { why: "the pull request has changed since it was read. Nothing was posted" } }
+    }
+    let first = !d.body.is_empty() || !d.labels.is_empty() || !d.close.is_empty()
+    if first {
+        if !said_yes("Post it?")? { std.sys.Stdio.eprintln("nothing was posted"); return 1 }
+        // Step by step, and each is kept: a second try does not say it twice.
+        let where = "${d.number}"
+        if d.kind == "review" {
+            let call = ReviewCall { commit_id: d.rev.clone(), event: "COMMENT", body: d.body.clone(), comments: [Inline { path: n.file.clone(), line: n.line, side: "RIGHT", body: n.body.clone() } for n in d.notes] }
+            let file = std.path.join(home(), "drafts/.${d.id}.body")
+            put(file, std.json.encode(call))?
+            d.url = text_at(gh(["api", "repos/${d.repo}/pulls/$where/reviews", "--method", "POST", "--input", file.clone()])?, ["html_url"])
+            let _ = try std.sys.Fs.remove(file)
+            d.body = ""; d.notes = []; d.keep()?
+        } else if !d.body.is_empty() {
+            let file = std.path.join(home(), "drafts/.${d.id}.body")
+            put(file, "${d.body}\n")?
+            d.url = std.text.trim(told(["gh", "issue", "comment", where, "--repo", d.repo.clone(), "--body-file", file.clone()])?)
+            let _ = try std.sys.Fs.remove(file)
+            d.body = ""; d.keep()?
+            let t = thread(d.repo, d.number)
+            t.said.push(d.url.clone())
+            t.keep()?
+        }
+        if !d.labels.is_empty() {
+            let _ = told(["gh", if d.kind == "review" { "pr" } else { "issue" }, "edit", "${d.number}", "--repo", d.repo.clone(), "--add-label", std.text.join(d.labels, ",")])?
+            d.labels = []; d.keep()?
+        }
+        if !d.close.is_empty() { let _ = told(["gh", "issue", "close", "${d.number}", "--repo", d.repo.clone(), "--reason", d.close.clone()])?; d.close = ""; d.keep()? }
+    }
+    if !d.run.is_empty() {
+        // It shows the whole change and asks for its own yes at this terminal.
+        let code = attend([agent(), "post", d.run.clone()])?
+        if code != 0 { return code }
+        let t = thread(d.repo, d.number)
+        d.url = posted_of(d.run)
+        t.pr = pull_in(d.url)
+        t.keep()?
+    }
+    d.state = "posted"
+    d.keep()?
+    if d.question && s.repo(d.repo) is .Some(r) && r.quiet_hours > 0 {
+        let e = Event { id: "${flat(d.repo)}-quiet-${d.number}-${now()}", kind: "quiet", repo: d.repo.clone(), number: d.number, url: d.url.clone(), after: now() + r.quiet_hours.to_i64() * 3_600 }
+        let _ = take(s, e)?
+    }
+    std.sys.Stdio.eprintln("posted: ${d.url}")
+    0
+}
+
+/// Runs a program with our own terminal, and gives its exit code.
+priv fn attend(words: Vec<str>) -> u8 needs { Own } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(words[0])
+    for k in 1..words.len() { std.sys.arg(mut cmd, words[k]) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? { .Code { code } => code, _ => 255 }
+}
+
+/// Makes the labels at GitHub that the settings name and the repository lacks.
+pub fn make_labels(r: Repo) -> u8 needs { Own, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let there = [std.text.lower(text_at(l, ["name"])) for l in parts_of(gh(["label", "list", "--repo", r.name.clone(), "--limit", "500", "--json", "name"])?)]
+    let wanted: Vec<str> = []
+    for c in CLASSES { wanted.push(c.clone()) }
+    for l in r.labels { wanted.push(l.name.clone()) }
+    for l in r.ranks { wanted.push(l.clone()) }
+    let missing: Vec<str> = []
+    for w in wanted { if !one_of(there, std.text.lower(w)) && !one_of(missing, w) { missing.push(w.clone()) } }
+    if missing.is_empty() { std.sys.Stdio.write_out("${r.name} has all labels\n")?; return 0 }
+    std.sys.Stdio.write_out("${r.name} lacks these labels: ${std.text.join(missing, ", ")}\n")?
+    need_person()?
+    if !said_yes("Make them there?")? { std.sys.Stdio.eprintln("nothing was made"); return 1 }
+    for m in missing { let _ = told(["gh", "label", "create", m.clone(), "--repo", r.name.clone()])? }
+    0
+}

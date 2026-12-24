@@ -1,0 +1,131 @@
+/// The page. All it shows it asks for with the key, which stays behind the `#`.
+namespace issues
+
+pub const PAGE: str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issues</title>
+<link rel="stylesheet" href="/page.css">
+<header>
+  <h1>Issues</h1>
+  <form id="do">
+    <label>Repository <select id="repo"></select></label>
+    <label>Issue <input id="number" inputmode="numeric" size="6" required></label>
+    <button>Work on it</button>
+    <button type="button" id="look">Look at GitHub now</button>
+  </form>
+</header>
+<p id="note" role="status"></p>
+<main>
+  <section><h2>Ready for you</h2><div id="drafts"></div></section>
+  <section><h2>Work</h2><div id="events"></div></section>
+</main>
+<dialog id="more"><pre id="text"></pre><form method="dialog"><button>Close</button></form></dialog>
+<script src="/page.js"></script>
+</html>
+"#
+
+pub const SCRIPT: str = r##""use strict";
+const key = decodeURIComponent(location.hash.slice(1));
+const $ = (id) => document.getElementById(id);
+const make = (tag, text, more = {}) => Object.assign(document.createElement(tag), { textContent: text }, more);
+const note = (text) => { $("note").textContent = text; };
+
+async function call(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: { "x-key": key } } : { method: "POST", headers: { "x-key": key }, body: JSON.stringify(body) });
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.said);
+  return answer;
+}
+
+const act = (label, run) => make("button", label, { onclick: async () => {
+  try { const r = await run(); if (r && r.said) note(r.said); await show(); } catch (e) { note(e.message); }
+} });
+const read = (path, id) => async () => { $("text").textContent = (await call(path, { id })).said || "Nothing yet."; $("more").showModal(); };
+
+function link(repo, number, pull) {
+  if (!number) return make("span", repo);
+  return make("a", repo + "#" + number, { href: "https://github.com/" + repo + (pull ? "/pull/" : "/issues/") + number, target: "_blank", rel: "noreferrer" });
+}
+
+function row(first, title, detail, buttons) {
+  const el = make("article", "");
+  const head = make("div", "", { className: "head" });
+  head.append(...first);
+  el.append(head);
+  if (title) el.append(make("h3", title));
+  if (detail) el.append(make("p", detail));
+  const line = make("div", "", { className: "buttons" });
+  line.append(...buttons);
+  el.append(line);
+  return el;
+}
+
+function age(at, now) {
+  const s = Math.max(0, now - at);
+  return s < 60 ? s + " s ago" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago";
+}
+
+let last = "";
+async function show() {
+  const s = await call("/api/state");
+  const same = JSON.stringify([s.events, s.drafts, s.repos, Math.floor(s.at / 60)]);
+  if (same === last) return;
+  last = same;
+  const had = $("repo").value;
+  $("repo").replaceChildren(...s.repos.map((r) => make("option", r.name)));
+  if (had) $("repo").value = had;
+  const ready = s.drafts.filter((d) => d.state === "ready").sort((a, b) => b.made - a.made);
+  $("drafts").replaceChildren(...ready.map((d) => {
+    const what = d.kind === "run" ? "a change" : d.kind === "review" ? "a review" : "a comment";
+    const el = row([link(d.repo, d.number, d.kind === "review"), make("span", what), make("span", age(d.made, s.at))], d.title, d.why,
+      [act("Read it", read("/api/draft", d.id)), act("Drop it", () => call("/api/drop", { id: d.id }))]);
+    el.append(make("p", "To post it, type this in a terminal:"), make("code", "issues post " + d.id));
+    return el;
+  }));
+  if (!ready.length) $("drafts").replaceChildren(make("p", "Nothing waits for you."));
+  const order = { running: 0, waiting: 1 };
+  const all = s.events.sort((a, b) => (order[a.state] ?? 2) - (order[b.state] ?? 2) || (b.ended || b.made) - (a.ended || a.made)).slice(0, 200);
+  $("events").replaceChildren(...all.map((e) => {
+    const buttons = [act("Log", read("/api/log", e.id))];
+    if (e.state === "waiting") buttons.push(act("Do it first", () => call("/api/first", { id: e.id })));
+    if (e.state === "waiting" || e.state === "running") buttons.push(act("Stop", () => call("/api/stop", { id: e.id })));
+    else buttons.push(act("Again", () => call("/api/retry", { id: e.id })));
+    return row([make("span", e.state, { className: "state " + e.state }), link(e.repo, e.pr || e.number, e.pr > 0), make("span", e.kind), make("span", e.who), make("span", age(e.ended || e.begun || e.made, s.at))], "", e.why, buttons);
+  }));
+  if (!all.length) $("events").replaceChildren(make("p", "Nothing has come in yet."));
+}
+
+$("do").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try { note((await call("/api/do", { repo: $("repo").value, number: Number($("number").value) || 0 })).said); await show(); } catch (e) { note(e.message); }
+};
+$("look").onclick = async () => { try { note((await call("/api/look", {})).said); } catch (e) { note(e.message); } };
+const turn = () => show().catch((e) => note(e.message));
+turn();
+setInterval(() => { if (!document.hidden) turn(); }, 2000);
+"##
+
+pub const STYLE: str = r#":root { color-scheme: light dark; --line: light-dark(#ddd, #3a3a3a); --quiet: light-dark(#595959, #a6a6a6); }
+* { box-sizing: border-box; }
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1200px; padding: 16px; }
+header { display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: center; justify-content: space-between; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; }
+h3 { font-size: 15px; margin: 4px 0; overflow-wrap: anywhere; }
+form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button, input, select { font: inherit; padding: 4px 10px; min-height: 32px; }
+main { display: grid; gap: 32px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+article { border-top: 1px solid var(--line); padding: 12px 0; }
+article p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.head { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--quiet); }
+.state { font-weight: 600; }
+.state.failed { color: light-dark(#a11, #ff8a80); }
+.state.running { color: light-dark(#066b34, #6fdc9a); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+code { display: block; border: 1px solid var(--line); padding: 6px 10px; overflow-x: auto; user-select: all; }
+#note:empty { display: none; }
+dialog { width: min(900px, 95vw); max-height: 90vh; }
+dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+"#
