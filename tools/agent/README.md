@@ -301,6 +301,25 @@ between two calls stays until the `dialog` action. Tested on Linux with Chromium
 only. On a Mac, commands are kept off the browser's two ports by the sandbox;
 that rule is not tested.
 
+## Binary analysis
+
+`dsm` studies a program or library without running or changing it: headers,
+functions, symbols, imports, exports, strings, disassembly, decompiled code, who
+calls what, and bytes. `read` of an ELF or Mach-O program gives its headers, and
+`read` of `program:overview`, `:imports`, `:exports`, `:strings`,
+`:FUNCTION`, `:FUNCTION:asm` or `:xrefs:FUNCTION` gives the same views.
+
+It uses `rizin` or `radare2` when installed, else `objdump`, `nm` and
+`strings` (`disassembler.backend`: auto, rizin, radare2, ghidra, binutils,
+none). Decompiling needs rizin, radare2 or Ghidra (`ghidra.installDir`, else
+`$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path); Ghidra analyses the
+program again for each request, so it is slow.
+
+Not there, compared with omp: databases that stay open, renaming, comments,
+types and scripts; IDA and Binary Ninja; PE files with `read`; line ranges on a
+view. Tested on Linux with binutils. rizin and Ghidra are tested with stand-ins
+only, radare2 not at all, and nothing here on a Mac.
+
 ## Security scan
 
 `agent scan [DIR]` looks for vulnerabilities with the model as read-only
