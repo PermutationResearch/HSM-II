@@ -21,6 +21,17 @@ export function defaultUsageDir(env = process.env) {
   return join(config, "plugin-data", "companyos", "usage");
 }
 
+// The host half's modules that record events: the cockpit's and the Today block's.
+const HOST_MODULES = ["host.luau", "today.luau"];
+
+// The plugin's source, as `knownEvents` takes it.
+export function readPluginSources(pluginDir) {
+  return {
+    windowSource: readFileSync(join(pluginDir, "window.luau"), "utf8"),
+    hostSource: HOST_MODULES.map((name) => readFileSync(join(pluginDir, name), "utf8")).join("\n"),
+  };
+}
+
 // Every event the plugin can record, read from its source so a new palette
 // action or Carly tool shows up as "never used" without editing this script.
 export function knownEvents(windowSource, hostSource) {
@@ -118,10 +129,8 @@ function main(argv) {
     console.error("--days must be a positive number");
     return 2;
   }
-  const known = knownEvents(
-    readFileSync(join(PLUGIN_DIR, "window.luau"), "utf8"),
-    readFileSync(join(PLUGIN_DIR, "host.luau"), "utf8"),
-  );
+  const sources = readPluginSources(PLUGIN_DIR);
+  const known = knownEvents(sources.windowSource, sources.hostSource);
   const now = Math.floor(Date.now() / 1000);
   const summary = summarize(readUsageDir(dir), known, { now, days });
   console.log(json ? JSON.stringify({ dir, ...summary }, null, 2) : render(summary, now));

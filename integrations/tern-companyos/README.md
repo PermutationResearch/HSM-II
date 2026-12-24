@@ -39,30 +39,30 @@ there.
 
 Open the command palette and search for **Company OS**:
 
-| Action                                      | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Company OS AgentChat — Start governed chat  | Runs `companyos chat` in a new Tern tab. Company OS admits the run and opens the OMP TUI.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Open Company OS Console                     | Opens `/workspace/start` on `127.0.0.1`, using `HSM_COMPANY_CONSOLE_PORT` or port `3050`. It does not start the Company OS services.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Open Company OS code map                    | Opens the Console's `/workspace/map` treemap of every source file, sized by lines and colored by recent edits, on the same port.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Check Company OS readiness                  | Runs `companyos status` in a new tab.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Open Company OS cockpit                     | Opens a native Tern block with workspace health (the API host and the Console checked separately, with a link to the launcher log), Beads queue counts, and a selectable Beads list (top five; `e` shows all, `v` or a count chip switches between ready, in progress, blocked and open). `↑`/`↓` (or `j`/`k`) select a bead and `Enter` (or a double-click) opens it in a governed OMP session, see **Working a bead in OMP**. Below the Beads list, a **Code heat** card shows source lines, files, test share, edits in the last 60 days, the eight most-edited files, and edits by area, with a link to the full code map. Press `r` or `F5` (or **↻ Refresh**) to rerun the read-only checks, `l` to open the log, `w` to open the workspace. |
-| Open Beads ready work                       | Opens `br ready` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Open blocked Beads                          | Opens `br blocked` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Connect OMP to Company OS (read-only)       | Runs `companyos mcp connect omp`. This explicit action installs the read-only Company OS MCP profile in OMP.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Check OMP connection                        | Runs `companyos mcp doctor --client omp` in a new tab.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Connect Claude Code to Company OS           | Runs `companyos mcp connect claude` in a new tab.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Connect Codex to Company OS                 | Runs `companyos mcp connect codex` in a new tab.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Start Company OS                            | Runs `companyos up`, which starts or reuses the local services and opens the Console.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Log this computer in to Company OS          | Runs `companyos login` in a new tab.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Open Company OS approvals waiting on you    | Lists pending approvals (`approvals --status pending --table`). Decide them in the Console or with `companyos approval approve\|reject ID --confirm`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Open Company OS tasks                       | Lists 25 tasks (`task list --table`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Open recent Company OS agent runs           | Lists 20 runs (`ps --table`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Open Company OS receipts                    | Lists receipts (`receipt list --table`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Open Company OS usage and cost              | Shows model spend (`cost`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Run Company OS doctor                       | Runs the client preflight and host checks (`doctor`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Company OS today (prototype): what needs me | Runs `scripts/company-os-today.mjs`: one list of what needs you (login or host problems, approvals, failed runs, tasks waiting on you, P0 Beads, P1 bugs), most urgent first, each with the command that acts on it; then running agents and the next ready Beads. It tries out the cockpit's content before it is ported to the block.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Open the Company OS guide                   | Opens [GUIDE.md](GUIDE.md) in Tern.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Ask Carly how Company OS can help me use AI | Opens Carly with that question.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Action | What it does |
+|---|---|
+| Company OS AgentChat — Start governed chat | Runs `companyos chat` in a new Tern tab. Company OS admits the run and opens the OMP TUI. |
+| Open Company OS Console | Opens `/workspace/start` on `127.0.0.1`, using `HSM_COMPANY_CONSOLE_PORT` or port `3050`. It does not start the Company OS services. |
+| Open Company OS code map | Opens the Console's `/workspace/map` treemap of every source file, sized by lines and colored by recent edits, on the same port. |
+| Check Company OS readiness | Runs `companyos status` in a new tab. |
+| Open Company OS cockpit | Opens a native Tern block with workspace health (the API host and the Console checked separately, with a link to the launcher log), Beads queue counts, and a selectable Beads list (top five; `e` shows all, `v` or a count chip switches between ready, in progress, blocked and open). `↑`/`↓` (or `j`/`k`) select a bead and `Enter` (or a double-click) opens it in a governed OMP session, see **Working a bead in OMP**. Below the Beads list, a **Code heat** card shows source lines, files, test share, edits in the last 60 days, the eight most-edited files, and edits by area, with a link to the full code map. Press `r` or `F5` (or **↻ Refresh**) to rerun the read-only checks, `l` to open the log, `w` to open the workspace. |
+| Open Beads ready work | Opens `br ready` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`. |
+| Open blocked Beads | Opens `br blocked` in a Tern tab at the linked checkout or `HSM_COMPANY_OS_REPO`. |
+| Connect OMP to Company OS (read-only) | Runs `companyos mcp connect omp`. This explicit action installs the read-only Company OS MCP profile in OMP. |
+| Check OMP connection | Runs `companyos mcp doctor --client omp` in a new tab. |
+| Connect Claude Code to Company OS | Runs `companyos mcp connect claude` in a new tab. |
+| Connect Codex to Company OS | Runs `companyos mcp connect codex` in a new tab. |
+| Start Company OS | Runs `companyos up`, which starts or reuses the local services and opens the Console. |
+| Log this computer in to Company OS | Runs `companyos login` in a new tab. |
+| Open Company OS approvals waiting on you | Lists pending approvals (`approvals --status pending --table`). Decide them in the Console or with `companyos approval approve\|reject ID --confirm`. |
+| Open Company OS tasks | Lists 25 tasks (`task list --table`). |
+| Open recent Company OS agent runs | Lists 20 runs (`ps --table`). |
+| Open Company OS receipts | Lists receipts (`receipt list --table`). |
+| Open Company OS usage and cost | Shows model spend (`cost`). |
+| Run Company OS doctor | Runs the client preflight and host checks (`doctor`). |
+| Open Company OS today: what needs me | Opens the **Today** block, see **Today** below. A click on the status segment's count opens it too. |
+| Open the Company OS guide | Opens [GUIDE.md](GUIDE.md) in Tern. |
+| Ask Carly how Company OS can help me use AI | Opens Carly with that question. |
 
 The approvals, tasks, runs, receipts, usage, and doctor actions run the
 checkout's operator CLI, `services/company-os-mcp-server/dist/company-os-cli.js`,
@@ -154,24 +154,57 @@ Desktop-launched Tern has `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. Carly's tools
 find Node through `HSM_COMPANY_OS_NODE`, then `/opt/homebrew/bin/node`, then
 `/usr/local/bin/node`.
 
-## Status line
+## Today
 
-When Tern's status line is on (**Settings → Status line**, `"status_bar": true`),
-the plugin adds a **Company OS** segment:
+The Today block lists what is waiting on you, most urgent first, each row
+with the command that acts on it:
 
-| Segment                   | Meaning                                                               | Click                     |
-| ------------------------- | --------------------------------------------------------------------- | ------------------------- |
-| `Company OS`              | `company-os status` reported a ready workspace URL                    | Starts governed AgentChat |
-| `Company OS not ready`    | The last check failed or timed out                                    | Opens the cockpit         |
-| `Company OS …`            | No check has finished yet                                             | Opens the cockpit         |
-| `Company OS status stale` | No new check result for 3 minutes, so the last one is no longer shown | Opens the cockpit         |
+- **Needs you**: a stack that is down or a CLI that is logged out, then what
+  `company-os today` ranks: pending approvals, failed runs, tasks waiting on
+  an admin. This is the number on the status segment.
+- **Agents running**, when the company's rows could be read.
+- **Urgent backlog**: open P0 Beads (epics left out) and P1 bugs, the first
+  five until `e` shows all. It is kept out of the count on purpose: a backlog
+  that is never empty would make the count one to ignore.
+- **Next up**: the three Beads `br ready` puts first, and how many are blocked.
 
-The host half runs `company-os status` when the plugin loads and then every
-60 seconds, and stores the result (`ready` or `error`, plus a counter) in the
-plugin's key/value store. The cockpit's own readiness check stores its result
+`↑`/`↓` (or `j`/`k`) select a row and `Enter` (or a double-click) opens the
+row's command in a new tab: `company-os approval show`, `why`, `task show`,
+`run events --follow` or `br show`, and `company-os up`, `login` or `doctor`
+for the three blocker rows. Nothing here decides an approval. `r` or `F5`
+(or **↻ Refresh**) reads again, `a` opens the Console's approvals, `w` the
+workspace.
+
+What the list holds is decided in `scripts/company-os-today.mjs`, which has
+the tests (`node --test scripts/company-os-today.test.mjs`); `today.luau`
+only draws its JSON. The script turns a company row's command into something
+the block may open only for those read verbs, so a row whose command names a
+decision (`approval approve … --confirm`, say) opens nothing. From a terminal,
+`node scripts/company-os-today.mjs` prints the same list as a table.
+
+## Status segment
+
+Tern shows plugin segments in the widget bar's **Plugin segments** widget
+(palette › **Edit widgets…**). With that widget placed, the plugin adds a
+**Company OS** segment:
+
+| Segment | Meaning | Click |
+|---|---|---|
+| `Company OS · 3 need you` | The workspace is ready and three rows are waiting on you (see **Today**) | Opens the Today block |
+| `Company OS` | `company-os status` reported a ready workspace URL and nothing is waiting on you | Starts governed AgentChat |
+| `Company OS not ready` | The last check failed or timed out | Opens the cockpit |
+| `Company OS …` | No check has finished yet | Opens the cockpit |
+| `Company OS status stale` | No new check result for 3 minutes, so the last one is no longer shown | Opens the cockpit |
+
+The host half reads today's report (`scripts/company-os-today.mjs --json`,
+which runs `company-os status` itself) when the plugin loads and then every
+60 seconds, and stores the result (`ready` or `error`, the count, plus a
+counter) in the plugin's key/value store. If the report cannot be read (no
+Node, say), it runs `company-os status` alone and the count goes back to 0. The cockpit's own readiness check stores its result
 too. The window half never runs the check: it only re-reads that small store
 every 5 seconds and on focus changes and finished commands, and the status
-formatter only looks up a segment built at load, with no IO. That keeps it far
+formatter only returns a segment built at load or when the count changed,
+with no IO. That keeps it far
 under Tern's 4 ms chrome budget in normal use, but not always under heavy
 memory pressure: if the formatter overruns, Tern hides the segment until the
 plugin reloads (`tern plugin reload`). The host keeps polling, and the cockpit
@@ -206,7 +239,8 @@ interactive counterpart of `--prompt`, which runs one turn and exits.
 
 To decide what the cockpit should show, the plugin counts what you use: each
 palette action (`palette:<id>`, which includes clicks on the status segment),
-each cockpit key or click (`cockpit:key:<name>`, `cockpit:click:refresh`), and
+each cockpit key or click (`cockpit:key:<name>`, `cockpit:click:refresh`),
+each Today key or click (`today:key:<name>`, `today:click:open|refresh`), and
 each Carly tool call (`carly:<name>`). A count is one line,
 `{"t": <epoch seconds>, "e": "<event>"}`, in
 `<Tern plugin data>/companyos/usage/<YYYY-MM-DD>.<window|host>.jsonl`
@@ -246,9 +280,16 @@ What runs, and when:
 - **Palette actions** start the fixed command shown above in a new tab, through
   Tern's login shell, and leave a shell open afterwards so the output stays
   visible.
-- **The status line** comes from the host half, which runs the read-only
-  `company-os status` when the plugin loads and every 60 seconds after that,
-  with a 15-second timeout.
+- **The status segment** comes from the host half, which runs the read-only
+  `scripts/company-os-today.mjs --json` when the plugin loads and every
+  60 seconds after that, with a 60-second timeout. That script runs
+  `company-os status` (15-second timeout), then, when the stack is up, one
+  signed-in `company-os today --json`, and four `br` reads (`br list` for
+  open P0s and open P1 bugs, `br blocked`, `br ready --limit 3`). It takes
+  its turn in the same queue as the cockpit's CLI reads.
+- **The Today block** shows that same report and reads it again when it opens
+  and when you refresh it. `Enter` opens the selected row's command in a new
+  tab.
 - **The cockpit block** runs the read-only `company-os status`,
   `br stats --no-activity --json`, and the shown list (`br ready --limit 0`,
   `br list --status in_progress|open`, or `br blocked`, each `--json`) when
@@ -257,7 +298,12 @@ What runs, and when:
   `node scripts/company-os-map.mjs --summary --top 8` (what `company-os map` runs, but
   on the resolved Node with its directory on PATH; 60-second timeout) on open and refresh, plus two 5-second GETs that say which part
   is down: the API host's `/api/company/health` and the Console's
-  `/api/agent-chat-runtime`.
+  `/api/agent-chat-runtime`. Neither carries a credential, so a Console
+  that requires the operator secret answers the second with 401; the cockpit
+  counts that as answering, and `company-os status` makes the authorized check.
+  Pressing `w` runs `company-os open --print-url` (15-second timeout) and opens
+  the link it prints: a one-time link that signs the browser in, so the
+  Console does not ask for the operator key. The plugin never reads the key.
 - **Carly's tools** run one read command each when Carly calls them, with a
   30-second timeout: the operator CLI's `task list|show|events`,
   `approvals`, `ps`, `what|why|timeline|inspect|events`, `receipt list|show|verify`,

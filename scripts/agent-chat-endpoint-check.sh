@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
+
+AUTH_ONLY=0
+STEPS=6
+if [[ "$#" -eq 1 && "$1" == --auth-only ]]; then
+  AUTH_ONLY=1
+  STEPS=3
+elif [[ "$#" -ne 0 ]]; then
+  echo "usage: $0 [--auth-only]" >&2
+  exit 2
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="${HSM_CONSOLE_URL:-http://127.0.0.1:3847}"
@@ -53,7 +64,7 @@ wait_for_url() {
 require_cmd curl
 require_cmd python3
 
-echo "[1/6] Verifying Company Console base URL..."
+echo "[1/$STEPS] Verifying Company Console base URL..."
 if ! wait_for_url "$WEB_BASE$WEB_HEALTH_PATH" "$WEB_WAIT_SECS"; then
   echo "error: Company Console is not live at $WEB_BASE" >&2
   echo "hint: start it with npm --prefix web/company-console run dev" >&2
@@ -61,7 +72,7 @@ if ! wait_for_url "$WEB_BASE$WEB_HEALTH_PATH" "$WEB_WAIT_SECS"; then
 fi
 echo "ok: $WEB_BASE is reachable"
 
-echo "[2/6] Verifying Company OS API health..."
+echo "[2/$STEPS] Verifying Company OS API health..."
 if ! wait_for_url "$BASE/api/company/health" "$API_WAIT_SECS"; then
   echo "error: Company OS API is not healthy at $BASE/api/company/health" >&2
   echo "hint: start it with bash scripts/company-os-up.sh" >&2
@@ -69,29 +80,22 @@ if ! wait_for_url "$BASE/api/company/health" "$API_WAIT_SECS"; then
 fi
 echo "ok: $BASE/api/company/health is reachable"
 
-echo "[3/6] Resolving company/task context..."
-# A non-whitespace unit-separator frame keeps empty fields intact. Bash `read`
-# collapses consecutive IFS whitespace, which used to shift the persona into
-# TASK_ID when a caller pinned no task. The active model is part of the frame
-# because AgentChat deliberately requires an explicit Company-adopted fallback
-# binding; a task-only fixture is not an admissible release probe context.
-IFS=$'\x1f' read -r COMPANY_ID TASK_ID PERSONA ACTIVE_MODEL BINDING_SOURCE <<EOF
-$(BASE="$BASE" HSM_COMPANY_ID="${HSM_COMPANY_ID:-}" HSM_TASK_ID="${HSM_TASK_ID:-}" HSM_PERSONA="${HSM_PERSONA:-}" HSM_E2E_AUTH_HOME="$AUTH_HOME" HSM_E2E_ROOT="$ROOT" python3 - <<'PY'
-import json, os, sys, urllib.error, urllib.request
+echo "[3/$STEPS] Verifying operator and company sessions..."
+# Capture the credentials alongside the verified context, never on argv or
+# in the report. A failed lookup must stop the script before either POST.
+CONTEXT="$(BASE="$BASE" WEB_BASE="$WEB_BASE" AUTH_ONLY="$AUTH_ONLY" HSM_E2E_AUTH_HOME="$AUTH_HOME" HSM_E2E_ROOT="$ROOT" python3 - <<'PY'
+import json, os, stat, sys, urllib.error, urllib.parse, urllib.request
 base = os.environ["BASE"]
-bearer = (os.environ.get("HSM_E2E_API_BEARER") or "").strip()
+web = os.environ["WEB_BASE"]
+auth_only = os.environ["AUTH_ONLY"] == "1"
+bearer = os.environ.get("HSM_E2E_API_BEARER", "").strip()
 
 def fail(message):
     print(f"error: {message}", file=sys.stderr)
     sys.exit(1)
 
-# The API lists companies only to the platform principal or to a principal
-# bound to one company; the transport bearer alone sees none (review R1,
-# 401 company_list_principal_required). The reply routes need a private
-# principal binding for the company anyway (resolved below in bash from the
-# auth-home tenant file or the repo's local binding), so the companies the
-# probe holds a binding for are its candidates. Like the bash reader, skip
-# symlinked binding files and files without a principal token.
+# The transport bearer alone cannot list companies. Discover candidates
+# from private bindings and verify each before using its tasks or model.
 auth_home = os.environ.get("HSM_E2E_AUTH_HOME") or ""
 root = os.environ.get("HSM_E2E_ROOT") or ""
 tenant_dir = os.path.join(auth_home, "company-os-tenants")
@@ -126,22 +130,65 @@ task_id = (os.environ.get("HSM_TASK_ID") or "").strip()
 persona_pinned = bool((os.environ.get("HSM_PERSONA") or "").strip())
 persona = (os.environ.get("HSM_PERSONA") or "operator").strip() or "operator"
 
-def api_json(path):
-    headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+def operator_token():
+    explicit = os.environ.get("HSM_E2E_OPERATOR_TOKEN", "").strip()
+    target = urllib.parse.urlsplit(web)
+    if explicit or target.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return explicit
+    for name in ("OPERATOR_SECRET", "HSM_OPERATOR_SECRET"):
+        token = os.environ.get(name, "").strip()
+        if token:
+            return token
+    path = os.path.join(auth_home, "company-os-operator.secret")
     try:
-        with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=15) as r:
+        mode = os.lstat(path).st_mode
+        if not stat.S_ISREG(mode) or mode & 0o077:
+            fail(f"expected a private operator secret file at {path}")
+        with open(path) as handle:
+            return handle.read().strip()
+    except FileNotFoundError:
+        return ""  # The Console decides whether local access needs a token.
+    except OSError:
+        fail(f"unable to read operator secret file at {path}")
+
+def principal_token(cid):
+    explicit = (os.environ.get("HSM_E2E_PRINCIPAL_TOKEN") or os.environ.get("HSM_PRINCIPAL_TOKEN") or "").strip()
+    if explicit:
+        return explicit
+    token = binding_value(os.path.join(tenant_dir, cid + ".env"), "HSM_PRINCIPAL_TOKEN")
+    if not token and binding_value(local_binding, "HSM_COMPANY_ID").lower() == cid.lower():
+        token = binding_value(local_binding, "HSM_PRINCIPAL_TOKEN")
+    return token
+
+def get_json(origin, path, token, principal="", skip_stale=False):
+    req = urllib.request.Request(origin + path)
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    if principal:
+        req.add_unredirected_header("x-hsm-principal-token", principal)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        fail(f"GET {path} returned HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
+        if skip_stale and e.code == 401:
+            try:
+                reason = json.load(e)
+            except ValueError:
+                reason = None
+            if isinstance(reason, dict) and reason.get("code") == "principal_token_invalid":
+                return None
+        fail(f"GET {path} returned HTTP {e.code}")
+    except (OSError, ValueError) as e:
+        fail(f"GET {path} failed ({type(e).__name__})")
 
-def task_list(cid):
-    payload = api_json(f"/api/company/companies/{cid}/tasks")
+def task_list(cid, principal):
+    payload = get_json(base, f"/api/company/companies/{cid}/tasks", bearer, principal)
     if isinstance(payload, list):
         return payload
     return payload.get("tasks") or payload.get("items") or []
 
-def active_model(cid):
-    payload = api_json(f"/api/company/companies/{cid}/models/active")
+def active_model(cid, principal):
+    payload = get_json(base, f"/api/company/companies/{cid}/models/active", bearer, principal)
     value = payload.get("active_model") if isinstance(payload, dict) else None
     return value.strip() if isinstance(value, str) else ""
 
@@ -164,32 +211,58 @@ if not candidates:
         "the transport bearer cannot list companies (company_list_principal_required). "
         "Activate a company in Company Console, or set HSM_COMPANY_ID with HSM_E2E_PRINCIPAL_TOKEN"
     )
-chosen_company = company_id
+operator = operator_token()
+session = get_json(web, "/api/operator-session", operator)
+if not isinstance(session, dict) or session.get("authenticated") is not True:
+    fail("Console operator session was not authenticated")
+
 chosen_task = None
 chosen_model = ""
+authenticated = False
 for cid in candidates:
-    if task_id:
-        chosen_company = cid
-        chosen_model = harness_model or active_model(cid)
+    principal = principal_token(cid)
+    if not principal:
+        fail(f"no private principal binding is available for company {cid}")
+    path = f"/api/company/companies/{cid}/work-packages/principal-session"
+    session = get_json(base, path, bearer, principal, skip_stale=not company_id)
+    if session is None:
+        continue
+    if not isinstance(session, dict) or session.get("company_id") != cid.lower():
+        fail(f"principal session did not match company {cid}")
+    authenticated = True
+    if auth_only:
         break
-    tasks = task_list(cid)
+    if task_id and company_id:
+        chosen_model = harness_model or active_model(cid, principal)
+        break
+    tasks = task_list(cid, principal)
+    if task_id:
+        tasks = [task for task in tasks if task["id"] == task_id]
     if not tasks:
         continue
-    model = harness_model or active_model(cid)
+    model = harness_model or active_model(cid, principal)
     if model:
-        chosen_company = cid
         chosen_task = tasks[0]
         chosen_model = model
         break
+if not authenticated:
+    fail("no valid company principal session (HTTP 401). Activate a company in Company Console")
 if chosen_task is not None:
     task_id = chosen_task["id"]
     if not persona_pinned:
         persona = chosen_task.get("owner_persona") or persona
 binding_source = "harness" if harness_model else "company"
-print(chosen_company or "", task_id or "", persona, chosen_model, binding_source, sep="\x1f")
+print(cid, task_id, persona, chosen_model, binding_source, principal, operator, sep="\x1f")
 PY
-)
-EOF
+)"
+# Non-whitespace IFS keeps empty fields (e.g. no task in auth-only mode).
+IFS=$'\x1f' read -r COMPANY_ID TASK_ID PERSONA ACTIVE_MODEL BINDING_SOURCE HSM_E2E_PRINCIPAL_TOKEN HSM_E2E_OPERATOR_TOKEN <<< "$CONTEXT"
+unset CONTEXT
+if [[ "$AUTH_ONLY" == 1 ]]; then
+  echo "ok: operator and principal sessions verified for company_id=$COMPANY_ID (read-only)"
+  exit 0
+fi
+export HSM_E2E_PRINCIPAL_TOKEN HSM_E2E_OPERATOR_TOKEN
 
 if [[ -z "${COMPANY_ID:-}" || -z "${TASK_ID:-}" || -z "${ACTIVE_MODEL:-}" ]]; then
   echo "error: unable to resolve company/task IDs for agent-chat probes" >&2
@@ -197,44 +270,6 @@ if [[ -z "${COMPANY_ID:-}" || -z "${TASK_ID:-}" || -z "${ACTIVE_MODEL:-}" ]]; th
   exit 1
 fi
 echo "ok: company_id=$COMPANY_ID task_id=$TASK_ID persona=${PERSONA:-operator} model=$ACTIVE_MODEL binding=${BINDING_SOURCE:-company}"
-
-# The Next adapter binds its Company OS calls to a verified principal session;
-# the transport bearer above is intentionally insufficient for mutations. Read
-# the matching private binding without sourcing it or placing the token on
-# argv. CI/operators may provide HSM_E2E_PRINCIPAL_TOKEN explicitly; local
-# launches use the auth-home tenant file, then the canonical repo binding.
-read_binding_value() {
-  local path="$1"
-  local key="$2"
-  local line
-  [[ -r "$path" && ! -L "$path" ]] || return 0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    case "$line" in
-      "$key"=*) printf '%s' "${line#*=}"; return 0 ;;
-    esac
-  done < "$path"
-}
-
-PRINCIPAL_TOKEN="${HSM_E2E_PRINCIPAL_TOKEN:-${HSM_PRINCIPAL_TOKEN:-}}"
-if [[ -z "$PRINCIPAL_TOKEN" ]]; then
-  principal_auth_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
-  principal_file="$principal_auth_home/company-os-tenants/${COMPANY_ID}.env"
-  PRINCIPAL_TOKEN="$(read_binding_value "$principal_file" HSM_PRINCIPAL_TOKEN)"
-fi
-if [[ -z "$PRINCIPAL_TOKEN" && -r "$ROOT/.env.br-bv.local" && ! -L "$ROOT/.env.br-bv.local" ]]; then
-  bound_company="$(read_binding_value "$ROOT/.env.br-bv.local" HSM_COMPANY_ID)"
-  bound_company_lower="$(printf '%s' "$bound_company" | tr '[:upper:]' '[:lower:]')"
-  company_id_lower="$(printf '%s' "$COMPANY_ID" | tr '[:upper:]' '[:lower:]')"
-  if [[ "$bound_company_lower" == "$company_id_lower" ]]; then
-    PRINCIPAL_TOKEN="$(read_binding_value "$ROOT/.env.br-bv.local" HSM_PRINCIPAL_TOKEN)"
-  fi
-fi
-if [[ -z "$PRINCIPAL_TOKEN" ]]; then
-  echo "error: no private principal binding is available for company $COMPANY_ID" >&2
-  echo "hint: activate the company in Company Console or set HSM_E2E_PRINCIPAL_TOKEN for this probe" >&2
-  exit 1
-fi
-export HSM_E2E_PRINCIPAL_TOKEN="$PRINCIPAL_TOKEN"
 
 echo "[4/6] Calling /api/agent-chat-reply with assertions..."
 REPLY_JSON="$(python3 - "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "$ACTIVE_MODEL" "${BINDING_SOURCE:-company}" "$REPLY_TIMEOUT_SECS" "$REPLY_RETRIES" "$REPLY_RETRY_DELAY_SECS" <<'PY'
@@ -321,9 +356,11 @@ for attempt in range(1, retries + 1):
     req = urllib.request.Request(
         web + "/api/agent-chat-reply",
         data=json.dumps(body).encode(),
-        headers={**headers, "Idempotency-Key": f"release-probe-{uuid.uuid4()}"},
+        headers={"Idempotency-Key": f"release-probe-{uuid.uuid4()}"},
         method="POST",
     )
+    for name, value in headers.items():
+        req.add_unredirected_header(name, value)
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as r:
             print(r.read().decode("utf-8", "replace"))
@@ -430,9 +467,10 @@ if operator:
 req = urllib.request.Request(
     web + "/api/agent-chat-reply/stream",
     data=json.dumps(body).encode(),
-    headers=headers,
     method="POST",
 )
+for name, value in headers.items():
+    req.add_unredirected_header(name, value)
 with urllib.request.urlopen(req, timeout=int(timeout_s)) as r:
     print(r.read().decode("utf-8", "replace"))
 PY

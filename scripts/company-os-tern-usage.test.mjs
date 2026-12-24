@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { knownEvents, parseEvents, summarize } from "./company-os-tern-usage.mjs";
+import { knownEvents, parseEvents, readPluginSources, summarize } from "./company-os-tern-usage.mjs";
 
 const pluginDir = join(dirname(fileURLToPath(import.meta.url)), "..", "integrations", "tern-companyos");
 
-test("known events cover every palette action, Carly tool and cockpit event in the plugin", () => {
-  const windowSource = readFileSync(join(pluginDir, "window.luau"), "utf8");
-  const known = knownEvents(windowSource, readFileSync(join(pluginDir, "host.luau"), "utf8"));
+test("known events cover every palette action, Carly tool, cockpit and Today event in the plugin", () => {
+  const { windowSource, hostSource } = readPluginSources(pluginDir);
+  const known = knownEvents(windowSource, hostSource);
   // Counted from the source, so adding an action does not break this test.
   const declaredPalette = windowSource.match(/\bpalette_command\(\{/g)?.length ?? 0;
   const declaredCarly = windowSource.match(/\bcarly_export\("/g)?.length ?? 0;
@@ -19,6 +18,8 @@ test("known events cover every palette action, Carly tool and cockpit event in t
   assert.ok(known.includes("palette:readiness-cockpit"), "the cockpit's palette action");
   assert.ok(known.includes("cockpit:key:approvals"), "a cockpit key from host.luau");
   assert.ok(known.includes("cockpit:click:refresh"), "the cockpit refresh click");
+  assert.ok(known.includes("today:key:open"), "a Today key from today.luau");
+  assert.ok(known.includes("today:click:refresh"), "the Today refresh click");
 });
 
 test("summary counts events inside the window and lists known events never used", () => {
