@@ -245,8 +245,8 @@ pub fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.
 pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, view_here: View, mut input: std.bytes.Bytes) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let t = given.clone()
     let v = view_here.clone()
-    // Thoughts are shown unless `chat.hide_thinking` is set.
-    v.thoughts = !t.set.yes("chat", "hide_thinking")
+    // Thoughts are shown unless `chat.hide_thinking` or `chat.thoughts` says not.
+    v.thoughts = !t.set.yes("chat", "hide_thinking") && t.set.on_or("chat", "thoughts", true)
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {
         v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?

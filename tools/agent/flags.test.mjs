@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -19,10 +20,20 @@ import { BIN } from "./shop-bench.mjs";
 
 async function lab(t) {
   const got = [];
+  const thinks = { calls: [], reasoning: "" };
   const server = createServer(async (req, res) => {
     const text = (await req.setEncoding("utf8").toArray()).join("");
     got.push({ head: req.headers, body: JSON.parse(text) });
     res.setHeader("content-type", "text/event-stream");
+    const delta = thinks.calls.shift();
+    if (delta)
+      return res.end(
+        `data: ${JSON.stringify({ choices: [{ delta, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+      );
+    if (thinks.reasoning)
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: thinks.reasoning } }] })}\n\n`,
+      );
     res.end(
       `data: ${JSON.stringify({ choices: [{ delta: { content: "done" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
     );
@@ -73,7 +84,7 @@ async function lab(t) {
   };
   const sent = () => JSON.stringify(got.at(-1).body);
   const tools = () => (got.at(-1).body.tools ?? []).map((x) => x.function.name);
-  return { got, root, work, env, run, chat, sent, tools };
+  return { got, root, work, env, run, chat, sent, tools, thinks };
 }
 
 test("skills, context files and prompts are chosen for one run", async (t) => {
@@ -284,4 +295,72 @@ test("a chat started at home goes to an empty folder unless --allow-home", async
   assert.doesNotMatch(l.sent(), /RULE-OF-THE-PROJECT/);
   await at(["--allow-home"]);
   assert.match(l.sent(), /RULE-OF-THE-PROJECT/);
+});
+
+test("--hide-thinking hides what the model thought, --print-thoughts shows it", async (t) => {
+  const l = await lab(t);
+  l.thinks.reasoning = "A-PRIVATE-THOUGHT";
+  assert.match((await l.chat([])).out, /A-PRIVATE-THOUGHT/);
+  assert.doesNotMatch((await l.chat(["--hide-thinking"])).out, /A-PRIVATE-THOUGHT/);
+  assert.match((await l.chat(["--print-thoughts"])).out, /A-PRIVATE-THOUGHT/);
+});
+
+test("--auto-approve writes without asking, always-ask does not", async (t) => {
+  const l = await lab(t);
+  const write = (path) => ({
+    tool_calls: [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: { name: "write", arguments: JSON.stringify({ path, content: "x" }) },
+      },
+    ],
+  });
+  l.thinks.calls.push(write("a.txt"));
+  await l.chat(["--auto-approve"]);
+  assert.ok(existsSync(join(l.work, "a.txt")));
+  l.thinks.calls.push(write("b.txt"));
+  await l.chat(["--approval-mode", "always-ask"]);
+  assert.ok(!existsSync(join(l.work, "b.txt")));
+});
+
+test("--export writes a session as a page, --fork and --resume take a path or a start of the name", async (t) => {
+  const l = await lab(t);
+  await l.chat(["--session-id", "0b7c1f3e-0000-4000-8000-000000000002"]);
+  const name = readdirSync(join(l.root, "state")).find((n) => n.startsWith("chat-"));
+  const r = await l.run(["chat", "--export", name]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(readFileSync(join(l.work, `${name}.html`), "utf8"), /<!doctype html>[^]*hello/i);
+  await l.chat(["--fork", name]);
+  assert.equal(readdirSync(join(l.root, "state")).filter((n) => n.startsWith("chat-")).length, 2);
+});
+
+test("--from-claude imports, --no-pty starts commands without a terminal", async (t) => {
+  const l = await lab(t);
+  const r = await l.run(["chat", "--from-claude"], { HOME: l.root });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /claude/i);
+  const call = {
+    tool_calls: [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: {
+          name: "bash",
+          arguments: JSON.stringify({
+            command: "test -t 1 && echo TTY || echo NOTTY",
+            terminal: true,
+          }),
+        },
+      },
+    ],
+  };
+  l.thinks.calls.push(call);
+  await l.chat(["--auto-approve"]);
+  assert.match(l.sent(), /"content":"TTY/);
+  l.thinks.calls.push(call);
+  await l.chat(["--auto-approve", "--no-pty"]);
+  assert.match(l.sent(), /"content":"NOTTY/);
 });
