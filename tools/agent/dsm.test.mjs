@@ -378,7 +378,7 @@ test("rizin and Binary Ninja are told our names and comments", async (t) => {
   await d({ action: "comment", target: "0x1004", text: "" });
   assert.doesNotMatch(await d({ action: "disasm", target: "door" }), /CCu/);
 
-  const binja = server(t, [], {
+  const binja = server(t, ["--answering"], {
     settings: { disassembler: { backend: "binja" }, binja: { python: "./fake/python" } },
   });
   built(binja);
@@ -397,6 +397,7 @@ class V:
     def instructions(self): return []
 def load(path):
     v = V()
+    F.hlil = property(lambda f: type("H", (), {"instructions": ["return secret_check(x)"]}))
     F.instructions = property(lambda f: [(["ret ; " + v.said.get(f.start, "")], f.start)])
     return v
 `,
@@ -407,6 +408,14 @@ def load(path):
   await b({ action: "comment", target: "0x20", text: "the way in" });
   assert.equal((await b({ action: "disasm", target: "door" })).trim(), "20: ret ; the way in");
   assert.match(await b({ action: "functions" }), /0x20 {2}door/);
+  writeFileSync(join(binja.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  const decompiled = binja.call("dsm", {
+    action: "exec",
+    path: "prog",
+    code: "pseudocode('gate')",
+  });
+  await binja.answer("y");
+  assert.match((await decompiled).text, /return secret_check\(x\)/);
 });
 
 const R2 = (() => {
@@ -548,6 +557,8 @@ test(
       await d({ action: "exec", id, code, timeout: 240 }, "y"),
       /'gate'[^]*'secret_check'/,
     );
+    const c = await d({ action: "exec", id, code: "pseudocode('gate')", timeout: 240 }, "y");
+    assert.match(JSON.parse(c).output + JSON.parse(c).value, /secret_check\(/);
   },
 );
 

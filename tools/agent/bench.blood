@@ -87,7 +87,11 @@ priv fn BenchWords.shoot(w: BenchWords, model: str, work: str, messages: [str], 
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
     match got {
-        .Err(e) => { s.why = one_line(e.why, 300); (s, Answer {}) },
+        .Err(e) => {
+            s.why = one_line(e.why, 300)
+            if w.account > 0 && used_up(e.why) { s.why.push(" (--account ${w.account} holds to that key; no other was tried)") }
+            (s, Answer {})
+        },
         .Ok(x) => {
             s.ok = true
             s.first = if x.first > from { (x.first - from).to_f64() / 1_000_000_000.0 } else { 0.0 }

@@ -91,7 +91,15 @@ priv fn Client.choices(k: Client, word: str) -> Vec<Choice> needs { Machine } fa
 }
 
 /// A line to a model's server.
-pub struct Far { child: std.sys.IoChild, got: std.bytes.Bytes, status: u64 = 0, names: Vec<str> = [], values: Vec<str> = [] }
+pub struct Far {
+    child: std.sys.IoChild
+    got: std.bytes.Bytes
+    status: u64 = 0
+    names: Vec<str> = []
+    values: Vec<str> = []
+    /// The socket of who asked: once it is closed, the answer is not wanted.
+    peer: i32 = -1
+}
 
 pub fn Far.header(f: Far, name: str) -> str {
     for i in 0..f.names.len() { if f.names[i] == name { return f.values[i].clone() } }
@@ -100,7 +108,7 @@ pub fn Far.header(f: Far, name: str) -> str {
 
 /// Asks, and reads the head of the answer. `heads` are lines for curl, which
 /// hold the key.
-priv fn reach(url: str, method: str, file: str, heads: str) -> Far needs { Machine } fails { Wrong } {
+priv fn reach(url: str, method: str, file: str, heads: str, peer: i32 = -1) -> Far needs { Machine } fails { Wrong } {
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "-N", "-i", "--connect-timeout", "20", "--max-time", "1800", "-K", "-", "-X", method.clone()] { std.sys.arg(mut cmd, a) }
     if !file.is_empty() { for a in ["--data-binary", "@$file"] { std.sys.arg(mut cmd, a) } }
@@ -108,7 +116,7 @@ priv fn reach(url: str, method: str, file: str, heads: str) -> Far needs { Machi
     let child = start(cmd, .Pipe) ?? fail Wrong { status: 502, why: "cannot run curl" }
     let _ = try child.write_all(std.bytes.of_str("$heads\nheader = \"Expect:\"\n"))
     child.close_stdin()
-    let f = Far { child, got: std.bytes.Bytes.new() }
+    let f = Far { child, got: std.bytes.Bytes.new(), peer }
     while true {
         let l = f.line()
         let .Some(line) = l else { break }
@@ -126,20 +134,24 @@ priv fn reach(url: str, method: str, file: str, heads: str) -> Far needs { Machi
         f.names.push(std.text.lower(line[0..k]))
         f.values.push(if k < line.len() { std.text.trim(line[k + 1..line.len()]) } else { "" })
     }
+    let left = f.peer >= 0 && hung_up(f.peer)
     f.end()
+    if left { fail Wrong { status: 499, why: "the caller went away" } }
     fail Wrong { status: 502, why: "the server did not answer" }
 }
 
 /// The next bytes of the answer; false at its end.
-pub fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, Halt } {
+pub fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
     while !Halt.asked() {
-        let n = try f.child.read_stdout_within(mut f.got, 1_000_000_000)
+        // Ending here ends the request at the server, which stops generating.
+        if f.peer >= 0 && hung_up(f.peer) { return false }
+        let n = try f.child.read_stdout_within(mut f.got, 200_000_000)
         match n { .Ok(k) => return k > 0, .Err(e) => if !(e.kind is .TimedOut) { return false } }
     }
     false
 }
 
-pub fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clock, Halt } {
+pub fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
     let seen: u64 = 0
     while true {
         for k in seen..f.got.len() {
@@ -161,7 +173,7 @@ pub fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Cloc
 
 pub fn Far.end(move f: Far) needs { std.sys.Process } { let Far { child, .. } = move f; child.abort() }
 
-pub fn Far.rest(mut f: Far) -> str needs { std.sys.Process, std.sys.Clock, Halt } {
+pub fn Far.rest(mut f: Far) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
     while f.got.len() < MOST_BODY && f.more() {}
     std.text.from_utf8_lossy(f.got.view_of())
 }
@@ -175,6 +187,9 @@ priv fn why_in(text: str) -> str {
 }
 
 /// Whether someone else may do what this one could not.
+/// The socket the answer goes to; -1 for lines on stdio.
+priv fn Caller.peer(c: Caller) -> i32 { if c.tunnel >= 0 { c.tunnel } else { c.raw } }
+
 priv fn worth_another(status: u64) -> bool { status == 401 || status == 402 || status == 403 || status == 408 || status == 429 || status >= 500 }
 
 /// A word of theirs that may stand in a header.
@@ -318,7 +333,7 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
         for j in 0..keys.len() {
             let from = std.sys.Clock.wall().ns
             let final = i + 1 == picks.len() && j + 1 == keys.len()
-            let got = try reach(pick.road(live), "POST", file, c.heads(k, pick.place, keys[j], as_is))
+            let got = try reach(pick.road(live), "POST", file, c.heads(k, pick.place, keys[j], as_is), c.peer())
             match move got {
                 .Err(w) => { last = w; if final { fail last }; continue },
                 .Ok(f) => {
@@ -376,7 +391,7 @@ priv fn Gate.through(g: Gate, mut c: Caller, k: Client, road: str) needs { Servi
     let wrote = try std.sys.Fs.write_atomic(file, new.view_of())
     let keys = try k.keys(pick.place)
     let got: std.Result<Far, Wrong> = if wrote is .Err(_) { .Err(Wrong { status: 500, why: "cannot write in our own folder" }) } else {
-        match keys { .Err(w) => .Err(w.clone()), .Ok(all) => try reach("${pick.place.url}$road", "POST", file, c.heads(k, pick.place, all[0], true)) }
+        match keys { .Err(w) => .Err(w.clone()), .Ok(all) => try reach("${pick.place.url}$road", "POST", file, c.heads(k, pick.place, all[0], true), c.peer()) }
     }
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
@@ -414,7 +429,7 @@ priv fn Gate.film(g: Gate, mut c: Caller, k: Client) needs { Serving } fails { W
     for i in 0..id.len() { let b = id.byte(i); if b <= 32 || b == 47 || b == 63 || b == 35 || b == 34 || b == 92 { fail none } }
     for p in places() ?? [] {
         if p.name != said[0..gap] { continue }
-        let f = reach("${p.url}/videos/$id${if whole { "/content" } else { "" }}", "GET", "", c.heads(k, p, k.keys(p)?[0], false))?
+        let f = reach("${p.url}/videos/$id${if whole { "/content" } else { "" }}", "GET", "", c.heads(k, p, k.keys(p)?[0], false), c.peer())?
         if whole { c.pass(move f, Choice { model: "", place: p.clone() }, 0, false); return }
         let status = f.status
         let text = f.rest()

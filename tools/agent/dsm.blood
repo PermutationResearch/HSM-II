@@ -61,9 +61,8 @@ pub fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     if !at.is_empty() { return std.path.join(at, "support/analyzeHeadless") }
     let found = std.text.trim(s.run(["/bin/bash", "-c", "command -v analyzeHeadless || true"], 10)?.text)
     if !found.is_empty() { return found.clone() }
-    let managed = s.managed_ghidra()?
-    if !managed.is_empty() { return managed }
-    if set.value("ghidra", "download") is .Some(v) && (v.as_bool() ?? false) { s.fetch_ghidra()? } else { "" }
+    // Fetching gives what is there already, and finishes what was left undone.
+    if set.value("ghidra", "download") is .Some(v) && (v.as_bool() ?? false) { s.fetch_ghidra()? } else { s.managed_ghidra()? }
 }
 
 /// What the name of a saved database says it belongs to: `ida`, `binja` or nothing.

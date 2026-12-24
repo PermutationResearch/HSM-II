@@ -101,3 +101,27 @@ test("usage accounts, --redact and invalidate", async (t) => {
   assert.match(await g.agent("usage", "invalidate", "far"), /asked for anew/u);
   await assert.rejects(g.agent("usage", "reset"), /ChatGPT's private service/u);
 });
+
+test("a key whose account is not ASCII is found in the listing, and a locked keychain is asked per key", async (t) => {
+  const g = await held(t, []);
+  const provider = { url: "https://far.test/v1", accounts: ["wörk"] };
+  writeFileSync(
+    join(g.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { far: provider } }),
+  );
+  writeFileSync(join(g.env.AGENT_CONFIG, "bench-keychain"), "agent-chat/far.test#wörk\tk-1\n");
+  assert.match(await g.agent("key", "list"), /^far: the keychain, as wörk$/mu);
+  writeFileSync(join(g.env.AGENT_CONFIG, "bench-keychain-locked"), "");
+  assert.match(await g.agent("key", "list"), /^far: the keychain, as wörk$/mu);
+  assert.match(g.log(), /find-generic-password/u);
+});
+
+test("bench --account on a used-up key says no other was tried", async (t) => {
+  const used = { status: 402, body: '{"error":{"message":"insufficient_quota"}}' };
+  const g = await held(t, Array(12).fill(used));
+  await assert.rejects(
+    g.agent("bench", "p/m", "--url", g.url, "--account", "2", "--runs", "1"),
+    (e) => /--account 2 holds to that key; no other was tried/u.test(e.stdout),
+  );
+  assert.ok(g.asked.every((a) => a.auth === "Bearer k-a"));
+});

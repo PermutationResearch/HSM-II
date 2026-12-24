@@ -96,6 +96,25 @@ pub fn Shop.kin(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if out.is_empty() { "it holds nothing" } else { out }
 }
 
+/// Clicks or types at an element of the tree: it gets the real pointer where the
+/// tree says its middle is.
+pub fn Shop.at_element(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let all = s.accessible(Move { action: "tree" })?
+    let mine = "[${a.element}] "
+    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.trim(l).starts_with(mine)]
+    if found.is_empty() { fail Failed { why: "there is no element ${a.element}; take `tree` again" } }
+    let line = found[0].clone()
+    let at = std.text.find(line, " at ") ?? fail Failed { why: "AxUnsupported: element ${a.element} has no place on the screen" }
+    let place = std.text.split(std.text.split_whitespace(line[at + 4..line.len()].clone())[0], ",")
+    let x = std.num.parse_u64(place[0]) ?? fail Failed { why: "element ${a.element} is off the screen" }
+    let y = std.num.parse_u64(place[place.len() - 1]) ?? fail Failed { why: "element ${a.element} is off the screen" }
+    let press = Move { action: "click", x: x, y: y, count: if a.act == "double_click" { 2 } else { 1 } }
+    let clicked = s.on_desktop(mut press)?
+    if a.act != "type" { return clicked }
+    let typing = Move { action: "type", text: a.text.clone() }
+    s.on_desktop(mut typing)?
+}
+
 /// The windows as `number  title`, on a Mac `number  program  title`, narrowed
 /// by name and program. With seconds, waits until one fits.
 pub fn Shop.listed_windows(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {

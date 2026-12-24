@@ -96,6 +96,7 @@ test("the person's Chrome is driven through our extension", async (t) => {
   await new Promise((done, fail) => Object.assign(bystander, { onopen: done, onerror: fail }));
   const asked = s.answer("y");
   const first = await ok({ action: "open", app: "relay", url: `${at}/ours` });
+  assert.match(await ok({ action: "targets" }), / — .* \(relay\)$/m);
   assert.match(await asked, /your own Chrome/);
   assert.match(first, /Theirs \/ours/);
   await ok({ action: "fill", selector: "#q", text: "tea" });
