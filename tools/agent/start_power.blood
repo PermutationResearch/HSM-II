@@ -7,7 +7,11 @@ namespace agent
 /// `power.sleepPrevention` says: `idle`, `display` too, or `system` too. Gives
 /// the number of the program that does it, or 0.
 pub fn start_awake(set: Settings) -> i32 needs { Machine } {
-    let level = set.word("", "power", "sleepPrevention", "idle")
+    start_awake_at(set.word("", "power", "sleepPrevention", "idle"))
+}
+
+/// The same for a level given by name; `off` keeps nothing.
+pub fn start_awake_at(level: str) -> i32 needs { Machine } {
     if level == "off" { return 0 }
     let me = "${Posix.pid()}"
     let apple = on_path("caffeinate")
