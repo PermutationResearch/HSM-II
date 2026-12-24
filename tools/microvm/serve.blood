@@ -196,7 +196,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
             let bearer = r.header("authorization")
             for team in team_ids() {
                 enter(team)
-                if bearer == "Bearer ${token_for(s, "volume:${seg[1]}")}" { break }
+                if volume_token_fits(s, seg[1], bearer) { break }
             }
         }
         return content_route(s, mut c, r, seg)?

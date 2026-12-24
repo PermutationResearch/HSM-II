@@ -25,7 +25,18 @@ priv struct Info {
     gid: u64
 }
 
-priv fn with_token(s: Server, name: str) -> WithToken needs { std.sys.Env } { WithToken { volumeID: name.clone(), name: name.clone(), token: token_for(s, "volume:$name"), domain: domain_of(s) } }
+priv fn with_token(s: Server, name: str) -> WithToken needs { std.sys.Env, std.sys.Clock } { WithToken { volumeID: name.clone(), name: name.clone(), token: volume_token(s, name, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) } }
+
+/// A volume's token holds for a day; its time is in it, under the signature.
+priv fn volume_token(s: Server, name: str, until: i64) -> str needs { std.sys.Env } { "$until.${token_for(s, "volume:$name:$until")}" }
+
+priv fn volume_token_fits(s: Server, name: str, bearer: str) -> bool needs { std.sys.Env, std.sys.Clock } {
+    if !bearer.starts_with("Bearer ") { return false }
+    let token = bearer[7..bearer.len()].clone()
+    let p = std.text.split_once(token, ".") ?? std.text.Pair { before: "", after: "" }
+    let until = std.num.parse_u64(p.before) ?? return false
+    until.to_i64() > std.sys.Clock.wall().ns / 1_000_000_000 && same(token, volume_token(s, name, until.to_i64()))
+}
 
 priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"
@@ -131,9 +142,7 @@ priv fn make_above(top: str, path: str, mode: u64) needs { Stay, Door } {
 priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() != 3 { fail missing("there is no such address") }
     let name = seg[1].clone()
-    let bearer = r.header("authorization")
-    let token = if bearer.starts_with("Bearer ") { bearer[7..bearer.len()].clone() } else { "" }
-    if !same(token, token_for(s, "volume:$name")) { need_key(s, r)? }
+    if !volume_token_fits(s, name, r.header("authorization")) { need_key(s, r)? }
     let path = r.param("path")
     if path.is_empty() { fail wrong("path is needed") }
     let at = inside_volume(name, path)?

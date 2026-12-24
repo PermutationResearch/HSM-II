@@ -2,6 +2,7 @@
 // own housekeeping.
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { request } from "node:http";
 import { Sandbox, Secret } from "e2b";
 import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
@@ -246,6 +247,24 @@ await step("a sandbox keeps itself alive, and only itself", async () => {
   assert.equal(await curl(own), "200");
   assert.equal(await curl("http://self.microvm.internal/sandboxes"), "403");
   assert.equal(await curl(`${own}/pause`, "-X POST"), "403");
+});
+await step("a volume's token, which holds for a day", async () => {
+  await api("POST", "/volumes", user, { name: "tok" });
+  const given = (await api("GET", "/volumes/tok")).json.token;
+  const list = (token) =>
+    api("GET", "/volumecontent/tok/dir?path=/", { Authorization: `Bearer ${token}` });
+  assert.equal((await list(given)).status, 200);
+  const [until, mac] = given.split(".");
+  const now = Math.floor(Date.now() / 1000);
+  assert.ok(Math.abs(Number(until) - now - 86_400) < 60, until);
+  assert.equal((await list(`${Number(until) + 9}.${mac}`)).status, 401);
+  // Signed as the server signs, so only its time is wrong.
+  const key = cli("key");
+  const signed = (at) =>
+    `${at}.${createHmac("sha256", key).update(`:volume:tok:${at}`).digest("hex")}`;
+  assert.equal((await list(signed(now + 60))).status, 200);
+  assert.equal((await list(signed(now - 60))).status, 401);
+  assert.equal((await api("DELETE", "/volumes/tok")).status, 204);
 });
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
