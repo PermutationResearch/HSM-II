@@ -1,0 +1,43 @@
+namespace agent
+
+// The settings of the tools, by the names omp gives them: a group such as
+// `edit`, and a key in it such as `fuzzyMatch`.
+
+/// Groups a project may set too: they change how a tool answers, never what it
+/// may reach.
+priv const OPEN_GROUPS: [str; 4] = ["edit", "read", "grep", "shellMinimizer"]
+
+priv fn in_group(v: std.json.Value, group: str, key: str) -> Option<std.json.Value> {
+    let keys: Vec<str> = [group.clone()]
+    for k in std.text.split(key, ".") { keys.push(k.clone()) }
+    let found = dig(v, keys)
+    if found is .Null { .None } else { .Some(found) }
+}
+
+pub fn Settings.part(s: Settings, group: str, key: str) -> Option<std.json.Value> {
+    if in_group(s.profile, group, key) is .Some(v) { return .Some(v.clone()) }
+    if one_of(OPEN_GROUPS, group) && in_group(s.project, group, key) is .Some(v) { return .Some(v.clone()) }
+    in_group(s.own, group, key)
+}
+
+/// What is set for a list in a project, to be added where that only forbids.
+pub fn Settings.project_list(s: Settings, group: str, key: str) -> Vec<std.json.Value> {
+    match in_group(s.project, group, key) { .Some(v) => parts_of(v), .None => [] }
+}
+
+pub fn knob(root: str, group: str, key: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(root, "") ?? return .None
+    set.part(group, key)
+}
+
+pub fn knob_on(root: str, group: str, key: str, usual: bool) -> bool needs { std.sys.Fs, std.sys.Env } {
+    match knob(root, group, key) { .Some(v) => v.as_bool() ?? usual, .None => usual }
+}
+
+pub fn knob_number(root: str, group: str, key: str, usual: f64) -> f64 needs { std.sys.Fs, std.sys.Env } {
+    match knob(root, group, key) { .Some(v) => v.as_f64() ?? usual, .None => usual }
+}
+
+pub fn knob_word(root: str, group: str, key: str, usual: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    match knob(root, group, key) { .Some(v) => v.as_str() ?? usual.clone(), .None => usual.clone() }
+}

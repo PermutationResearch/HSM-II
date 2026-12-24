@@ -87,6 +87,7 @@ pub struct Watch { pub when: str, pub say: str }
 
 pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []
+    if !run_allows(root, "rules", "enabled") { return out }
     let all = plugged("watch", root)
     all.push(dig(std.json.Value.parse(file_text(std.path.join(root, ".agent/config.json")) ?? "{}") ?? std.json.Value.Null, ["watch"]))
     for group in all { for w in parts_of(group) { out.push(std.json.decode<Watch>(w.encode()) ?? continue) } }

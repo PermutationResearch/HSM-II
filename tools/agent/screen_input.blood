@@ -3,7 +3,7 @@ namespace agent
 // How the line one types in takes leaving, clearing and lone words.
 
 /// What the settings say of the prompt's keys.
-pub struct Prompting {
+pub struct InputWays {
     /// What Ctrl-D on an empty line, and Ctrl-C on a full one, ask for first:
     /// nothing, the same key again, or a yes: `none`, `double`, `confirm`.
     pub exit: str = "none"
@@ -22,8 +22,8 @@ pub struct Prompting {
     pub shown: u64 = 6
 }
 
-pub fn prompting_of(s: Settings) -> Prompting fails { Failed } {
-    let w = Prompting {}
+pub fn input_ways(s: Settings) -> InputWays fails { Failed } {
+    let w = InputWays {}
     w.exit = one_of_these(s.word("", "input", "confirmExit", "none"), "input.confirmExit", ["none", "double", "confirm"])?
     w.clear = one_of_these(s.word("", "input", "confirmClear", "none"), "input.confirmClear", ["none", "double", "confirm"])?
     w.recall = if s.value("composer", "recallClearedDrafts") is .Some(v) { v.as_bool() ?? true } else { true }

@@ -132,18 +132,18 @@ forbidden, never what is allowed.
 
 Parts of `config.json`, with what is done when they are unset.
 
-| Part                            | What it sets                                                                                                            |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins                    |
-| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                          |
-| `compaction`                    | Thresholds, per model too; `method_order` of `shake` and `soft`; superseded reads are dropped; a waiting chat is summed |
-| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers              |
-| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on       |
-| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`   |
-| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget`, `max_runtime_ms`                  |
-| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                  |
-| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`, `hide_thinking`    |
-| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                          |
+| Part                            | What it sets                                                                                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                   |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                 |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff` and `remote` (`remote_endpoint`); superseded reads are dropped         |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                     |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                              |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                          |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                           |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                         |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
 
 ### Tools
 
@@ -153,8 +153,22 @@ remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
 over several files; merge conflicts; a language server that finds, renames and
 reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
 `--web` also `web_search` and pages; without `--network`, never an address on
-this computer or your network. Search uses the first of `$SEARXNG_URL`,
-`$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
+this computer or your network.
+
+Search asks `searxng`, `brave`, `tavily`, `exa`, `perplexity`, `tinyfish`,
+`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel`, `anthropic`,
+`ollama`, `zai`, `synthetic`, `mojeek`, `hackernews` (only when named),
+those you have a key for (`NAME_API_KEY`, `ANTHROPIC_SEARCH_API_KEY`) or an
+address for (`searxng.endpoint`), in that order. After them come DuckDuckGo and
+the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
+`web.keyless` is false. In your own settings: `web.provider` (one name or a
+list, kept to as it stands), `web.exclude`, `web.timeout` (seconds), `web.model`
+(for `anthropic`), `searxng.token`, `searxng.basicUsername`,
+`searxng.basicPassword`, `searxng.categories`, `engines`, `language`,
+`safesearch`, `exa.enabled`, `exa.searchMode`, `exa.searchDelayMs`. `agent search
+"words" --provider exa` tries one. Pages are read here; `web.fetch` (`native`,
+`firecrawl`, `jina`) has another read them, which then sees their addresses, and
+`fetch.enabled: false` reads none.
 
 Pages are read as Markdown, with their headings, tables, code and links, if there
 is [`fcb`](https://github.com/kllymx/firecrawl-blood) on your path or in
@@ -204,6 +218,47 @@ The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
 OpenCode and Codex) start only after you have seen them and said yes, and you are
 asked again when they change (`/trust`). They run with your rights.
 
+The tools have the settings of omp, under its names, such as
+`agent config bash.gitGuard true`:
+
+- `edit.mode` is `sloppy` unless set: blocks of text to find and replace in an
+  `input`. `replace`, `patch`, `apply_patch`, `hashline` and `none` are the
+  others; `edit.modelVariants` picks by model. The old `{path, old, new}` is taken
+  in every mode. A near text is found (`edit.fuzzyMatch`, `fuzzyThreshold`), and
+  generated files and lockfiles are not edited (`edit.blockAutoGenerated`).
+- `read` gives 300 lines (`read.defaultLimit`), numbered unless
+  `read.lineNumbers` is false. omp leaves the numbers off.
+- `bash` stops after 300 seconds, or `timeout` up to 3600 (`tools.maxTimeout`).
+  Long output keeps its head and tail with all of it in a file
+  (`tools.artifact…`), and progress lines of common programs are left out
+  (`shellMinimizer`). `bash.patterns`, `bash.gitGuard`, `bash.allowedEnvVars`,
+  `bash.allowCompoundCommands`, `bashInterceptor`, `toolInterceptor`,
+  `tools.restrictedFolders`, `tools.approval` and `tools.approvalMode` forbid or
+  ask. They only make things stricter, except a `bash.patterns` rule of your own
+  that says `allow`.
+- `find` (a question in plain words, judged by a model) is offered with
+  `find.enabled` `on`, or when `find.verifyModel` names the judge.
+- `glob.enabled`, `grep.enabled` and the like switch a tool off;
+  `grep.contextBefore` and `contextAfter` add lines around matches.
+- `lsp.diagnosticsOnWrite` (on), `diagnosticsOnEdit`, `formatOnWrite`,
+  `requestTimeout`, `localBinaries`.
+- `ask.timeout` and the `notify` of `ask`, `pty`, `completion` and `error`;
+  `async.maxJobs`, `python.interpreter`, `python.kernelMode`,
+  `ssh.multiplexing`, `git.enabled`.
+- `todo` changes its list one operation at a time, in phases. `wait` blocks
+  until a job or helper ends; `wait.idleTimeout` sets how long (`30s`, `5m`,
+  `none`). `context_notes` reads or replaces a notebook that stays through a
+  summing up. `checkpoint.enabled` adds `checkpoint` and `rewind`;
+  `autolearn.enabled` adds `learn`.
+- `ask` also takes an HTML form (`html`): radio buttons, checkboxes, selects,
+  text, number and date fields, hidden ones, defaults and checks, and a
+  `<booldeck>` of yes or no cards. The terminal and the shared page ask the
+  fields one after the other; an editor over ACP that shows forms gets the whole
+  form at once.
+
+A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
+and may add to what is forbidden.
+
 ### Everyday commands
 
     agent setup                          what is installed, what is missing
@@ -218,11 +273,36 @@ A schedule is started by launchd on a Mac and by cron on Linux.
 
 ### Providers, models and keys
 
-`--model anthropic/claude-opus-5-6` names the provider too. Known are anthropic,
-openai, google, deepseek, openrouter, groq, mistral, xai, together, fireworks,
-cerebras, moonshot, and on this Mac ollama, lmstudio, llamacpp, vllm and jan.
+`--model anthropic/claude-opus-5-6` names the provider too. About ninety are
+known by name, each with its address and key variable (the table is in
+[`makers.blood`](makers.blood)): anthropic, openai, google, azure, openrouter,
+groq, mistral, xai, deepseek, kilo, zai, minimax, vercel-ai-gateway,
+cloudflare-ai-gateway, stepfun, scaleway, verda, sarvam, opencode-zen, otari and
+so on, and on this Mac ollama, lmstudio (or lm-studio), llamacpp (or llama.cpp),
+vllm and jan. The addresses of the smaller ones come from public catalogues and
+their documents and were tried against stand-ins only. For helmcode,
+arkanecloud, yolo-auto and wafer-serverless we know no address: give it in
+`HELMCODE_BASE_URL` and the like.
+
+- Azure: `AZURE_OPENAI_RESOURCE_NAME` or `AZURE_OPENAI_BASE_URL`,
+  `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`.
+- Anthropic Foundry: `CLAUDE_CODE_USE_FOUNDRY=1`, `FOUNDRY_BASE_URL`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_CUSTOM_HEADERS`, and a client
+  certificate in `CLAUDE_CODE_CLIENT_CERT` and `CLAUDE_CODE_CLIENT_KEY`.
+  `NODE_EXTRA_CA_CERTS` adds an authority for every provider.
+- `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`, `LITELLM_BASE_URL` and
+  the other `…_BASE_URL` variables put another address in place of ours.
+- `disabledProviders` and `enabledModels` in the settings take providers and
+  models out of use. An entry may hold only under some folders:
+  `{"path": "~/work", "providers": ["openai"]}`.
+
+GitHub Copilot, Cursor, Kiro, Devin, GitLab Duo and Muse Code have no public API
+with a key, only their vendor's own sign-in, so they are not here. For a plan of
+Claude or Codex use `--engine claude` or `--engine codex`.
+
 Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
-others as OpenAI's older chat interface. A chat may move from one to another.
+others mostly as OpenAI's older chat interface. A chat may move from one to
+another.
 
 Two clouds serve Claude under their own sign-in:
 
@@ -700,6 +780,64 @@ your login can read it:
 a server can be forked. Codex and omp show their
 answer only when it is finished.
 
+## Another maker's agent program
+
+`chat --engine acp:NAME --network all` drives a maker's own agent program over
+the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
+(`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
+(`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
+is one its maker documents, except Cursor's, seen only in a search; none was
+tried with a real account. Which folders are each program's own is our guess.
+
+The program has its own loop, tools and model. It runs in our cage: it may write
+in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
+`~/.aws` or the keychain. It has to reach its service, so the commands it runs
+have the network too, which is why you must give `--network all`. What it asks
+leave for is put to you; in plan mode the answer is no. What it does without
+asking is held only by the cage. It gets the variable its maker names for a key,
+and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
+with the program itself first.
+
+## omp's settings at the start of a chat
+
+In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
+`advisor`; `modelPresets` (each `{modelRoles, defaultThinkingLevel}`) with
+`modelPreset` or `--preset`; `autoResume`; `workspace.additionalDirectories`;
+`session.maxCost` and `warnCost`; `startup.quiet`; `images.blockImages`;
+`speechgen.enabled`, `generate_image.enabled`, `web_search.enabled`;
+`mcp.allowedServers`, `mcp.enableProjectConfig`; `commands.enableClaudeProject`,
+`enableOpencodeProject`; `contextFiles.enabled`, `extra`; and `skills.enabled`,
+`includeSkills`, `ignoredSkills`, `customDirectories`, `enableSkillCommands`,
+`enableClaudeProject`, `enableAgentsProject`, `enableAgentsUser`,
+`enablePiProject`, `enablePiUser`.
+
+## omp's flags
+
+`chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
+`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
+`--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
+`--mode`, `--export`, `--restore`, `--profile`, `--output-schema`.
+For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+the provider named), `--service-tier`, `--prompt-cache-key`,
+`--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
+`{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
+`--skills`, `--skill`, `--no-skills`, `--no-context-files`, `--no-rules`,
+`--no-memory`, `--no-title`, `--only-mcp`, `--models`, `--smol`, `--slow`,
+`--plan`, `--print-thoughts`, `--hide-thinking`, `--offline` (no web and no look
+for updates; not a firewall). `ask` and `run` take them where they have what
+they change.
+
+`agent token PROVIDER` prints the key that would be sent (`--list` only says how
+many, by their ends). `agent render-system` prints what a new chat here sends
+first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
+`--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
+stored keys to another computer. The file holds the keys as they are and only
+you can read it; `auth export -` hands them to another program, and the screen
+shows them only with `--show`. In a chat,
+`/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
+with `side: true` is asked beside the talk.
+
 ## Browser
 
 With `--web` or a network, the model has a tool `browser`: a real Chrome or
@@ -715,16 +853,38 @@ redirects, frames, scripts and sockets too: `--web` reaches the web and never
 this computer or its network; `--network local` reaches only those; `all`
 reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 
-| Setting            |                                                      |
-| ------------------ | ---------------------------------------------------- |
-| `browser.enabled`  | `false` takes the tool away                          |
-| `browser.path`     | The program, if not found (`$CHROME_BIN` also works) |
-| `browser.headless` | `false` shows the window                             |
-| `browser.args`     | More words for the program                           |
-| `browser.attach`   | Such as `http://127.0.0.1:9222`, see below           |
-| `browser.relay`    | `true` lets it reach your own Chrome, see below      |
-| `browser.apps`     | Paths of programs, such as Electron apps, to start   |
-| `browser.appArgs`  | More words for those                                 |
+| Setting                   |                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------- |
+| `browser.enabled`         | `false` takes the tool away                                                        |
+| `browser.path`            | The program, if not found (`$CHROME_BIN` or `$PUPPETEER_EXECUTABLE_PATH`)          |
+| `browser.headless`        | `false` shows the window (`/browser visible`); `open` with `headed` says otherwise |
+| `browser.args`            | More words for the program                                                         |
+| `browser.attach`          | Such as `http://127.0.0.1:9222`, see below                                         |
+| `browser.cdpUrl`          | A debugging address an `open` that names no browser goes to                        |
+| `browser.relay`           | `true` lets it reach your own Chrome, and new tabs go there                        |
+| `browser.relayUrl`        | A relay elsewhere, instead of the one found on this computer                       |
+| `browser.relayBrowser`    | `auto`, `chrome`, `chromium`, `edge` or `brave`, for `browser-relay`               |
+| `browser.webkit`          | `true`: new tabs are in a WebKit, see below                                        |
+| `browser.webkitPath`      | Its WebDriver, or the folder that holds it                                         |
+| `browser.cmux`            | `true`: inside cmux, new tabs are its browser                                      |
+| `browser.freezeOnTurnEnd` | `true`: our hidden tabs stop running between turns                                 |
+| `browser.idleCloseSec`    | 1800: a tab unused that long is closed; 0 never                                    |
+| `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
+| `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
+| `browser.appArgs`         | More words for those                                                               |
+
+An `open` that names no `app` takes the first of these that the settings ask for:
+the relay, `cdpUrl`, cmux, WebKit, our own Chrome. The relay, `cdpUrl` and cmux
+need the network `all`, since our rule does not hold them; without it the tab is
+ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
+`AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
+override the settings. `persist` tabs are neither closed nor frozen.
+
+WebKit is driven through WebDriver (`WPEWebDriver` or `WebKitWebDriver` on Linux,
+`safaridriver` on a Mac), and goes out through the same proxy as Chrome; Safari
+takes none, so it needs the network `all`. It clicks, types, reads, waits,
+scripts, takes pictures and keeps tabs; requests, routes, emulation, PDF,
+recording and downloads are Chrome's alone, and it says so.
 
 A browser you started yourself with `--remote-debugging-port` can be driven
 (`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
@@ -739,13 +899,15 @@ the program that runs beside the browser. In a browser you started yourself they
 touch only the tabs the chat holds, and downloads and traces, which cover the
 whole browser, are not available. Frames of this site and of others are reached with `frame`.
 
-`open` also takes a screen size, scripts that run first, the only hosts to
-reach, `insecure` for bad certificates and `persist` to stay after the chat,
-each for that tab alone. `react_tree`, `react_inspect`, `react_suspense` and
+`open` also takes a screen size, a user agent, scripts that run first, the only
+hosts to reach, `insecure` for bad certificates and `persist` to stay after the
+chat, each for that tab alone; `dialogs`, what confirm and prompt do; and for an
+app, `argv`, which you see before you say yes. `react_tree`, `react_inspect`, `react_suspense` and
 `react_renders` read a React page, and `webmcp_*` the tools a page offers.
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes
-an extension with a new token and says how to load it; set `browser.relay`. The
+an extension with a new token and says how to load it; set `browser.relay`;
+`browser-relay chill` restarts that browser without its debugging warning. The
 model then uses `app: "relay"`, you say yes in that chat, and the network is
 `all`. The extension talks to a server on this computer that the tool starts.
 
@@ -756,7 +918,9 @@ you can list it, the network must be `all`, and you are asked.
 Not there, compared with omp: recordings are video only where `ffmpeg` is, else
 motion JPEG; the React actions are tested with React 18's own builds only where
 `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
-the relay with our extension in that Chromium. On a Mac, commands are kept off
+the relay with our extension in that Chromium; WebKit with `webkit2gtk-driver`;
+cmux with a stand-in only. There is no tern browser, whose driving is its
+maker's own, and WebKit here is the system's, not an engine of our own. On a Mac, commands are kept off
 the browser's two ports by the sandbox; that rule is not tested.
 
 ## Binary analysis
@@ -783,11 +947,14 @@ It uses `rizin` or `radare2` when installed, else `objdump`, `nm` and
 `strings` (`disassembler.backend`: auto, rizin, radare2, ghidra, ida, binja,
 binutils, none). Decompiling needs rizin, radare2, Ghidra (`ghidra.installDir`,
 else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
-(`ida.installDir`) or Binary Ninja (`binja.python`, a Python that imports it).
+(`ida.installDir`, or `ida.python`, a Python that imports `idapro`) or Binary
+Ninja (`binja.python`; its module is found from `binja.installDir`, else
+`$BN_INSTALL_DIR`, else where it last ran).
 
 `exec` runs in a Python that stays with the database, so what a script sets is
 there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
-seconds. radare2 and rizin are started once in it and serve the views too, so
+seconds. At most `disassembler.maxOpen` (4) stay; the one unused longest goes
+first. radare2 and rizin are started once in it and serve the views too, so
 they analyse a program once. A universal Mac program has a database for each part: `path:@arm64`.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
@@ -847,15 +1014,23 @@ or node, or Python; asked about as a shell command, and confined), use a program
 a point or has the keyboard (`element_at`, `focused`), select text in an element,
 drag along a path with keys held, paste text or HTML, keep pictures or a video of
 a while (`frames`), and record what the computer plays (`record_audio`, asked
-each time). `agent config computer.agent_cursor true` shows a ring where it
-points on X11.
+each time). A ring shows where it points, on X11 and on a Mac, and is not in its
+pictures there; `computer.agent_cursor false` takes it away.
 
 These are your real programs, outside every limit below, so it is off. Turn it on
 yourself with `/computer on` or `agent config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
 again, and a notification says when the model starts. Somebody must be there to
-answer, so `run` never has it. `computer.max_width` (1280) is how wide the model
-sees the screen.
+answer, so `run` never has it. `computer.max_width` (1280) and
+`computer.max_height` (896) hold down the picture the model sees.
+`computer.display` is which display that is: `active`, the one with the focused
+window (usual), `all`, or a name from `displays`.
+
+`computer.takeover` is for a click or keys meant for one window: `fallback`
+(usual) tries behind first, and where that cannot be done brings the window
+forward, acts and gives the keyboard back; `always` does that every time,
+`foreground` where the window has the keyboard already, and `refuse` never takes
+your mouse or keyboard.
 
 On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
 above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
@@ -867,10 +1042,11 @@ are no displays there, and windows and `tree` come from AT-SPI. On a Mac it uses
 Accessibility and Screen Recording.
 
 Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
-side, accessibility and Vision included, is written but has not been compiled or
-run on a Mac. There a video is .mp4 or .mov, sound needs macOS 13, and `hold`
-and the ring are not there. Not there, compared with omp: Windows, and drawing on
-the screen beyond the ring.
+side, accessibility and Vision included, has not been compiled or run on a Mac:
+its C and Objective-C pass a syntax check on Linux against stand-in headers, not
+Apple's, which says nothing about whether the calls are right. There a video is
+.mp4 or .mov, and sound needs macOS 13. Not there, compared with omp: Windows,
+and drawing on the screen beyond the ring.
 
 ## Review
 
@@ -1135,3 +1311,17 @@ wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
 ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
 Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 `pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
+
+## Small commands
+
+`agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
+`path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
+`agent read PATH[:LINES]` shows a file or an address as the model would see it.
+`agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
+`-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
+removes the private copies we keep (`clear` leaves those with changes unless
+`--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
+TO` moves a folder together with the chats that belong to it. `models
+[ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
+pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
+and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.

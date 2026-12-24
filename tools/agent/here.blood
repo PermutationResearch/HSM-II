@@ -38,7 +38,7 @@ pub fn secret_put(service: str, account: str, text: str) needs { Machine } fails
     if ran.code != 0 { fail Failed { why: "the keychain did not take it: ${std.text.trim(ran.note)}" } }
 }
 
-priv fn write_secret(path: str, text: [u8]) needs { Machine } fails { std.sys.IoError } {
+pub fn write_secret(path: str, text: [u8]) needs { Machine } fails { std.sys.IoError } {
     let folder = secrets_folder()
     if !std.sys.Fs.exists(folder)? {
         std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
@@ -131,7 +131,7 @@ pub fn Shop.converter(s: Shop, words: [str], seconds: u64 = 60) -> Ran needs { M
     for w in words { all.push(w.clone()) }
     let cmd = std.sys.command(all[0])
     for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
-    try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
+    try { watch(cmd, seconds, 0)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
 }
 
 /// Makes a JPEG of a picture, at most 1568 dots wide and high.

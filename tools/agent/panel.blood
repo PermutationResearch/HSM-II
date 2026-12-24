@@ -132,9 +132,11 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     git.stderr = .Null
     git.timeout_ns = 2_000_000_000
     let where: str = ""
-    if (try std.sys.Process.run_status(git)) is .Ok(r) && r.stdout.starts_with("## ") {
+    if (t.set.value("git", "enabled") ?? std.json.Value.Bool(true)).as_bool() ?? true {
+     if (try std.sys.Process.run_status(git)) is .Ok(r) && r.stdout.starts_with("## ") {
         let rows = std.text.lines(r.stdout)
         where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}${if rows.len() > 1 { " +${rows.len() - 1}" } else { "" }}"
+     }
     }
     // The chosen line leaves what running jobs say at its end.
     if status_chosen(t.set) {

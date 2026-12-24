@@ -22,6 +22,13 @@ pub fn Shop.tab_options(s: Shop, a: Act, target: str, only: Vec<str>, fresh: boo
     }
     if fresh { t.only = only.clone(); t.context = s.context_of(target)? }
     if a.insecure { t.insecure = true }
+    if !a.user_agent.is_empty() { t.user_agent = a.user_agent.clone() }
+    if !a.dialogs.is_empty() {
+        if !one_of(["accept", "dismiss", "wait"], a.dialogs) { fail Failed { why: "dialogs is accept, dismiss or wait" } }
+        let q = prefs_of(s.browser_folder())
+        q.dialogs = if a.dialogs == "wait" { "" } else { a.dialogs.clone() }
+        s.keep_prefs(q)?
+    }
     if a.persist { t.persist = true }
     s.keep_tab(t)?
 }

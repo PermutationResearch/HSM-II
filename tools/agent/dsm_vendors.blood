@@ -1,9 +1,7 @@
 namespace agent
 
 /// What IDA runs, without its window: one view, written to a file.
-priv const IDA_SCRIPT: str = r#"import idaapi, idautils, idc, ida_hexrays
-action, target, out = idc.ARGV[1], idc.ARGV[2], idc.ARGV[3]
-idaapi.auto_wait()
+priv const IDA_BODY: str = r#"idaapi.auto_wait()
 import json, ida_funcs
 notes = json.load(open("notes.json"))
 def at_of(a): return int(a, 16) if a.startswith("0x") else idc.get_name_ea_simple(a)
@@ -34,7 +32,18 @@ def lines():
         elif action == "xrefs":
             for x in idautils.XrefsTo(ea): yield "called by %s at 0x%x" % (idc.get_func_name(x.frm), x.frm)
 open(out, "w").write("\n".join(lines()))
-idc.qexit(0)
+"#
+
+/// How the script starts inside IDA, and ends.
+priv const IDA_INSIDE: str = r#"import idaapi, idautils, idc, ida_hexrays
+action, target, out = idc.ARGV[1], idc.ARGV[2], idc.ARGV[3]
+"#
+
+/// And in a Python of the person's own that loads IDA as a library.
+priv const IDA_LIBRARY: str = r#"import sys, idapro
+path, action, target, out = sys.argv[1:5]
+idapro.open_database(path, True)
+import idaapi, idautils, idc, ida_hexrays
 "#
 
 /// The same for Binary Ninja, through its Python API.
@@ -69,6 +78,33 @@ elif action == "xrefs":
     for r in bv.get_code_refs(func(target).start): print("called by %s at 0x%x" % (r.function.name, r.address))
 "#
 
+/// A program named by a path is found from the project.
+pub fn Shop.from_root(s: Shop, program: str) -> str { if program.contains("/") && !program.starts_with("/") { std.path.join(s.root, program) } else { program.clone() } }
+
+/// The words that start a Python with Binary Ninja's module: binja.python, and
+/// where an installation is found, its module's folder on PYTHONPATH. The
+/// folder is binja.installDir, else BN_INSTALL_DIR, else where Binary Ninja
+/// last ran from, else where it is usually put.
+pub fn Shop.binja_python(s: Shop) -> Vec<str> needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let python = s.from_root(set.word("", "binja", "python", "python3"))
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let user = std.sys.Env.var("BN_USER_DIRECTORY") ?? std.path.join(home, if std.os.linux() { ".binaryninja" } else { "Library/Application Support/Binary Ninja" })
+    let given = set.word("", "binja", "installDir", std.sys.Env.var("BN_INSTALL_DIR") ?? "")
+    let places: Vec<str> = if !given.is_empty() { [if given.starts_with("/") { given.clone() } else { std.path.join(s.root, given) }] } else {
+        [std.text.trim(file_text(std.path.join(user, "lastrun")) ?? ""), "/Applications/Binary Ninja.app/Contents/MacOS", std.path.join(home, "binaryninja")]
+    }
+    for at in places {
+        if at.is_empty() { continue }
+        for inner in ["python", "../Resources/python"] {
+            let module = std.path.join(at, inner)
+            if std.sys.Fs.exists(std.path.join(module, "binaryninja")) ?? false { return ["PYTHONPATH=$module", python] }
+        }
+    }
+    if !given.is_empty() { fail Failed { why: "there is no Binary Ninja module under $given" } }
+    [python]
+}
+
 priv const VENDOR_VIEWS: [str; 7] = ["functions", "strings", "imports", "exports", "decompile", "disasm", "xrefs"]
 
 /// Whether IDA or Binary Ninja answers this view.
@@ -81,15 +117,22 @@ pub fn Shop.vendor(s: Shop, which: str, a: Look, file: str, notes: DsmNotes) -> 
     let dir = std.path.join(s.scratch, ".$which-${std.sys.Clock.wall().ns}")
     let copy = std.path.join(dir, "program")
     let script = std.path.join(dir, "view.py")
-    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(script, if which == "ida" { IDA_SCRIPT } else { BINJA_SCRIPT })?; std.sys.Fs.write_atomic(std.path.join(dir, "notes.json"), std.json.encode(notes))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
-    let _ = s.told(["/bin/cp", "--", file.clone(), copy.clone()])?
     let set = settings(s.root, "")?
-    let ran = if which == "ida" {
+    let library = if which == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
+    let text = if which != "ida" { "$BINJA_SCRIPT" } else if library.is_empty() { "$IDA_INSIDE${IDA_BODY}idc.qexit(0)\n" } else { "$IDA_LIBRARY${IDA_BODY}idapro.close_database(False)\n" }
+    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(script, text)?; std.sys.Fs.write_atomic(std.path.join(dir, "notes.json"), std.json.encode(notes))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
+    let _ = s.told(["/bin/cp", "--", file.clone(), copy.clone()])?
+    let ran = if which == "ida" && !library.is_empty() {
+        s.run(["/bin/bash", "-c", "cd \"$$2\" && \"$$1\" view.py program \"$$3\" \"$$4\" out.txt >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", library, dir.clone(), a.action.clone(), target], 900)?
+    } else if which == "ida" {
         let at = set.word("", "ida", "installDir", std.sys.Env.var("IDADIR") ?? "")
         let idat = std.path.join(if at.starts_with("/") { at } else { std.path.join(s.root, at) }, "idat64")
         s.run(["/bin/bash", "-c", "cd \"$$2\" && HOME=\"$$2\" \"$$1\" -A -S\"view.py $$3 $$4 out.txt\" program >log 2>&1; cat out.txt 2>/dev/null || { tail -c 1500 log; exit 1; }", "ida", idat, dir.clone(), a.action.clone(), target], 900)?
     } else {
-        s.run([set.word("", "binja", "python", "python3"), script.clone(), copy.clone(), a.action.clone(), target, std.path.join(dir, "notes.json")], 900)?
+        let words: Vec<str> = ["/usr/bin/env"]
+        for w in s.binja_python()? { words.push(w.clone()) }
+        for w in [script.clone(), copy.clone(), a.action.clone(), target, std.path.join(dir, "notes.json")] { words.push(w.clone()) }
+        s.run(words, 900)?
     }
     let _ = s.run(["/bin/rm", "-rf", "--", dir.clone()], 60)?
     if ran.code != 0 { fail Failed { why: "${if which == "ida" { "IDA" } else { "Binary Ninja" }} gave nothing: ${clip(std.text.trim(ran.text), 1_500)}" } }

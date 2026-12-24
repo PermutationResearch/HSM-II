@@ -99,6 +99,7 @@ pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
 pub fn shake(mut messages: Vec<str>, keep: u64, folder: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let saved: u64 = 0
     let after: u64 = 0
+    let first = messages.len()
     let k = messages.len()
     while k > 0 {
         k -= 1
@@ -108,10 +109,11 @@ pub fn shake(mut messages: Vec<str>, keep: u64, folder: str) -> u64 needs { std.
             let path = std.path.join(folder, "spill-${std.sys.Clock.wall().ns}-$k.log")
             if (try std.sys.Fs.write_atomic(path, text)) is .Ok(_) {
                 let short = result_of(id, "[Output truncated to save room; all of it is in $path]")
-                if short.len() < size { saved += size - short.len(); messages[k] = short }
+                if short.len() < size { saved += size - short.len(); messages[k] = short; first = k }
             }
         }
         after += size
     }
+    unsign(mut messages, first)
     saved
 }

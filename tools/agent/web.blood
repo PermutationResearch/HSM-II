@@ -131,7 +131,7 @@ priv fn squeezed(text: str) -> str {
 pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fails { Failed } {
     let rest = path[kind.len() + 3..path.len()].clone()
     match kind {
-        "http" | "https" => s.page(path)?,
+        "http" | "https" => s.web_page(path)?,
         "security" => s.security_read(rest)?,
         "skill" => { let at = std.text.find(rest, "/") ?? rest.len(); knows_of(s.root).skill_text(rest[0..at].clone(), if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" })? },
         "memory" => s.memory_page(rest)?,
@@ -158,52 +158,14 @@ pub fn Shop.hub(s: Shop, words: [str]) -> str needs { Machine } fails { Failed }
     ran.text
 }
 
-@derive(std.Json)
-priv struct WebQuery { query: str, limit: u64 = 8 }
+pub struct WebHit { title: str, url: str, about: str }
 
-priv struct WebHit { title: str, url: str, about: str }
-
-/// Searches with the provider there is a key for, else with DuckDuckGo.
-pub fn Shop.web_search(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
-    let a = given<WebQuery>("web_search", input)?
-    let n = std.num.clamp(a.limit, 1, 20)
-    let hits: Vec<WebHit> = []
-    let brave = std.sys.Env.var("BRAVE_API_KEY") ?? ""
-    let tavily = std.sys.Env.var("TAVILY_API_KEY") ?? ""
-    let exa = std.sys.Env.var("EXA_API_KEY") ?? ""
-    let own = std.sys.Env.var("SEARXNG_URL") ?? ""
-    if !own.is_empty() {
-        hits_in((s.fetch("${std.text.trim_matches(own, "/")}/search?format=json&q=${web_quoted(a.query)}", "", "", true)?).1, ["results"], "content", mut hits)
-    } else if !brave.is_empty() {
-        hits_in((s.fetch("https://api.search.brave.com/res/v1/web/search?count=$n&q=${web_quoted(a.query)}", "header = \"X-Subscription-Token: ${key_only(brave)?}\"\n", "", false)?).1, ["web", "results"], "description", mut hits)
-    } else if !tavily.is_empty() {
-        hits_in((s.fetch("https://api.tavily.com/search", "header = \"Content-Type: application/json\"\nheader = \"Authorization: Bearer ${key_only(tavily)?}\"\n", "{\"query\":${std.json.encode(a.query)},\"max_results\":$n}", false)?).1, ["results"], "content", mut hits)
-    } else if !exa.is_empty() {
-        hits_in((s.fetch("https://api.exa.ai/search", "header = \"Content-Type: application/json\"\nheader = \"x-api-key: ${key_only(exa)?}\"\n", "{\"query\":${std.json.encode(a.query)},\"numResults\":$n,\"contents\":{\"summary\":true}}", false)?).1, ["results"], "summary", mut hits)
-    } else {
-        let at = std.sys.Env.var("AGENT_SEARCH_URL") ?? "https://html.duckduckgo.com/html/"
-        let (_, text) = s.fetch("$at?q=${web_quoted(a.query)}", "", "", at.starts_with("http://127.0.0.1"))?
-        duck_hits(text, mut hits)
-        if hits.is_empty() && text.contains("anomaly") { fail Failed { why: "DuckDuckGo wants to know that a person asks. Set BRAVE_API_KEY, TAVILY_API_KEY, EXA_API_KEY or SEARXNG_URL for another provider" } }
-    }
-    if hits.is_empty() { return "Nothing found." }
-    let out: str = ""
-    for k in 0..std.num.min(hits.len(), n) { let h: view WebHit = hits[k]; out.push("${k + 1}. ${h.title}\n   ${h.url}\n   ${one_line(h.about, 400)}\n") }
-    out
-}
-
-priv fn key_only(key: str) -> str fails { Failed } {
+pub fn key_only(key: str) -> str fails { Failed } {
     if key.contains("\n") || key.contains("\"") || key.contains("\\") { fail Failed { why: "the search key has characters no key has" } }
     key.clone()
 }
 
-priv fn hits_in(text: str, way: [str], about: str, mut out: Vec<WebHit>) {
-    let v = std.json.Value.parse(text) ?? std.json.Value.Null
-    for w in way { v = v.get(w) ?? std.json.Value.Null }
-    for k in 0..v.len() { let h = v.at(k) ?? continue; out.push(WebHit { title: without_tags(text_at(h, "title")), url: text_at(h, "url"), about: without_tags(text_at(h, about)) }) }
-}
-
-priv fn duck_hits(text: str, mut out: Vec<WebHit>) {
+pub fn duck_hits(text: str, mut out: Vec<WebHit>) {
     let all = std.text.split(text, "class=\"result__a\"")
     for k in 1..all.len() {
         let p = all[k].clone()

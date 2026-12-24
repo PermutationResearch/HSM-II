@@ -180,8 +180,9 @@ priv fn Shop.menu_or_point(s: Shop, a: Move) -> str needs { Machine } fails { Fa
         return s.shown(desk_run(words)?, 30_000)?
     }
     let (first, second) = match a.action { "element_at" => s.on_screen(a.x, a.y)?, "menu" => (a.name.clone(), ""), _ => ("", "") }
-    let scale = if wayland() { 1.0 } else { screen_size()?.0.to_f64() }
-    let shown = if wayland() { "1.0" } else { "${s.shown_width(screen_size()?.0)?.to_f64() / scale}" }
+    let wide: u64 = if wayland() { 1 } else { screen_size()?.0 }
+    let high: u64 = if wayland() { 1 } else { screen_size()?.1 }
+    let shown = if wayland() { "1.0" } else { "${s.shown_width(wide, high)?.to_f64() / wide.to_f64()}" }
     s.shown(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), first, second, a.text.clone(), shown])?, 30_000)?
 }
 
@@ -280,6 +281,7 @@ priv fn Shop.frames_over(s: Shop, a: Move) -> str needs { Machine } fails { Fail
 priv fn Shop.mac_video(s: Shop, seconds: u64, to: str) -> str needs { Machine } fails { Failed } {
     if to.ends_with(".webm") { fail Failed { why: "a video on a Mac is .mp4 or .mov" } }
     let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.mov")
+    may_record()?
     let _ = desk_run(["/usr/sbin/screencapture", "-x", "-v", "-V", "$seconds", file.clone()])?
     if to.ends_with(".mov") { return s.take_in(file, to)? }
     let boxed = "$file.mp4"

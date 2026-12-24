@@ -3,12 +3,13 @@
 // question.
 //   blood build -o agent && node --test think.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
+import { speak } from "./speakers.mjs";
 
 const put = (root, files) => {
   for (const [name, text] of Object.entries(files)) {
@@ -168,10 +169,17 @@ test("the threshold, the summary length and turning it off are obeyed", async (t
 });
 
 test("a chat that waits is summed up after a while", async (t) => {
-  const l = await set(t, { compaction: { idle_threshold_tokens: 1, idle_timeout_seconds: 1 } }, [
-    { say: "ONE" },
-    { say: "IDLE-SUMMARY" },
-  ]);
+  const l = await set(
+    t,
+    {
+      compaction: {
+        idle_threshold_tokens: 1,
+        idle_timeout_seconds: 1,
+        idle_method_order: ["soft"],
+      },
+    },
+    [{ say: "ONE" }, { say: "IDLE-SUMMARY" }],
+  );
   const c = await typing(t, l, "chat", l.src, "--model", "m", "--url", l.url);
   await c.see(/›/);
   c.type("hello\r");
@@ -272,7 +280,7 @@ test("the advisor reads each turn and a concern sends the agent on", async (t) =
 test("a plan is asked for, and a cheaper model takes the first change", async (t) => {
   const l = await set(t, { prewalk: { enabled: true }, models: { smol: "cheap" } }, [
     { calls: [read("greet.txt")] },
-    { calls: [["todo", { items: [{ text: "write x", state: "doing" }] }]] },
+    { calls: [["todo", { op: "init", items: ["write x"] }]] },
     { calls: [["write", { path: "x", content: "1" }]] },
     { say: "DONE" },
   ]);
@@ -443,11 +451,11 @@ test("the advisor's notes are limited, and only weighty enough ones wake", async
 });
 
 test("thoughts can be shown, and skills left out", async (t) => {
-  const shown = await set(t, { chat: { hide_thinking: false } }, [
+  const shown = await set(t, {}, [{ think: "PONDERING", say: "x" }]);
+  assert.match((await shown.pipe("a\n")).out, /PONDERING/);
+  const hidden = await set(t, { chat: { hide_thinking: true } }, [
     { think: "PONDERING", say: "x" },
   ]);
-  assert.match((await shown.pipe("a\n")).out, /PONDERING/);
-  const hidden = await set(t, {}, [{ think: "PONDERING", say: "x" }]);
   assert.doesNotMatch((await hidden.pipe("a\n")).out, /PONDERING/);
   const skill = { "config/skills/tidy/SKILL.md": "---\ndescription: TIDY-UP\n---\nx" };
   for (const [skillful, there] of [
@@ -540,4 +548,355 @@ test("an OpenRouter route is named beside the model", async (t) => {
   const l = await set(t, { providers, sampling: { openrouter_variant: "nitro" } }, []);
   await l.pipe("a\n", "--model", "openrouter/x/y");
   assert.equal(asked[0].model, "x/y:nitro");
+});
+
+/**
+ * A server that keeps what was before each thought it signs, as the real ones
+ * do, and notes every thought that comes back after something else.
+ */
+async function signing(t, api, config, steps) {
+  const made = new Map();
+  const bad = [];
+  const asked = [];
+  const same = (x) => JSON.stringify(x, (key, v) => (key === "cache_control" ? undefined : v));
+  const thought = (p) => ["thinking", "redacted_thinking", "reasoning"].includes(p.type);
+  const signature = (p) => p.signature ?? p.encrypted_content;
+  /** The system prompt, tools and messages without thoughts; the thoughts and where they were. */
+  const parted = (body) => {
+    const thoughts = [];
+    const messages = [];
+    for (const m of (api === "anthropic" ? body.messages : body.input) ?? []) {
+      if (thought(m)) {
+        thoughts.push([signature(m), messages.length]);
+        continue;
+      }
+      if (api !== "anthropic") {
+        const { id, ...rest } = m;
+        messages.push(rest);
+        continue;
+      }
+      for (const p of m.content) if (thought(p)) thoughts.push([signature(p), messages.length]);
+      messages.push({ ...m, content: m.content.filter((p) => !thought(p)) });
+    }
+    return { head: same([body.system ?? body.instructions, body.tools]), messages, thoughts };
+  };
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    if (req.method === "GET" || /count/u.test(req.url)) return res.end('{"data":[]}');
+    const body = JSON.parse(text);
+    asked.push(body);
+    const now = parted(body);
+    // A request without tools is aside from the talk: it keeps nothing.
+    if (body.tools) {
+      let last = null;
+      for (const [sig, at] of now.thoughts) {
+        const was = made.get(sig);
+        if (was.head !== now.head) bad.push([asked.length, sig, "system or tools"]);
+        else if (was.messages !== same(now.messages.slice(0, at)))
+          bad.push([asked.length, sig, "an earlier message"]);
+        else if (last && was.after !== last) bad.push([asked.length, sig, "one left out before"]);
+        last = sig;
+      }
+    }
+    const step = steps[asked.length - 1] ?? { say: "ok" };
+    if (step.status) return res.writeHead(step.status).end("rate limit");
+    const out = speak[api](step, asked.length, body.stream || req.url.includes("stream"));
+    for (const m of out.matchAll(/"(?:signature|encrypted_content)":"([^"]+)"/gu))
+      made.set(m[1], {
+        head: now.head,
+        messages: same(now.messages),
+        after: now.thoughts.at(-1)?.[0],
+      });
+    res.end(out);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const l = await set(
+    t,
+    { providers: { it: { url, api, key_env: "AGENT_API_KEY" } }, ...config },
+    [],
+  );
+  const model = {
+    anthropic: "it/claude-opus-5-6",
+    responses: "it/gpt-6.2",
+    gemini: "it/gemini-3-pro",
+  }[api];
+  return {
+    ...l,
+    asked,
+    bad,
+    held: () => parted(asked.at(-1)).thoughts.length,
+    run: (input, ...more) => l.pipe(input, "--model", model, ...more),
+  };
+}
+
+const step = (k, more) => ({ think: `thought ${k}`, ...more });
+const big = "a line of the file\n".repeat(200);
+
+for (const api of ["anthropic", "responses"]) {
+  test(`${api}: changed instructions and words leave the thoughts standing`, async (t) => {
+    const l = await signing(t, api, {}, [
+      step(1, { calls: [read("greet.txt")] }),
+      step(2, { say: "A" }),
+      step(3, { say: "B" }),
+      step(4, { say: "C" }),
+      step(5, { say: "D" }),
+    ]);
+    put(l.root, { "src/AGENTS.md": "OLD-RULE" });
+    await l.run("a\n/plan look\nultrathink orchestrate\n", "--helpers", "2");
+    put(l.root, { "src/AGENTS.md": "NEW-RULE" });
+    const r = await l.run("e\n", "--resume", "last", "--helpers", "2");
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(l.bad, []);
+    assert.equal(l.held(), 4, "the earlier thoughts are still sent");
+    assert.match(JSON.stringify(l.asked.at(-1)), /instructions have changed[^]*NEW-RULE/);
+  });
+
+  test(`${api}: what makes room takes the thoughts after it, not the words`, async (t) => {
+    for (const compaction of [
+      { threshold_tokens: 20, method_order: ["shake"], keep_recent_tokens: 1 },
+      { threshold_tokens: 20, method_order: ["soft"], keep_recent_tokens: 300 },
+    ]) {
+      const l = await signing(t, api, { compaction }, [
+        step(1, { calls: [read("big.txt")] }),
+        step(2, { calls: [read("greet.txt")] }),
+        step(3, { say: "KEPT-WORDS" }),
+        step(4, { say: "SUMMARY" }),
+        step(5, { say: "B" }),
+        step(6, { say: "C" }),
+      ]);
+      put(l.root, { "src/big.txt": big });
+      const r = await l.run("a\nb\nc\n");
+      assert.equal(r.code, 0, r.err);
+      assert.deepEqual(l.bad, [], JSON.stringify(compaction));
+    }
+  });
+
+  test(`${api}: a new tool gives up the thoughts so far and keeps the talk`, async (t) => {
+    const l = await signing(t, api, {}, [step(1, { say: "A" }), step(2, { say: "B" })]);
+    await l.run("a\n");
+    await l.run("b\n", "--resume", "last", "--helpers", "2");
+    assert.deepEqual(l.bad, []);
+    assert.equal(l.held(), 0);
+    assert.match(JSON.stringify(l.asked.at(-1).tools), /"crew"/);
+    assert.match(JSON.stringify(l.asked.at(-1)), /"A"/);
+  });
+}
+
+test("a rate limit does not take signed thoughts to another model, unless told", async (t) => {
+  const retry = {
+    base_delay_ms: 1,
+    fallback_chains: { "it/claude-opus-5-6": ["it/claude-sonnet-5-6"] },
+  };
+  const steps = [step(1, { say: "A" }), { status: 429, say: "" }, step(3, { say: "B" })];
+  for (const [walks, second] of [
+    [false, "claude-opus-5-6"],
+    [true, "claude-sonnet-5-6"],
+  ]) {
+    const l = await signing(
+      t,
+      "anthropic",
+      { retry: { ...retry, rate_limit_walks_chain: walks } },
+      steps,
+    );
+    await l.run("a\nb\n");
+    assert.equal(l.asked[2].model, second, `walks: ${walks}`);
+  }
+});
+
+test("a stream that stays silent is given up and asked again", async (t) => {
+  for (const [name, begin] of [
+    ["first_event_seconds", false],
+    ["idle_seconds", true],
+  ]) {
+    let asked = 0;
+    const server = createServer(async (req, res) => {
+      await req.toArray();
+      if (req.method === "GET") return res.end('{"data":[]}');
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if ((asked += 1) === 1) {
+        if (begin) res.write('data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n');
+        else res.write(": waiting\n\n");
+        const beat = begin ? null : setInterval(() => res.write(": waiting\n\n"), 200);
+        res.on("close", () => clearInterval(beat));
+        return;
+      }
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"LATER"}}]}\n\ndata: [DONE]\n\n');
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const url = `http://127.0.0.1:${server.address().port}/v1`;
+    const config = { providers: { it: { url, key_env: "AGENT_API_KEY" } } };
+    const l = await set(t, { ...config, retry: { [name]: 1, base_delay_ms: 1 } }, []);
+    const out = await l.pipe("a\n", "--model", "it/m");
+    assert.match(out.out, /LATER/, `${name}: ${out.err}`);
+    assert.equal(asked, 2, name);
+  }
+});
+
+test("headings of a plan without a call are stopped, for Gemini", async (t) => {
+  const heads = Array.from({ length: 9 }, (_, k) => `**Plan part ${k}**\nthinking it over\n`).join(
+    "",
+  );
+  for (const [tool_call_reminder, times] of [
+    [true, 2],
+    [false, 1],
+  ]) {
+    const l = await signing(t, "gemini", { loop_guard: { tool_call_reminder } }, [
+      { think: heads },
+    ]);
+    const r = await l.run("a\n");
+    assert.equal(l.asked.length, times, r.out + r.err);
+  }
+});
+
+test("after an interruption the advisor's concerns wait for some turns", async (t) => {
+  const concern = (n) => ({ say: notes(["concern", `NOTE-${n}`]) });
+  for (const [immune_turns, times] of [
+    [3, 4],
+    [0, 5],
+  ]) {
+    const l = await set(t, advisor({ immune_turns, continue_severity: "concern" }), [
+      { calls: [read("greet.txt")] },
+      { say: notes(["blocker", "STOP"]) },
+      { say: "DONE" },
+      concern(1),
+      { say: "AGAIN" },
+      { say: notes() },
+    ]);
+    await l.pipe("a\n");
+    assert.equal(l.asked.length, times, `immune ${immune_turns}`);
+  }
+});
+
+test("a model that outgrows its room moves to the larger one named for it", async (t) => {
+  const config = {
+    models: { s: { model: "m", context: 200, promote: "big" }, big: "m-large" },
+    compaction: { threshold_tokens: 20, context_promotion: true },
+  };
+  const l = await set(t, config, [{ say: "ONE" }, { say: "TWO" }]);
+  const r = await l.pipe("a\nb\n", "--model", "s");
+  assert.match(r.out, /outgrew the model/);
+  assert.equal(l.asked[1].body.model, "m-large");
+  assert.equal(l.asked.length, 2);
+});
+
+test("messages sent while it works go in one at a time, or all", async (t) => {
+  for (const [steering_mode, expected] of [
+    ["one-at-a-time", [1, 1]],
+    ["all", [2, 0]],
+  ]) {
+    let l = null;
+    const post = () => {
+      const desk = join(l.root, "state", l.state()[0]);
+      writeFileSync(join(desk, "mail-1"), "STEER-1");
+      writeFileSync(join(desk, "mail-2"), "STEER-2");
+    };
+    l = await set(t, { chat: { steering_mode } }, [
+      { calls: [read("greet.txt")], meanwhile: post },
+      { calls: [read("greet.txt")] },
+      { say: "DONE" },
+    ]);
+    await l.pipe("a\n");
+    const count = (k) =>
+      l.asked[k].body.messages.filter((m) => String(m.content).startsWith("STEER")).length;
+    assert.deepEqual([count(1), count(2) - count(1)], expected, steering_mode);
+  }
+});
+
+test("a helper is stopped when its time is up", async (t) => {
+  const l = await set(t, { task: { max_runtime_ms: 1000 } }, [
+    { calls: [["crew", { action: "start", tasks: [{ what: "look" }] }]] },
+    { calls: [["bash", { command: "sleep 2" }]] },
+    { say: "DONE" },
+  ]);
+  await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.equal(l.asked.length, 3, JSON.stringify(l.asked.map((a) => a.body.messages)).slice(-3000));
+  assert.match(
+    String(l.asked[2].body.messages.at(-1).content),
+    /time/i,
+    JSON.stringify(l.asked.map((a) => a.body.messages.slice(1))),
+  );
+});
+
+test("a handoff is kept on disk when asked, and a summary can come from a server of one's own", async (t) => {
+  const sent = [];
+  const server = createServer(async (req, res) => {
+    sent.push(JSON.parse((await req.setEncoding("utf8").toArray()).join("")));
+    res.end('{"summary":"FAR-SUMMARY"}');
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const compaction = {
+    threshold_tokens: 20,
+    keep_recent_tokens: 1,
+    method_order: ["remote"],
+    remote_endpoint: `http://127.0.0.1:${server.address().port}/compact`,
+  };
+  const far = await set(t, { compaction }, [{ say: "ONE" }, { say: "TWO" }]);
+  await far.pipe("a\nb\n");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].prompt, /ONE/);
+  assert.match(content(far.asked.at(-1).body), /FAR-SUMMARY/);
+
+  const kept = await set(
+    t,
+    {
+      compaction: {
+        threshold_tokens: 20,
+        keep_recent_tokens: 1,
+        method_order: ["handoff"],
+        handoff_save_to_disk: true,
+      },
+    },
+    [{ say: "ONE" }, { say: "HANDOFF" }, { say: "TWO" }],
+  );
+  await kept.pipe("a\nb\n");
+  const desk = join(kept.root, "state", kept.state()[0]);
+  const [file] = readdirSync(desk).filter((n) => n.startsWith("handoff-"));
+  assert.equal(readFileSync(join(desk, file), "utf8"), "HANDOFF");
+});
+
+test("a usage limit the server times is waited out, only when asked", async (t) => {
+  const limit = { status: 429, body: "usage limit", headers: { "retry-after-ms": "30" } };
+  for (const [wait_for_usage_reset, times] of [
+    [true, 2],
+    [false, 1],
+  ]) {
+    const retry = { max_delay_ms: 5, model_fallback: false, wait_for_usage_reset };
+    const l = await set(t, { retry }, [limit, { say: "LATER" }]);
+    await l.pipe("a\n");
+    assert.equal(l.asked.length, times);
+  }
+});
+
+test("with revert never, the model that stood in stays", async (t) => {
+  const retry = { fallback_chains: { m: ["spare"] }, fallback_revert: "never" };
+  const l = await set(t, { retry }, [{ status: 500 }, { say: "ONE" }, { say: "TWO" }]);
+  await l.pipe("a\n");
+  await l.pipe("b\n", "--resume", "last");
+  assert.equal(l.asked.at(-1).body.model, "spare");
+});
+
+test("a helper's budget can be set by kind, and ends without notice if told so", async (t) => {
+  const l = await set(
+    t,
+    { task: { agent_soft_request_budget: { task: 1 }, soft_request_budget_notice: false } },
+    [
+      { calls: [["crew", { action: "start", tasks: [{ what: "look" }] }]] },
+      { calls: [read("greet.txt")] },
+      { calls: [read("greet.txt")] },
+      { say: "DONE" },
+    ],
+  );
+  await l.pipe("a\n", "--helpers", "1");
+  assert.ok(!JSON.stringify(l.asked.map((a) => a.body)).includes("budget of 1"));
+  assert.match(content(l.asked.at(-1).body), /soft_request_budget/);
 });

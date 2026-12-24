@@ -1,0 +1,199 @@
+namespace agent
+
+// omp's flags for `chat`, `ask` and `run`. Some are ours by another name. Those
+// without an option of ours become settings or variables of a second start of
+// ourselves, which whatever we start in turn then has too.
+
+/// The same flag under our name.
+priv const RENAMED: [(str, str); 6] = [("--thinking", "--think"), ("--add-dir", "--add"), ("--max-cost", "--budget"), ("--warn-cost", "--warn"), ("--resume", "--resume"), ("--session", "--resume")]
+/// Flags that say something should be so: the part, the key and the value.
+priv const SWITCHES: [(str, str, str, str); 9] = [("--no-skills", "skills", "enabled", "false"), ("--no-context-files", "contextFiles", "enabled", "false"), ("--no-rules", "rules", "enabled", "false"), ("--no-lsp", "lsp", "enabled", "false"), ("--no-title", "chat", "titles", "\"false\""), ("--print-thoughts", "chat", "thoughts", "true"), ("--hide-thinking", "chat", "thoughts", "false"), ("--no-memory", "chat", "memory", "false"), ("--offline", "chat", "web", "false")]
+/// Flags whose value becomes a setting: the part, the key, and whether it is a list.
+priv const VALUED: [(str, str, str, bool); 10] = [("--skills", "skills", "includeSkills", true), ("--skill", "skills", "extra", true), ("--only-mcp", "mcp", "only", true), ("--models", "chat", "cycle", true), ("--append-system-prompt", "prompt", "append", true), ("--system-prompt-template", "prompt", "template", false), ("--smol", "modelRoles", "smol", false), ("--slow", "modelRoles", "slow", false), ("--plan", "modelRoles", "plan", false), ("--preset", "modelPreset", "modelPreset", false)]
+
+/// What is left for our own parser, and what a second start is to have.
+pub struct Start {
+    pub words: Vec<str>
+    pub env: Vec<(str, str)> = []
+}
+
+priv struct Turned9 { part: str, key: str, json: str, list: bool }
+
+priv fn minutes_of(t: str) -> u64 fails { Failed } {
+    let unit: u64 = if t.ends_with("h") { 3600 } else if t.ends_with("m") { 60 } else { 1 }
+    let digits: str = if t.ends_with("h") || t.ends_with("m") || t.ends_with("s") { t[0..t.len() - 1].clone() } else { t.clone() }
+    let n = std.num.parse_u64(digits) ?? fail Failed { why: "--max-time is such as 600, 10m or 1h" }
+    (n * unit + 59) / 60
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+/// One object for all the settings of this run, later ones winning.
+priv fn overlay_of(turned: [Turned9]) -> str {
+    let parts: Vec<str> = []
+    for t in turned { if !parts.contains(t.part) { parts.push(t.part.clone()) } }
+    let whole: Vec<str> = []
+    for p in parts {
+        let keys: Vec<str> = []
+        for t in turned { if t.part == p && !keys.contains(t.key) { keys.push(t.key.clone()) } }
+        let fields: Vec<str> = []
+        for k in keys {
+            let said: Vec<str> = []
+            let list = false
+            for t in turned { if t.part == p && t.key == k { said.push(t.json.clone()); list = t.list } }
+            if k == "request" && said.len() > 1 { fields.push("\"request\":{${std.text.join([x[1..x.len() - 1].clone() for x in said], ",")}}"); continue }
+            fields.push("${std.json.encode(k)}:${if list { "[${std.text.join(said, ",")}]" } else { said[said.len() - 1].clone() }}")
+        }
+        whole.push("${std.json.encode(p)}:{${std.text.join(fields, ",")}}")
+    }
+    if whole.is_empty() { "" } else { "{${std.text.join(whole, ",")}}" }
+}
+
+/// The settings of an overlay file: `{"part": {"key": value}}` or `"part.key"`.
+priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "--config: there is no file $path" }
+    let v = std.json.Value.parse(text) ?? fail Failed { why: "--config: $path is not JSON" }
+    for name in names_in(v) {
+        let inner = dig(v, [name.clone()])
+        let at = place(name, ".", 0)
+        if at is .Some(k) { out.push(Turned9 { part: name[0..k].clone(), key: name[k + 1..name.len()].clone(), json: inner.encode(), list: false }) } else if inner.is_object() {
+            for key in names_in(inner) { out.push(Turned9 { part: name.clone(), key: key.clone(), json: dig(inner, [key.clone()]).encode(), list: false }) }
+        } else { out.push(Turned9 { part: name.clone(), key: name.clone(), json: inner.encode(), list: false }) }
+    }
+}
+
+/// omp's flags, taken apart. Words we do not know stay where they are.
+pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if start_alias(args) is .Some(words) { return Start { words: words.clone() } }
+    if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
+    let chat = args[0] == "chat"
+    let words: Vec<str> = [args[0].clone()]
+    let env: Vec<(str, str)> = []
+    let turned: Vec<Turned9> = []
+    let provider: str = ""
+    let model: str = ""
+    let session: str = ""
+    let folder: str = ""
+    let key: str = ""
+    let no_tools = false
+    let tools: str = ""
+    let k: u64 = 1
+    while k < args.len() {
+        let word = args[k].clone()
+        k += 1
+        if word == "--" { words.push(word); while k < args.len() { words.push(args[k].clone()); k += 1 }; break }
+        let at: Option<u64> = if word.starts_with("--") { place(word, "=", 0) } else { .None }
+        let name: str = match at { .Some(n) => word[0..n].clone(), .None => word.clone() }
+        let joined: str = match at { .Some(n) => word[n + 1..word.len()].clone(), .None => "" }
+        let has = at is .Some(_)
+        if name == "--no-project" && args[0] == "render-system" { turned.push(Turned9 { part: "contextFiles", key: "enabled", json: "false", list: false }); continue }
+        let switched = false
+        for s in SWITCHES { if s.0 == name { turned.push(Turned9 { part: s.1.clone(), key: s.2.clone(), json: s.3.clone(), list: false }); switched = true } }
+        if switched {
+            if name == "--offline" { turned.push(Turned9 { part: "update", key: "notify", json: "\"off\"", list: false }) }
+            continue
+        }
+        // Ours is a switch; omp's also says which chat, as `--restore=ID`.
+        if name == "--restore" && has { words.push("--resume=$joined"); words.push("--restore"); continue }
+        if name == "--no-tools" { no_tools = true; continue }
+        if name == "--no-session" { words.push("--fleeting"); continue }
+        if name == "--continue" || word == "-c" { words.push("--resume=last"); continue }
+        if name == "--auto-approve" || name == "--yolo" { words.push("--approve=never"); continue }
+        let takes = one_of(["--config", "--provider", "--model", "--session-id", "--session-dir", "--api-key", "--cwd", "--max-time", "--approval-mode", "--mode", "--tools", "--output-schema", "--system-prompt", "--service-tier", "--prompt-cache-key", "--profile", "--export"], name)
+        let renamed: str = ""
+        for r in RENAMED { if r.0 == name || word == "-r" && r.0 == "--resume" { renamed = r.1.clone() } }
+        let valued = false
+        for v in VALUED { if v.0 == name { valued = true } }
+        if !takes && !valued && renamed.is_empty() { words.push(word); continue }
+        let value = joined.clone()
+        if !has {
+            if k >= args.len() { fail Failed { why: "$name takes a value" } }
+            value = args[k].clone()
+            k += 1
+        }
+        if !renamed.is_empty() { words.push("$renamed=$value"); continue }
+        for v in VALUED {
+            if v.0 != name { continue }
+            if name == "--skill" { turned.push(Turned9 { part: v.1.clone(), key: v.2.clone(), json: std.json.encode(absolute(value)), list: true }) } else if name == "--append-system-prompt" {
+                turned.push(Turned9 { part: v.1.clone(), key: v.2.clone(), json: std.json.encode(std.sys.Fs.read_text(value) ?? value.clone()), list: true })
+            } else if name == "--system-prompt-template" {
+                turned.push(Turned9 { part: v.1.clone(), key: v.2.clone(), json: std.json.encode(std.sys.Fs.read_text(value) ?? value.clone()), list: false })
+            } else if v.3 {
+                for one in std.text.split(value, ",") { turned.push(Turned9 { part: v.1.clone(), key: v.2.clone(), json: std.json.encode(std.text.trim(one)), list: true }) }
+            } else { turned.push(Turned9 { part: v.1.clone(), key: v.2.clone(), json: std.json.encode(value), list: false }) }
+            if name == "--plan" && chat { words.push("--planner=$value") }
+        }
+        match name {
+            "--config" => file_settings(value, mut turned)?,
+            "--provider" => provider = value,
+            "--model" => model = value,
+            "--session-id" => session = value,
+            "--session-dir" => { if (try std.sys.Fs.make_dir_all(value)) is .Err(_) { fail Failed { why: "--session-dir: cannot make $value" } }; folder = absolute(value) },
+            "--api-key" => key = value,
+            "--cwd" => words.push(if chat { value.clone() } else { "--dir=$value" }),
+            "--max-time" => words.push("--minutes=${minutes_of(value)?}"),
+            "--approval-mode" => {
+                let ours = match value { "always-ask" | "always-ask-cached" => "always", "write" => "changes", "yolo" => "never", _ => value.clone() }
+                words.push("--approve=$ours")
+            },
+            "--mode" => match value { "text" => {}, "json" | "rpc" => words.push("--json"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc or acp" } },
+            "--tools" => tools = value,
+            "--output-schema" => words.push("--schema=$value"),
+            "--system-prompt" => words.push("--system=$value"),
+            "--service-tier" => if value != "none" { turned.push(Turned9 { part: "chat", key: "request", json: "{\"service_tier\":${std.json.encode(value)}}", list: false }) },
+            "--prompt-cache-key" => turned.push(Turned9 { part: "chat", key: "request", json: "{\"prompt_cache_key\":${std.json.encode(value)}}", list: false }),
+            "--profile" => if chat { words.push("--profile=$value") } else { env.push(("AGENT_PROFILE", value.clone())) },
+            "--export" => return Start { words: ["sessions", "export", value.clone()] },
+            _ => {},
+        }
+    }
+    if !provider.is_empty() && model.is_empty() { fail Failed { why: "--provider goes with --model" } }
+    if !key.is_empty() {
+        let whose = if !provider.is_empty() { provider.clone() } else { match place(model, "/", 0) { .Some(n) => model[0..n].clone(), .None => "" } }
+        if whose.is_empty() { fail Failed { why: "--api-key goes with --provider, or a --model as provider/model: the key must not go to another" } }
+        env.push(("AGENT_RUN_KEY", key.clone()))
+        env.push(("AGENT_RUN_KEY_FOR", whose))
+    }
+    if !model.is_empty() { words.push("--model=${if provider.is_empty() { model } else { "$provider/$model" }}") }
+    if no_tools {
+        if tools.is_empty() { tools = "none" }
+        turned.push(Turned9 { part: "mcp", key: "only", json: "[]", list: false })
+        turned.push(Turned9 { part: "chat", key: "memory", json: "false", list: false })
+    }
+    if !tools.is_empty() { words.push("--tools=$tools") }
+    if !folder.is_empty() { env.push(("AGENT_STATE", folder.clone())) }
+    if !session.is_empty() {
+        if session.contains("/") || session.starts_with(".") { fail Failed { why: "--session-id is a name, not a path" } }
+        // One there is is opened; else a chat that ends in this id is started.
+        let had: str = ""
+        for e in std.sys.Fs.list(if folder.is_empty() { std.path.parent(desk_of("x")) ?? "." } else { folder }) ?? [] {
+            if e.name.starts_with("chat-") && e.name.ends_with("-$session") { had = e.name.clone() }
+        }
+        if had.is_empty() { env.push(("AGENT_SESSION_ID", session.clone())) } else { words.push("--resume=$had") }
+    }
+    let overlay = overlay_of(turned)
+    if !overlay.is_empty() { env.push(("AGENT_OVERLAY", overlay)) }
+    Start { words, env }
+}
+
+/// Starts ourselves again with the variables of this run, and waits for it.
+pub fn start_again(me: str, s: Start) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command(me)
+    for w in s.words { std.sys.arg(mut cmd, w) }
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() {
+        let replaced = false
+        for n in s.env { if n.0 == v.0 { replaced = true } }
+        if !replaced { env.push("${v.0}=${v.1}") }
+    }
+    for n in s.env { env.push("${n.0}=${n.1}") }
+    cmd.env = .Some(env)
+    // Ctrl-C is for the one that runs; we only wait for it.
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    let code: u8 = match (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })) {
+        .Ok(child) => match (try (move child).close()) { .Ok(out) => match out.status { .Code { code } => code, _ => 1 }, .Err(_) => 1 },
+        .Err(_) => { std.sys.Stdio.eprintln("agent: cannot start $me"); 1 },
+    }
+    code
+}

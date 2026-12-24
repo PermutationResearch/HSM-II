@@ -55,11 +55,24 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
             m.save_talk(messages)?
             m.note_used(used - std.num.min(freed, used))
             if m.used() <= m.room { return true }
-        } else if method == "soft" || method == "handoff" {
+        } else if method == "soft" || method == "handoff" || method == "remote" && !m.how.room.endpoint.is_empty() {
             if m.sum_up_alone(mut messages, mut v)? { return true }
         }
     }
     false
+}
+
+/// Makes room while the chat waits (compaction.idle_method_order).
+pub fn Talk.idle_room(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    for method in t.mind.how.room.idle_methods {
+        if method == "shake" && t.kept.engine is .Local {
+            if shake(mut t.messages, t.mind.how.room.keep * 4, t.shop.scratch) == 0 { continue }
+            v.say("${DIM}moved old results into files to save room$OFF\n")?
+            t.mind.save_talk(t.messages)?
+            return
+        }
+        if method == "soft" || method == "handoff" { t.compact("", mut v)?; return }
+    }
 }
 
 /// A handoff from the model that plans to a cheaper one that does the work.

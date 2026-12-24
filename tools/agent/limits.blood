@@ -41,6 +41,8 @@ pub fn Talk.pace(mut t: Talk, word: str, v: View) needs { Machine, std.sys.Stdio
     let claude = t.mind.choice()?.place.tongue is .Claude
     let said = match word {
         "/fast" if claude => { t.mind.ask_with("speed", .Some("\"fast\"")); "fast, for twice the price; some models refuse it" },
+        "/ultrafast" if claude => { t.mind.ask_with("speed", .Some("\"fast\"")); "fast; Claude has nothing faster" },
+        "/ultrafast" => { t.mind.ask_with("service_tier", .Some("\"ultrafast\"")); "ultrafast, where the server has that; else use /fast" },
         "/fast" => { t.mind.ask_with("service_tier", .Some("\"priority\"")); "fast, where the server has that; it costs more than we count" },
         "/slow" if claude => fail Failed { why: "Claude has no slower and cheaper way for a chat" },
         "/slow" => { t.mind.ask_with("service_tier", .Some("\"flex\"")); "slow and cheaper, where the server has that" },

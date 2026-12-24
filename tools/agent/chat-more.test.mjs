@@ -294,19 +294,12 @@ test("the list of steps is shown; notes and the rest of the desk are out of the 
   const l = await lab(t, [
     {
       calls: [
-        [
-          "todo",
-          {
-            items: [
-              { text: "dig", state: "done" },
-              { text: "plant", state: "doing" },
-            ],
-          },
-        ],
+        ["todo", { op: "init", items: ["dig", "plant"] }],
+        ["todo", { op: "done", task: "dig" }],
       ],
     },
-    { calls: [["notes", { add: "remember me" }]] },
-    { calls: [["notes", {}]] },
+    { calls: [["context_notes", { text: "- remember me\n" }]] },
+    { calls: [["context_notes", {}]] },
     { calls: [["bash", { command: "echo x > $TMPDIR/../leaves.json" }]] },
   ]);
   const r = await l.pipe("a\n/todo\n");
@@ -351,12 +344,12 @@ test("a second model looks at every change once", async (t) => {
   assert.ok(readdirSync(join(l.root, "state")).length > 0);
 });
 
-test("thoughts are shown when asked for", async (t) => {
+test("thoughts are shown, unless hidden", async (t) => {
   const l = await lab(t, [
     { think: "HIDDEN", say: "one" },
     { think: "MUSING on\n\u0007it", say: "two" },
   ]);
-  const r = await l.pipe("a\n/thoughts\nb\n");
+  const r = await l.pipe("/thoughts\na\n/thoughts\nb\n");
   assert.ok(!r.out.includes("HIDDEN"));
   assert.match(r.out, /MUSING on\nit\n[^]*two/);
 });

@@ -139,7 +139,7 @@ pub fn next_post(folder: str) -> Option<str> needs { std.sys.Fs } {
     .Some(text)
 }
 
-priv fn has_post(folder: str) -> bool needs { std.sys.Fs } {
+pub fn has_post(folder: str) -> bool needs { std.sys.Fs } {
     for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with("mail-") { return true } }
     false
 }
@@ -156,6 +156,9 @@ priv fn at_work(folder: str) -> bool needs { Machine } {
     let sent = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(folder, "sent")) ?? "0") ?? 0
     Posix.alive(s.pid) && (s.state == "working" || has_post(folder)) || has_post(folder) && Posix.alive(sent.to_i32())
 }
+
+/// Whether the helper of this name is still at work.
+pub fn Shop.crew_working(s: Shop, name: str) -> bool needs { Machine } { at_work(std.path.join(s.crew_folder(), name)) }
 
 pub fn Shop.crew_names(s: Shop) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
@@ -446,7 +449,9 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     let desk = std.sys.Fs.resolve(folder)?
     let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tools: h.tools.clone(), owner: Posix.pid(), helpers: Helpers { me: me.clone() } }
     let how = ways_at(h.root)
-    how.soft = tasking(h.root).soft
+    let limits = tasking(h.root)
+    how.soft = match dig(limits.budgets, [if h.kind.is_empty() { "task" } else { h.kind.clone() }]).as_f64() { .Some(n) => n.to_u64(), .None => limits.soft }
+    how.unannounced = !limits.notice
     let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone(), how }
     // What the chat loaded guards the helper, too.
     ext_join(desk, std.path.parent(std.path.parent(desk) ?? desk) ?? desk, h.root, "task")?

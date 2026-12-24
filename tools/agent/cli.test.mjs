@@ -180,7 +180,7 @@ test("commands end: on time, when flooding, and with what they started", (t) => 
     sh("exit 3"),
   ]);
   assert.match(r[0].text, /stopped after 1 seconds/);
-  assert.match(r[1].text, /more than 8 MB/);
+  assert.match(r[1].text, /more than 64 MB/);
   assert.ok(r[1].text.length < 40_000);
   assert.deepEqual(r[2], { bad: false, text: "now\n" });
   assert.match(r[3].text, /exit 3/);
@@ -192,7 +192,7 @@ test("commands end: on time, when flooding, and with what they started", (t) => 
 test("all of a long output can be read afterwards", (t) => {
   const l = lab(t);
   const [long] = tools(l, [sh("seq 20000")]);
-  assert.match(long.text, /characters left out/);
+  assert.match(long.text, /bytes left out/);
   const path = /all of it is in (\S+)\]/.exec(long.text)?.[1];
   const [middle] = tools(l, [sh(`sed -n 10000p '${path}'`)]);
   assert.equal(middle.text.trim(), "10000");

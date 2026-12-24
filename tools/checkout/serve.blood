@@ -1,0 +1,275 @@
+namespace checkout
+
+// The server: NFS on 127.0.0.1 for the mounts, the FUSE mounts where there are
+// some, and a Unix socket beside the records for the commands that control it. One thread; a request is answered
+// before the next is read.
+
+priv const LISTEN: u64 = 1000000001
+priv const CONTROL: u64 = 1000000002
+priv const LAST: u32 = 2147483648
+
+struct Conn { inbox: std.bytes.Bytes, record: std.bytes.Bytes }
+
+pub fn Places.serve_dir(p: Places) -> str { std.path.join(p.state, "serve") }
+
+priv fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+/// Sends a line to the server and gives its answer; nothing if none is there.
+pub fn Places.control(p: Places, line: str) -> Option<str> needs { Disk } {
+    ask_socket(std.path.join(p.serve_dir(), "sock"), line)
+}
+
+pub fn random_u64() -> u64 needs { std.sys.Random } fails { Refused } {
+    let bytes = try std.sys.Random.bytes(8)
+    match bytes { .Ok(b) => std.bytes.load_u64_be(b.view_of(), 0), .Err(_) => fail Refused { why: "no random bytes to be had" } }
+}
+
+pub fn random_name() -> str needs { std.sys.Random } fails { Refused } {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(random_u64()?, 16, .Lower)
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Answers one request read from a connection.
+priv fn Share.answer(mut s: Share, p: Places, record: std.bytes.Bytes) -> std.bytes.Bytes needs { Disk, std.sys.Stdio } {
+    let a = Xdr { data: record.view_of().to_vec(), at: 0 }
+    let out = std.bytes.Bytes.new()
+    // The length goes here when it is known.
+    out.push_u32_be(0)
+    try {
+        let xid = a.u32()?
+        let kind = a.u32()?
+        let _ = a.u32()?
+        let program = a.u32()?
+        let version = a.u32()?
+        let proc = a.u32()?
+        for _ in 0..2 {
+            let _ = a.u32()?
+            let _ = a.opaque()?
+        }
+        put_u32(mut out, xid)
+        put_u32(mut out, 1)
+        put_u32(mut out, 0)
+        put_u32(mut out, 0)
+        put_u32(mut out, 0)
+        let mark = out.len()
+        put_u32(mut out, 0)
+        if kind != 0 || (program != 100003 && program != 100005) { std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, 1) }
+        else if version != 3 || (program == 100005 && proc > 5) || (program == 100003 && proc > 21) { std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, 3) }
+        else if program == 100003 {
+            try { s.nfs(proc, mut a, mut out)? } catch {
+                Garbled {} => {
+                    out.truncate(mark)
+                    put_u32(mut out, 4)
+                },
+            }
+        } else if proc == 1 {
+            s.mount_request(p, a.text()?, mut out)
+        } else if proc == 2 || proc == 5 {
+            put_bool(mut out, false)
+        }
+    } catch { Garbled {} => std.sys.Stdio.eprintln("a request that is not one") }
+    let n = out.len() - 4
+    std.bytes.store_u32_be_slice(mut out.slice_mut(0, 4), 0, LAST + n.to_u32())
+    out
+}
+
+/// `MNT` of `/NAME/TICKET`. A ticket is left by `mount` and works once.
+priv fn Share.mount_request(mut s: Share, p: Places, path: str, mut out: std.bytes.Bytes) needs { Disk, std.sys.Stdio } {
+    let parts = [part.clone() for part in std.text.split(path, "/") if !part.is_empty()]
+    let code: u32 = 13
+    if parts.len() == 2 && is_name(parts[1]) {
+        let ticket = std.path.join(s.tickets, parts[1])
+        try {
+            let what = std.sys.Fs.read_text(ticket)?
+            std.sys.Fs.remove(ticket)?
+            // A ticket for `ro:NAME` gives NAME and takes no changes.
+            if what == parts[0] || what == "ro:${parts[0]}" {
+                let x = p.export(parts[0])?
+                x.read_only = what != parts[0]
+                s.next += 1
+                let id = s.next
+                put_u32(mut out, 0)
+                let h = std.bytes.Bytes.new()
+                put_u64(mut h, s.nonce)
+                put_u32(mut h, id)
+                put_u64(mut h, 1)
+                put_opaque(mut out, h.view_of())
+                put_u32(mut out, 1)
+                put_u32(mut out, 1)
+                s.exports.insert(id, x)
+                return
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("cannot mount $path: ${kind.message()}"),
+            std.Malformed { .. } => {},
+            Refused { why, .. } => std.sys.Stdio.eprintln("cannot mount $path: $why"),
+        }
+    }
+    put_u32(mut out, code)
+}
+
+@derive(std.Json)
+pub struct Status { pub port: u16, pub pid: u64, pub exports: Vec<str>, pub cached: u64, pub limit: u64 }
+
+/// One control line; false ends the server.
+priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, port: u16) -> (str, bool) needs { Disk, std.sys.Stdio } {
+    let words = std.text.split(std.text.trim(line), " ")
+    if words[0] == "status" {
+        let names: Vec<str> = []
+        for id in s.exports.keys_view() { if s.exports.get_view(id) is .Some(x) { names.push(x.name.clone()) } }
+        for fd in devices.keys_view() { if devices.get_view(fd) is .Some(f) { names.push(f.x.name.clone()) } }
+        return (std.json.encode(Status { port, pid: Mac.getpid().to_i64().to_u64(), exports: names, cached: s.cache.bytes, limit: s.cache.limit }), true)
+    }
+    // Commands that read a checkout's folder ask for what is held first, and
+    // nothing stays held past a change to the server. Asking how it is changes
+    // nothing.
+    if words[0] != "status" { s.cache.held.flush_all() }
+    if words[0] == "flush" { return ("ok", true) }
+    if words[0] == "stop" { return ("ok", false) }
+    if words[0] == "limit" && words.len() == 2 {
+        let n: Option<u64> = try std.num.parse_u64(words[1])
+        if n is .Some(bytes) {
+            s.cache.limit = bytes
+            s.cache.trim()
+            return ("ok", true)
+        }
+    }
+    if words[0] == "drop" && words.len() == 2 {
+        for id in s.exports.keys_view().to_vec() { if s.exports.get_view(id) is .Some(x) && x.name == words[1] { let _ = s.exports.remove(id) } }
+        // Closing its device ends what a FUSE mount of it still answers.
+        for fd in devices.keys_view().to_vec() {
+            let f = devices.shift_remove(fd) ?? continue
+            if f.x.name != words[1] { devices.insert(fd, move f); continue }
+            close_fd(f.dev)
+        }
+        return ("ok", true)
+    }
+    ("unknown request: $line", true)
+}
+
+/// `fuse<tab>WHAT<tab>FOLDER`: mounts it by FUSE, to be answered from here.
+priv fn mount_here(p: Places, line: str, mut poll: std.sys.Poller, mut devices: Map<i32, Fused>) -> str needs { Disk, std.sys.Poll } {
+    let words = std.text.split(line, "\t")
+    if words.len() != 3 { return "not a mount request" }
+    try {
+        let x = p.export(words[1])?
+        x.read_only = words[1].starts_with("snap:")
+        let dev = mount_fuse(words[2], words[1], x.closed())?
+        let fd = std.os.into_raw(move dev)
+        std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+        devices.insert(fd, Fused { dev: fd, x, listings: Map.new() })
+        "ok"
+    } catch {
+        Refused { why, .. } => why.clone(),
+        std.sys.IoError { kind, .. } => kind.message(),
+    }
+}
+
+/// Serves until told to stop.
+pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let dir = p.serve_dir()
+    if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
+    let lock = hold(std.path.join(dir, "lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let sock = std.path.join(dir, "sock")
+    if sock.len() > 103 { fail Refused { why: "the path of the state folder is too long for a socket: $sock" } }
+    if kind_of(sock) is .Some(_) { std.sys.Fs.remove(sock)? }
+    for sub in ["tickets", "cache"] { folder(std.path.join(dir, sub))? }
+    let tcp = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move tcp)
+    let port = std.sys.Net.local_port(tcp)?
+    let unix = std.sys.Unix.listen(sock, 16)?
+    defer std.sys.Net.close_quiet(move unix)
+    let share = Share {
+        exports: Map.new(), next: 0, nonce: random_u64()?, uid: Mac.getuid(), gid: Mac.getgid(),
+        cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache"), held: Unwritten.none(p.write_memory) },
+        tickets: std.path.join(dir, "tickets"), state: p.state.clone(),
+    }
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, tcp.borrow(), std.sys.Token { raw: LISTEN }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poll, unix.borrow(), std.sys.Token { raw: CONTROL }, std.sys.Interest.of(.Readable))?
+    std.sys.Stdio.eprintln("serving on 127.0.0.1:$port")
+    let conns: Map<i32, Conn> = Map.new()
+    let devices: Map<i32, Fused> = Map.new()
+    // The largest request the kernel sends over FUSE.
+    let buffer: Vec<u8> = [0u8 for _ in 0..1052672]
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let running = true
+    while running {
+        // While something is held, wake in time to write it out.
+        let waited: Option<u64> = if share.cache.held.bytes == 0 { .None } else { .Some(std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64()) }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, waited)?
+        if share.cache.held.bytes > 0 && now_ns() - share.cache.held.since >= HELD_FOR { share.cache.held.flush_all() }
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token == LISTEN || token == CONTROL {
+                let got = try {
+                    let client = if token == LISTEN { std.sys.Net.accept(tcp)? } else { std.sys.Unix.accept(unix)? }
+                    if token == LISTEN {
+                        let fd = std.os.into_raw(move client)
+                        std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+                        conns.insert(fd, Conn { inbox: std.bytes.Bytes.new(), record: std.bytes.Bytes.new() })
+                    } else {
+                        defer std.sys.Net.close_quiet(move client)
+                        let line = std.bytes.Bytes.new()
+                        let _ = std.sys.Net.recv_upto(client, mut line, 4096)?
+                        let text = line.to_str() catch { std.Malformed { .. } => "" }
+                        let done = if text.starts_with("fuse\t") { (mount_here(p, std.text.trim(text), mut poll, mut devices), true) } else { share.command(mut devices, text, port) }
+                        std.sys.Net.send(client, done.0)?
+                        running = done.1
+                    }
+                }
+                if got is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }
+                continue
+            }
+            let fd = token.to_i32()
+            if devices.shift_remove(fd) is .Some(f) {
+                if f.serve_one(mut share.cache, mut buffer) {
+                    devices.insert(fd, move f)
+                } else {
+                    let gone = try std.sys.Poll.deregister(mut poll, fd)
+                    if gone is .Err(_) {}
+                    close_fd(f.dev)
+                }
+                continue
+            }
+            let c = conns.shift_remove(fd) ?? continue
+            let f = std.os.from_raw(fd)
+            let open = false
+            let got = try {
+                if std.sys.Net.recv_upto(f, mut c.inbox, 1048576)? > 0 {
+                    while c.inbox.len() >= 4 {
+                        let marker = std.bytes.load_u32_be(c.inbox.view_of(), 0)
+                        let n = (marker % LAST).to_u64()
+                        if n > 4000000 { fail std.sys.io(std.sys.IoKind.Invalid, "record") }
+                        if c.inbox.len() < 4 + n { break }
+                        c.record.push_bytes(c.inbox.view_of()[4..4 + n])
+                        c.inbox.consume(4 + n)
+                        if marker >= LAST {
+                            std.sys.Net.send(f, share.answer(p, c.record).view_of())?
+                            c.record.clear()
+                        }
+                    }
+                    open = true
+                }
+            }
+            if got is .Err(_) { open = false }
+            if open {
+                let _ = std.os.into_raw(move f)
+                conns.insert(fd, move c)
+            } else {
+                let gone = try std.sys.Poll.deregister(mut poll, fd)
+                if gone is .Err(_) {}
+                std.sys.Net.close_quiet(move f)
+            }
+        }
+    }
+    share.cache.held.flush_all()
+    for fd in conns.keys_view().to_vec() { close_fd(fd) }
+    std.sys.Fs.remove(sock)?
+}

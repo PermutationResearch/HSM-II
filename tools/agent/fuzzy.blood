@@ -1,0 +1,80 @@
+namespace agent
+
+// Finding the text an edit means: as written, then with other indentation,
+// then, with `edit.fuzzyMatch`, the one place that is nearly the same.
+
+/// The edit distance, or more than `most` as `most + 1`.
+pub fn distance(a: str, b: str, most: u64) -> u64 {
+    let n = a.len()
+    let m = b.len()
+    if (if n > m { n - m } else { m - n }) > most { return most + 1 }
+    let far = most + 1
+    let row: Vec<u64> = []
+    for j in 0..m + 1 { row.push(std.num.min(j, far)) }
+    for i in 1..n + 1 {
+        // Only the cells near the diagonal can stay within `most`.
+        let from = if i > most { i - most } else { 1 }
+        let to = std.num.min(m, i + most)
+        let corner = row[from - 1]
+        row[from - 1] = if from == 1 { std.num.min(i, far) } else { far }
+        let best = row[from - 1]
+        for j in from..to + 1 {
+            let cost = if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }
+            let next = std.num.min(corner + cost, std.num.min(row[j] + 1, row[j - 1] + 1))
+            corner = row[j]
+            row[j] = std.num.min(next, far)
+            best = std.num.min(best, row[j])
+        }
+        if best > most { return far }
+    }
+    row[m]
+}
+
+priv fn trimmed_lines(lines: [str]) -> str { std.text.join([std.text.trim(l) for l in lines], "\n") }
+
+/// The only run of lines whose text, without the spaces around each line, is at
+/// least `threshold` the same as `old`.
+pub fn alike_place(text: str, old: str, threshold: f64) -> Option<(u64, u64, str)> {
+    let have = std.text.split(text, "\n")
+    let want = std.text.split(std.text.trim_matches(old, "\n"), "\n")
+    let goal = trimmed_lines(want)
+    if goal.len() < 8 || goal.len() > 4_000 || want.len() > have.len() { return .None }
+    let most = ((1.0 - threshold) * goal.len().to_f64()).to_u64()
+    let found: Option<(u64, u64, str)> = .None
+    let at: u64 = 0
+    for i in 0..have.len() {
+        if i + want.len() <= have.len() {
+            let here = trimmed_lines(have[i..i + want.len()])
+            if distance(here, goal, most) <= most {
+                if found is .Some(_) { return .None }
+                let len: u64 = 0
+                for k in 0..want.len() { len += have[i + k].len() + 1 }
+                let deeper = have[i].len() - std.text.trim_start(have[i]).len()
+                let less = want[0].len() - std.text.trim_start(want[0]).len()
+                found = .Some((at, at + len - 1, if deeper > less { have[i][0..deeper - less].clone() } else { "" }))
+            }
+        }
+        at += have[i].len() + 1
+    }
+    found
+}
+
+/// The start and end of the lines that stand for `old`, and how much deeper
+/// they are there.
+pub fn Shop.near_place(s: Shop, text: str, old: str) -> Option<(u64, u64, str)> needs { std.sys.Fs, std.sys.Env } {
+    let env = std.sys.Env.var("PI_EDIT_FUZZY") ?? ""
+    let on = if env.is_empty() || env == "auto" { knob_on(s.root, "edit", "fuzzyMatch", true) } else { env != "0" && env != "false" }
+    if !on { return .None }
+    if loose_place(text, old) is .Some(p) { return .Some(p) }
+    let given = std.num.parse_f64(std.sys.Env.var("PI_EDIT_FUZZY_THRESHOLD") ?? "") ?? knob_number(s.root, "edit", "fuzzyThreshold", 0.95)
+    alike_place(text, old, std.num.clamp(given, 0.5, 1.0))
+}
+
+/// `old` for `new` in `text`: at its exact place, or at the only near one.
+pub fn Shop.replaced(s: Shop, text: str, old: str, new: str, all: bool, path: str) -> (str, u64) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let found = std.text.count(text, old)
+    if found > 1 && !all { fail Failed { why: "`old` occurs $found times in $path; add lines around it, or set `all`" } }
+    if found > 0 { return (std.text.replace(text, old, new), found) }
+    let (from, to, more) = s.near_place(text, old) ?? fail Failed { why: near(text, old) }
+    ("${text[0..from]}${deepened(new, more)}${text[to..text.len()]}", 1)
+}

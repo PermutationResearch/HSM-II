@@ -50,13 +50,19 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     if me.fallen() is .Some(other) { me.model = other }
     me.others = me.chain_of(m.others)?
     let pruned_from: u64 = 0
-    if me.how.room.on && me.used() > me.room { me.make_room(s, mut messages, mut v)? }
+    if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
+    if shorten(mut messages) { me.save_talk(messages)? }
+    if me.changed_orders(messages) is .Some(note) {
+        append(kept, "$note\n")?
+        messages.push(note)
+    }
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
     let tools: str = "${s.functions(far)}${context_offer(s)}"
     let turning = Turning {}
+    let reminded = false
     let total = Usage {}
     let retried = false
     let rounds = Rounds {}
@@ -67,17 +73,18 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     for _ in 0..MOST_CALLS {
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
-        shorten(mut messages)
+        if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         if Addons.on() { tools = "${s.functions(far)}${context_offer(s)}" }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
+        let (going, offered) = me.as_begun(mut messages, tools)
         let got = if ext_hears(m.desk, "context") {
-            let all: Vec<str> = [std.json.encode(x) for x in messages]
+            let all: Vec<str> = [std.json.encode(x) for x in going]
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
             let sent: Vec<str> = []
             for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
-            try me.stream(if sent.is_empty() { messages } else { sent }, tools, me.others.len() > 0, mut v)
-        } else { try me.stream(messages, tools, me.others.len() > 0, mut v) }
+            try me.stream(if sent.is_empty() { going } else { sent }, offered, me.others.len() > 0, mut v)
+        } else { try me.stream(going, offered, me.others.len() > 0, mut v) }
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }
@@ -144,6 +151,14 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             if dig(r, ["content"]).as_str() is .Some(new) { a.said = new.clone() }
         }
         if ext_hears(m.desk, "message_end") { let _ = ext_emit(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
+        if !a.halted && a.calls.is_empty() && !turning.goal.is_empty() && !reminded {
+            reminded = true
+            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n{\"role\":\"user\",\"content\":${std.json.encode("<system-warning>You are in an active checkpoint. You MUST call rewind with your investigation findings before yielding.</system-warning>")}}"
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
         if a.halted || a.calls.is_empty() {
             let _ = ext_emit(m.desk, "turn_end", "{}")?
             let said = if a.said.is_empty() { "[stopped]" } else { a.said.clone() }
@@ -171,7 +186,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if sound is .Ok(_) {
-                    let went = if c.function.name == "context" && s.may_use("context") { try turning.hear(c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
+                    let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.result(c.function.name, text)?
@@ -335,7 +350,8 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
                 let r = m.how.retry
                 if !(walk && r.walks(e.why) && !(signed && !r.walk_on_limit && usage_limit(e.why))) && r.on && tries < r.most && passing(e.why) {
                     let ms = wait ?? backoff(r.base_ms, tries + 1)
-                    if r.most_ms > 0 && ms > r.most_ms { fail Failed { why: "${e.why}\nthe server asks to wait ${ms / 1000} s, longer than retry.max_delay_ms allows" } }
+                    // A wait the server timed itself may outlast the cap, if asked for.
+                    if r.most_ms > 0 && ms > r.most_ms && !(r.wait_reset && wait is .Some(_) && usage_limit(e.why)) { fail Failed { why: "${e.why}\nthe server asks to wait ${ms / 1000} s, longer than retry.max_delay_ms allows" } }
                     tries += 1
                     ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
                     v.say("${DIM}the server failed; trying again ($tries of ${r.most}) in ${ms} ms$OFF\n")?

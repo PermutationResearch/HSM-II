@@ -1,0 +1,220 @@
+namespace checkout
+
+/// Kinds of node, numbered as NFS numbers them.
+pub const FILE: u32 = 1
+pub const DIR: u32 = 2
+pub const LINK: u32 = 5
+
+/// One file, folder or link as it is now.
+pub struct Node {
+    pub kind: u32
+    pub mode: u32
+    pub size: u64
+    pub mtime: i64
+    pub ctime: i64
+    /// Where it is on disk; empty if it is only in Git.
+    pub disk: str
+    /// Its Git blob, if it is only there.
+    pub oid: str
+    /// In the writable layer.
+    pub own: bool
+}
+
+/// What one mount shows: a writable folder over a Git tree that is only read.
+/// A plain checkout is all folder, a snapshot all tree, a lazy checkout both.
+pub struct Export {
+    pub name: str
+    /// Nothing is changed, whatever the one who mounted asks for.
+    pub read_only: bool
+    /// The writable folder; empty if nothing can be written.
+    pub upper: str
+    /// The Git store the blobs are in.
+    pub store: str
+    pub tree: Map<str, Node>
+    pub kids: Map<str, Vec<str>>
+    /// Paths of what is below that were removed, and the file they are kept in.
+    pub gone: Map<str, bool>
+    pub gone_file: str
+    /// Folders and files below that are read from disk, and the rules that
+    /// keep paths in them out.
+    /// Blobs not fetched yet are on another machine.
+    pub linked: bool
+    pub borrowed: Vec<Borrow>
+    pub rules: Vec<Rule>
+    /// Node ids, which file handles hold, both ways.
+    pub paths: Vec<str>
+    pub ids: Map<str, u64>
+    /// Files named `._` that the source tracks, where there is no tree to say.
+    pub kept: Map<str, bool>
+    /// Paths removed or renamed away, whose `._` file may still be there or
+    /// come, and the file those that had one are kept in; empty for none.
+    pub dropped: Map<str, bool>
+    pub dropped_file: str
+}
+
+pub fn Export.empty(name: str, upper: str, store: str) -> Export {
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), kept: Map.new(), dropped: Map.new(), dropped_file: "" }
+}
+
+pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
+
+pub fn join(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else if name.is_empty() { dir.clone() } else { "$dir/$name" } }
+
+pub fn parent_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+/// Records that `path` is one of its folder's names below.
+pub fn Export.below(mut e: Export, path: str, node: Node) {
+    let above = parent_of(path)
+    let names = e.kids.shift_remove(above) ?? Vec.new<str>()
+    let name = std.path.file_name(path) ?? path.clone()
+    if !names.contains(name) { names.push(name.clone()) }
+    e.kids.insert(above.clone(), names)
+    e.tree.insert(path.clone(), node.clone())
+}
+
+pub fn Export.node_id(mut e: Export, path: str) -> u64 {
+    if path.is_empty() { return 1 }
+    if e.ids.lookup(path) is .Some(id) { return id }
+    e.paths.push(path.clone())
+    let id = e.paths.len()
+    e.ids.insert(path.clone(), id)
+    id
+}
+
+/// Whether what is below at `path` was removed.
+priv fn Export.hidden(e: Export, path: str) -> bool {
+    let part = path.clone()
+    while !part.is_empty() {
+        if e.gone.contains(part) { return true }
+        part = parent_of(part)
+    }
+    false
+}
+
+pub fn on_disk(path: str, own: bool) -> Option<Node> needs { Disk } {
+    let s = try std.sys.Fs.lstat(path)
+    if s is .Ok(st) {
+        let kind = match st.kind { .File => FILE, .Dir => DIR, .Symlink => LINK, .Other => 0 }
+        if kind == 0 { return .None }
+        return .Some(Node { kind, mode: st.mode.to_u64().to_u32() % 4096, size: st.len, mtime: st.modified.ns, ctime: st.changed.ns, disk: path.clone(), oid: "", own })
+    }
+    .None
+}
+
+/// The node below the writable folder, if it is still there.
+priv fn Export.under(e: Export, path: str) -> Option<Node> needs { Disk } {
+    if e.hidden(path) { return .None }
+    if e.tree.get_view(path) is .Some(found) { return .Some(found.to_owned()) }
+    .None
+}
+
+/// Where a borrowed `path` is on disk, and whether paths in it can be hidden.
+priv fn Export.source(e: Export, path: str) -> Option<(str, bool)> {
+    for b in e.borrowed {
+        if path == b.path { return .Some((b.from.clone(), b.hide)) }
+        if path.starts_with("${b.path}/") { return .Some(("${b.from}${path[b.path.len()..path.len()]}", b.hide)) }
+    }
+    .None
+}
+
+/// The borrowed node at `path`, if there is one that may be shown.
+pub fn Export.lent(e: Export, path: str) -> Option<Node> needs { Disk } {
+    if e.hidden(path) { return .None }
+    let at = e.source(path) ?? return .None
+    let found = on_disk(at.0, false) ?? return .None
+    if at.1 && class_of(e.rules, path, found.kind == DIR) == "hidden" { return .None }
+    .Some(found.clone())
+}
+
+pub fn Export.find(e: Export, path: str) -> Option<Node> needs { Disk } {
+    if !e.upper.is_empty() && on_disk(join(e.upper, path), true) is .Some(n) { return .Some(n.clone()) }
+    if path.is_empty() { return .Some(Node { kind: DIR, mode: 493, size: 0, mtime: 0, ctime: 0, disk: "", oid: "", own: false }) }
+    if e.source(path).is_some() { return e.lent(path) }
+    e.under(path)
+}
+
+/// macOS keeps what a file system over the network cannot hold, such as
+/// extended attributes, in a file `._X` beside `X`. It reads them by name, but
+/// they are not part of the files: in `.git` they even look like packs.
+pub fn Export.side(e: Export, path: str) -> bool needs { Disk } {
+    let name = std.path.file_name(path) ?? return false
+    if name.len() < 3 || !name.starts_with("._") || e.tree.contains(path) || e.kept.contains(path) { return false }
+    let node = e.find(path) ?? return false
+    if !node.own || node.kind != FILE || !apple_double(node.disk) { return false }
+    // A name that only happens to start this way is a file like any other.
+    let beside = join(parent_of(path), name[2..name.len()].clone())
+    e.tree.contains(beside) || e.gone.contains(beside) || e.dropped.contains(beside) || e.find(beside).is_some()
+}
+
+/// Whether the file starts as AppleDouble does.
+priv fn apple_double(path: str) -> bool needs { Disk } {
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    let got = try std.sys.Fs.read_at(fd, 0, 4, mut head)
+    got is .Ok(_) && head.len() == 4 && std.bytes.load_u32_be(head.view_of(), 0) == 333319
+}
+
+/// The names in a folder, as one who lists it sees them.
+pub fn Export.names(e: Export, dir: str) -> Vec<str> needs { Disk } {
+    [name.clone() for name in e.all_names(dir) if !e.side(join(dir, name))]
+}
+
+/// Those and the `._` files that are not shown.
+pub fn Export.all_names(e: Export, dir: str) -> Vec<str> needs { Disk } {
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    if !e.upper.is_empty() { add_listed(join(e.upper, dir), mut out, mut seen) }
+    if e.kids.get_view(dir) is .Some(names) {
+        for name in names.to_owned() {
+            if !seen.contains(name) && !e.hidden(join(dir, name)) { out.push(name.clone()); seen.insert(name.clone(), true) }
+        }
+    }
+    // What is borrowed here, and what a borrowed folder holds.
+    for b in e.borrowed {
+        let name = std.path.file_name(b.path) ?? continue
+        if parent_of(b.path) == dir && !seen.contains(name) && e.lent(b.path).is_some() { out.push(name.clone()); seen.insert(name.clone(), true) }
+    }
+    if e.source(dir) is .Some(at) {
+        let held: Vec<str> = []
+        add_listed(at.0, mut held, mut seen)
+        for name in held { if e.lent(join(dir, name)).is_some() { out.push(name.clone()) } }
+    }
+    out.sort()
+    out
+}
+
+priv fn add_listed(path: str, mut out: Vec<str>, mut seen: Map<str, bool>) needs { Disk } {
+    let listed = try std.sys.Fs.list(path)
+    if listed is .Ok(found) {
+        for f in found { if !seen.contains(f.name) { out.push(f.name.clone()); seen.insert(f.name.clone(), true) } }
+    }
+}
+
+pub fn Export.remember_gone(mut e: Export, path: str) needs { Disk } fails { std.sys.IoError } {
+    if e.gone.contains(path) { return }
+    e.gone.insert(path.clone(), true)
+    add_path(e.gone_file, path)?
+}
+
+/// Adds a path to a list kept in a file, each ended by a zero byte.
+pub fn add_path(file: str, path: str) needs { Disk } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let end = std.sys.Fs.size(fd)?
+    let line = std.bytes.Bytes.new()
+    line.push_str(path)
+    line.push_byte(0)
+    let _ = std.sys.Fs.write_at(fd, end, line.view_of())?
+}
+
+/// Gives a renamed node, and all below it, its new path, keeping the ids.
+pub fn Export.moved(mut e: Export, from: str, to: str) {
+    for k in 1..e.paths.len() {
+        let path = e.paths[k].clone()
+        let now: str = if path == from { to.clone() } else if path.starts_with("$from/") { "$to${path[from.len()..path.len()]}" } else { continue }
+        let _ = e.ids.remove(path)
+        e.ids.insert(now.clone(), k + 1)
+        e.paths[k] = now
+    }
+}
