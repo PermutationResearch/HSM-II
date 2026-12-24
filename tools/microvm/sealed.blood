@@ -1,0 +1,68 @@
+/// What is kept that others should not read: secrets' values, network rules with
+/// their headers, and the variables of a machine. Each is sealed with AES-256-GCM.
+/// The key is MICROVM_SECRET, or else a file of its own, so that a folder copied
+/// without that file gives nothing away. A machine's disk and saved memory are
+/// not sealed.
+namespace microvm
+
+priv const SEALED: str = "sealed1:"
+
+/// The key, if there is one yet.
+priv fn known_key() -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
+    let key: Vec<u8> = []
+    if std.sys.Env.var("MICROVM_SECRET") is .Some(told) && !told.is_empty() {
+        key.push_bytes(std.crypto.sha256(std.bytes.of_str(told)))
+        return .Some(key)
+    }
+    let text = std.sys.Fs.read_text(std.path.join(main_home(), "secret-key")) ?? ""
+    if text.len() != 64u64 { return .None }
+    let made = try std.enc.hex_decode_vec(text)
+    match made { .Ok(k) => .Some(k.clone()), .Err(_) => .None }
+}
+
+/// The key, made if there is none.
+priv fn sealing_key() -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if known_key() is .Some(k) { return k.clone() }
+    let path = std.path.join(main_home(), "secret-key")
+    if !(std.sys.Fs.exists(path) ?? false) {
+        std.sys.Fs.make_dir_all(main_home())?
+        let new = std.sys.Random.bytes(32) ?? fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+        // Whoever comes first makes it; the others read what that one wrote.
+        let made = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384u32)
+        if move made is .Ok(fd) {
+            let went = try std.sys.Fs.write_at(fd, 0u64, std.bytes.of_str(std.text.to_hex(new)))
+            std.sys.Fs.close(move fd)?
+            let _ = went?
+        }
+    }
+    for _ in 0..100u64 {
+        if known_key() is .Some(k) { return k.clone() }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+}
+
+pub fn seal(text: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let key = sealing_key()?
+    let nonce = std.sys.Random.bytes(12) ?? fail std.sys.IoError { kind: .Invalid, path: "random numbers" }
+    let out = std.bytes.Bytes.new()
+    let went = try std.crypto.aes_gcm_seal(key.view_of(), nonce.view_of(), [], std.bytes.of_str(text), mut out)
+    if went is .Err(_) { fail std.sys.IoError { kind: .Invalid, path: "sealing" } }
+    let whole: Vec<u8> = []
+    whole.push_bytes(nonce.view_of())
+    whole.push_bytes(out.view_of())
+    "$SEALED${std.text.to_hex(whole)}"
+}
+
+/// What `seal` was given. Text from before anything was sealed comes back as it
+/// is; what the key does not open comes back as nothing.
+pub fn unsealed(text: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !text.starts_with(SEALED) { return text.clone() }
+    let made = try std.enc.hex_decode_vec(text[SEALED.len()..text.len()].clone())
+    let .Ok(whole) = made else { return "" }
+    if whole.len() < 12u64 { return "" }
+    let key = known_key() ?? return ""
+    let out = std.bytes.Bytes.new()
+    let went = try std.crypto.aes_gcm_open(key.view_of(), whole[0..12], [], whole[12..whole.len()], mut out)
+    if went is .Err(_) { "" } else { std.text.from_utf8_lossy(out.view_of()) }
+}

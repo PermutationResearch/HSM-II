@@ -593,6 +593,27 @@ await step("writes to the disk held back, and let go", async () => {
   await one.kill();
   await restart("");
 });
+await step("secrets, rules and variables are sealed on the disk", async () => {
+  await Secret.create("kept", "very-secret-value");
+  const one = await Sandbox.create("base", {
+    envs: { API_KEY: "very-secret-variable" },
+    network: {
+      rules: { "example.com": [{ transform: { headers: { "X-Key": "very-secret-header" } } }] },
+    },
+  });
+  assert.equal((await one.commands.run("echo $API_KEY")).stdout, "very-secret-variable\n");
+  const found = execSync(
+    `sudo sh -c 'grep -rl very-secret ${process.env.MICROVM_HOME} --include=*.json || true'`,
+    { encoding: "utf8" },
+  );
+  assert.equal(found, "");
+  const key = execSync(`sudo stat -c '%a %s' ${process.env.MICROVM_HOME}/secret-key`, {
+    encoding: "utf8",
+  });
+  assert.equal(key, "600 64\n");
+  await one.kill();
+  await Secret.destroy("kept");
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);

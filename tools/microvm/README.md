@@ -97,6 +97,9 @@ used it and no command ran.
 - After a pause and in a copy the time of day is set, the random numbers are
   new, and the folder is mounted again. A program that had files of `/work`
   open has to open them again.
+- Secrets' values, network rules and the variables of a machine are sealed on
+  the disk (AES-256-GCM) under `MICROVM_SECRET`, or a key in `secret-key` that
+  only you can read. Who can read that file can open them.
 - A saved machine holds what was in its memory, secrets too. Only you can read
   the files, which are in `~/.local/share/microvm` or `MICROVM_HOME`.
 - A disk image must not change while a saved machine relies on it; if it has,

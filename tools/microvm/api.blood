@@ -61,7 +61,7 @@ priv fn https_ports(ports: Vec<u64>) -> Vec<u64> fails { Wrong } {
 }
 
 /// The rules as they are told: without the proxy's password and the headers.
-priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Fs } {
+priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Env, std.sys.Fs } {
     if !(std.sys.Fs.exists(std.path.join(dir, "egress.json")) ?? false) { return .None }
     let p = policy_in(dir)
     if p.egressProxy is .Some(u) { p.egressProxy = .Some(Upstream { address: u.address.clone() }) }
@@ -81,7 +81,7 @@ priv fn change_rules(id: str, n: Network, me: str) needs { Serving } fails { Wro
     // Nothing named means everything open, as E2B reads it.
     let internet = n.allow_internet_access ?? true
     let p = policy_of(n, internet)? ?? Policy { internet }
-    note_private(std.path.join(dir, "egress.json"), std.json.encode(p))?
+    note_private(std.path.join(dir, "egress.json"), seal(std.json.encode(p))?)?
 }
 
 @derive(std.Json)

@@ -27,12 +27,12 @@ priv fn piece(kind: u8, id: u64, body: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn policy_in(dir: str) -> Policy needs { std.sys.Fs } {
+priv fn policy_in(dir: str) -> Policy needs { std.sys.Env, std.sys.Fs } {
     // Rules that cannot be read close the way.
     let closed = Policy { internet: false }
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "egress.json"))
     let .Some(text) = read else { return closed }
-    let made = try std.json.decode<Policy>(text)
+    let made = try std.json.decode<Policy>(unsealed(text))
     match made { .Ok(p) => p.clone(), .Err(_) => closed }
 }
 

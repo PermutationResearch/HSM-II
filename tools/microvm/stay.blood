@@ -79,15 +79,23 @@ priv fn named(top: str, name: str) -> str fails { Refused } {
     std.path.join(top, name)
 }
 
-priv fn kind_in(dir: str) -> Option<Kind> needs { std.sys.Fs } {
+priv fn kind_in(dir: str) -> Option<Kind> needs { std.sys.Env, std.sys.Fs } {
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "about.json"))
     let .Some(text) = read else { return .None }
     let made = try std.json.decode<Kind>(text)
-    match made { .Ok(k) => .Some(k.clone()), .Err(_) => .None }
+    let .Ok(k) = made else { return .None }
+    let env: Vec<str> = []
+    for e in k.env { env.push(unsealed(e)) }
+    k.env = env
+    .Some(k.clone())
 }
 
-priv fn note(dir: str, k: Kind) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic(std.path.join(dir, "about.json"), std.bytes.of_str(std.json.encode(k)))?
+priv fn note(dir: str, k: Kind) needs { std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let kept = k.clone()
+    let env: Vec<str> = []
+    for e in k.env { env.push(seal(e)?) }
+    kept.env = env
+    std.sys.Fs.write_atomic(std.path.join(dir, "about.json"), std.bytes.of_str(std.json.encode(kept)))?
 }
 
 priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
@@ -134,7 +142,7 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
     let kept = k.clone()
     kept.egress = ""
     note(dir, kept)?
-    if !rules.is_empty() { note_private(std.path.join(dir, "egress.json"), rules)? }
+    if !rules.is_empty() { note_private(std.path.join(dir, "egress.json"), seal(rules)?)? }
     if !k.from.is_empty() {
         let rules = std.path.join(std.path.join(snapshots(), k.from), "egress.json")
         if there(rules) && !there(std.path.join(dir, "egress.json")) { std.sys.Fs.write_atomic(std.path.join(dir, "egress.json"), std.sys.Fs.read(rules)?)? }
