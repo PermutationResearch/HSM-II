@@ -39,9 +39,18 @@ priv struct Opened { path: str = "" }
 @derive(std.Json)
 priv struct NewReply { checkout: Opened = Opened {} }
 
+/// The one installed beside this program first: another on the PATH may be of
+/// another version.
+pub fn checkout_bin() -> str needs { Machine } {
+    if std.sys.Env.var("CHECKOUT_BIN") is .Some(p) { return p }
+    let me = std.sys.Process.self_path() ?? ""
+    let beside = std.path.join(std.path.parent(me) ?? "", "checkout")
+    if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { beside } else { "checkout" }
+}
+
 /// Runs the checkout program and gives back what it prints.
 pub fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
-    let cmd = std.sys.command(std.sys.Env.var("CHECKOUT_BIN") ?? "checkout")
+    let cmd = std.sys.command(checkout_bin())
     for w in words { std.sys.arg(mut cmd, w) }
     try { std.sys.Process.run(cmd)?.stdout } catch {
         std.sys.Nonzero { output } => fail Failed { why: std.text.trim(output.stderr) },
@@ -275,7 +284,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
     let scratch = std.path.join(desk, "tmp")
     std.sys.Stdio.eprintln("checkout: ${j.root}")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), owner: Posix.pid(), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone() } }
+    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), owner: Posix.pid(), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone(), think: j.think.clone(), deeper: deeper_than(j.root) } }
     // What helpers cost before a resume is not part of these limits.
     let billed = shop.helped()
     shop.helpers.share += billed

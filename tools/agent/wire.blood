@@ -76,9 +76,17 @@ pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<st
         std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
         for x in letters(at) { let _ = try std.sys.Fs.write_atomic("${x.0}.answer", ask_far(kind, at, x.1, mail) ?? "") }
     }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
     fn sent() -> Option<str> {
         look_in(mail, 0)
         match take_mail(mail, { v => !text_at(v, "steer").is_empty() }) { .Some(v) => .Some(text_at(v, "steer")), .None => .None }
+    }
+    fn waiting() -> bool {
+        look_in(mail, 0)
+        let steered = false
+        std.sync.Shared.with_mutex(mail) { mut m => { for l in m.lines { if !text_at(std.json.Value.parse(l) ?? std.json.Value.Null, "steer").is_empty() { steered = true } } } }
+        steered
     }
 }
 

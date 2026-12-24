@@ -1,0 +1,60 @@
+namespace agent
+
+// The full screen while an answer arrives: the keys that move the window work,
+// and while the person looks elsewhere the answer is only written down.
+
+/// The person looks at something other than the newest rows.
+pub fn Full.holds(f: Full) -> bool { f.on && (f.up > 0 || f.marked || f.marking || f.searching || f.hinting) }
+
+/// The newest rows, with the cursor where the answer goes on.
+priv fn Full.newest(f: Full, cols: u64, high: u64) -> str needs { std.sys.Fs } {
+    let rows = f.laid(cols - 1)
+    let ended = (file_text(f.log) ?? "").ends_with("\n")
+    let room = if ended && high > 1 { high - 1 } else { high }
+    let from = if rows.len() > room { rows.len() - room } else { 0 }
+    let shown: Vec<str> = [rows[k].clone() for k in from..rows.len()]
+    "\u{1b}[H\u{1b}[2J${std.text.join(shown, "\r\n")}${if ended { "\r\n" } else { "" }}"
+}
+
+/// Call it often during a turn.
+pub fn View.scrolls(mut v: View) needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Clock, Person } fails { Failed } {
+    if !v.full.on { return }
+    // A question that had the whole screen is gone.
+    let again = (try std.sys.Fs.remove("${v.full.log}.redraw")) is .Ok(_)
+    let keys = Person.unseen(v.seen)
+    let held = v.full.holds()
+    let now = std.sys.Clock.wall().ns
+    let due = !keys.is_empty() || again || held && now - v.shown >= 150_000_000
+    if !due { v.seen = Person.unread(keys); return }
+    v.shown = now
+    let cols = columns()
+    let high = screen_rows()
+    let rows = v.full.laid(cols - 1)
+    // What is looked at stays put while more arrives below it.
+    if v.full.up > 0 && rows.len() > v.full.rows.len() { v.full.up += rows.len() - v.full.rows.len() }
+    v.full.rows = rows
+    v.full.high = if high > 1 { high - 1 } else { 1 }
+    let cards = v.full.cards
+    let thoughts = v.full.thoughts
+    let note = ""
+    v.full.send = ""
+    let rest = v.full.take(keys, mut note)
+    v.seen = Person.unread(rest)
+    if !v.full.chosen.is_empty() { v.full.chosen = ""; note = "a link opens once the answer is here" }
+    let out: str = if v.full.holds() {
+        if note.is_empty() { note = "${v.full.up} rows above the newest · Ctrl-End follows the answer" }
+        v.full.frame(cols, high, ["$DIM${first_columns(note, cols - 1)}$OFF"], 0, 0)
+    } else if held || again || cards != v.full.cards || thoughts != v.full.thoughts {
+        "${v.full.newest(cols, high)}${v.full.send}"
+    } else { "" }
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
+}
+
+/// What brings a fullscreen chat back after something else had the screen, or
+/// nothing when the chat is not fullscreen.
+pub fn back_to_full() -> str needs { std.sys.Fs, Addons } {
+    let alt = Addons.noted("alt")
+    if alt.is_empty() { return "" }
+    let _ = try std.sys.Fs.write_atomic("${Addons.noted("alt_log")}.redraw", "")
+    "\u{1b}[?1049h${if alt == "mouse" { "\u{1b}[?1002h\u{1b}[?1006h" } else { "" }}"
+}

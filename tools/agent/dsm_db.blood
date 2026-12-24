@@ -139,11 +139,24 @@ priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str) 
 }
 
 /// `open`, `list`, `get`, `save`, `close` and the edits.
+/// `dsm:ID:WHEN IT WAS OPENED`, or nothing where it is not open.
+priv fn handle_of(id: str) -> str needs { Machine } {
+    let born = file_text(desk_of("dsm/$id/born")) ?? ""
+    if born.is_empty() { "" } else { "dsm:$id:$born" }
+}
+
 pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
+    // A handle stands for the database while it stays open, and no longer.
+    let given = if a.id.starts_with("dsm:") { a.id.clone() } else { a.path.clone() }
+    if given.starts_with("dsm:") {
+        let id = std.text.split(given, ":")[1].clone()
+        if handle_of(id) != given { fail Failed { why: "dsm handle has expired; the database it was made for is no longer open" } }
+        if a.action == "open" { return "database $id is open; views take its path, edits take id $id" }
+    }
     if a.action == "list" {
         let out: str = ""
         for e in std.sys.Fs.list(desk_of("dsm")) ?? [] {
-            if read_notes(desk_of("dsm/${e.name}/draft.json")) is .Some(n) { out.push("${n.id}  ${n.path}\n") }
+            if read_notes(desk_of("dsm/${e.name}/draft.json")) is .Some(n) { out.push("${n.id}  ${n.path}  ${handle_of(n.id)}\n") }
         }
         return if out.is_empty() { "no database is open" } else { out }
     }
@@ -156,6 +169,8 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
         n.path = std.path.join(s.root, a.path)
         n.arch = s.part_of(a.path, a.arch)?.0
         write_notes(folder, "draft.json", n)?
+        let born = std.path.join(folder, "born")
+        if !(std.sys.Fs.exists(born) ?? false) { let _ = try std.sys.Fs.write_atomic(born, "${std.sys.Clock.wall().ns}") }
         return "opened database $id for ${a.path}; views take the path, edits take id $id"
     }
     let id = if !a.id.is_empty() { a.id.clone() } else { s.database_id(a.path, a.arch)? }
@@ -163,11 +178,13 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     let n = opened(id)?
     match a.action {
         "get" => std.json.encode(n),
+        "handle" => handle_of(id),
         "save" => { write_notes(folder, "db.json", n)?; "saved $id" },
         "close" => {
             if a.save { write_notes(folder, "db.json", n)? }
             stop_worker(id)?
             try { std.sys.Fs.remove(std.path.join(folder, "draft.json"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot close: ${kind.message()}" } }
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "born"))
             "closed $id${if a.save { "" } else { ", without saving" }}"
         },
         _ => {
@@ -185,10 +202,18 @@ priv const HELPERS: str = r#"import ast, base64, json, os, re, signal, subproces
 PATH, FOLDER = sys.argv[1], sys.argv[2]
 NOTES, EDITS = {}, os.path.join(FOLDER, "edits.jsonl")
 def _run(*w): return subprocess.run(w, capture_output=True, text=True, check=True).stdout
+# A Mac program has `_` before the names of C.
+MACHO = open(PATH, "rb").read(4) in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 def _new(n):
+    if MACHO and n.startswith("_"): n = n[1:]
     for m in NOTES["renames"]:
         if n in (m["from"], m["at"]): return m["to"]
     return n
+def _code(*w):
+    out = _run("objdump", "-d", "--no-show-raw-insn", *w, PATH)
+    if not MACHO: return out
+    names = {hex(int(p[0], 16)): p[2] for p in (l.split() for l in _run("otool", "-Iv", PATH).splitlines()) if len(p) == 3 and p[0].startswith("0x")}
+    return re.sub(r"(0x[0-9a-f]+) <[^>]*>", lambda m: "%s <%s>" % (m[1], names[m[1]]) if m[1] in names else m[0], out)
 def functions(pattern=""):
     out = []
     for line in _run("nm", "-n", PATH).splitlines():
@@ -200,7 +225,7 @@ def resolve(t):
     if isinstance(t, int): return t
     if t.startswith("0x"): return int(t, 16)
     for ea, name in functions():
-        if t in (name, name.lstrip("_")): return ea
+        if t in (name, "_" + name, name.lstrip("_")): return ea
     raise KeyError("no function " + t)
 def name_of(ea):
     names = [n for a, n in functions() if a <= ea]
@@ -210,7 +235,7 @@ def func(t):
     return {"start": ea, "name": name_of(ea), "end": later[0] if later else ea + 512}
 def asm(t):
     f = func(t)
-    return _run("objdump", "-d", "--no-show-raw-insn", "--start-address=%d" % f["start"], "--stop-address=%d" % f["end"], PATH)
+    return _code("--start-address=%d" % f["start"], "--stop-address=%d" % f["end"])
 def strings(pattern=""):
     out = []
     for line in _run("strings", "-a", "-t", "x", PATH).splitlines():
@@ -223,14 +248,16 @@ def read_bytes(t, size=64):
     ea = resolve(t)
     out = bytearray()
     for line in _run("objdump", "-s", "--start-address=%d" % ea, "--stop-address=%d" % (ea + size), PATH).splitlines():
-        if line.startswith(" "): out += bytes.fromhex("".join(line[1:].split("  ")[0].split()[1:]))
+        if line.startswith(" "):
+            at, row = int(line.split()[0], 16), bytes.fromhex("".join(line[1:].split("  ")[0].split()[1:]))
+            out += bytes(b for k, b in enumerate(row) if ea <= at + k < ea + size)
     return bytes(out)
 def hexdump(t, size=64):
     b, ea = read_bytes(t, size), resolve(t)
     return "\n".join("%08x  %s" % (ea + i, b[i:i + 16].hex(" ")) for i in range(0, len(b), 16))
 def _calls():
     here = None
-    for line in _run("objdump", "-d", "--no-show-raw-insn", PATH).splitlines():
+    for line in _code().splitlines():
         m = re.match(r"[0-9a-f]+ <(.*)>:$", line)
         if m: here = m.group(1); continue
         m = re.match(r"\s*([0-9a-f]+):\s+(?:call|callq|bl|blr|jmp|b)\s.*<([^>+@]+)", line)
@@ -359,6 +386,20 @@ if GHIDRA: ghidra, currentProgram = _Ghidra(False), _Ghidra(True)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
 if BACKEND == "binja": bv = _Ninja()
+# IDA's own objects, where its library is there: opened on a copy at first use.
+_idalib = None
+def _ida():
+    global _idalib
+    if _idalib is not None: return
+    import shutil, idapro
+    copy = os.path.join(FOLDER, "ida")
+    os.makedirs(copy, exist_ok=True)
+    idapro.open_database(shutil.copy(PATH, copy), True)
+    _idalib = idapro
+    for name in ("idaapi", "idautils", "idc", "ida_bytes", "ida_funcs", "ida_name", "ida_segment", "ida_hexrays", "ida_domain"):
+        try: globals()[name] = __import__(name)
+        except ImportError: pass
+    if "ida_domain" in globals(): globals()["db"] = ida_domain.Database.open()
 def _listing(said):
     try: found = json.loads(said)
     except ValueError: return said
@@ -383,6 +424,9 @@ def _view(req):
     if not said.strip() and action in ("disasm", "decompile"): raise KeyError("there is no function %s; see `functions`" % req["target"])
     return said
 def _run_code(code):
+    if BACKEND == "ida":
+        try: _ida()
+        except ImportError as why: print("no IDA objects: %s" % why, file=sys.stderr)
     tree = ast.parse(code)
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         last = ast.Expression(tree.body.pop().value)
@@ -438,6 +482,7 @@ def _serve(idle):
         last = time.time()
     _drop()
 _serve(int(sys.argv[3]))
+if _idalib: _idalib.close_database(False)
 # A Java machine that was started would hold the process.
 sys.stdout.flush()
 os._exit(0)
@@ -495,7 +540,8 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let ghidra = if headless.is_empty() { "" } else { std.path.parent(std.path.parent(headless) ?? "") ?? "" }
     let own = if ghidra.is_empty() { "" } else { s.from_root(set.word("", "ghidra", "python", "")) }
     // Binary Ninja's own Python may keep its module where `-I` hides it.
-    let python: Vec<str> = if backend == "binja" { s.binja_python()? } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
+    let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
+    let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
     if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
     make_room(id, set.number(-1.0, "disassembler", "maxOpen", 4.0).to_u64())?

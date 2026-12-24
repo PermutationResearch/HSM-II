@@ -124,7 +124,7 @@ pub fn start_worktree(t: StartTree) -> u8 needs { Machine, std.sys.Stdio } fails
         },
         _ => fail Failed { why: "worktree list, clear or add" },
     }
-    start_tool(std.sys.Env.var("CHECKOUT_BIN") ?? "checkout", words)?
+    start_tool(checkout_bin(), words)?
 }
 
 /// `agent mv SOURCE DESTINATION`: the folder, and the chats that belong to it.

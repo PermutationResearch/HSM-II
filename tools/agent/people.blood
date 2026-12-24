@@ -37,6 +37,12 @@ pub service Person {
     fn attend();
     /// What the person typed and sent while we worked, taken away.
     fn sent() -> Option<str>;
+    /// Takes the typed keys from `from` on, and `unread` puts keys back and
+    /// says how many there are then.
+    fn unseen(from: u64) -> Vec<u8>;
+    fn unread(keys: Vec<u8>) -> u64;
+    /// Whether something was sent, which `sent` would take.
+    fn waiting() -> bool;
 }
 
 pub layer Person.Nobody: Person {
@@ -45,6 +51,9 @@ pub layer Person.Nobody: Person {
     fn at(folder: str) {}
     fn attend() {}
     fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
+    fn waiting() -> bool { false }
 }
 
 /// For the program that serves the tools: it writes the question into the
@@ -67,6 +76,9 @@ pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Po
     fn at(folder: str) {}
     fn attend() {}
     fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
+    fn waiting() -> bool { false }
 }
 
 /// The questions in a chat's folder that nobody has answered yet.
@@ -102,6 +114,26 @@ pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: 
         let line: Option<str> = .None
         std.sync.Shared.with_mutex(typed) { mut t => { line = first_sent(mut t) } }
         line
+    }
+    fn unseen(from: u64) -> Vec<u8> {
+        let got: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => {
+            let at = std.num.min(from, t.len())
+            let kept: Vec<u8> = [t[k] for k in 0..at]
+            for k in at..t.len() { got.push(t[k]) }
+            t = kept
+        } }
+        got
+    }
+    fn unread(keys: Vec<u8>) -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex(typed) { mut t => { for b in keys { t.push(b) }; n = t.len() } }
+        n
+    }
+    fn waiting() -> bool {
+        let keys: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => { keys = t.clone() } }
+        first_sent(mut keys) is .Some(_)
     }
 }
 
@@ -141,7 +173,9 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if q.kind == "custom" { return give_keys(q) }
     // A terminal has no window for a whole form; its fields are asked instead.
     if q.kind == "form" { return .None }
-    let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
+    // Pictures that come with the question stand above it.
+    let show: str = std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")
+    show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
     if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h")) is .Err(_) { return .None }
@@ -156,6 +190,12 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
     let said: Option<str> = .None
     let up: u64 = 0
+    // The question folded to one row, and a remark that goes with the answer.
+    let hidden = false
+    let noting = false
+    let noted: str = ""
+    let meant: str = ""
+    let tall = std.text.split(show, "\n").len() - 1
     // Any key starts the wait again.
     let until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
     while true {
@@ -185,10 +225,33 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         }
         until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
         // One key is enough for leave.
-        let one = std.text.from_utf8_lossy(bytes.view_of())
+        let one = picked_key(std.text.from_utf8_lossy(bytes.view_of()))
+        if q.kind == "allow" && one == "@approve" { said = .Some("y"); break }
         if q.kind == "allow" && line.text.is_empty() && (one == "y" || one == "a") { said = .Some(one); break }
+        if q.kind == "ask" && (one == "@hide" || hidden && one == "\r") {
+            hidden = !hidden
+            let at_top: str = if up > 0 { "\x1b[${up}A" } else { "" }
+            let folded: str = if hidden { "\x1b[${tall}A\r\x1b[J\x1b[33m?\x1b[0m \x1b[2m(hidden · Alt-H shows it)\x1b[0m\r\n" } else { "\x1b[1A\r\x1b[J$show" }
+            let _ = try std.sys.Stdio.write_out("$at_top$folded")
+            up = 0
+            continue
+        }
+        if q.kind == "ask" && one == "@note" && !noting {
+            noting = true
+            meant = line.text.clone()
+            line = Line.with([])
+            let _ = try std.sys.Stdio.write_out("\r\x1b[J\x1b[2m  a note to go with the answer, then Enter\x1b[0m\r\n")
+            up = 0
+            tall += 1
+            continue
+        }
         match line.take(bytes.view_of()) {
-            .Send => { said = .Some(if q.kind == "editor" { line.text.clone() } else { chosen(q, std.text.trim(line.text)) }); break },
+            .Send => {
+                if noting { noting = false; noted = std.text.trim(line.text); line.text = meant.clone(); line.at = line.text.len(); continue }
+                said = .Some(if q.kind == "editor" { line.text.clone() } else { chosen(q, std.text.trim(line.text)) })
+                if !noted.is_empty() { said = .Some("${said ?? ""}\nnote: $noted") }
+                break
+            },
             // Ctrl-C and Ctrl-D: no, and the work stops at the next look.
             .Quit | .Drop => { std.sync.Shared.with_mutex(typed) { mut t => { t.push(3) } }; break },
             _ => {},
@@ -246,13 +309,15 @@ priv fn inked(line: str) -> str {
     out
 }
 
-priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Posix, Addons } {
+priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, Posix, Addons } {
     let lines: Vec<str> = [inked(l) for l in q.lines]
     let mouse = match q.mouse { "click" => "\x1b[?1000h\x1b[?1006h", "drag" => "\x1b[?1002h\x1b[?1006h", "any" => "\x1b[?1003h\x1b[?1006h", _ => "" }
-    let open = "${if q.alt { "\x1b[?1049h\x1b[H" } else { "" }}$mouse\x1b[?2004h"
-    let shut = "\x1b[?2004l${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt { "\x1b[?1049l" } else { "" }}"
+    // A fullscreen chat is on the other screen already, and stays there.
+    let full = !Addons.noted("alt").is_empty()
+    let open = "${if !q.alt { "" } else if full { "\x1b[H\x1b[2J" } else { "\x1b[?1049h\x1b[H" }}$mouse\x1b[?2004h"
+    let shut = "\x1b[?2004l${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt && !full { "\x1b[?1049l" } else { "" }}"
     let _ = try std.sys.Stdio.write_out(open)
-    defer { let _ = try std.sys.Stdio.write_out(shut) }
+    defer { let _ = try std.sys.Stdio.write_out("$shut${if q.alt || !mouse.is_empty() { back_to_full() } else { "" }}") }
     let got: Option<str> = .None
     while true {
         if (try std.sys.Stdio.write_out("\r\x1b[J${std.text.join(lines, "\r\n")}\r\n")) is .Err(_) { break }
@@ -296,7 +361,7 @@ priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, s
     got
 }
 
-priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
     let _ = try std.sys.Stdio.write_out("\r\x1b[2K\x1b[2m› ${std.text.replace(plain(command), "\n", "\r\n  ")}\r\n  your keys go to it · Ctrl-] stops it\x1b[0m\x07\r\n")
     let shown: u64 = 0
     let sent: u64 = 0
@@ -321,7 +386,8 @@ priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, st
         sent += 1
     }
     // It may have left the screen as it liked.
-    let _ = try std.sys.Stdio.write_out("\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[0m\r\n")
+    let back = back_to_full()
+    let _ = try std.sys.Stdio.write_out("${if back.is_empty() { "\x1b[?1049l" } else { "" }}\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[0m\r\n$back")
 }
 
 /// A number stands for the choice with it.
@@ -395,7 +461,7 @@ priv fn commands_in(line: str) -> Vec<str> {
 }
 
 /// The tools that change nothing here and send nothing out.
-priv const HARMLESS: [str; 13] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp"]
+priv const HARMLESS: [str; 16] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp", "ast_grep", "reject", "ast_edit"]
 
 /// Fails unless the action may go ahead, after asking where that is wanted.
 pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
@@ -407,10 +473,13 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
     let rule = s.ruled(name, input)?
     let must = rule.starts_with("prompt")
     for p in l.ask { for c in parts { if fits(p, c) { must = true } } }
+    // What writes on a forge is asked about every time, in every approval mode.
+    let forge = name == "github" || name == "gitlab"
+    if forge && tool_forge_writes(input) { return s.tool_forge_leave(name, input)? }
     if !must {
         if rule == "allow" { return }
         let mode = s.asking(l.mode)
-        if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || name == "crew" && only_looks(input)) { return }
+        if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || forge && tool_forge_looks(input) || name == "crew" && only_looks(input)) { return }
         if !parts.is_empty() {
             let free = true
             for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }

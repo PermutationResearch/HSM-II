@@ -381,8 +381,8 @@ test("a shell with the limits, for the person", async (t) => {
   assert.ok(!existsSync(join(l.root, "out")));
   assert.ok(r.out.includes(l.src), r.out);
   const chat = await l.type([
-    ["/help", "/shell read x; echo got-$x\r"],
-    ["", "hey\r", 1],
+    ["/help", '/shell echo rea""dy; read x; echo got-$x\r'],
+    ["ready\r\n", "hey\r"],
     ["got-hey", "/quit\r"],
   ]);
   assert.match(chat.out, /got-hey/);

@@ -276,6 +276,7 @@ pub fn Shop.webkit_browser(s: Shop, a: Act) -> str needs { Machine } fails { Fai
             ""
         },
         "screenshot" => {
+            if picture_kind(a, "png")?.0 != "png" { fail Failed { why: "the WebKit takes png pictures only" } }
             let part = if a.id != 0 || !a.selector.is_empty() { "element/${web_element(at, a, a.selector, a.id)?}/screenshot" } else { "screenshot" }
             let data = driver_ask("GET", "$at/$part")?.as_str() ?? ""
             if data.is_empty() { fail Failed { why: "the browser gave no picture" } }

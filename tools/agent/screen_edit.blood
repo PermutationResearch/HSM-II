@@ -1,0 +1,133 @@
+namespace agent
+
+// What the line does beyond typing: words, what was cut and put back, undo, and
+// copying. A chord for one of these reaches `press` as a name that starts with @.
+
+/// Puts the cursor at the start of the word before it, or the end of the one after.
+priv fn Line.word_after(l: Line) -> u64 {
+    let k = l.at
+    while k < l.text.len() && l.text.byte(k) <= 32 { k += 1 }
+    while k < l.text.len() && l.text.byte(k) > 32 { k += 1 }
+    k
+}
+
+/// The same column one row up or down in a text of several rows.
+priv fn Line.row_away(mut l: Line, up: bool) -> bool {
+    let start = l.start()
+    let col = l.at - start
+    if up {
+        if start == 0 { return false }
+        l.at = start - 1
+    } else {
+        if l.end() >= l.text.len() { return false }
+        l.at = l.end() + 1
+    }
+    let to = std.num.min(l.start() + col, l.end())
+    let k = to
+    while !std.text.is_char_boundary(l.text, k) { k -= 1 }
+    l.at = k
+    true
+}
+
+priv fn Line.jump(mut l: Line, to: str) {
+    let by = l.jumping
+    l.jumping = 0
+    let k = l.at
+    while true {
+        if by > 0 { if k >= l.text.len() { return }; k = l.after(k) } else { if k == 0 { return }; k = l.before(k) }
+        if l.text[k..l.text.len()].starts_with(to) { l.at = k; return }
+    }
+}
+
+priv fn Line.put_back(mut l: Line, to: u64) {
+    l.ring_at = to
+    l.yanked = l.ring[to].len()
+    l.insert(l.ring[to])
+}
+
+/// Undo, or with `undo` false, redo.
+priv fn Line.step_back(mut l: Line, undo: bool) {
+    let popped = if undo { try l.undone.pop() } else { try l.redone.pop() }
+    let was: (str, u64) = match popped { .Ok(x) => (x.0.clone(), x.1), .Err(_) => return }
+    if undo { l.redone.push((l.text.clone(), l.at)) } else { l.undone.push((l.text.clone(), l.at)) }
+    l.text = was.0.clone()
+    l.at = was.1
+}
+
+priv fn Line.command(mut l: Line, name: str, yanked: u64) {
+    match name {
+        "@wordLeft" => l.at = l.word(),
+        "@wordRight" => l.at = l.word_after(),
+        "@deleteWord" => l.cut(l.at, l.word_after()),
+        "@pageUp" => for _ in 0..10 { if !l.row_away(true) { break } },
+        "@pageDown" => for _ in 0..10 { if !l.row_away(false) { break } },
+        "@yank" => if !l.ring.is_empty() { l.put_back(l.ring.len() - 1) },
+        "@yankPop" => if yanked > 0 && !l.ring.is_empty() {
+            l.cut(l.at - yanked, l.at)
+            l.put_back(if l.ring_at > 0 { l.ring_at - 1 } else { l.ring.len() - 1 })
+        },
+        "@undo" => l.step_back(true),
+        "@redo" => l.step_back(false),
+        "@jumpForward" => l.jumping = 1,
+        "@jumpBackward" => l.jumping = -1,
+        "@copyLine" => l.copy_out(l.text[l.start()..l.end()].clone()),
+        "@copyPrompt" => l.copy_out(l.text.clone()),
+        "@reset" => l.redraw = true,
+        _ => {},
+    }
+}
+
+priv fn Line.copy_out(mut l: Line, text: str) {
+    if text.is_empty() { return }
+    l.send.push("\u{1b}]52;c;${std.enc.base64_str(text, .Standard)}\u{7}")
+    l.note = "copied ${text.len()} characters"
+}
+
+/// Keeps what the line was, for undo. Letters typed one after another are one step.
+pub fn Line.keep(mut l: Line, was: str, at: u64) {
+    if l.undone.len() >= 100 { let _ = try l.undone.remove(0) }
+    l.undone.push((was.clone(), at))
+    l.redone = []
+}
+
+pub fn Line.press(mut l: Line, typed: str) -> Asked {
+    let name: str = typed.clone()
+    for r in l.remap { if r.0 == typed { name = r.1.clone() } }
+    let yanked = l.yanked
+    l.yanked = 0
+    let typing = !name.is_empty() && name.byte(0) >= 32 && name.byte(0) != 127 && !name.starts_with("@")
+    if l.jumping != 0 {
+        if typing { l.jump(name); return .Nothing }
+        l.jumping = 0
+    }
+    if name.starts_with("@") && name.len() > 1 { l.command(name, yanked); if name != "@undo" && name != "@redo" { l.typing = false }; return .Nothing }
+    // In a text of several rows the arrows move before they recall.
+    if !l.normal && (name == "\u{1b}[A" || name == "\u{1b}OA") && l.row_away(true) { return .Nothing }
+    if !l.normal && (name == "\u{1b}[B" || name == "\u{1b}OB") && l.row_away(false) { return .Nothing }
+    let was = l.text.clone()
+    let at = l.at
+    let asked = l.basic(typed)
+    if l.text == was { l.typing = false; return asked }
+    // What a key cut out is kept, to be put back.
+    if (name == "\u{17}" || name == "\u{1b}\u{7f}" || name == "\u{b}" || name == "\u{15}") && was.len() > l.text.len() { l.ring.push(was[l.at..l.at + was.len() - l.text.len()].clone()) }
+    if !(typing && l.typing && name != " ") { l.keep(was, at) }
+    l.typing = typing
+    asked
+}
+
+/// A key of `app.message.followUp`: it sends once the answer is here.
+pub fn Line.queues(l: Line, key: str) -> bool {
+    if key == "\r" { return false }
+    let queues = false
+    for r in l.remap { if r.0 == key { queues = r.1 == "\r" } }
+    queues
+}
+
+/// Whether the key that follows is one of `app.message.dequeue`.
+pub fn Line.takes_back(l: Line, next: [u8]) -> bool {
+    let n = key_length(next) ?? return false
+    let key = std.text.from_utf8_lossy(next[0..n])
+    let back = false
+    for r in l.remap { if r.0 == key { back = r.1 == "@dequeue" } }
+    back
+}

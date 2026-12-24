@@ -88,6 +88,12 @@ test("the person's Chrome is driven through our extension", async (t) => {
     assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
     return r.text;
   };
+  // A driver that attached no tab hears of none, so it cannot answer for one:
+  // the watcher of another chat would else let a routed request through.
+  const bystander = new WebSocket(`ws://127.0.0.1:${port}/drive?token=${token}`);
+  const heard = [];
+  bystander.onmessage = (e) => heard.push(e.data);
+  await new Promise((done, fail) => Object.assign(bystander, { onopen: done, onerror: fail }));
   const asked = s.answer("y");
   const first = await ok({ action: "open", app: "relay", url: `${at}/ours` });
   assert.match(await asked, /your own Chrome/);
@@ -104,6 +110,8 @@ test("the person's Chrome is driven through our extension", async (t) => {
     await ok({ action: "evaluate", script: "fetch('/made').then(r => r.text())" }),
     "made up",
   );
+  assert.deepEqual(heard, []);
+  bystander.close();
   assert.equal(
     await ok({ action: "run", script: "return await page.evaluate(() => 6 * 7)" }),
     "42",

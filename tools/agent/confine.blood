@@ -303,10 +303,15 @@ priv fn in_terminal(words: Vec<str>) -> Vec<str> {
         for a in ["-qefc", shell_line(words), "/dev/null"] { out.push(a.clone()) }
     } else {
         for a in ["-q", "/dev/null"] { out.push(a.clone()) }
+        // Of a program a signal ended, it gives the bare number; a shell adds 128.
+        for a in ["/bin/bash", "-c", "trap : INT TERM HUP; \"$$@\"; exit $$?", "terminal"] { out.push(a.clone()) }
         for w in words { out.push(w.clone()) }
     }
     out
 }
+
+/// What macOS's `script` types itself when nobody gives it keys.
+priv const TYPED_END: str = "^D\x08\x08"
 
 /// The first part of a long output and its latest, in at most `keep` bytes.
 priv const MOST_PRINTED: u64 = 67_108_864
@@ -360,5 +365,7 @@ priv fn watch(cmd: std.sys.Command, seconds: u64, keep: u64) -> Ran needs { Mach
         .Some(.Signal { number }) => 128 + number.to_i32(),
         _ => 124,
     }
-    Ran { code, text: std.text.from_utf8_lossy(out.view_of()), note }
+    let text = std.text.from_utf8_lossy(out.view_of())
+    if text.starts_with(TYPED_END) { text = text[TYPED_END.len()..text.len()].clone() }
+    Ran { code, text, note }
 }

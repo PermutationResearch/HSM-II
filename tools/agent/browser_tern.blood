@@ -1,0 +1,147 @@
+namespace agent
+
+// Blood Terminal's browser panes (omp's Tern), driven through `bterm ctl`.
+
+/// The `bterm` of the terminal we run in, or nothing where we are not in one.
+pub fn bterm_program() -> str needs { std.sys.Fs, std.sys.Env } {
+    if (std.sys.Env.var("TERM_PROGRAM") ?? "") != "BloodTerminal" { return "" }
+    for name in ["AGENT_BTERM", "HSM_BTERM"] { if std.sys.Env.var_non_empty(name) is .Some(given) { return given } }
+    if std.sys.which("bterm", .AllowScripts) is .Some(found) { return found }
+    let app = "/Applications/Blood Terminal.app/Contents/MacOS/bterm"
+    if std.sys.Fs.exists(app) ?? false { app } else { "" }
+}
+
+/// Whether this name is a browser pane of ours.
+pub fn Shop.in_tern(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces("tern.json") { if x.name == name { return true } }; false }
+
+/// The element a selector names, as script: a snapshot's `aria-ref=eN` or `id`, else CSS.
+priv fn tern_element(a: Act) -> str fails { Failed } {
+    let sel = if a.id > 0 { "[data-bt-ref=\"${a.id}\"]" } else if a.selector.starts_with("aria-ref=e") { "[data-bt-ref=\"${std.text.replace(a.selector, "aria-ref=e", "")}\"]" } else { a.selector.clone() }
+    if sel.is_empty() { fail Failed { why: "${a.action} needs selector" } }
+    std.json.encode(sel)
+}
+
+/// Script that does something with one element and answers.
+priv fn tern_on(a: Act, does: str) -> str fails { Failed } {
+    let sel = tern_element(a)?
+    "(()=>{const e=document.querySelector($sel);if(!e)throw new Error(\"nothing matches \"+$sel);$does})()"
+}
+
+priv fn tern_set(value: str) -> str {
+    "e.focus();e.value=$value;e.dispatchEvent(new Event(\"input\",{bubbles:true}));e.dispatchEvent(new Event(\"change\",{bubbles:true}));return \"done\""
+}
+
+priv fn tern_eval(program: str, pane: str, script: str) -> str needs { Machine } fails { Failed } {
+    std.text.trim_end(desk_run([program.clone(), "ctl", "browser", "eval", pane.clone(), script.clone()])?).clone()
+}
+
+/// Waits until a script says `true`.
+priv fn tern_until(program: str, pane: str, script: str, seconds: u64, what: str) needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + std.num.clamp(seconds, 1, 300).to_i64() * 1_000_000_000
+    loop {
+        if tern_eval(program, pane, script)? == "true" { return }
+        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "timed out waiting for $what" } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+/// The address and title of the tab a pane shows, from `browser ls`.
+priv fn tern_listed(program: str, pane: str) -> (str, str) needs { Machine } fails { Failed } {
+    for line in std.text.lines(desk_run([program.clone(), "ctl", "browser", "ls"])?) {
+        let parts = std.text.split(line, "  ")
+        if parts.len() < 4 || parts[0] != pane || !parts[1].ends_with("*") { continue }
+        return (parts[3].clone(), if parts.len() > 4 { parts[4].clone() } else { "" })
+    }
+    fail Failed { why: "pane $pane is not a browser any more; close the tab and open it again" }
+}
+
+/// One action in a browser pane of Blood Terminal.
+pub fn Shop.tern_browser(s: Shop, a: Act) -> str needs { Machine } fails { Failed } {
+    if !(s.network is .All) { fail Failed { why: "Blood Terminal's browser is not held by our network rule, so it needs the network `all`" } }
+    let program = bterm_program()
+    if program.is_empty() || (std.sys.Env.var("AGENT_BROWSER_TERN") ?? "") == "0" { fail Failed { why: "there is no Blood Terminal here to open a browser pane in" } }
+    s.person_allows("Blood Terminal's browser")?
+    let all = s.surfaces("tern.json")
+    let at = std.Vec.find_index(all) { x => x.name == a.name }
+    if at is .None {
+        if a.action != "open" { fail Failed { why: "there is no tab ${a.name}; `open` it first" } }
+        // The new pane takes the keyboard; it is given back to ours.
+        let me: Result<str, Failed> = try desk_run([program.clone(), "ctl", "whoami"])
+        let url = if a.url.is_empty() { "about:blank" } else { a.url.clone() }
+        let pane = std.text.trim(desk_run([program.clone(), "ctl", "browser", "open", url.clone()])?).clone()
+        if pane.is_empty() || std.text.split_whitespace(pane).len() != 1 { fail Failed { why: "bterm named no pane: ${clip(pane, 300)}" } }
+        if me is .Ok(mine) { let _ = try desk_run([program.clone(), "ctl", "focus", std.text.trim(mine).clone()]) }
+        all.push(Surface { name: a.name.clone(), id: pane.clone() })
+        s.keep_surfaces("tern.json", all)?
+        if !a.url.is_empty() { tern_until(program, pane, "document.readyState===\"complete\"&&location.href!==\"about:blank\"", a.timeout_seconds, "the page to load")? }
+        return "tab ${a.name}: browser pane $pane of Blood Terminal"
+    }
+    let i = match at { .Some(i) => i, .None => 0 }
+    let pane = all[i].id.clone()
+    let ctl: Vec<str> = [program.clone(), "ctl", "browser"]
+    match a.action {
+        "close" => {
+            let _ = desk_run([program.clone(), "ctl", "close-pane", pane])?
+            let _ = try all.remove(i)
+            s.keep_surfaces("tern.json", all)?
+            "closed ${a.name}"
+        },
+        "open" => {
+            if !a.url.is_empty() {
+                let _ = desk_run([program.clone(), "ctl", "browser", "goto", pane.clone(), a.url.clone()])?
+                tern_until(program, pane, "document.readyState===\"complete\"", a.timeout_seconds, "the page to load")?
+            }
+            "tab ${a.name}: browser pane $pane of Blood Terminal"
+        },
+        "back" | "forward" | "reload" => {
+            for w in [a.action.clone(), pane.clone()] { ctl.push(w.clone()) }
+            let _ = desk_run(ctl)?
+            "done"
+        },
+        "url" => tern_listed(program, pane)?.0,
+        "title" => tern_listed(program, pane)?.1,
+        "observe" | "aria_snapshot" => {
+            for w in ["snapshot", pane] { ctl.push(w.clone()) }
+            s.shown(desk_run(ctl)?, 30_000)?
+        },
+        "evaluate" => s.shown(tern_eval(program, pane, a.script)?, 30_000)?,
+        "click" => tern_eval(program, pane, tern_on(a, "e.click();return \"done\"")?)?,
+        "focus" => tern_eval(program, pane, tern_on(a, "e.focus();return \"done\"")?)?,
+        "check" => tern_eval(program, pane, tern_on(a, "if(!e.checked)e.click();return \"done\"")?)?,
+        "uncheck" => tern_eval(program, pane, tern_on(a, "if(e.checked)e.click();return \"done\"")?)?,
+        "scroll_into_view" => tern_eval(program, pane, tern_on(a, "e.scrollIntoView({block:\"center\"});return \"done\"")?)?,
+        "fill" => tern_eval(program, pane, tern_on(a, tern_set(std.json.encode(a.text)))?)?,
+        "type" => tern_eval(program, pane, tern_on(a, tern_set("e.value+${std.json.encode(a.text)}"))?)?,
+        "select" => tern_eval(program, pane, tern_on(a, tern_set(std.json.encode(if a.values.is_empty() { "" } else { a.values[0].clone() })))?)?,
+        "scroll" => tern_eval(program, pane, "(()=>{window.scrollBy(${a.dx},${a.dy});return \"done\"})()")?,
+        "wait" => {
+            let (script, what) = if !a.text.is_empty() {
+                ("document.body.innerText.includes(${std.json.encode(a.text)})", "the text ${a.text}")
+            } else if !a.url.is_empty() {
+                ("location.href.includes(${std.json.encode(a.url)})", "an address with ${a.url}")
+            } else {
+                ("!!document.querySelector(${tern_element(a)?})", a.selector.clone())
+            }
+            tern_until(program, pane, script, a.timeout_seconds, what)?
+            "done"
+        },
+        "text" => s.shown(tern_eval(program, pane, if a.selector.is_empty() { "document.body.innerText" } else { tern_on(a, "return e.innerText")? })?, 30_000)?,
+        "html" => s.shown(tern_eval(program, pane, if a.selector.is_empty() { "document.documentElement.outerHTML" } else { tern_on(a, "return e.outerHTML")? })?, 30_000)?,
+        "value" => tern_eval(program, pane, tern_on(a, "return String(e.value)")?)?,
+        "count" => tern_eval(program, pane, "String(document.querySelectorAll(${tern_element(a)?}).length)")?,
+        "attr" => tern_eval(program, pane, tern_on(a, "return String(e.getAttribute(${std.json.encode(a.key)}))")?)?,
+        "screenshot" => {
+            if picture_kind(a, "png")?.0 != "png" { fail Failed { why: "Blood Terminal's browser takes png pictures only" } }
+            let out = std.path.join(s.scratch, ".tern-${std.sys.Clock.wall().ns}.png")
+            for w in ["capture", pane, out.clone()] { ctl.push(w.clone()) }
+            let _ = desk_run(ctl)?
+            let data = std.text.replace(desk_run(["/usr/bin/base64", "-i", out.clone()])?, "\n", "")
+            let _ = try std.sys.Fs.remove(out)
+            s.keep_picture(data, "png")?
+            if a.path.is_empty() { return "${PICTURE}image/png $data" }
+            s.put_coded(data, a.path)?
+            "wrote ${a.path}"
+        },
+        _ => fail Failed { why: "a browser pane of Blood Terminal cannot ${a.action}; open the tab with app chromium" },
+    }
+}

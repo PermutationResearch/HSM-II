@@ -76,7 +76,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let circled: u64 = 0
     let moved = false
     let gate = Prewalk {}
-    for _ in 0..MOST_CALLS {
+    for round in 0..MOST_CALLS {
+        // A helper is told to finish, and after half as many again is stopped.
+        if over_budget(me.how.soft, round) { fail Failed { why: "it used half as many requests again as task.soft_request_budget allows" } }
+        if budget_note(if me.how.unannounced { 0 } else { me.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}"); append(kept, "${messages[messages.len() - 1]}\n")? }
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
@@ -247,6 +250,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         while !(me.how.one_steer && more.len() > answered) {
             let line = Person.sent() ?? break
+            v.seen = 0
             v.rest()?
             v.tells(Fed { kind: "ask", text: line.clone() })
             v.say("› ${plain(line)}\n")?
@@ -301,6 +305,7 @@ priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: Vie
         if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
         Person.attend()
         v.tick()?
+        v.scrolls()?
         let n = try child.read_stdout_within(mut got, 80_000_000)
         match n {
             .Ok(k) => if k == 0 {
@@ -434,6 +439,15 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     a.why = e.trouble.clone()
     if Halt.asked() { a.halted = true }
     if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(start_refused(body, e.trouble, a.said), 600)}" } }
+    // Some servers answer in one piece all the same.
+    if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() && other.starts_with("{") {
+        let read = try whole_answer(c.place.tongue, c.model, other)
+        if read is .Ok(one) && one.whole {
+            if !one.said.is_empty() { v.speak(one.said)?; v.rest()? }
+            ext_told_whole(m.desk, one.said)?
+            return one
+        }
+    }
     if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() { fail Failed { why: "the model server: ${clip(if other.is_empty() { "no answer" } else { std.text.trim(other) }, 600)}" } }
     // A call that did not fully arrive must not run.
     if !a.whole { a.calls = [] }

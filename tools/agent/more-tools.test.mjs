@@ -29,37 +29,41 @@ const config = (l, value) => {
 };
 const agent = (l, ...words) => spawnSync(BIN, words, { env: l.env, encoding: "utf8", cwd: l.src });
 
-test("code is found and rewritten by its shape, not its spaces", async (t) => {
-  const files = { files: "**/*.ts" };
-  const l = await lab(t, [
-    { calls: [["code_shape", { pattern: "log($A, $$$REST)", ...files }]] },
-    { calls: [["code_shape", { pattern: "same($A, $A)", ...files }]] },
-    { calls: [["code_shape", { pattern: "log($A, $$$REST)", to: "say($$$REST, $A)", ...files }]] },
-    {
-      calls: [
-        [
-          "code_shape",
-          { pattern: "log($A, $$$REST)", to: "say($$$REST, $A)", change: true, ...files },
-        ],
-      ],
-    },
-    { say: "done" },
-  ]);
-  const text = 'log(\n  "a, b",\n  f(1, 2), x);\n// log(no, no)\nsame(p, q); same( r , r );\n';
-  writeFileSync(join(l.src, "a.ts"), text);
-  await l.pipe("go\n");
-  const [found, same, shown, changed] = answers(l);
-  assert.match(found, /^a\.ts:1: log\(/);
-  assert.match(found, /\[1 found\]/);
-  assert.match(same, /same\( r , r \)/);
-  assert.match(same, /\[1 found\]/);
-  assert.match(shown, /nothing changed yet/);
-  assert.match(changed, /1 changed in 1 files/);
-  assert.equal(
-    readFileSync(join(l.src, "a.ts"), "utf8"),
-    'say(f(1, 2), x, "a, b");\n// log(no, no)\nsame(p, q); same( r , r );\n',
-  );
-});
+// The same steps with and without ast-grep installed.
+for (const installed of [true, false]) {
+  const name = installed ? "with ast-grep" : "piece by piece, without ast-grep";
+  test(`code is found and rewritten by its shape, ${name}`, async (t) => {
+    const paths = ["**/*.ts"];
+    const ops = [{ pat: "log($A, $$$REST)", out: "say($$$REST, $A)" }];
+    const l = await lab(t, [
+      { calls: [["ast_grep", { pat: "log($A, $$$REST)", path: "**/*.ts" }]] },
+      { calls: [["ast_grep", { pat: "same($A, $A)" }]] },
+      { calls: [["ast_edit", { ops, paths }]] },
+      { calls: [["reject", { reason: "not yet" }]] },
+      { calls: [["resolve", { reason: "nothing waits" }]] },
+      { calls: [["ast_edit", { ops, paths }]] },
+      { calls: [["resolve", { reason: "say is the new name" }]] },
+      { say: "done" },
+    ]);
+    if (installed) assert.equal(spawnSync("ast-grep", ["--version"], { env: l.env }).status, 0);
+    else l.env.PATH = "/usr/bin:/bin";
+    const text = 'log(\n  "a, b",\n  f(1, 2), x);\n// log(no, no)\nsame(p, q); same( r , r );\n';
+    writeFileSync(join(l.src, "a.ts"), text);
+    await l.pipe("go\n");
+    const [found, same, staged, dropped, none, , changed] = answers(l);
+    assert.match(found, /a\.ts[^\n]*\n\*1[:|]log\(\n 2[:|]  "a, b",\n 3[:|]  f\(1, 2\), x\)/);
+    assert.match(found, /meta: A="a, b", REST=/);
+    assert.match(same, /same\( r , r \)/);
+    assert.doesNotMatch(same, /same\(p, q\);\n\*/);
+    assert.match(staged, /^Staged as a proposal — files NOT modified yet/);
+    assert.match(staged, /-1:(1 )?log\(\n\+1:(1 )?say\(/);
+    assert.match(dropped, /dropped/);
+    assert.match(none, /nothing is waiting/);
+    assert.match(changed, /1 changed in 1 files/);
+    const after = readFileSync(join(l.src, "a.ts"), "utf8");
+    assert.match(after, /^say\(f\(1, 2\)[, ]+x, "a, b"\);?\n\/\/ log\(no, no\)\n/);
+  });
+}
 
 test("what is kept is known in the next chat, and can be dropped", async (t) => {
   const l = await lab(t, [
@@ -470,26 +474,6 @@ test("an answer must fit the schema", async (t) => {
   const bad = await ask();
   assert.equal(bad.code, 2);
   assert.match(bad.out, /not in the schema/);
-});
-
-test("GitHub is only looked at, and only with the web open", async (t) => {
-  const calls = [
-    ["github", { words: ["pr", "list"] }],
-    ["github", { words: ["pr", "merge", "3"] }],
-    ["github", { words: ["pr", "view", "3", "--web"] }],
-  ];
-  const l = await lab(t, [{ calls }, { say: "ok" }, { calls: [calls[0]] }, { say: "ok" }]);
-  const gh = join(l.root, "gh");
-  writeFileSync(gh, '#!/bin/sh\necho "gh $*"\n');
-  chmodSync(gh, 0o755);
-  l.env.GH_BIN = gh;
-  await l.pipe("go\n", "--web");
-  const [list, merge, web] = answers(l);
-  assert.equal(list.trim(), "gh pr list");
-  assert.match(merge, /only these are possible/);
-  assert.match(web, /no browser/);
-  await l.pipe("go\n");
-  assert.match(answers(l)[0], /Failed/);
 });
 
 test("a picture is made by the server of the settings", async (t) => {

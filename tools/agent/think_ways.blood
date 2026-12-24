@@ -103,6 +103,10 @@ pub struct Ways {
     pub soft: u64 = 0
     /// Its budget ends without a word beforehand.
     pub unannounced: bool = false
+    /// The hardest it may think, whatever its model names.
+    pub ceiling: str = ""
+    /// How long Claude keeps a prompt: "", long (an hour) or none.
+    pub cache_ttl: str = ""
 }
 
 priv fn flag(s: Settings, part: str, key: str, usual: bool) -> bool {

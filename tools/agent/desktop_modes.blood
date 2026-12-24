@@ -65,7 +65,7 @@ pub fn Shop.pick_display(s: Shop, mut a: Move) needs { Machine } fails { Failed 
     }
 }
 
-priv fn raise_window(id: str) needs { Machine } fails { Failed } {
+pub fn raise_window(id: str) needs { Machine } fails { Failed } {
     let _ = if std.os.linux() {
         desk_run(["/bin/bash", "-c", "xdotool windowactivate --sync \"$$1\" 2>/dev/null || xdotool windowraise \"$$1\" windowfocus --sync \"$$1\"", "focus", window_id(id)?])?
     } else { desk_run([mac_hands()?, "raise", window_id(id)?])? }

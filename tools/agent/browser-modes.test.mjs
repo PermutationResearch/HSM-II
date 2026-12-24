@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -265,7 +266,50 @@ test("cmux's browser is driven through its command line", async (t) => {
     ],
   );
   const tern = await call({ action: "open", app: "tern" });
-  assert.match(tern.text, /no tern browser here/);
+  assert.match(tern.text, /no Blood Terminal here/);
+});
+
+test("inside Blood Terminal a tab is its browser pane, driven through bterm ctl", async (t) => {
+  const dir = folder(t);
+  const log = join(dir, "log");
+  const bterm = join(dir, "bterm");
+  writeFileSync(
+    bterm,
+    `#!/bin/sh
+echo "$*" >> ${log}
+case "$2 $3" in
+  "whoami ") echo 1.1;;
+  "browser open") echo 1.3;;
+  "browser ls") echo "1.3  1*  default  http://127.0.0.1:1/  Shop";;
+  "browser eval") case "$5" in *readyState*|*includes*) echo true;; *) echo done;; esac;;
+  "browser snapshot") echo "Shop http://127.0.0.1:1/";;
+  "browser capture") echo png > "$5";;
+esac
+`,
+  );
+  chmodSync(bterm, 0o755);
+  const env = { TERM_PROGRAM: "BloodTerminal", AGENT_BTERM: bterm };
+  const { s, ok, call } = browser(t, {}, { more: ["--network", "all", "--answering"], env });
+  const asked = s.answer("y");
+  assert.match(await ok({ action: "open", url: "http://127.0.0.1:1/" }), /browser pane 1\.3/);
+  assert.match(await asked, /Blood Terminal's browser/);
+  assert.equal((await ok({ action: "title" })).trim(), "Shop");
+  await ok({ action: "fill", selector: "#q", text: "tea" });
+  await ok({ action: "click", selector: "aria-ref=e3" });
+  await ok({ action: "wait", text: "done", timeout_seconds: 3 });
+  assert.match(await ok({ action: "observe" }), /^Shop /);
+  await ok({ action: "screenshot", path: "t.png" });
+  assert.match((await call({ action: "pdf", path: "a.pdf" })).text, /Blood Terminal cannot pdf/);
+  await ok({ action: "close" });
+  const said = readFileSync(log, "utf8").trim().split("\n");
+  assert.deepEqual(said.slice(0, 3), [
+    "ctl whoami",
+    "ctl browser open http://127.0.0.1:1/",
+    "ctl focus 1.1",
+  ]);
+  assert.ok(said.some((l) => l.includes('querySelector("#q")') && l.includes('e.value="tea"')));
+  assert.ok(said.some((l) => l.includes('data-bt-ref=\\"3\\"') && l.includes("e.click()")));
+  assert.equal(said.at(-1), "ctl close-pane 1.3");
 });
 
 test("the relay's browser is the named one, and a missing one is said so", async (t) => {
@@ -291,11 +335,43 @@ test("open sets a tab's agent and dialog answer, and an app gets its arguments",
   assert.match(await ok({ action: "evaluate", script: "confirm('go?')" }), /^true/);
 
   const chromium = spawnSync("which", ["chromium"]).stdout.toString().trim();
+  const listed = { apps: [chromium], appArgs: ["--headless=new", "--no-first-run"] };
+  const open = { action: "open", app: chromium, url: at };
+  const off = browser(t, { browser: listed }, { more: ["--network", "all"] });
+  assert.match((await off.call({ ...open, argv: ["--disable-gpu"] })).text, /app_arguments/);
   const app = browser(
     t,
-    { browser: { apps: [chromium], appArgs: ["--headless=new", "--no-first-run"] } },
+    { browser: { ...listed, app_arguments: true } },
     { more: ["--network", "all", "--answering"] },
   );
+  for (const word of [
+    "--renderer-cmd-prefix=/bin/sh",
+    "-Utility-Cmd-Prefix=x",
+    "--gpu-launcher=x",
+    "--browser-subprocess-path=/bin/sh",
+    "--load-extension=/tmp/e",
+    "--disable-extensions-except=/tmp/e",
+    "--no-sandbox",
+    "--NO-SANDBOX",
+    "--disable-web-security",
+    "--remote-debugging-port=9222",
+    "--user-data-dir=/tmp/u",
+    "--type=renderer",
+    "--proxy-server=x:1",
+    "--host-rules=x",
+    "--host-resolver-rules=x",
+    "--ssl-key-log-file=/tmp/k",
+    "--log-file=/tmp/l",
+    "--crash-dumps-dir=/tmp/c",
+    "/etc/passwd",
+    "file:///etc/passwd",
+    "page.html",
+    "--",
+    "---disable-gpu",
+  ]) {
+    const no = await app.call({ ...open, argv: ["--disable-gpu", word] });
+    assert.ok(no.bad && no.text.includes(`the argument ${word} is not`), `${word}: ${no.text}`);
+  }
   const asked = app.s.answer("y");
   await app.ok({ action: "open", app: chromium, argv: ["--user-agent=Argued/1"], url: at });
   assert.match(await asked, /with --user-agent=Argued\/1/);
@@ -345,4 +421,28 @@ test("/browser shows and hides the window", async (t) => {
   assert.match(said.out, /window is hidden[\s\S]*window is shown[\s\S]*window is hidden/);
   assert.match(said.out + said.err, /visible, headless or status/);
   assert.match(readFileSync(join(l.root, "config/config.json"), "utf8"), /"headless": ?true/);
+});
+
+test("a screenshot is png or jpeg, at the quality asked for", async (t) => {
+  const { at } = await site(t);
+  const { ok, call, s } = browser(t);
+  await ok({ action: "open", url: at });
+  const head = (name) => readFileSync(join(s.src, name)).subarray(0, 2).toString("hex");
+  await ok({ action: "screenshot", path: "a.jpg", quality: 5 });
+  await ok({ action: "screenshot", path: "b.jpg", quality: 100 });
+  assert.equal(head("a.jpg"), "ffd8");
+  assert.ok(statSync(join(s.src, "a.jpg")).size < statSync(join(s.src, "b.jpg")).size);
+  await ok({ action: "screenshot", path: "c.png" });
+  await ok({ action: "screenshot", path: "d.png", annotate: true });
+  await ok({ action: "screenshot", path: "e.jpeg", annotate: true, format: "jpeg" });
+  assert.deepEqual([head("c.png"), head("d.png"), head("e.jpeg")], ["8950", "8950", "ffd8"]);
+  for (const [args, why] of [
+    [{ format: "png", quality: 50 }, /jpeg alone/],
+    [{ quality: 101 }, /0 to 100/],
+    [{ format: "png", path: "f.jpg" }, /does not name a png file/],
+    [{ format: "gif" }, /png or jpeg/],
+  ]) {
+    const no = await call({ action: "screenshot", ...args });
+    assert.ok(no.bad && why.test(no.text), no.text);
+  }
 });

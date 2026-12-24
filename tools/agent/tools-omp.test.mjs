@@ -2,6 +2,7 @@
 // left out of long output, switches, grep, glob and the language server tool.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -378,7 +379,7 @@ test("grep pages by file with context, and glob gives the newest of what fits", 
   assert.match(said[0], /\[3 more files; use skip=20/);
   assert.match(said[1], /f01:2:needle/);
   assert.match(said[2], /^f21-1-above/);
-  assert.deepEqual(said[3].split("\n").sort(), ["f01", "sub/x"]);
+  assert.equal(said[3], "f01\n# sub/\nx");
   assert.equal(said[4], "a.log");
 });
 
@@ -514,13 +515,13 @@ test("the minimizer takes only, except and a most", async (t) => {
 
 test("each tool switch refuses its tool", async (t) => {
   const calls = [
-    ["github", { words: ["pr", "list"] }],
-    ["gitlab", { words: ["mr", "list"] }],
+    ["github", { op: "repo_view" }],
+    ["gitlab", { op: "repo_view" }],
     ["debug", { action: "status" }],
     ["context", { action: "mark" }],
-    ["code_shape", { pattern: "x", language: "js" }],
+    ["ast_grep", { pat: "x" }],
     ["bash", { command: "sleep 1", background: true }],
-    ["eval", { language: "python", code: "1" }],
+    ["eval", { language: "py", code: "1" }],
   ];
   const off = {
     github: { enabled: false },
@@ -534,7 +535,7 @@ test("each tool switch refuses its tool", async (t) => {
   };
   const { l, said } = await run(t, calls, off);
   const names = offered(l).map((f) => f.name);
-  for (const name of ["github", "gitlab", "debug", "context", "code_shape"])
+  for (const name of ["github", "gitlab", "debug", "context", "ast_grep", "ast_edit"])
     assert.ok(!names.includes(name), name);
   for (const [i, one] of said.entries())
     assert.match(one, /switched off|launch\.enabled/, calls[i][0]);
@@ -565,7 +566,12 @@ test("lsp takes a timeout, checks the whole project and formats or reports an ed
 test("find judges passages and reports what reaches the threshold", async (t) => {
   const l = await lab(t, [
     { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
-    { say: '{"1":0.9,"2":0.05}' },
+    // The names, the sketches, then each file's passages.
+    { say: '{"1":0.9,"2":0.1}' },
+    { say: '{"1":0.9,"2":0.5}' },
+    { say: '{"1":0.9}' },
+    { say: '{"1":0.05}' },
+    { say: '{"1":0.05}' },
     { say: "done" },
   ]);
   config(l, { find: { enabled: "on" } });
@@ -576,8 +582,13 @@ test("find judges passages and reports what reaches the threshold", async (t) =>
   const said = answers(l)[0];
   assert.match(
     said,
-    /^1 hit for "where the retry delay grows" \(τ 0\.2\), strongest first\nnet\.js {2}0\.9\n {2}net\.js:1-3/,
+    /^1 hit for "where the retry delay grows" \(τ 0\.2\), strongest first\nnet\.js {2}0\.9\n {2}net\.js:1-3 {2}0\.9 {2}return 2 \*\* n;/,
   );
+  assert.match(said, /5 requests\]$/);
+  const sent = l.asked.slice(1, 6).map((a) => a.body.messages.at(-1).content);
+  assert.match(sent[0], /=== 1: net\.js/);
+  assert.match(sent[1], /sketch of a passage/);
+  assert.match(sent[2], /L2\| {3}return 2 \*\* n;/);
   const off = await run(t, [["read", { path: "greet.txt" }]]);
   assert.ok(!offered(off.l).some((f) => f.name === "find"));
 });
@@ -863,7 +874,10 @@ test("magic mode has a second model write what the first one asks for", async (t
 test("find.verifyModel names the judge and find.hitThreshold what counts", async (t) => {
   const l = await lab(t, [
     { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
-    { say: '{"1":0.9,"2":0.05}' },
+    { say: "{}" },
+    { say: "{}" },
+    { say: '{"1":0.9}' },
+    { say: '{"1":0.05}' },
     { say: "done" },
   ]);
   config(l, { find: { verifyModel: "judge-7", hitThreshold: 0.01 } });
@@ -909,4 +923,130 @@ test("bash.direnv loads .envrc, within its time, unless off", async (t) => {
     });
     assert.equal(a.said[0].trim(), said, JSON.stringify(bash));
   }
+});
+
+test("grep takes lines of one file and reads ignored files when told; glob nests folders", async (t) => {
+  const { said } = await run(
+    t,
+    [
+      ["grep", { pattern: "needle", path: "f:2-3" }],
+      ["grep", { pattern: "needle", path: "x.log" }],
+      ["grep", { pattern: "needle", gitignore: false }],
+      ["glob", { path: "**/*.c" }],
+    ],
+    { compaction: { drop_useless: false } },
+    (l) => {
+      put(l, "f", "needle 1\nneedle 2\nneedle 3\nneedle 4\n");
+      put(l, "x.log", "needle ignored\n");
+      put(l, ".gitignore", "*.log\n");
+      mkdirSync(join(l.src, "a/b/c"), { recursive: true });
+      put(l, "a/b/c/one.c", "");
+      put(l, "a/b/two.c", "");
+    },
+  );
+  assert.equal(said[0], "f:2:needle 2\nf:3:needle 3\n");
+  assert.equal(said[1], "No matches.");
+  assert.match(said[2], /x\.log:1:needle ignored/);
+  assert.match(said[3], /^# a\/b\/\n(two\.c\n## c\/\none\.c)$/);
+});
+
+test("eval takes omp's fields, calls other tools from a cell, and loads and installs", async (t) => {
+  const py = (code, more) => ["eval", { language: "py", code, ...more }];
+  const js = (code) => ["eval", { language: "js", code }];
+  const { l, said } = await run(
+    t,
+    [
+      py("x = 41", { title: "set" }),
+      py("print((await tool.read({'path': 'greet.txt'})).strip()[-5:]); x + 1", { timeout: 0 }),
+      js("const r = await tool.glob({ path: '*.py' }); r"),
+      py("write('made.txt', 'by cell\\n'); read('made.txt')"),
+      py("%load lib.py"),
+      py("twice(x)", { reset: false }),
+      py("await tool.eval({})"),
+      py("%pip install --no-index nothing-at-all"),
+      js("%bun add left-pad"),
+      js("%environment project"),
+      js("%bun add is-odd"),
+      py("import os; os.environ.get('ST_AGENT'), os.environ.get('ST_API_KEY')", { reset: true }),
+      py("1", { timeout: 9999 }),
+    ],
+    { eval: { envPassthrough: { prefixes: ["ST_"] } }, compaction: { drop_useless: false } },
+    (l) => {
+      put(l, "lib.py", "def twice(n):\n    return n * 2\n");
+      const bin = join(l.root, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "bun"), '#!/bin/sh\necho "bun $* in $(basename "$PWD")"\n', {
+        mode: 0o755,
+      });
+      l.env.PATH = `${bin}:${l.env.PATH}`;
+      l.env.ST_AGENT = "seen";
+      l.env.ST_API_KEY = "never";
+    },
+  );
+  const offered_ = offered(l).find((f) => f.name === "eval").parameters;
+  assert.deepEqual(offered_.properties.language.enum, ["py", "js"]);
+  assert.equal(said[0], "[no output]");
+  assert.equal(said[1], "hello\n42");
+  assert.match(said[2], /lib\.py/);
+  assert.equal(said[3], "'by cell\\n'");
+  assert.equal(said[5], "82");
+  assert.match(said[6], /eval is called directly/);
+  assert.match(said[7], /pip ended with/);
+  assert.match(
+    said[8],
+    /bun add --ignore-scripts left-pad in js-packages\ninstalled into this chat's/,
+  );
+  assert.equal(said[9], "packages now go to the project");
+  assert.match(said[10], /bun add --ignore-scripts is-odd in src\ninstalled into the project/);
+  assert.equal(said[11], "('seen', None)");
+  assert.match(said[12], /^\[timeout 9999 s → 3600 s\]\n/);
+});
+
+test("a form takes notes on options, and draws its pictures where the terminal can", async (t) => {
+  const html = `<form><p>Which one?</p><img src="shot.png" alt="the graph"><svg aria-label="a map"><text>inside</text></svg>
+<label><input type="radio" name="db" value="pg"> Postgres</label><label><input type="radio" name="db" value="lite"> SQLite</label></form>`;
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const l = await lab(t, [{ calls: [["ask", { html }]] }, { say: "done" }]);
+  put(l, "shot.png", Buffer.from(png, "base64"));
+  l.env.TERM_PROGRAM = "iTerm.app";
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["A note: add", "?2 -- too small\r"],
+    ["Noted. Now the answer", "1 -- it is what we run\r"],
+    ["done", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /\[picture: the graph\]/);
+  assert.match(r.out, /\[picture: a map\]/);
+  assert.ok(!r.out.includes("inside"));
+  assert.ok(r.out.includes(`\u001b]1337;File=inline=1;height=12:${png}\u0007`));
+  assert.equal(
+    answers(l)[0],
+    'User answers:\n{\n  "db": "pg"\n}\nOption notes:\n- db / SQLite (not chosen): too small\n- db / Postgres: it is what we run',
+  );
+});
+
+test("an edit of a line that read only summed up is refused until it is read", async (t) => {
+  const body = Array.from({ length: 130 }, (_, k) => `    step(${k});`).join("\n");
+  const code = `class Box {\n  open() {\n${body}\n  }\n}\n`;
+  const prepare = (l) => put(l, "box.js", code);
+  const settings = {
+    edit: { mode: "hashline", enforceSeenLines: true },
+    read: { summarize: { unfoldUntil: 0 } },
+    compaction: { drop_useless: false },
+  };
+  // The tag is of the file as it is, which the first read gives.
+  const tag = createHash("sha256").update(code).digest("hex").slice(0, 4).toUpperCase();
+  const swap = ["edit", { input: `[box.js#${tag}]\nPUT 10.=10:\n+    changed();` }];
+  const { l, said } = await run(
+    t,
+    [["read", { path: "box.js" }], swap, ["read", { path: "box.js:9-11" }], swap],
+    settings,
+    prepare,
+  );
+  assert.ok(!said[0].includes("step(7);"), said[0]);
+  assert.ok(said[0].includes(`#${tag}]`), said[0]);
+  assert.match(said[1], /^Failed: line 10 of box\.js was not shown to you/);
+  assert.match(readFileSync(join(l.src, "box.js"), "utf8"), /changed\(\);/);
 });

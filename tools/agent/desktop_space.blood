@@ -1,0 +1,68 @@
+namespace agent
+
+// Bringing another program's window to the Space on screen. macOS has no
+// documented call for it, so this is a small program of its own.
+
+priv const SPACE_C: str = r#"#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* The WindowServer's own calls, which Apple does not document: they are looked
+   up as this runs and used only where every one of them is there. */
+typedef int (*Connection)(void);
+typedef uint64_t (*Active)(int);
+typedef CFArrayRef (*SpacesOf)(int, int, CFArrayRef);
+typedef void (*Move)(int, CFArrayRef, uint64_t);
+
+static int on_space(SpacesOf spaces, int c, CFArrayRef windows, uint64_t space, int *known) {
+  int there = 0;
+  CFArrayRef held = spaces(c, 7, windows);
+  *known = 0;
+  if (!held) return 0;
+  for (CFIndex i = 0; i < CFArrayGetCount(held); i++) {
+    CFTypeRef n = CFArrayGetValueAtIndex(held, i);
+    long long v = 0;
+    if (n && CFGetTypeID(n) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)n, kCFNumberSInt64Type, &v)) {
+      *known = 1;
+      if ((uint64_t)v == space) there = 1;
+    }
+  }
+  CFRelease(held);
+  return there;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 2) return 2;
+  dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+  Connection connection = (Connection)dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+  Active active = (Active)dlsym(RTLD_DEFAULT, "CGSGetActiveSpace");
+  SpacesOf spaces = (SpacesOf)dlsym(RTLD_DEFAULT, "CGSCopySpacesForWindows");
+  Move move = (Move)dlsym(RTLD_DEFAULT, "CGSMoveWindowsToManagedSpace");
+  int c = connection ? connection() : 0;
+  uint64_t here = c && active ? active(c) : 0;
+  if (!here || !spaces || !move) { fprintf(stderr, "SpaceUnsupported: this macOS has no way to move another program's window between Spaces\n"); return 1; }
+  int window = (int)strtoul(argv[1], NULL, 10);
+  CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &window);
+  const void *one[1] = { number };
+  CFArrayRef windows = CFArrayCreate(NULL, one, 1, &kCFTypeArrayCallBacks);
+  int known = 0, there = on_space(spaces, c, windows, here, &known);
+  if (!known) { fprintf(stderr, "there is no window %d\n", window); return 1; }
+  if (there) { printf("window %d is on this Space already\n", window); return 0; }
+  move(c, windows, here);
+  for (int i = 0; i < 20 && !there; i++) { usleep(50000); there = on_space(spaces, c, windows, here, &known); }
+  CFRelease(windows);
+  CFRelease(number);
+  if (!there) { fprintf(stderr, "SpaceMoveDenied: macOS did not move window %d\n", window); return 1; }
+  printf("window %d is on this Space now; take a new picture of it\n", window);
+  return 0;
+}
+"#
+
+pub fn bring_here(window: str) -> str needs { Machine } fails { Failed } {
+    let id = window_id(window)?
+    if std.os.linux() { fail Failed { why: "bring_to_current_space is for a Mac; here `focus` shows a window" } }
+    desk_run([mac_built("space", "c", SPACE_C, ["-framework", "CoreFoundation", "-framework", "ApplicationServices"])?, id])?
+}

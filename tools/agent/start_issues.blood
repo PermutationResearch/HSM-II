@@ -25,23 +25,23 @@ priv fn start_issues() -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } 
     out
 }
 
+priv fn start_dev(set: Settings, key: str) -> str { (set.part("dev", key) ?? std.json.Value.Null).as_str() ?? "" }
+
 /// Sends the reports to `dev.autoqaPush.endpoint`, and drops them once taken.
 priv fn start_push_issues(set: Settings) -> u64 needs { Machine } fails { Failed, std.sys.IoError } {
-    let part = fn(key: str) -> str { (set.part("dev", key) ?? std.json.Value.Null).as_str() ?? "" }
-    let to = part("autoqaPush.endpoint")
+    let to = start_dev(set, "autoqaPush.endpoint")
     if to.is_empty() { fail Failed { why: "set dev.autoqaPush.endpoint to a server of yours" } }
     if !to.starts_with("https://") && !to.starts_with("http://127.0.0.1") && !to.starts_with("http://localhost") { fail Failed { why: "dev.autoqaPush.endpoint is not https" } }
     let all = start_issues()
     if all.is_empty() { return 0 }
-    let key = part("autoqaPush.token")
+    let key = start_dev(set, "autoqaPush.token")
     if !key.is_empty() { let _ = sound_key(key)? }
     let file = "${start_issues_file()}.sending"
     std.sys.Fs.write_atomic(file, "{\"grievances\":[${std.text.join([v.encode() for v in all], ",")}]}")?
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "--fail", "--max-time", "30", "-X", "POST", "-H", "Content-Type: application/json", "-K", "-", "--data-binary", "@$file", "--", to.clone()] { std.sys.arg(mut cmd, a) }
-    let ran = talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })
-    let _ = try std.sys.Fs.remove(file)
-    let done = ran?
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let done = talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })?
     if done.code != 0 { fail Failed { why: "not sent: ${clip(std.text.trim(done.note), 300)}" } }
     std.sys.Fs.write_atomic(start_issues_file(), "")?
     all.len()
@@ -62,9 +62,12 @@ pub fn Shop.start_report(s: Shop, input: str) -> str needs { Machine } fails { F
     try {
         std.sys.Fs.make_dir_all(std.path.parent(start_issues_file()) ?? ".")?
         std.sys.Fs.write_atomic(start_issues_file(), "${std.text.join([v.encode() for v in all], "\n")}${if all.is_empty() { "" } else { "\n" }}$row\n")?
-        if (set.value("dev", "autoqaConsent") ?? std.json.Value.Null).as_str() == .Some("granted") && !((set.part("dev", "autoqaPush.endpoint") ?? std.json.Value.Null).as_str() ?? "").is_empty() {
+        if (set.value("dev", "autoqaConsent") ?? std.json.Value.Null).as_str() == .Some("granted") && !start_dev(set, "autoqaPush.endpoint").is_empty() {
             // A server that is not there keeps the report for later.
-            let _ = try start_push_issues(set)
+            try { let _ = start_push_issues(set)? } catch {
+                Failed { .. } => {},
+                std.sys.IoError { .. } => {},
+            }
         }
     } catch {
         std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },

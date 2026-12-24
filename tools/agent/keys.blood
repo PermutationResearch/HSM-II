@@ -86,6 +86,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if dig(m, ["cancel"]).as_bool() ?? false { asked = .Nothing }
         }
         if asked is .Send || asked is .Quit { line.at = line.text.len() }
+        // Alt-L draws the screen anew; a copy goes to the terminal as it is.
+        if line.redraw { line.redraw = false; std.sys.Stdio.write_out("\u{1b}[H\u{1b}[2J")?; up = 0; drawn = "" }
+        if !line.send.is_empty() { std.sys.Stdio.write_out(line.send)?; line.send = "" }
         let r = line.rows(cols)
         // Only what fits; the part with the cursor when not all of it does.
         let most = std.num.max(high, 3) - 1
@@ -195,7 +198,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let left: Vec<u8> = []
         line.full.chosen = ""
         if line.full.on { left = line.full.take(bytes.view_of(), mut line.note) } else { for i in 0..bytes.len() { left.push(bytes.view_of()[i]) } }
-        let to_line = !spoken.key(left, mut line, help.holds, desk, me)
+        let to_line = !spoken.key(left, mut line, help.holds && !line.no_hold, desk, me)
         asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) } else { line.take(left) }
         if !line.full.chosen.is_empty() {
             line.order = "/links ${line.full.chosen}"

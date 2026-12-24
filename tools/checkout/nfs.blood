@@ -8,6 +8,11 @@ pub struct Share {
     pub exports: Map<u32, Export>
     pub next: u32
     pub nonce: u64
+    /// New at each start, so that a client writes again what it was not told
+    /// is on disk.
+    pub verifier: u64
+    /// Where what the handles stand for is kept.
+    pub live: str
     pub uid: u32
     pub gid: u32
     pub cache: Cache
@@ -178,6 +183,8 @@ pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) 
         else if proc != 7 && !x.upper.is_empty() { s.cache.held.flush(join(x.upper, path)) }
         s.call(mut x, e, proc, path, mut a, mut out)?
     }
+    // Before the answer goes out, so that no handle is one we could lose.
+    s.note_ids(e, mut x)
     s.exports.insert(e, move x)
 }
 
@@ -299,7 +306,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             put_u32(mut out, data.len().to_u32())
             // Held, the client keeps it too until it asks to commit; else done.
             put_u32(mut out, if held { 0 } else { 2 })
-            put_u64(mut out, s.nonce)
+            put_u64(mut out, s.verifier)
         },
         8 | 9 | 10 => {
             let name = a.text()?
@@ -410,7 +417,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
         21 => {
             put_u32(mut out, 0)
             put_wcc(mut out, s, mut x, e, path)
-            put_u64(mut out, s.nonce)
+            put_u64(mut out, s.verifier)
         },
         _ => return NOTSUPP,
     }
