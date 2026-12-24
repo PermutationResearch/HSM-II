@@ -227,7 +227,11 @@ await step("a second team has its own things, and only those", async () => {
   await Secret.create("theirs", "v", theirs);
   assert.ok(!(await Secret.list().nextItems()).some((s) => s.name === "theirs"));
   assert.equal((await api("GET", "/teams", team)).json[0].teamID, process.env.TEAM_ID);
-  assert.equal((await api("GET", "/api-keys", team)).json.length, 1);
+  // Keys are not looked after with a key of the team, as vibemon has it.
+  assert.equal((await api("GET", "/api-keys", team)).status, 401);
+  assert.equal((await api("POST", "/api-keys", team)).status, 401);
+  const acting = { ...admin, "X-Team-ID": process.env.TEAM_ID };
+  assert.equal((await api("GET", "/api-keys", acting)).json.length, 1);
   assert.equal((await api("GET", "/admin/teams", admin)).json.length, 2);
   assert.equal((await api("GET", `/admin/sandboxes/${other.sandboxId}`, admin)).status, 200);
   const counts = (await api("GET", "/admin/sandboxes/running-counts", admin)).json;
@@ -314,7 +318,10 @@ await step("teams and people, from the command line", async () => {
   assert.match(cli("team", "list"), new RegExp(`${id}  beta`));
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };
   cli("team", "block", id);
-  assert.equal((await api("GET", "/sandboxes", key)).status, 403);
+  // A blocked team may look, and change nothing, as vibemon has it.
+  assert.equal((await api("GET", "/sandboxes", key)).status, 200);
+  const stopped = await api("POST", "/sandboxes", key, { templateID: "base" });
+  assert.deepEqual([stopped.status, stopped.json.message], [403, "team is blocked"]);
   assert.match(cli("team", "list"), /blocked/);
   cli("team", "unblock", id);
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
@@ -1113,6 +1120,16 @@ await step("what E2B refuses, is refused in its words", async () => {
   await no(400, shape, "POST", "/sandboxes", bad, { templateID: "base" });
   await no(400, "start must be >= 0", "GET", `${at}/metrics?start=-1`);
   await no(400, "start must not be after end", "GET", `${at}/metrics?start=5&end=4`);
+  // A long range gives one sample of each stretch of it, the latest.
+  const history = `${process.env.MICROVM_HOME}/machines/${one.sandboxId}/metrics.jsonl`;
+  const sample = (at) => JSON.stringify({ cpuCount: 1, timestampUnix: at });
+  execSync(`sudo tee -a ${history} >/dev/null`, {
+    input: [1000, 1001, 1031, 1059, 1061].map(sample).join("\n") + "\n",
+  });
+  const times = async (query) =>
+    (await api("GET", `${at}/metrics?${query}`)).json.map((m) => m.timestampUnix);
+  assert.deepEqual(await times("start=990&end=1070"), [1001, 1031, 1059, 1061]);
+  assert.deepEqual(await times("start=990&end=8190"), [1001, 1031, 1061]);
   const many = Array.from({ length: 101 }, (_, i) => `a${i}`).join(",");
   await no(
     400,
@@ -1189,6 +1206,12 @@ await step("what E2B refuses, is refused in its words", async () => {
   await no(404, "Secret 'nosuch' not found", "GET", "/secrets/nosuch");
   await api("DELETE", "/secrets/rules");
   await no(400, "name must be 1-255 characters", "POST", "/api-keys", user, { name: "" });
+  const longNamed = await api("POST", "/api-keys", user, { name: ` ${"n".repeat(200)} ` });
+  assert.equal(longNamed.status, 201, longNamed.text);
+  assert.deepEqual([longNamed.json.name, longNamed.json.lastUsed], ["n".repeat(200), null]);
+  assert.equal((await api("DELETE", `/api-keys/${longNamed.json.id}`, user)).status, 204);
+  await no(404, "API key 'gone' not found", "DELETE", "/api-keys/gone", user);
+  await no(404, "API key 'gone' not found", "PATCH", "/api-keys/gone", user, { name: "x" });
   // Backward unless said, and from the time that the cursor names.
   const back = (await api("GET", logs)).json.logs;
   const forth = (await api("GET", `${logs}?direction=forward`)).json.logs;
@@ -1236,6 +1259,64 @@ await step("a service is waited for as vibemon waits for it", async () => {
   assert.equal(unasked.status, "ready", JSON.stringify(unasked));
   assert.ok(Date.now() - before >= 20_000);
   for (const name of ["daemon", "broken", "unasked"]) await api("DELETE", `/templates/${name}`);
+});
+
+await step("each try at a webhook is a delivery, listed and counted as vibemon does", async () => {
+  // Fails the first time it is told of anything, and takes it after that.
+  let told = 0;
+  const receiver = createServer((q, a) => {
+    q.resume();
+    q.on("end", () => {
+      a.statusCode = told++ ? 200 : 500;
+      a.setHeader("Set-Cookie", "kept=back");
+      a.end("noted");
+    });
+  });
+  await new Promise((done) => receiver.listen(0, "127.0.0.1", done));
+  const hook = await api("POST", "/events/webhooks", user, {
+    name: "counted",
+    url: `http://127.0.0.1:${receiver.address().port}/hook`,
+    signatureSecret: "made-up-for-this-test",
+    events: ["sandbox.lifecycle.killed"],
+  });
+  assert.equal(hook.status, 201, hook.text);
+  const at = `/events/webhooks/${hook.json.id}`;
+  await (await Sandbox.create("base", { timeoutMs: 60_000 })).kill();
+  let page;
+  for (let i = 0; i < 100; i++) {
+    page = (await api("GET", `${at}/deliveries`, user)).json;
+    if (page.data[0]?.attempts.length === 2) break;
+    await pause(100);
+  }
+  const [event] = page.data;
+  assert.equal(event.eventType, "sandbox.lifecycle.killed");
+  const [first, second] = event.attempts;
+  assert.deepEqual(
+    [first.status, first.errorClass, first.responseHttpStatusCode, first.responseBody],
+    ["failed", "http_error", 500, "noted"],
+  );
+  assert.deepEqual([second.status, second.errorClass], ["success", null]);
+  assert.notEqual(first.id, second.id);
+  assert.match(first.requestHeaders, /"e2b-signature":"\[REDACTED\]"/);
+  assert.match(first.responseHeaders, /"set-cookie":"\[REDACTED\]"/);
+  assert.equal(JSON.parse(first.requestBody).sandboxId, event.sandboxId);
+  assert.equal(page.nextCursor, null);
+  const failed = (await api("GET", `${at}/deliveries?deliveryStatus=failed`, user)).json.data;
+  assert.equal(failed[0].attempts.length, 1);
+  const stats = (await api("GET", `${at}/stats`, user)).json;
+  assert.deepEqual([stats.total, stats.failed, stats.buckets[0].total >= 1], [2, 1, true]);
+  assert.ok(stats.durationMs.maximum >= stats.durationMs.minimum);
+  for (const [query, message] of [
+    ["limit=0", "limit must be between 1 and 100"],
+    ["cursor=nowhere", "Invalid cursor"],
+    ["start=yesterday", "start must be an RFC 3339 timestamp"],
+    ["deliveryStatus=odd", "deliveryStatus must be 'success' or 'failed'"],
+  ]) {
+    const got = await api("GET", `${at}/deliveries?${query}`, user);
+    assert.deepEqual([got.status, got.json.message], [400, message]);
+  }
+  await api("DELETE", at, user);
+  receiver.close();
 });
 
 await step("two builds at once, their log, and cancelling", async () => {
@@ -1514,7 +1595,7 @@ await step(
       await pause(200);
       sent = (await delivered()).json.data;
     }
-    assert.equal(sent[0]?.status, "failed", JSON.stringify(sent));
+    assert.equal(sent[0]?.attempts[0].status, "failed", JSON.stringify(sent));
     assert.deepEqual(touched, []);
     await api("DELETE", `/events/webhooks/${hook.json.id}`, team);
     for (const s_ of [inside, registry]) {

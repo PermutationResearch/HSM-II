@@ -624,12 +624,13 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     // The history that the keeper has kept, from `start` to `end`, and what it
     // uses now when that time is asked for.
     if get && what == "metrics" {
-        let since = count_param(r, "start", 0u64)?.to_i64()
-        let until = count_param(r, "end", 9_999_999_999u64)?.to_i64()
+        // From when the sandbox started until now, where nothing else is said.
+        let since = if r.param("start").is_empty() { life.started } else { count_param(r, "start", 0u64)?.to_i64() }
+        let until = if r.param("end").is_empty() { now_s() } else { count_param(r, "end", 0u64)?.to_i64() }
         if since > until { fail wrong("start must not be after end") }
         let all = metrics_history(id, since, until)?
         if l.state == "running" && until >= now_s() { all.push(metrics_of(id, s.me)?) }
-        return json_reply(200u16, all)
+        return json_reply(200u16, thinned(all, since, until))
     }
     if get && what == "logs" { return logs_reply(id, r)? }
     if r.method == "PUT" && what == "network" {

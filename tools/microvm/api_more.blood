@@ -93,12 +93,6 @@ priv struct HookShown { id: str, teamId: str, name: str, createdAt: str, url: st
 
 priv fn hook_shown(h: Hook) -> HookShown { HookShown { id: h.id.clone(), teamId: h.teamId.clone(), name: h.name.clone(), createdAt: h.createdAt.clone(), url: h.url.clone(), enabled: h.enabled, events: h.events.clone() } }
 
-@derive(std.Json)
-priv struct Deliveries { data: Vec<Delivery>, nextCursor: str = "" }
-
-@derive(std.Json)
-priv struct Stats { total: u64, failed: u64, buckets: Vec<u64> = [], durationMs: std.Map<str, u64> }
-
 /// What E2B asks of a webhook that is made or changed through the API.
 priv fn check_hook(h: Hook) fails { Wrong } {
     let name = std.text.trim(h.name)
@@ -131,27 +125,10 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
     }
     let found: Option<Hook> = .None
     for h in hooks() { if h.id == seg[2] { found = .Some(h.clone()) } }
-    let h = found ?? fail missing("there is no webhook ${seg[2]}")
+    let h = found ?? fail missing("Webhook '${seg[2]}' not found")
     let what = seg.get(3u64) ?? ""
-    if get && what == "deliveries" {
-        let all = deliveries_of(h.id)
-        all.reverse()
-        let most = count_param(r, "limit", 25u64)?
-        if most < 1u64 || most > 100u64 { fail wrong("limit must be between 1 and 100") }
-        if all.len() > most { all.truncate(most) }
-        return json_reply(200u16, Deliveries { data: all })
-    }
-    if get && what == "stats" {
-        let failures = 0u64
-        let total_ms = 0u64
-        let most_ms = 0u64
-        let all = deliveries_of(h.id)
-        for d in all { if d.status != "success" { failures += 1u64 }; total_ms += d.durationMs; most_ms = std.num.max(most_ms, d.durationMs) }
-        let times: std.Map<str, u64> = std.Map.new()
-        times.insert("avg", if all.is_empty() { 0u64 } else { total_ms / all.len() })
-        times.insert("max", most_ms)
-        return json_reply(200u16, Stats { total: all.len(), failed: failures, durationMs: times })
-    }
+    if get && what == "deliveries" { return Reply { status: 200u16, body: delivery_page(r, h.id)? } }
+    if get && what == "stats" { return Reply { status: 200u16, body: delivery_stats(r, h.id)? } }
     if !what.is_empty() { fail missing("there is no such address") }
     if get { return json_reply(200u16, hook_shown(h)) }
     if r.method == "DELETE" { remove_hook(h.id)?; return empty_reply(200u16) }
@@ -284,12 +261,17 @@ priv fn team_route(r: Request, seg: Vec<str>) -> Reply needs { Serving } fails {
 priv struct KeyAsk { name: str = "" }
 
 @derive(std.Json)
-priv struct KeyShown { id: str, name: str, mask: Mask, createdAt: str, @std.Json(omit_empty: true) key: str = "" }
+priv struct KeyShown { id: str, name: str, mask: Mask, createdAt: str, @std.Json(omit_empty: true) key: str = "", createdBy: Option<str> = .None, lastUsed: Option<str> = .None }
 
 priv fn key_shown(k: Key, value: str) -> KeyShown { KeyShown { id: k.id.clone(), name: k.name.clone(), mask: k.mask.clone(), createdAt: k.createdAt.clone(), key: value.clone() } }
 
 priv fn key_name(name: str) fails { Wrong } {
     if std.text.trim(name).is_empty() || name.len() > 255u64 { fail wrong("name must be 1-255 characters") }
+}
+
+priv fn key_there(id: str) needs { Stay } fails { Wrong } {
+    for k in keys() { if k.id == id { return } }
+    fail missing("API key '$id' not found")
 }
 
 priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -301,16 +283,17 @@ priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Servi
     if seg.len() == 1 && r.method == "POST" {
         let ask: KeyAsk = read_json(mut c)?
         key_name(ask.name)?
-        let (k, value) = add_key(ask.name)?
+        let (k, value) = add_key(std.text.trim(ask.name).clone())?
         return json_reply(201u16, key_shown(k, value))
     }
     if seg.len() == 2 && r.method == "PATCH" {
         let ask: KeyAsk = read_json(mut c)?
         key_name(ask.name)?
-        change_key(seg[1], .Some(ask.name.clone()))?
+        key_there(seg[1])?
+        change_key(seg[1], .Some(std.text.trim(ask.name).clone()))?
         return empty_reply(200u16)
     }
-    if seg.len() == 2 && r.method == "DELETE" { change_key(seg[1], .None)?; return empty_reply(204u16) }
+    if seg.len() == 2 && r.method == "DELETE" { key_there(seg[1])?; change_key(seg[1], .None)?; return empty_reply(204u16) }
     fail missing("there is no such address")
 }
 

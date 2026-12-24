@@ -324,7 +324,8 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `memory: false`, which keeps the disk only), resume, connect, fork, snapshots,
   metrics, logs
 - templates, builds and tags; snapshots; volumes and their files
-- events, webhooks, teams, api-keys, secrets
+- events, webhooks, teams, api-keys, secrets; keys are not looked after with a
+  team's own key, as in vibemon
 - for the operator, under `/admin` and `/nodes`, with the key that
   `microvm key --admin` prints, in `X-Admin-Token`: every sandbox, stopping all
   of them, keys, builds, and this Mac as the one node, which `draining` stops

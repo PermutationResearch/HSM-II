@@ -52,8 +52,8 @@ static BOOL ours(uint32_t range) {
 // A network for this machine alone, behind the Mac's address. Copies of a machine
 // have the same hardware address, so they could not share one; and machines do
 // not see each other. Before macOS 26 there is only the shared one.
-// We choose the range, one of 10.213.x: each one that macOS chooses stays in its
-// list for good, and after some 190 no program gets a network any more.
+// We choose the range, one of 10.213.x: ranges that macOS chooses ran out after
+// many machines and came back only with a restart.
 static VZNetworkDeviceAttachment *own_network(void) {
   if (@available(macOS 26.0, *)) {
     uint32_t first = arc4random_uniform(256);

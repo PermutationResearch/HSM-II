@@ -126,10 +126,18 @@ priv fn has_key(s: Server, r: Request) -> bool needs { Stay } {
     team == current_team()
 }
 
+priv fn not_by_team_key(s: Server, r: Request) needs { Stay } fails { Wrong } {
+    let given = r.header("x-api-key")
+    let bearer = r.header("authorization")
+    if given.is_empty() && bearer.starts_with("Bearer ") { given = bearer[7..bearer.len()].clone() }
+    if !same(given, s.key) && team_of_key(given) is .Some(_) { fail Wrong { status: 401u16, why: "authorization header is missing" } }
+}
+
 /// Goes to the home of the team whose key the request has.
 priv fn need_key(s: Server, r: Request) needs { Serving } fails { Wrong } {
     let team = team_of_request(s, r) ?? fail Wrong { status: 401u16, why: "give the server's key in X-API-KEY; `microvm key` prints it" }
-    if team_of(team).blocked { fail Wrong { status: 403u16, why: "this team is blocked" } }
+    // As vibemon: a blocked team may look, and change nothing.
+    if team_of(team).blocked && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS") { fail Wrong { status: 403u16, why: "team is blocked" } }
     enter(team)
 }
 
@@ -293,7 +301,11 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         "volumes" => volume_route(s, mut c, r, seg)?,
         "events" => event_route(mut c, r, seg)?,
         "teams" => team_route(r, seg)?,
-        "api-keys" => key_route(mut c, r, seg)?,
+        "api-keys" => {
+            // As vibemon: keys are not looked after with a key of the team.
+            not_by_team_key(s, r)?
+            key_route(mut c, r, seg)?
+        },
         "access-tokens" => fault_reply(410u16, "access tokens are gone; use a key from /api-keys"),
         "secrets" => secret_route(mut c, r, seg)?,
         _ => fail missing("there is no such address"),

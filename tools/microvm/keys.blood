@@ -53,7 +53,7 @@ pub fn drop_keys_of(team: str) needs { Stay } fails { Refused, std.sys.IoError }
 
 /// A new key, which is returned once and never again.
 pub fn add_key(name: str) -> (Key, str) needs { Stay } fails { Refused, std.sys.IoError } {
-    if name.is_empty() || name.len() > 100 { fail Refused { why: "a key needs a name of up to 100 characters" } }
+    if name.is_empty() || name.len() > 255 { fail Refused { why: "name must be 1-255 characters" } }
     let value = "e2b_${random_hex(20)}"
     let k = Key {
         id: random_hex(16), name: name.clone(), team: current_team(), hash: hash_of_key(value), createdAt: time_text(),
