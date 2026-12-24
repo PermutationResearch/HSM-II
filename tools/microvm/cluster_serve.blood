@@ -484,7 +484,7 @@ priv fn holder_of(s: Server, r: Request, seg: Vec<str>) -> Option<Member> needs 
     }
     let owner: Option<str> = .None
     if seg[0] != "templates" {
-        if good_name(seg[1]) && !there(std.path.join(volumes(), seg[1])) { owner = owner_of("volume", seg[1])? }
+        if volume_name_trouble(seg[1]).is_empty() && !there(std.path.join(volumes(), seg[1])) { owner = owner_of("volume", seg[1])? }
     } else if seg.len() >= 4 && seg[2] == "builds" {
         // One that is done has its record and log here too.
         let done: Option<Built> = try built(seg[3])
@@ -504,7 +504,7 @@ priv fn bound_to(ask: NewSandbox, image: str) -> Option<str> needs { Stay } fail
     let at: Option<str> = .None
     if ask.volumeMounts is .Some(all) {
         for v in all {
-            if !good_name(v.name) || there(std.path.join(volumes(), v.name)) { continue }
+            if !volume_name_trouble(v.name).is_empty() || there(std.path.join(volumes(), v.name)) { continue }
             let owner = owner_of("volume", v.name)?
             if owner is .None { continue }
             if at is .Some(_) && at != owner { fail Wrong { status: 409u16, why: "its volumes are on different servers" } }

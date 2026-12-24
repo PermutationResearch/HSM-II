@@ -48,6 +48,8 @@ priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply
         }
         if r.method != "POST" { fail missing("there is no such address") }
         let ask: VolumeAsk = read_json(mut c)?
+        let trouble = volume_name_trouble(ask.name)
+        if !trouble.is_empty() { fail wrong(trouble) }
         create_volume(ask.name)?
         return json_reply(201u16, with_token(s, ask.name))
     }

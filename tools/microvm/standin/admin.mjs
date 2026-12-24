@@ -404,6 +404,24 @@ await step("a sandbox keeps itself alive, and only itself", async () => {
   assert.equal(await curl("http://self.microvm.internal/sandboxes"), "403");
   assert.equal(await curl(`${own}/pause`, "-X POST"), "403");
 });
+await step("a volume's name, as vibemon takes it", async () => {
+  const no = async (name, status, message) => {
+    const r = await api("POST", "/volumes", user, { name });
+    assert.deepEqual([r.status, r.json.message], [status, message], name);
+  };
+  await no("a b", 400, "Volume name must match ^[a-zA-Z0-9_-]+$");
+  await no("../up", 400, "Volume name must match ^[a-zA-Z0-9_-]+$");
+  await no("x".repeat(256), 400, "Volume name must be 1-255 characters");
+  for (const name of ["My_Data", "y".repeat(255)]) {
+    assert.equal((await api("POST", "/volumes", user, { name })).status, 201, name);
+    assert.equal((await api("GET", `/volumes/${name}`, user)).json.name, name);
+    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204, name);
+  }
+  // Only the very name opens one, also on a disk that takes "A" for "a".
+  assert.equal((await api("POST", "/volumes", user, { name: "Exact" })).status, 201);
+  assert.equal((await api("GET", "/volumes/exact", user)).status, 404);
+  assert.equal((await api("DELETE", "/volumes/Exact", user)).status, 204);
+});
 await step("a volume's token, which holds for a day", async () => {
   await api("POST", "/volumes", user, { name: "tok" });
   const given = (await api("GET", "/volumes/tok")).json.token;
@@ -1208,6 +1226,10 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
       steps: [],
     });
     assert.equal(begun.status, 202);
+    for (const page of [`${path}/logs?limit=101`, `${path}/status?limit=101`]) {
+      const r = await api("GET", page, user);
+      assert.deepEqual([r.status, r.json.message], [400, "limit must be between 0 and 100"], page);
+    }
     return (await ends(path)).reason.message;
   };
   login = "me:secret";

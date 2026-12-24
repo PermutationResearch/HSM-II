@@ -356,12 +356,12 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         if b.templateID != name { fail missing("$name has no build $id") }
         let what = seg.get(4u64) ?? ""
         if get && what == "status" {
-            let all = entries(id, number_param(r, "logsOffset", 0u64), std.num.min(number_param(r, "limit", 100u64), 1000u64))?
+            let all = entries(id, number_param(r, "logsOffset", 0u64), log_page(r)?)?
             let lines: Vec<str> = []
             for e in all { lines.push(e.message.clone()) }
             return json_reply(200u16, Status { templateID: name.clone(), buildID: id.clone(), status: b.status.clone(), logs: lines, logEntries: all, reason: if b.reason.is_empty() { .None } else { .Some(Reason { message: b.reason.clone() }) } })
         }
-        if get && what == "logs" { return json_reply(200u16, Logs { logs: entries(id, number_param(r, "cursor", 0u64), std.num.min(number_param(r, "limit", 100u64), 1000u64))? }) }
+        if get && what == "logs" { return json_reply(200u16, Logs { logs: entries(id, number_param(r, "cursor", 0u64), log_page(r)?)? }) }
         fail missing("there is no such address")
     }
     if !template_names().contains(name) { fail missing("there is no template $name") }
@@ -383,4 +383,11 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         return json_reply(200u16, Names { names: [name.clone()] })
     }
     fail missing("there is no such address")
+}
+
+/// How many lines of a build's log one answer may hold: vibemon's 100.
+priv fn log_page(r: Request) -> u64 fails { Wrong } {
+    let n = number_param(r, "limit", 100u64)
+    if n > 100u64 { fail wrong("limit must be between 0 and 100") }
+    n
 }
