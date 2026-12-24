@@ -34,6 +34,8 @@ pub struct News {
     pub asked: u64 = 0u64,
     /// The last report that wants the person: waiting, done or failed.
     pub calls: Option<Report> = .None,
+    /// Notes programs sent with OSC 9 or 777: a title, maybe empty, and the text.
+    pub notes: Vec<(str, str)> = [],
 }
 
 pub const ANSWER: str = "\u{1b}]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\u{1b}\\"
@@ -114,6 +116,7 @@ priv fn take(mut r: Reports, mut news: News) {
         if program_ended(mut r) { news.changed = true }
         return
     }
+    if note_of(text) is .Some(note) { news.notes.push(note); return }
     if !text.starts_with("7501;") { return }
     let rest: str = text[5u64..text.len()].clone()
     if rest == "?" { news.asked += 1u64; return }
@@ -164,6 +167,26 @@ priv fn id_ok(id: str) -> bool {
         }
     }
     deep <= 8u64
+}
+
+/// `9;TEXT` as iTerm2 reads it, or `777;notify;TITLE;TEXT`. `9;4;…` and other
+/// numbers after 9 are ConEmu's progress reports, not notes.
+priv fn note_of(text: str) -> Option<(str, str)> {
+    let (title, body) = if text.starts_with("9;") {
+        let rest: str = text[2u64..text.len()].clone()
+        let number: u64 = std.text.find(rest, ";") ?? rest.len()
+        let progress: bool = number > 0u64 && number < 3u64 && try { let _ = std.num.parse_u64(rest[0u64..number].clone())?; true } catch { _ => false }
+        if progress { return .None }
+        ("", rest)
+    } else if text.starts_with("777;notify;") {
+        let rest: str = text[11u64..text.len()].clone()
+        let at: u64 = std.text.find(rest, ";") ?? rest.len()
+        (rest[0u64..at].clone(), if at < rest.len() { rest[at + 1u64..rest.len()].clone() } else { "" })
+    } else {
+        return .None
+    }
+    for b in std.bytes.of_str("$title$body") { if b < 32u8 || b == 127u8 { return .None } }
+    if title.is_empty() && body.is_empty() { .None } else { .Some((title, body)) }
 }
 
 /// Base64 of one line of text. Control characters could fake other output.

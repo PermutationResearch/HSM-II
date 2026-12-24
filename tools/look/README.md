@@ -7,6 +7,7 @@ with ⌘⇧F (files) and ⌘⇧G (changes); it works in any other terminal too.
     look FILE               read a file
     look changes [FOLDER]   what has changed in its Git repository
     look find [FOLDER]      open a file by its name
+    look pick [FOLDER]      choose a file whose path is typed into Blood Terminal
     look processes          what runs on this machine, the busiest first
     look board FILE         a Markdown task list as cards
     look db FILE            an SQLite database, through `sqlite3`
@@ -25,6 +26,8 @@ In the changes of a file, `space` marks lines and `s` stages (or unstages) the
 marked ones, or the whole hunk under the cursor when none is marked. `x`
 discards a file or those lines, only after you answer `y`. `u` takes back the
 last of these changes and `U` makes it again, for as long as `look` stays open.
+
+`look FILE:LINE` opens the file at that line.
 
 In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
 renames or moves, `o` sorts by name, newest or largest, `f` finds a file by

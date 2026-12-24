@@ -26,6 +26,9 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "notification_center", title: "Notification Center", group: "Agents" },
         BtDo { name: "open_file", title: "Open File by Name…", group: "Files" },
         BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
+        BtDo { name: "move_to_session", title: "Move Pane to Session…", group: "Panes" },
+        BtDo { name: "move_to_window", title: "Move Pane to Window…", group: "Panes" },
+        BtDo { name: "insert_path", title: "Insert Path…", group: "Files" },
     ]
 }
 
@@ -37,11 +40,13 @@ priv fn bt_do_named(name: str) -> Option<BtAction> {
 
 priv const BT_GOING: str = "Go to directory: "
 priv const BT_ASKING: str = "Ask the agent: "
+priv const BT_TO_SESSION: str = "Move the pane to session: "
+priv const BT_TO_WINDOW: str = "Move the pane to window: "
 
 /// The questions of `bt_prompt` that `bt_prompted` does not know.
 priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let asks: str = ""
-    for a in [BT_GOING, BT_ASKING] { if query.starts_with(a) { asks = a.clone() } }
+    for a in [BT_GOING, BT_ASKING, BT_TO_SESSION, BT_TO_WINDOW] { if query.starts_with(a) { asks = a.clone() } }
     if asks.is_empty() { return false }
     let said: str = query[asks.len()..query.len()].trim().clone()
     let win_id: u64 = app.wins[wi].model.win_id
@@ -53,6 +58,10 @@ priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, n
         return true
     }
     let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return true }
+    if asks == BT_TO_SESSION || asks == BT_TO_WINDOW {
+        match bt_send_pane(mut app, wi, pane, asks == BT_TO_WINDOW, said.clone(), mux, now_ns) { .Ok(_) => {}, .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        return true
+    }
     if !bt_type_into(mut app, wi, pane, bt_cd_line(said, app.home), mux) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
     true
 }
@@ -78,6 +87,9 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
             else if bt_unpark(mut app, win_id, parked[parked.len() - 1u64].name, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
         },
         "go_to_directory" => bt_prompt(mut app, win_id, BT_GOING, now_ns),
+        "move_to_session" => bt_prompt(mut app, win_id, BT_TO_SESSION, now_ns),
+        "move_to_window" => bt_prompt(mut app, win_id, BT_TO_WINDOW, now_ns),
+        "insert_path" => bt_look_open(mut app, win_id, ["pick"], mux, now_ns),
         "agent_chat" => bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns),
         "agent_ask" => bt_prompt(mut app, win_id, BT_ASKING, now_ns),
         "agent_jobs" => bt_agent_open(mut app, win_id, ["ps"], true, mux, now_ns),

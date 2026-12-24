@@ -41,6 +41,8 @@ priv struct BtExtra {
     notices: Vec<BtNotice> = [],
     /// Text for a chat that has not drawn anything yet, by its kept program.
     held_for: str = "",
+    /// A clicked file path that is still to be opened.
+    link: Option<str> = .None,
     held: str = "",
 }
 

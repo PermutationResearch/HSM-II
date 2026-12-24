@@ -814,3 +814,85 @@ test(
     await shows(m, "1.1", "\nhttp://x.test/?a=1&b=2\n");
   },
 );
+
+test("the shell and the wheel's speed are settings", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "clear; seq 1 300", "\n300\n");
+  const [x, y] = m.ok("bounds").split(" ").map(Number);
+  const top = () => Number(m.ok("view", "1.1", "--shown").split("\n")[0]);
+  const before = top();
+  const wheel = (points) => m.ok("scroll", String(x + 40), String(y + 40), String(points));
+  wheel(60);
+  const once = await until(() => Math.abs(top() - before), "a scroll");
+  wheel(-6000);
+  await until(() => top() === before, "the bottom again");
+  m.ok("set", "scroll_speed", "4");
+  wheel(60);
+  await until(() => Math.abs(top() - before) >= 3 * once, `three times ${once} lines`);
+
+  m.ok("set", "shell", "/bin/bash");
+  const tab = m.ok("new-tab");
+  await run(m, tab, "echo is-${BASH_VERSION:+bash}", "is-bash");
+});
+
+test("a program's notes are kept with what it asked", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  // Progress reports also begin with 9 and are not notes.
+  await run(
+    m,
+    "1.1",
+    "printf '\\033]9;4;1;50\\007\\033]9;build done\\007\\033]777;notify;Tests;all pass\\007'",
+    "$",
+  );
+  await until(() => m.ok("notices").includes("Tests: all pass"), "the notes");
+  const said = m.ok("notices");
+  assert.match(said, /build done/);
+  assert.doesNotMatch(said, /4;1;50/);
+});
+
+test("a pane is moved by name from the command list", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("split", "right");
+  m.ok("do", "move_to_session");
+  m.ok("write", "elsewhere");
+  m.ok("press", "Enter");
+  await until(() => m.panes().length === 1, "one pane left");
+  assert.match(m.ok("session", "list"), /elsewhere/);
+});
+
+test(
+  "a chosen path is typed at the prompt, and a clicked one opens at its line",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const file = path.join(m.root, "my notes.txt");
+    writeFileSync(file, Array.from({ length: 99 }, (_, i) => `line-${i + 1}`).join("\n"));
+    await shows(m, "1.1", "$");
+    m.ok("type", "1.1", "cat ");
+    m.ok("do", "insert_path");
+    const pick = await until(() => m.panes().find((p) => p.focused && p.pane !== 1), "the picker");
+    const id = `${pick.window}.${pick.pane}`;
+    await shows(m, id, "Open by name");
+    m.ok("type", id, "mnts", "--enter");
+    await shows(m, id, "my notes.txt");
+    m.ok("type", id, "", "--enter");
+    await until(() => m.panes().length === 1, "the picker to close");
+    m.ok("type", "1.1", "", "--enter");
+    await shows(m, "1.1", "line-98");
+
+    const link = path.join(m.root, "f.txt");
+    writeFileSync(link, readFileSync(file));
+    m.ok("set", "file_links", "open");
+    await run(m, "1.1", `printf '\\033[H\\033[2J${link}:60\\n'`, `${link}:60\n`);
+    const [x, y] = m.ok("bounds").split(" ").map(Number);
+    m.ok("pointer", String(x + 30), String(y + 14));
+    m.ok("click", String(x + 30), String(y + 14), "--follow");
+    const opened = await until(() => m.panes().find((p) => p.focused && p.pane !== 1), "a pane");
+    await shows(m, `${opened.window}.${opened.pane}`, "line-60");
+    assert.doesNotMatch(m.screen(m.pane(`${opened.window}.${opened.pane}`).kept), /line-1\b/);
+  },
+);

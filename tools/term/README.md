@@ -118,6 +118,14 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - Files dropped above the panes open in `look`; on a pane their paths are typed.
 - "Open File by Name…" and "Task Manager" are `look`; `bterm ctl look …` opens
   any of its pages.
+- Settings: `shell = "/bin/bash"` for new panes (empty: `$SHELL`),
+  `scroll_speed = 1` to `10`, and `file_links = "open"` so a click on a file
+  path opens it in `look` at its line ("reveal", the default, shows it in the
+  Finder).
+- "Move Pane to Session…" and "Move Pane to Window…" ask for the name or number;
+  "Insert Path…" picks a file and types it, quoted, at the prompt.
+- Notes sent with OSC 9 or OSC 777 come as notifications when the pane is out of
+  sight, and are kept in the Notification Center.
 - `quote_urls = true` quotes an address pasted alone; `auto_fetch = true` lets
   the changes view fetch every five minutes.
 

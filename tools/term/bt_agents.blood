@@ -120,13 +120,34 @@ priv fn bt_send_selection(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: 
 }
 
 priv fn bt_note_notice(mut app: BtApp, wi: u64, pane: PaneId, news: keep.News, now_ns: u64) {
-    let .Some(r) = news.calls else { return }
+    for (title, body) in news.notes { bt_add_notice(mut app, wi, pane, "note", if title.is_empty() { body.clone() } else { "$title: $body" }, now_ns) }
+    if news.calls is .Some(r) { bt_add_notice(mut app, wi, pane, keep.mood_word(r.mood), r.said.clone(), now_ns) }
+}
+
+priv fn bt_add_notice(mut app: BtApp, wi: u64, pane: PaneId, mood: str, said: str, now_ns: u64) {
     let tab: str = match ly_find_pane(app.wins[wi].model.ws, pane) {
         .Some(at) => "tab ${at.tab_idx + 1u64} ${bt_tab_label(app.wins[wi].model, app.wins[wi].model.ws.tabs[at.tab_idx], at.tab_idx)}",
         .None => "a closed tab",
     }
-    app.extra.notices.push(BtNotice { at_ms: now_ns / 1_000_000u64, window: app.wins[wi].model.win_id, pane: ly_pane_raw(pane), tab, mood: keep.mood_word(r.mood), said: r.said.clone() })
+    app.extra.notices.push(BtNotice { at_ms: now_ns / 1_000_000u64, window: app.wins[wi].model.win_id, pane: ly_pane_raw(pane), tab, mood: mood.clone(), said: said.clone() })
     if app.extra.notices.len() > BT_NOTICES { let _ = app.extra.notices.try_remove(0u64) }
+}
+
+/// A program's notes also come from the system when the person cannot see the pane.
+priv fn bt_post_notes(m: BtWinModel, pane: PaneId, notes: [(str, str)], quiet: bool) needs { ui.desktop.Host, std.Log } {
+    if quiet || bt_in_sight(m, pane) { return }
+    for (title, body) in notes {
+        let head: str = if title.is_empty() { "A program says" } else { title.clone() }
+        let went = try ui.desktop.notify(ui.desktop.Notification { title: head, body: body.clone(), identifier: .Some("bterm-note-${m.win_id}-${ly_pane_raw(pane)}") })
+        if went is .Err(ui.desktop.Error.Failed { message }) { std.Log.log(.Warn, "bterm", "failed to post notification", [.Str("error", message)]) }
+    }
+}
+
+/// Opens the file path that was last clicked, beside the pane, at its line.
+priv fn bt_follow_link(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(path) = std.mem.replace(mut app.extra.link, .None) else { return }
+    let win_id: u64 = bt_ctl_window(app) ?? return
+    bt_look_open(mut app, win_id, [path.clone()], mux, now_ns)
 }
 
 /// The history, grouped by tab: the tab heard from last comes first, and in it
@@ -181,6 +202,9 @@ priv fn bt_deliver(mut app: BtApp, win_id: u64, pane: PaneId, mux: view BtMux, n
 /// when the person asked for it, to fetch now and then.
 priv fn bt_look_open(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let all: Vec<str> = ["env", "HSM_BTERM=${bt_myself()}"]
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+        if ly_active_pane(app.wins[wi].model.ws) is .Some(pane) { all.push("HSM_PANE=$win_id.${ly_pane_raw(pane)}") }
+    }
     if app.cfg.auto_fetch { all.push("LOOK_AUTO_FETCH=${std.sys.Env.var("HSM_FETCH_SECONDS") ?? "300"}") }
     all.push(bt_beside_me("look"))
     for w in words { all.push(w.clone()) }

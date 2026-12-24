@@ -227,6 +227,14 @@ priv fn hand_over(text: str) -> str needs { Disk } fails { Failed } {
     "Sent to the agent's prompt"
 }
 
+/// Types `path`, quoted for a shell, into the pane that asked for one.
+pub fn give_path(path: str) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let pane = std.sys.Env.var("HSM_PANE") ?? fail Failed { why: "No pane asked for a path" }
+    let _ = said_by("/", bterm, ["ctl", "type", pane, "'${path.replace("'", "'\\''")}' "], 0)?
+    path.clone()
+}
+
 /// The marked lines of the shown file or diff, with where they are and the
 /// person's note.
 pub fn quoted_lines(s: State, path: str, note: str) -> str {

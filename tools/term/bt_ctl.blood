@@ -326,6 +326,16 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
             if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+            // `--shown` is what is on the screen, which may be scrolled back.
+            if verb == "view" && bt_flag(mut words, "--shown") {
+                if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+                let out: str = ""
+                for r in 0u64..app.wins[at].model.panes[pi].state.snap.rows.len() {
+                    for i in 0u64..app.wins[at].model.panes[pi].state.snap.rows[r].runs.len() { out.push(app.wins[at].model.panes[pi].state.snap.rows[r].runs[i].text) }
+                    out.push("\n")
+                }
+                return bt_done(out)
+            }
             if verb == "view" { return bt_done("${bt_view_text(app.wins[at].model.panes[pi].state.term)}\n") }
             if verb == "text" { return bt_done("${bt_all_text(mut app.wins[at].model.panes[pi].state.term)}\n") }
             let c: BtCommand = bt_command_in_view(app.wins[at].model.panes[pi].state.term) ?? return bt_refuse("the shell has marked no command there")
@@ -587,6 +597,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             match bt_send_pane(mut app, at, pane, words[1u64] == "window", words[2u64].clone(), mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
         },
         "click" | "scroll" | "pointer" => {
+            // With the key that follows links held.
+            let held: u32 = if bt_flag(mut words, "--follow") { 9u32 } else { 0u32 }
             if words.len() < 2u64 { return bt_refuse("$verb X Y") }
             let x: i32 = std.num.parse_i32(words[0u64]) ?? return bt_refuse("X is a number")
             let y: i32 = std.num.parse_i32(words[1u64]) ?? return bt_refuse("Y is a number")
@@ -595,7 +607,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             for kind in kinds {
                 // A click lands on what was last laid out, and with no surface nothing else lays out.
                 if app.extra.hostless { let _ = bt_win_step_host(mut app.wins[wi]) }
-                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: 0u32, a: x * 16i32, b: y * 16i32, t_ns: now_ns }, "", mux, now_ns)
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: held, a: x * 16i32, b: y * 16i32, t_ns: now_ns }, "", mux, now_ns)
             }
             if verb == "scroll" {
                 let dy: i32 = if words.len() > 2u64 { std.num.parse_i32(words[2u64]) ?? 0i32 } else { 0i32 }
