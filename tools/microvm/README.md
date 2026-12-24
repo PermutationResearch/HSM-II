@@ -413,10 +413,31 @@ fetches the one that vibemon pins and checks its hash;
 
     ./build.sh
 
+Or build the kernel: `kernel/build.sh` makes Linux 6.12.123 (checked by hash)
+from the arm64 defaults and `kernel/microvm.config`, with what containers ask
+for built in (cgroups, overlay, netfilter, BPF) and FUSE for buckets, and fails
+if an option does not survive. It runs on Linux; on the Mac, in a container:
+
+    docker run --rm -v "$PWD/kernel:/k" debian:trixie sh -c 'apt-get update &&
+      apt-get install -y make gcc libc6-dev bc bison flex curl xz-utils libssl-dev libelf-dev &&
+      /k/build.sh /k/Image'
+    MICROVM_KERNEL=$PWD/kernel/Image ...
+
+It was built by cross compiling on x86-64 Linux and booted in QEMU, where
+cgroup2, overlayfs, FUSE and virtiofs were there; it has not been booted by
+Apple's framework, the command above has not been run, and Docker itself has not
+been tried on it.
+
 `build.sh` signs the program locally with the virtualization entitlement;
 without it macOS refuses to start a machine.
 
 ## How it works
+
+`start --mem-target MIB` gives the machine a balloon: after a few seconds with
+nothing to do it keeps what it uses and 128 MiB more, and no less than MIB; the
+rest goes back to the Mac until there is work again. It is told apart from
+vibemon's pager by what it cannot do: memory in use is not squeezed or
+compressed.
 
 Each machine has a keeper, `microvm hold`, which owns it and answers on a socket
 in its folder (`keeper.blood`). `use.blood` is the other end of that socket:
