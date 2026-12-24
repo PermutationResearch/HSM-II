@@ -79,6 +79,10 @@ again for each piece of work.
 | `eyes`                                                                | Offer to put eyes on what came in                                                                                                                                  |
 | `rules`                                                               | What else the model should know when it sorts and answers. Another one stands beside `repos`, for all                                                              |
 
+To use a gateway, name it under `providers` in the
+[settings of `code-agent`](../agent/README.md), and set `engine` to `local` and
+`model` to `NAME/provider/model`.
+
 A profile holds the same names as a repository, and may have a `profile` itself:
 
     {"profiles": {"mine": {"profile": "rust", "budget": 5}},

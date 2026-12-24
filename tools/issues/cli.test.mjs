@@ -992,7 +992,8 @@ test("missing labels are made only after a yes", (t) => {
   assert.match(wontfix, /^label create wontfix /);
 });
 
-test("with the real code-agent, a bug is shown, mended and pushed", async (t) => {
+for (const gateway of [false, true])
+test(`with the real code-agent${gateway ? " behind its gateway" : ""}, a bug is shown, mended and pushed`, async (t) => {
   const l = lab(t, {
     engine: "local",
     model: "m",
@@ -1020,8 +1021,10 @@ test("with the real code-agent, a bug is shown, mended and pushed", async (t) =>
     "## Cause\n\nIt subtracted; now it adds.",
   ];
   let n = 0;
+  const keys = new Set();
   const server = createServer(async (req, res) => {
     for await (const _ of req);
+    keys.add(req.headers.authorization);
     const step = steps[n++] ?? "Done.";
     const message =
       typeof step === "string"
@@ -1040,12 +1043,39 @@ test("with the real code-agent, a bug is shown, mended and pushed", async (t) =>
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  l.config((_c, r) => (r.url = `http://127.0.0.1:${server.address().port}/v1`));
-  l.env.AGENT_API_KEY = "k";
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  if (gateway) {
+    // Two settings: the gateway knows the key, the agent only the gateway's token.
+    const settings = (name, providers) => {
+      const dir = join(l.root, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ providers }));
+      return dir;
+    };
+    const env = {
+      ...l.env,
+      UP_KEY: "k",
+      AGENT_CONFIG: settings("gate", { up: { url, api: "chat", key_env: "UP_KEY" } }),
+    };
+    const token = execFileSync(REAL_AGENT, ["gateway", "token"], { env, encoding: "utf8" }).trim();
+    const gate = spawn(REAL_AGENT, ["gateway", "serve", "--bind", "127.0.0.1:0"], { env });
+    t.after(() => gate.kill());
+    const [first] = await once(gate.stdout, "data");
+    const at = /http:\/\/[\d.:]+/.exec(String(first))[0];
+    l.env.AGENT_CONFIG = settings("mine", {
+      gw: { url: `${at}/v1`, api: "chat", key_env: "GW_TOKEN" },
+    });
+    l.env.GW_TOKEN = token;
+    l.config((_c, r) => (r.model = "gw/up/m"));
+  } else {
+    l.config((_c, r) => (r.url = url));
+    l.env.AGENT_API_KEY = "k";
+  }
   l.ok("do", "o/r#7");
   const child = spawn(BIN, ["run"], { env: l.env, stdio: "ignore" });
   await once(child, "exit");
   assert.equal(l.events()[0].state, "done", l.ok("log", l.events()[0].id));
+  assert.deepEqual([...keys], ["Bearer k"]);
   const [d] = l.drafts();
   assert.equal(d.kind, "run");
   const r = l.post(d.id, "yes,yes");
