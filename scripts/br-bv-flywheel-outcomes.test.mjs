@@ -7,6 +7,7 @@ import { buildDecisionEnvelope } from "./generate-br-bv-decision-envelope.mjs";
 
 const beadId = "hsm-fixture";
 const taskId = "task-fixture";
+const companyId = "11111111-1111-4111-8111-111111111111";
 
 async function project(t, points, selectionDecisionId) {
   const issue = { id: beadId, title: "Fixture task", status: "open", priority: 1 };
@@ -31,9 +32,13 @@ async function project(t, points, selectionDecisionId) {
   });
   syncBuiltinESMExports();
   const env = {
-    HSM_COMPANY_ID: "fixture-company",
+    HSM_COMPANY_ID: companyId,
+    HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID: companyId,
     HSM_CONSOLE_URL: "https://fixture.invalid",
-    HSM_PRINCIPAL_TOKEN: "",
+    HSM_COMPANY_API_BEARER_TOKEN: "transport-fixture",
+    HSM_BEADS_OUTBOX_EXECUTOR_TOKEN: "executor-fixture",
+    HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN: "worker-fixture",
+    HSM_PRINCIPAL_TOKEN: "owner-fixture",
   };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -55,10 +60,11 @@ async function project(t, points, selectionDecisionId) {
       ],
     },
   };
-  t.mock.method(globalThis, "fetch", async (input) => {
+  t.mock.method(globalThis, "fetch", async (input, { headers }) => {
     const url = new URL(input);
+    assert.equal(headers["x-hsm-principal-token"], "worker-fixture", "never the owner token");
     assert.equal(url.origin, env.HSM_CONSOLE_URL);
-    const route = url.pathname.replace("/api/company/companies/fixture-company", "");
+    const route = url.pathname.replace(`/api/company/companies/${companyId}`, "");
     assert.ok(Object.hasOwn(apiFixtures, route), `unexpected route: ${route}`);
     return Response.json(apiFixtures[route]);
   });

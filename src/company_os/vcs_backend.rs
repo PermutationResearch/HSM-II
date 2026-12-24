@@ -2193,6 +2193,10 @@ impl JujutsuBackend {
                 workspace.slug(),
                 "--sparse-patterns",
                 "full",
+                // Since 0.48 the default parent is the closest immutable
+                // ancestor, which can be the empty root commit.
+                "-r",
+                "@-",
                 root_arg.as_str(),
             ],
             &source_root,

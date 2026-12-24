@@ -912,6 +912,49 @@ test("scripts shards run each tracked file once even when Node randomizes execut
   );
 });
 
+test("scripts shards keep the slowest files apart wherever their names sort", (t) => {
+  const root = fixture(t);
+  // Dealt out by name, the first and third file would share a shard.
+  const files = [
+    "company-os-mutation-auth-inventory",
+    "fast",
+    "mutation-auth-human-locks",
+    "quick",
+  ].map((name) => `scripts/${name}.test.mjs`);
+  mkdirSync(join(root, "scripts"));
+  for (const file of files)
+    writeFileSync(
+      join(root, file),
+      `import test from "node:test";
+      import { appendFileSync } from "node:fs";
+      test("fixture", () => appendFileSync(process.env.SEEN, "${file}\\n"));`,
+    );
+  assert.equal(shell("git init -q && git add scripts", root).status, 0);
+  const run = (shard) => {
+    const seen = join(root, `seen-${shard.replace("/", "-")}`);
+    const result = spawnSync(
+      process.execPath,
+      [
+        new URL("./ci-suite-inventory.mjs", import.meta.url).pathname,
+        ...["run", "--root", root, "--suite", "node:scripts"],
+      ],
+      { encoding: "utf8", env: { ...env, CI_SCRIPT_SHARD: shard, SEEN: seen } },
+    );
+    return { ...result, files: () => readFileSync(seen, "utf8").trim().split("\n").sort() };
+  };
+  const [first, second] = [run("1/2"), run("2/2")];
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(second.status, 0, second.stderr);
+  assert.ok(first.files().includes(files[0]) && !first.files().includes(files[2]));
+  assert.ok(second.files().includes(files[2]) && !second.files().includes(files[0]));
+  assert.deepEqual([...first.files(), ...second.files()].sort(), files);
+  for (const shard of ["0/2", "3/2", "1", "5/5"]) {
+    const refused = run(shard);
+    assert.equal(refused.status, 2, shard);
+    assert.match(refused.stderr, /(invalid|empty) scripts shard/);
+  }
+});
+
 test("focused setup checkouts retain inventory, runtime dependencies and cross-package fixtures", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   for (const [id, files] of [
@@ -1017,4 +1060,62 @@ test("script runners verify Beads before executing or publishing it", (t) => {
   const [invoked, directory] = readFileSync(output, "utf8").trim().split("\n");
   assert.equal(invoked, "invoked");
   assert.deepEqual(readFileSync(join(directory, "br")), readFileSync(join(root, "br")));
+});
+
+test("script runners verify the Beads viewer before executing or publishing it", (t) => {
+  const step = suiteSteps.find((candidate) => candidate.id === "scripts_bv");
+  assert.ok(step && suiteSteps.indexOf(step) < prepareIndex);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:scripts" } } }), true);
+  assert.equal(evaluate(step.if, { matrix: { suite: { id: "node:console-orphans" } } }), false);
+  assert.match(step.env.BV_SHA256, /^[a-f0-9]{64}$/);
+  const root = fixture(t);
+  const output = join(root, "path");
+  writeFileSync(output, "");
+  writeFileSync(join(root, "curl"), "#!/bin/sh\ncat fixture.tgz\n", { mode: 0o755 });
+  writeFileSync(
+    join(root, "bv"),
+    '#!/bin/sh\necho invoked >> "$GITHUB_PATH"\necho "bv v0.26.0"\n',
+    {
+      mode: 0o755,
+    },
+  );
+  const archive = shell("tar czf fixture.tgz bv && shasum -a 256 fixture.tgz", root);
+  assert.equal(archive.status, 0, archive.stderr);
+  const run = (digest) =>
+    shell(step.run, root, {
+      ...step.env,
+      BV_SHA256: digest,
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: root,
+      GITHUB_PATH: output,
+      PATH: root + ":" + env.PATH,
+    });
+  assert.notEqual(run(step.env.BV_SHA256).status, 0);
+  assert.equal(readFileSync(output, "utf8"), "", "unverified binary ran or entered PATH");
+  const verified = run(archive.stdout.split(" ")[0]);
+  assert.equal(verified.status, 0, verified.stderr);
+  const [invoked, directory] = readFileSync(output, "utf8").trim().split("\n");
+  assert.equal(invoked, "invoked");
+  assert.deepEqual(readFileSync(join(directory, "bv")), readFileSync(join(root, "bv")));
+});
+
+test("desktop-binding installs the toolchain the command bootstrap pins", () => {
+  const bootstrap = readFileSync(
+    new URL("./company-os-command-bootstrap.sh", import.meta.url),
+    "utf8",
+  );
+  const pinned = bootstrap.match(/export RUSTUP_TOOLCHAIN=(\S+) RUSTUP_AUTO_INSTALL=0/)?.[1];
+  assert.ok(pinned, "command bootstrap pins RUSTUP_TOOLCHAIN without auto-install");
+  const step = suiteSteps.find((candidate) =>
+    candidate.uses?.startsWith("dtolnay/rust-toolchain@"),
+  );
+  assert.ok(step, "suites install a Rust toolchain");
+  const toolchain = (id) => evaluate(step.with.toolchain, { matrix: { suite: { id } } });
+  assert.equal(
+    evaluate(step.if, { matrix: { suite: { id: "node:scripts:desktop-binding", kind: "node" } } }),
+    true,
+  );
+  assert.equal(toolchain("node:scripts:desktop-binding"), pinned);
+  assert.equal(toolchain("rust:workspace"), "stable");
 });

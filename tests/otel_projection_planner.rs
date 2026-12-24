@@ -317,6 +317,46 @@ fn fallback_agent_name_when_run_has_no_agent() {
 }
 
 #[test]
+fn desktop_receipt_failure_exposes_only_classified_reason_in_attributes() {
+    let mut failure = event(1, "runtime_turn_failed", ts(8));
+    failure.error_code = Some("desktop_turn_failed".into());
+    failure.payload = SqlxJson(json!({
+        "error": "Company OS tool private_tool has no successful result"
+    }));
+    let mut failed_run = run();
+    failed_run.status = "error".into();
+    let spans = plan_run_spans(&failed_run, &[failure]);
+    assert_eq!(
+        str_attr(&spans[0], "hsm.error_code"),
+        Some("tool_result_unverified")
+    );
+    assert_eq!(
+        str_attr(&spans[1], "hsm.failure_class"),
+        Some("tool_runtime")
+    );
+    assert_eq!(
+        str_attr(&spans[1], "hsm.reason_code"),
+        Some("tool_result_unverified")
+    );
+    assert!(!format!("{:?}", spans[1].attributes).contains("private_tool"));
+}
+
+#[test]
+fn recovered_turn_does_not_explain_a_later_terminal_failure() {
+    let mut failure = event(1, "runtime_turn_failed", ts(8));
+    failure.payload = SqlxJson(json!({"error":"No API key found for provider"}));
+    let recovered = event(2, "runtime_turn_completed", ts(9));
+    let mut failed_run = run();
+    failed_run.status = "error".into();
+    let spans = plan_run_spans(&failed_run, &[failure, recovered]);
+    assert_eq!(str_attr(&spans[0], "hsm.error_code"), None);
+    assert_eq!(
+        str_attr(&spans[1], "hsm.reason_code"),
+        Some("provider_key_missing")
+    );
+}
+
+#[test]
 fn turn_receipts_become_chat_spans_spanning_from_previous_event() {
     let mut plan = event(1, "turn_plan", ts(1));
     plan.lane = Some("worker_full".to_string());

@@ -7,7 +7,6 @@ fallback_doc="${CODEX_HOME:-$HOME/.codex}/visualizations/2026/07/22/019f8868-abf
 server_json='/Users/cno/Library/Application Support/tldraw/server.json'
 payload_generator="$repo_root/scripts/generate-br-bv-tldraw-payload.mjs"
 company_sync="$repo_root/scripts/sync-br-bv-company-os.mjs"
-company_binding="$repo_root/.env.br-bv.local"
 tmp_dir=$(mktemp -d /tmp/hsm-br-bv-tldraw.XXXXXX)
 payload_file="$tmp_dir/payload.js"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -32,7 +31,6 @@ cd "$repo_root"
 # generated. Explicit caller values still win.
 caller_console_url="${HSM_CONSOLE_URL:-}"
 caller_company_id="${HSM_COMPANY_ID:-}"
-caller_principal_token="${HSM_PRINCIPAL_TOKEN:-}"
 caller_agent_ref="${HSM_FLYWHEEL_AGENT_REF:-}"
 # Env files come from the shared contract (config/env-files.txt) rather than a
 # list hardcoded here, so this opener and company-os-up.sh can never disagree
@@ -63,7 +61,6 @@ else
 fi
 [[ -z "$caller_console_url" ]] || export HSM_CONSOLE_URL="$caller_console_url"
 [[ -z "$caller_company_id" ]] || export HSM_COMPANY_ID="$caller_company_id"
-[[ -z "$caller_principal_token" ]] || export HSM_PRINCIPAL_TOKEN="$caller_principal_token"
 [[ -z "$caller_agent_ref" ]] || export HSM_FLYWHEEL_AGENT_REF="$caller_agent_ref"
 
 export HSM_CONSOLE_URL="${HSM_CONSOLE_URL:-http://127.0.0.1:3847}"
@@ -104,14 +101,9 @@ if company_api_ready; then
     sync_error="$tmp_dir/company-sync.err"
     if ! sync_result=$(node "$company_sync" 2>"$sync_error"); then
       sync_result='failed (existing Company OS evidence retained)'
-      printf '%s\n' 'warning: governed Company OS evidence sync was rejected; rendering the existing read-only ledger state.' >&2
+      printf '%s\n' 'warning: governed Company OS evidence sync did not finish; rendering the existing read-only ledger state. It reported:' >&2
+      cat "$sync_error" >&2
     fi
-  fi
-  if [[ -f "$company_binding" ]]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$company_binding"
-    set +a
   fi
   printf 'Company OS Flywheel synchronized: %s\n' "$sync_result"
 

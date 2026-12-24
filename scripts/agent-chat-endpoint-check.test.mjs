@@ -24,6 +24,8 @@ const companyId = "22222222-2222-4222-8222-222222222222";
 const taskId = "33333333-3333-4333-8333-333333333333";
 const bearer = "fixture_transport_bearer";
 const principal = "hsmp_fixture_principal";
+const operator = "fixture_operator_token";
+const staleId = "11111111-1111-4111-8111-111111111111";
 
 // A fake Company OS API and Console on one port. It enforces the review R1
 // rule the real API applies: the transport bearer alone may not list companies.
@@ -39,6 +41,15 @@ async function fakeCompanyOs(t, { tasksStatus = 200 } = {}) {
     if (url.pathname === "/workspace/start" || url.pathname === "/api/company/health")
       return json(200, { ok: true });
     if (
+      url.pathname === "/api/operator-session" ||
+      url.pathname.startsWith("/api/agent-chat-reply")
+    ) {
+      if (req.headers.authorization !== `Bearer ${operator}`)
+        return json(401, { error: "operator required" });
+      if (url.pathname === "/api/operator-session")
+        return json(200, { ok: true, authenticated: true });
+    }
+    if (
       req.headers.authorization !== `Bearer ${bearer}` &&
       url.pathname.startsWith("/api/company/")
     ) {
@@ -46,6 +57,15 @@ async function fakeCompanyOs(t, { tasksStatus = 200 } = {}) {
     }
     if (url.pathname === "/api/company/companies") {
       return json(401, { code: "company_list_principal_required" });
+    }
+    if (url.pathname.endsWith("/work-packages/principal-session")) {
+      if (
+        url.pathname !== `/api/company/companies/${companyId}/work-packages/principal-session` ||
+        req.headers["x-hsm-principal-token"] !== principal
+      ) {
+        return json(401, { code: "principal_token_invalid" });
+      }
+      return json(200, { company_id: companyId });
     }
     if (url.pathname === `/api/company/companies/${companyId}/tasks`) {
       if (tasksStatus !== 200) return json(tasksStatus, { error: "fixture tasks refusal" });
@@ -88,6 +108,7 @@ function workspace(t, { tenantBinding = true } = {}) {
   const authHome = resolve(root, "auth");
   mkdirSync(resolve(authHome, "company-os-tenants"), { recursive: true, mode: 0o700 });
   writeFileSync(resolve(authHome, "company-os-api.bearer"), `${bearer}\n`, { mode: 0o600 });
+  writeFileSync(resolve(authHome, "company-os-operator.secret"), `${operator}\n`, { mode: 0o600 });
   if (tenantBinding) {
     writeFileSync(
       resolve(authHome, "company-os-tenants", `${companyId}.env`),
@@ -98,7 +119,7 @@ function workspace(t, { tenantBinding = true } = {}) {
   return { root, authHome, report: resolve(root, "report.json") };
 }
 
-async function runProbe(ws, apiUrl) {
+async function runProbe(ws, apiUrl, { args = [], overrides = {} } = {}) {
   const env = { ...process.env };
   for (const key of [
     "HSM_COMPANY_ID",
@@ -110,6 +131,8 @@ async function runProbe(ws, apiUrl) {
     "HSM_COMPANY_API_BEARER_TOKEN",
     "HSM_COMPANY_API_BEARER_FILE",
     "HSMII_HOME",
+    "HSM_OPERATOR_SECRET",
+    "OPERATOR_SECRET",
   ])
     delete env[key];
   Object.assign(env, {
@@ -120,8 +143,11 @@ async function runProbe(ws, apiUrl) {
     HSM_E2E_REPORT_PATH: ws.report,
     HSM_E2E_WEB_WAIT_SECS: "3",
     HSM_E2E_API_WAIT_SECS: "3",
+    ...overrides,
   });
-  const child = spawn("bash", [resolve(ws.root, "scripts/agent-chat-endpoint-check.sh")], { env });
+  const child = spawn("bash", [resolve(ws.root, "scripts/agent-chat-endpoint-check.sh"), ...args], {
+    env,
+  });
   let output = "";
   child.stdout.on("data", (chunk) => {
     output += chunk;
@@ -147,10 +173,67 @@ test("probe resolves context from company principal bindings without listing com
     "the transport bearer cannot list companies, so the probe must not depend on that call",
   );
   assert.doesNotMatch(
-    output,
-    new RegExp(`${bearer}|${principal}`),
-    "probe output must not echo credentials",
+    output + JSON.stringify(report),
+    new RegExp(`${bearer}|${principal}|${operator}`),
   );
+});
+
+test("auth-only skips stale bindings using GETs without requiring a task or model", async (t) => {
+  const api = await fakeCompanyOs(t);
+  const ws = workspace(t);
+  writeFileSync(
+    resolve(ws.authHome, "company-os-tenants", `${staleId}.env`),
+    "HSM_PRINCIPAL_TOKEN=old\n",
+  );
+  const { code, output } = await runProbe(ws, api.url, {
+    args: ["--auth-only"],
+    overrides: { HSM_E2E_HOST_MODEL: "" },
+  });
+  assert.equal(code, 0, output);
+  assert.match(output, new RegExp(companyId));
+  assert.doesNotMatch(output, new RegExp(`${bearer}|${principal}|${operator}`));
+  assert.deepEqual(
+    api.calls.map(({ method, path }) => `${method} ${path}`),
+    [
+      "GET /workspace/start",
+      "GET /api/company/health",
+      "GET /api/operator-session",
+      `GET /api/company/companies/${staleId}/work-packages/principal-session`,
+      `GET /api/company/companies/${companyId}/work-packages/principal-session`,
+    ],
+  );
+  assert.equal(existsSync(ws.report), false);
+});
+
+test("a pinned company with an invalid principal cannot fall through to a different tenant", async (t) => {
+  const api = await fakeCompanyOs(t);
+  const ws = workspace(t);
+  const { code, output } = await runProbe(ws, api.url, {
+    overrides: {
+      HSM_COMPANY_ID: staleId,
+      HSM_TASK_ID: taskId,
+      HSM_E2E_PRINCIPAL_TOKEN: "stale-principal",
+    },
+  });
+  assert.notEqual(code, 0);
+  assert.match(output, /principal-session returned HTTP 401/);
+  assert.doesNotMatch(output, /stale-principal/);
+  assert.ok(api.calls.every(({ method, path }) => method === "GET" && !path.includes(companyId)));
+});
+
+test("an explicit operator credential overrides local defaults and cannot silently fall back", async (t) => {
+  const api = await fakeCompanyOs(t);
+  const ws = workspace(t);
+  const { code, output } = await runProbe(ws, api.url, {
+    overrides: {
+      HSM_E2E_OPERATOR_TOKEN: "expired-operator",
+      OPERATOR_SECRET: operator,
+    },
+  });
+  assert.notEqual(code, 0);
+  assert.match(output, /operator-session returned HTTP 401/);
+  assert.doesNotMatch(output, /expired-operator/);
+  assert.ok(api.calls.every(({ method }) => method === "GET"));
 });
 
 test("probe names the missing company principal binding instead of a model hint", async (t) => {

@@ -2229,6 +2229,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // existing prepare_close_tx path under the same canonical task lock and
     // transaction. Claim preparation remains refused in favor of Flywheel.
     MutationRoutePattern::template("/api/company/companies/*/beads/outbox/prepare"),
+    // hsm-ym6r: the Beads projection takes the task authority lock once per
+    // Bead, then re-authenticates the executor before touching a linked task.
+    MutationRoutePattern::template("/api/company/companies/*/beads/projection/apply"),
     // zwzy: governance-event creation uses generic policy-scope admission;
     // policy-rule creation retains its stronger active owner/admin authority.
     // Both keep mutation and receipt under one canonical policy lock.
@@ -3403,6 +3406,11 @@ async fn admit_company_mutation_guard(
         .map_err(|error| db_err("mutation admission", error))?
         && !delegated
         && !is_owner_or_admin
+        && !super::bead_outbox::worker_needs_no_delegation_tx(
+            &mut tx, company_id, &actor, headers, path,
+        )
+        .await
+        .map_err(|error| db_err("mutation admission", error))?
     {
         return Err((
             StatusCode::FORBIDDEN,
@@ -9425,6 +9433,7 @@ pub(super) mod centralized_mutation_admission_tests {
             ));
         }
         for suffix in [
+            "beads/projection/apply",
             "flywheel/bead-evidence",
             "flywheel/claim-offers",
             "flywheel/projection-reconciliation-events",

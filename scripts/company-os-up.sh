@@ -33,6 +33,8 @@
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
 #   HSM_OTEL_LEDGER_PROJECTION=1   — build with `otlp-telemetry` and project finished runs to OpenSearch
 #                                    (docs/company-os/OPENSEARCH_AGENT_TRACES.md)
+#   HSM_SENTRY_AGENT_TRACING=1     — export new finishes for HSM_SENTRY_COMPANY_ID to HSM_SENTRY_DSN
+#                                    (docs/company-os/SENTRY_AGENT_TRACES.md)
 #   HSM_CONSOLE_STARTUP_RETRIES   — retry initial hsm_console startup (default 5)
 #   HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS — first retry delay, doubled up to 30s (default 2)
 #   HSM_COMPANY_API_BEARER_FILE    — private stable local API bearer material (default: <HSMII_HOME>/company-os-api.bearer)
@@ -933,7 +935,7 @@ ensure_srt_runtime() {
   local srt_bin="${HSM_SRT_BIN:-srt}"
   if ! command -v "$srt_bin" &>/dev/null; then
     echo "error: host tool sandbox is on (HSM_SRT / HSM_TOOL_SANDBOX) but '$srt_bin' is not on PATH." >&2
-    echo "  Install with: npm install -g @anthropic-ai/sandbox-runtime" >&2
+    echo "  Install with: npm ci --ignore-scripts --prefix ${ROOT}/tools/srt, then set HSM_SRT_BIN to its node_modules/.bin/srt" >&2
     echo "  Or disable: HSM_SRT=0 and HSM_TOOL_SANDBOX=docker (or any value other than srt)." >&2
     exit 1
   fi
@@ -1171,9 +1173,9 @@ prepare_hsm_console_binary() {
     # the configured store needs it, including the no-default-features lane.
     extra_features=(--features s3-object-storage)
   fi
-  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" ]]; then
-    # The ledger span projector is compiled behind this feature. Without it the
-    # flag only logs a warning and no spans reach OpenSearch.
+  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" || "${HSM_SENTRY_AGENT_TRACING:-0}" == "1" ]]; then
+    # Both independent ledger exporters are compiled behind this feature. Without
+    # it either flag only logs a warning and no spans are exported.
     extra_features+=(--features otlp-telemetry)
   fi
 
@@ -1406,11 +1408,12 @@ start_beads_outbox_worker() {
     echo "warning: could not write Beads outbox PID file $worker_pid_file; supervising PID $BEADS_OUTBOX_PID in memory." >&2 || true
   fi
   echo "   • Beads outbox: unattended governed executor started (log: $worker_log)" || true
-  # The worker enrolls its own identity (hsm-r1bi). Until an owner approves it
-  # once, say where, instead of leaving the request only in the worker log.
+  # The worker enrolls its own identity (hsm-r1bi), which the Beads projection
+  # shares. Until an owner approves it once, say where, instead of leaving the
+  # request only in the worker log.
   case "$outbox_config" in
     *'"identity":"enrolled"'*|*'"identity":"break_glass_principal_token"'*) ;;
-    *) echo "   • Beads outbox: approve the worker once in ${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT:-3050}}/workspace/governance (its code is in $worker_log)" || true ;;
+    *) echo "   • Beads outbox and projection: approve the worker once in ${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT:-3050}}/workspace/governance (its code is in $worker_log)" || true ;;
   esac
 }
 

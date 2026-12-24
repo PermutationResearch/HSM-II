@@ -109,6 +109,7 @@ impl TaskTrail {
             .open(&self.path)
             .await?;
         f.write_all(line.as_bytes()).await?;
+        f.flush().await?;
         Ok(())
     }
 

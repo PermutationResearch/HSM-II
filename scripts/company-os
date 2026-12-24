@@ -16,6 +16,7 @@ Company OS
 Local stack (this launcher):
   company-os [up]                 Start or reuse the local workspace and open it.
   company-os stack status         Print the workspace URL when it is ready (also: company-os status).
+  company-os open [--print-url]   Open the running workspace, signed in; start nothing.
   company-os down                 Stop local services started from this checkout.
   company-os desktop              Start or reuse Company OS through the Zeron desktop app.
   company-os chat [options]       Open host-governed OMP TUI in this terminal.
@@ -158,6 +159,10 @@ case "${1:-up}" in
   down|stop)
     shift
     run_web --stop "$@"
+    ;;
+  open)
+    shift
+    run_web --open "$@"
     ;;
   status|--status)
     if [[ "${1:-}" != "--status" ]]; then shift; fi

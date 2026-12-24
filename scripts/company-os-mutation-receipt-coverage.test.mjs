@@ -10,14 +10,23 @@ import { dirname, join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const script = resolve(root, "scripts/company-os-mutation-receipt-coverage.mjs");
 
+// The tests only read these reports, and nothing changes the tree between them, so each report is
+// made once.
+const reports = new Map();
 function run(...args) {
-  return JSON.parse(
-    execFileSync("node", [script, ...args], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    }),
-  );
+  const key = args.join(" ");
+  if (!reports.has(key))
+    reports.set(
+      key,
+      JSON.parse(
+        execFileSync("node", [script, ...args], {
+          cwd: root,
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+        }),
+      ),
+    );
+  return reports.get(key);
 }
 
 test("call-chain discovery never resolves Rust method calls as free functions", () => {

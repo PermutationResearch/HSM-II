@@ -20,11 +20,12 @@
 //!   cargo run --bin hsm_dream_snapshot_dedupe -- --dry-run
 //!   cargo run --bin hsm_dream_snapshot_dedupe -- --company <uuid> --batch 1000 --limit 20000
 //!
-//! Connection: HSM_COMPANY_OS_DATABASE_URL, else DATABASE_URL.
+//! Connection: HSM_COMPANY_OS_DATABASE_URL, else DATABASE_URL. The login must be
+//! allowed to take the `hsm_company_runtime` role.
 
 use anyhow::Context as _;
+use company_os_core::database::connect_runtime_tool;
 use serde_json::json;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -170,11 +171,7 @@ async fn main() -> anyhow::Result<()> {
     let url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
         .or_else(|_| std::env::var("DATABASE_URL"))
         .context("HSM_COMPANY_OS_DATABASE_URL or DATABASE_URL must be set")?;
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&url)
-        .await
-        .context("connect")?;
+    let pool = connect_runtime_tool(&url, 2).await.context("connect")?;
 
     let inventory = duplicate_inventory(&pool, company).await?;
     let total: i64 = inventory.iter().map(|c| c.duplicate_rows).sum();
