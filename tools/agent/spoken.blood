@@ -113,25 +113,30 @@ pub fn live_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails
 /// Connects to the voice and talks until it ends.
 priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, offer: std.json.Value) -> str needs { Machine } fails { Failed } {
     let c = choose(set.word("", "voice", "live", LIVE_USUAL), "")?
-    if !(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
-    let key = c.place.keys()?[0].clone()
+    // `live.endpoint` is a server of one's own, asked with `live.apiKey`: the key
+    // itself or the name of a variable that holds it.
+    let own = set.word("", "live", "endpoint", "")
+    if own.is_empty() && (!(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat)) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
+    let url: str = if own.is_empty() { c.place.url.clone() } else { std.text.trim_matches(own, "/").clone() }
+    let given = set.word("", "live", "apiKey", "")
+    let key: str = if own.is_empty() { c.place.keys()?[0].clone() } else { std.sys.Env.var(given) ?? given.clone() }
     let heads = if key.is_empty() { "" } else { "Authorization: Bearer ${sound_key(key)?}\r\n" }
-    let far = c.place.url.starts_with("https://")
-    let rest = c.place.url[(place(c.place.url, "://", 0) ?? 0) + 3..c.place.url.len()].clone()
+    let far = url.starts_with("https://")
+    let rest = url[(place(url, "://", 0) ?? 0) + 3..url.len()].clone()
     let slash = place(rest, "/", 0) ?? rest.len()
     let host = rest[0..slash].clone()
     let path = "${std.text.trim_matches(rest[slash..rest.len()].clone(), "/")}"
     let asked = "model=${c.model}"
     let answer: str = ""
     if !(offer is .Null) {
-        let got = live_signal(c.place.url, c.model, key, desk, text_at(offer, "sdpOffer"))?
+        let got = live_signal(url, c.model, key, desk, text_at(offer, "sdpOffer"))?
         answer = got.0.clone()
         asked = "call_id=${got.1}"
     }
     let road = "/${if path.is_empty() { "" } else { "$path/" }}realtime?$asked"
     // What the one that talks needs to know of the module's own connection.
     let peer = if offer is .Null { offer.clone() } else { std.json.Value.parse(changed(offer, "answer", .Some(std.json.encode(answer)))) ?? offer.clone() }
-    let ws = start_dial(c.place.url, road, heads, desk)?
+    let ws = start_dial(url, road, heads, desk)?
     let sock = ws.sock
     defer shut(sock)
     live_on(ws, set, name, desk, root, owner, peer)?
