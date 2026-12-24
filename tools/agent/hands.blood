@@ -4,6 +4,8 @@ namespace agent
 pub fn Shop.hands_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let out: str = ""
     if s.browses() { out.push(BROWSER_TOOL) }
+    // Somebody must be there to say yes.
+    if s.answering && s.has_desktop() { out.push(COMPUTER_TOOL) }
     out
 }
 
@@ -11,6 +13,7 @@ pub fn Shop.hands_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 pub fn Shop.hands_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
     .Some(match name {
         "browser" => s.browser(input)?,
+        "computer" => s.computer(input)?,
         _ => return .None,
     })
 }

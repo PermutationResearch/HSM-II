@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 72] = [
+priv const ORDERS: [(str, str); 73] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -39,6 +39,7 @@ priv const ORDERS: [(str, str); 72] = [
     ("/approve", "ask before: never, changes or always"),
     ("/forget", "forget what you allowed for good"),
     ("/web", "let the model search and read the web, on or off"),
+    ("/computer", "whether the model may see and drive your desktop: on, off, or how it stands"),
     ("/add", "let the tools change another folder too"),
     ("/move", "go on in another folder, with a summary"),
     ("/context", "what fills the model's memory"),
@@ -281,6 +282,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             v.say("${DIM}asks before: ${asking_word(l.mode)}; ${l.given.len()} allowed for good$OFF\n")?
         },
         "/forget" => { let l = t.shop.leaves(); l.given = []; t.shop.keep_leaves(l)?; v.say("${DIM}forgotten$OFF\n")? },
+        "/computer" => v.say("$DIM${t.shop.desktop_order(rest)?}$OFF\n")?,
         "/web" => {
             t.kept.web = if rest == "on" { true } else if rest == "off" { false } else { !t.kept.web }
             t.shop.web = t.kept.web

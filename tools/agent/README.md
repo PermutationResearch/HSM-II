@@ -301,6 +301,28 @@ between two calls stays until the `dialog` action. Tested on Linux with Chromium
 only. On a Mac, commands are kept off the browser's two ports by the sandbox;
 that rule is not tested.
 
+## Desktop
+
+`computer` sees your screen and uses your mouse and keyboard: screenshot, click,
+move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
+These are your real programs, outside every limit below, so it is off. Turn it on
+yourself with `agent config computer.enabled true`; a project cannot. Then each
+chat asks you before the first look, and `/computer off` closes it again.
+Somebody must be there to answer, so `run` never has it. `computer.max_width`
+(1280) is how wide the model sees the screen.
+
+On Linux it needs X11 with `xdotool`, ImageMagick (`import`) and, for the
+clipboard, `xclip`; Wayland is not supported. On a Mac it uses `screencapture`,
+`sips`, `osascript` and a small C program it compiles at first use (`xcode-select
+--install`), and macOS must allow your terminal under Privacy & Security >
+Accessibility and Screen Recording. The Mac side is written but has not been
+compiled or run on a Mac.
+
+Not there, compared with omp: the accessibility tree and acting through it,
+reading text off the screen (OCR), pictures of single windows or other displays,
+input to one window in the background, a sound and warning before it starts, and
+Windows.
+
 ## Review
 
 `agent review [DIR]` looks for bugs in what is not committed yet, new files too;
@@ -552,4 +574,5 @@ instructions.
     blood build -o agent && node --test
 
 A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
-wants `chromium`.
+wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
+ImageMagick.
