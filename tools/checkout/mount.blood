@@ -126,7 +126,11 @@ pub fn Places.forget_mount(p: Places, dir: str) needs { Disk } fails { Refused }
 /// Mounts again what a stopped or lost server, or a restart of the machine,
 /// left unmounted. What cannot be mounted now stays for the next time.
 priv fn Places.remount(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    // The server may have taken up from the one before: then a mount of what it
+    // serves is left as it is, with what is open in it.
+    let serving: Vec<str> = match p.status() { .Some(s) => s.exports.clone(), .None => [] }
     for m in p.kept_mounts()? {
+        if m.proto != "fuse" && serving.contains(m.what) && is_mounted(m.dir)? { continue }
         let there: Option<()> = try { let _ = p.export(m.what)? }
         let done: Option<()> = try {
             // The server that answered this mount is gone.
@@ -261,6 +265,21 @@ pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.Io
     p.control("stop").is_some()
 }
 
+/// Ends the server for another to take its place. NFS mounts stay; a FUSE
+/// mount ends with its server, and is mounted again by the next one.
+priv fn Places.step_aside(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    p.note_stop()?
+    let by_fuse = fused()?
+    for m in p.mounts()? { if by_fuse.contains(m.dir) { p.detach(m.dir)? } }
+    p.unshare_all()?
+    if p.control("leave") is .None { return }
+    // Its socket answers until it has let go of the port.
+    for _ in 0..100 {
+        if p.status() is .None { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
 /// `checkout serve ACTION`.
 pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError } {
     if action == "run" { p.serve(limit)?; return 0 }
@@ -274,7 +293,7 @@ pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u
         return 0
     }
     if action == "start" || action == "restart" {
-        if action == "restart" { let _ = p.stop()? }
+        if action == "restart" { p.step_aside()? }
         let s = p.start_with(limit)?
         say(if json { std.json.encode(s) } else { "serving on 127.0.0.1:${s.port}" })?
         if !s.listen.is_empty() {

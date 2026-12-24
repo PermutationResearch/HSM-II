@@ -102,6 +102,7 @@ priv fn Share.mount_request(mut s: Share, p: Places, path: str, mut out: std.byt
                 put_opaque(mut out, h.view_of())
                 put_u32(mut out, 1)
                 put_u32(mut out, 1)
+                s.remember(id, what)?
                 s.exports.insert(id, x)
                 return
             }
@@ -144,7 +145,14 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
     // nothing.
     if words[0] != "status" { s.cache.held.flush_all() }
     if words[0] == "flush" { return ("ok", true) }
-    if words[0] == "stop" { return ("ok", false) }
+    if words[0] == "stop" {
+        // Told to stop for good: nothing is to be taken up again.
+        let gone = try std.sys.Fs.remove_tree(s.live)
+        if gone is .Err(_) {}
+        return ("ok", false)
+    }
+    // Ends the server for another to take its place under the same mounts.
+    if words[0] == "leave" { return ("ok", false) }
     if words[0] == "limit" && words.len() == 2 {
         let n: Option<u64> = try std.num.parse_u64(words[1])
         if n is .Some(bytes) {
@@ -154,7 +162,13 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
         }
     }
     if words[0] == "drop" && words.len() == 2 {
-        for id in s.exports.keys_view().to_vec() { if s.exports.get_view(id) is .Some(x) && x.name == words[1] { let _ = s.exports.remove(id) } }
+        for id in s.exports.keys_view().to_vec() {
+            if s.exports.get_view(id) is .Some(x) && x.name == words[1] {
+                let _ = s.exports.remove(id)
+                let gone = try std.sys.Fs.remove(std.path.join(s.live, "$id"))
+                if gone is .Err(_) {}
+            }
+        }
         // Closing its device ends what a FUSE mount of it still answers.
         for fd in devices.keys_view().to_vec() {
             let f = devices.shift_remove(fd) ?? continue
@@ -184,6 +198,17 @@ priv fn mount_here(p: Places, line: str, mut poll: std.sys.Poller, mut devices: 
     }
 }
 
+/// The port of the server before, if it can be had again.
+priv fn same_door(before: Option<Before>) -> Option<std.os.Fd> needs { Disk } {
+    let .Some(b) = before else { return .None }
+    let here = std.sys.Ipv4Addr.from_bits(2130706433)
+    let got = try std.sys.Net.listen(std.sys.SocketAddr.v4(here, b.port), std.sys.ListenOptions {})
+    match move got {
+        .Ok(fd) => .Some(move fd),
+        .Err(_) => .None,
+    }
+}
+
 /// Serves until told to stop.
 pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.Stdio, std.os.Libc } fails { Refused, std.sys.IoError } {
     let dir = p.serve_dir()
@@ -193,8 +218,16 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     let sock = std.path.join(dir, "sock")
     if sock.len() > 103 { fail Refused { why: "the path of the state folder is too long for a socket: $sock" } }
     if kind_of(sock) is .Some(_) { std.sys.Fs.remove(sock)? }
-    for sub in ["tickets", "cache"] { folder(std.path.join(dir, sub))? }
-    let tcp = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), 0), std.sys.ListenOptions {})?
+    for sub in ["tickets", "cache", "live"] { folder(std.path.join(dir, sub))? }
+    let live = std.path.join(dir, "live")
+    // The port of the server before, which its mounts still ask.
+    let before = left_by(live)
+    let here = std.sys.Ipv4Addr.from_bits(2130706433)
+    let taken_up = false
+    let tcp = match same_door(before) {
+        .Some(fd) => { taken_up = true; fd },
+        .None => std.sys.Net.listen(std.sys.SocketAddr.v4(here, 0), std.sys.ListenOptions {})?,
+    }
     defer std.sys.Net.close_quiet(move tcp)
     let port = std.sys.Net.local_port(tcp)?
     // For other machines, a second door, which opens only to those listed.
@@ -212,10 +245,17 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     let unix = std.sys.Unix.listen(sock, 16)?
     defer std.sys.Net.close_quiet(move unix)
     let share = Share {
-        exports: Map.new(), next: 0, nonce: random_u64()?, uid: Mac.getuid(), gid: Mac.getgid(),
+        exports: Map.new(), next: 0, nonce: if taken_up { match before { .Some(b) => b.nonce, .None => 0 } } else { random_u64()? }, verifier: random_u64()?, live: live.clone(), uid: Mac.getuid(), gid: Mac.getgid(),
         cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache"), held: Unwritten.none(p.write_memory) },
         tickets: std.path.join(dir, "tickets"), state: p.state.clone(),
     }
+    if taken_up {
+        p.take_up(mut share)?
+    } else {
+        std.sys.Fs.remove_tree(live)?
+        folder(live)?
+    }
+    write(std.path.join(live, "server"), "$port ${share.nonce}\n")?
     let poll = std.sys.Poll.open()?
     defer { let _ = try std.sys.Poll.close(mut poll) }
     std.sys.Poll.register_fd(mut poll, tcp.borrow(), std.sys.Token { raw: LISTEN }, std.sys.Interest.of(.Readable))?

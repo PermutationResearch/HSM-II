@@ -209,7 +209,7 @@ pub fn Places.admin(p: Places, op: str, args: str) -> (str, u8) needs { Disk } f
     if turned.words.is_empty() && turned.code.is_empty() {
         // `stop` with `keep_mount`: what is mounted stays, for the next server.
         p.note_stop()?
-        let _ = p.control("stop")
+        let _ = p.control("leave")
         return ("{\"id\":1,\"ok\":{}}", 0)
     }
     if !turned.code.is_empty() { return (failure("unsupported", turned.code), 2) }

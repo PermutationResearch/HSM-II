@@ -12,6 +12,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readSync,
   readdirSync,
   readlinkSync,
   renameSync,
@@ -1192,5 +1193,36 @@ for (const tool of ["launchctl", "systemctl"]) {
     assert.equal(s.run("serve", "uninstall").status, 0);
     assert.ok(!existsSync(file));
     assert.match(s.told().join("\n"), tool === "launchctl" ? /^bootout /m : /--user disable --now/);
+  });
+}
+
+for (const how of ["is killed", "is restarted"]) {
+  test(`a file open in a mount stays open when the server ${how}`, (t) => {
+    const l = lab(t, { "d/a": "first\nsecond\n" });
+    const path = l.ok("new", ".", "--name", "c").split("\n")[1].trim();
+    const reading = openSync(join(path, "d/a"), "r");
+    const writing = openSync(join(path, "d/b"), "w");
+    renameSync(join(path, "d"), join(path, "e"));
+    writeSync(writing, "before\n");
+    const was = JSON.parse(l.ok("--json", "serve", "status"));
+    if (how === "is killed") {
+      process.kill(was.pid, "SIGKILL");
+      while (l.run("serve", "status").status === 0) {}
+      l.ok("serve", "start");
+    } else {
+      l.ok("serve", "restart");
+    }
+    const now = JSON.parse(l.ok("--json", "serve", "status"));
+    assert.notEqual(now.pid, was.pid);
+    assert.equal(now.port, was.port);
+    const got = Buffer.alloc(32);
+    assert.equal(got.toString("utf8", 0, readSync(reading, got, 0, 32, 0)), "first\nsecond\n");
+    writeSync(writing, "after\n");
+    closeSync(writing);
+    closeSync(reading);
+    assert.equal(readFileSync(join(path, "e/b"), "utf8"), "before\nafter\n");
+    // Stopped for good, nothing is kept of the handles.
+    l.ok("serve", "stop");
+    assert.equal(existsSync(join(l.env.CHECKOUTS_STATE, "serve/live")), false);
   });
 }

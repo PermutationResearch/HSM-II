@@ -187,11 +187,14 @@ files come over the link as before (`upstream.log` there says why). With
 `serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
-`serve stop` unmounts everything first, and `serve restart` starts it anew.
-**What was mounted stays mounted across restarts**: a server that starts mounts
-again what `mount` and `new` had mounted, also after it was killed or the machine
-was restarted, until `unmount` or `rm` says otherwise. A file that was open in
-such a mount is lost with the old server.
+`serve stop` unmounts everything. `serve restart` replaces the server under the
+mounts, and they stay. **So does a server that was killed**: the next one takes
+its port and answers the same file handles, so an NFS mount stays where it is
+and a file open in it stays open; what reads or writes meanwhile waits. If the
+port has been taken, or after a restart of the machine, what `mount` and `new`
+had mounted is mounted again, until `unmount` or `rm` says otherwise, and a file
+that was open is then lost. FUSE mounts and `smb` end with their server either
+way. This has been tried with Linux's NFS client; on macOS it has not.
 
 A server that died under a mount is started again by the next `checkout`
 command (not after `serve stop`). To have it come back with no command:
