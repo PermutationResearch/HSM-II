@@ -123,7 +123,8 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let at = std.path.join(dir, "line")
     let _ = try std.sys.Fs.remove(at)
     let door = std.sys.Unix.listen(at, 64i32)?
-    let beside = std.path.join(dir, "control")
+    // Shorter than `line`, so that it fits wherever that one does.
+    let beside = std.path.join(dir, "ctl")
     let _ = try std.sys.Fs.remove(beside)
     let second = try std.sys.Unix.listen(beside, 8i32)
     let .Ok(control) = move second else {

@@ -130,7 +130,7 @@ A lifetime counts while the machine runs; one that goes on after it was paused
 at its end gets as long again. A copy is made through a snapshot that is thrown
 away, so the machine stands still for a moment.
 
-A machine that runs also has a socket, `control` in its folder under
+A machine that runs also has a socket, `ctl` in its folder under
 `MICROVM_HOME`, which only its owner may open. It takes one JSON request a line,
 `{"id":1,"method":"ping","params":{}}`: `ping`, `info`, `metrics`, `pause`,
 `snapshot` with `name`, `quit`, `extend` with `secs`, and `rearm_owner_lease`

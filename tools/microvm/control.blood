@@ -1,4 +1,4 @@
-/// The control socket of a machine that runs, `control` in its folder: one JSON
+/// The control socket of a machine that runs, `ctl` in its folder: one JSON
 /// request to a line, `{"id":1,"method":"ping","params":{}}`, and one answer to
 /// each. The keeper turns a request into what it does for its own users, so
 /// there is one way in which a machine is paused, saved or ended.

@@ -521,7 +521,7 @@ for line in sys.argv[2:]:
     f.write(line + chr(10))
     f.flush()
     print(f.readline(), end="")
-' ${process.env.MICROVM_HOME}/machines/${id}/control ${requests.map((r) => `'${r}'`).join(" ")}`,
+' ${process.env.MICROVM_HOME}/machines/${id}/ctl ${requests.map((r) => `'${r}'`).join(" ")}`,
     { encoding: "utf8" },
   )
     .trim()
