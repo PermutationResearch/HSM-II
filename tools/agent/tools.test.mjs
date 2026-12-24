@@ -76,7 +76,7 @@ async function until(what, ms = 10_000) {
 test("a service outlives its chat, and is looked after from outside", async (t) => {
   const s = shop(t);
   const command =
-    "trap 'echo bye; exit 5' TERM; trap 'echo int' INT; echo up; while :; do read -t 0.2 x && echo GOT $x; done";
+    "trap 'echo bye; exit 5' TERM; trap 'echo int' INT; echo up; while :; do read -t 1 x && echo GOT $x; done";
   await s.call("bash", { command, background: true, name: "web", stays: "detached" });
   await s.call("bash", { command: "sleep 62.3", background: true, name: "own" });
   s.child.kill();
@@ -136,7 +136,8 @@ test("a service that fails is started again, and one that will not end is killed
 });
 
 test("a job is waited for until it is ready", async (t) => {
-  const s = shop(t);
+  // On a Mac no network means no port of one's own either.
+  const s = shop(t, ["--network", "local"]);
   const go = (command, ready, name = "r") =>
     s.call("bash", { command, background: true, name, ready });
   assert.match(
@@ -174,8 +175,7 @@ test("cells of Python and JavaScript remember, and show errors", async (t) => {
     assert.ok(e.bad && /ZeroDivision|not defined/.test(e.text), e.text);
   }
   assert.match(
-    (await s.call("eval", { language: "python", code: "while True: pass", timeout_seconds: 1 }))
-      .text,
+    (await s.call("eval", { language: "py", code: "while True: pass", timeout: 1 })).text,
     /stopped after 1 seconds/,
   );
 });
@@ -258,8 +258,17 @@ test("files are found by name, without the ignored ones", async (t) => {
   mkdirSync(join(s.src, "lib/deep"), { recursive: true });
   for (const f of ["lib/a.ts", "lib/deep/b.ts", "c.js", "skip.ts"]) s.put(f, "");
   s.put(".gitignore", "skip.ts\n");
-  const glob = async (pattern, more) =>
-    (await s.call("glob", { pattern, ...more })).text.split("\n").sort();
+  // The answer is a tree; these are its paths.
+  const glob = async (pattern, more) => {
+    let folder = [];
+    const paths = [];
+    for (const line of (await s.call("glob", { pattern, ...more })).text.split("\n")) {
+      const head = /^(#+) (.*)\/$/.exec(line);
+      if (head) folder = [...folder.slice(0, head[1].length - 1), head[2]];
+      else paths.push([...folder, line.replace(/\/$/, "")].join("/"));
+    }
+    return paths.sort();
+  };
   assert.deepEqual(await glob("*.ts"), ["lib/a.ts", "lib/deep/b.ts"]);
   assert.deepEqual(await glob("lib/*.ts"), ["lib/a.ts"]);
   assert.deepEqual(await glob("lib/**/*.{ts,js}"), ["lib/a.ts", "lib/deep/b.ts"]);

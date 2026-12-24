@@ -160,6 +160,7 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   await settle(() => members(ann).every((m) => m.online), "bob did not come back");
 
   // `attach --lazy` mounts it there through the same way.
+  if (!existsSync("/sbin/mount_nfs")) return t.diagnostic("attach --lazy needs mount_nfs there");
   const seen = join(l.root, "bob/seen");
   const child = spawn(BIN, ["attach", "c", "--to", `bob:${seen}`, "--lazy"], {
     env: { ...l.env, ...ann.env },
@@ -175,7 +176,10 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   });
   assert.equal(readFileSync(join(seen, "a"), "utf8"), "two\n");
   writeFileSync(join(seen, "a"), "three\n");
-  assert.equal(readFileSync(join(ann.work("c"), "a"), "utf8"), "three\n");
+  // Ann's own mount of the checkout may hold on to the old text for 5 seconds.
+  const own = () => readFileSync(join(ann.work("c"), "a"), "utf8");
+  for (let i = 0; i < 150 && own() !== "three\n"; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(own(), "three\n");
   child.stdin.end();
   assert.equal(await ended, 0, said);
   assert.ok(!mountTable().includes(seen));
@@ -224,6 +228,14 @@ test("members with an address need no relay, and use it first where there is one
   assert.notEqual(dan.run(["push", "d", "--to", "fay"]).status, 0);
 });
 
+/** What runs a command as ourselves in a network of its own. */
+const inNetns = (ns) => [
+  ..."sudo -n ip netns exec".split(" "),
+  ns,
+  ..."sudo -n -u".split(" "),
+  userInfo().username,
+];
+
 const canSplit =
   process.platform === "linux" && spawnSync("sudo", ["-n", "ip", "netns", "list"]).status === 0;
 
@@ -265,28 +277,94 @@ test(
     assert.notEqual(reach.status, 0, "the two can reach each other");
     const at = "10.201.0.1:4400";
     await relay(l, at);
-    const [ann, bob] = ["ann", "bob"].map((name, i) =>
-      machine(l, name, [
-        "sudo",
-        "-n",
-        "ip",
-        "netns",
-        "exec",
-        nets[i],
-        "sudo",
-        "-n",
-        "-u",
-        userInfo().username,
-      ]),
-    );
+    const [ann, bob] = ["ann", "bob"].map((name, i) => machine(l, name, inNetns(nets[i])));
     bob.ok("mesh", "join", ann.ok("mesh", "setup", "--relay", at));
     ann.ok("new", ".", "--name", "c", "--copy");
     const there = join(l.root, "bob/sent");
     // Each `ip netns exec` has mounts of its own, which we could not look into.
     ann.ok("send", "c", `bob:${there}`, "--copy");
     assert.equal(readFileSync(join(there, "a"), "utf8"), "far\n");
+    // Nothing gets from one to the other here, so it all goes by the relay.
+    const log = readFileSync(join(l.root, "ann/state/mesh/log"), "utf8");
+    assert.match(log, /reaching bob through the relay/);
     writeFileSync(join(there, "a"), "changed there\n");
     ann.ok("pull", "c");
     assert.equal(readFileSync(join(ann.work("c"), "a"), "utf8"), "changed there\n");
+  },
+);
+
+test(
+  "behind two routers that rewrite addresses, members reach each other directly",
+  {
+    skip: !canSplit,
+  },
+  async (t) => {
+    const l = lab(t, { a: "punched\n" });
+    const root = (...a) => execFileSync("sudo", ["-n", ...a], { encoding: "utf8" });
+    root("sysctl", "-qw", "net.ipv4.ip_forward=1");
+    l.cleanup.push(() => root("sysctl", "-qw", "net.ipv4.ip_forward=0"));
+    root("ip", "addr", "add", "10.201.0.1/32", "dev", "lo");
+    l.cleanup.push(() => root("ip", "addr", "del", "10.201.0.1/32", "dev", "lo"));
+    const netns = (name) => {
+      root("ip", "netns", "add", name);
+      l.cleanup.push(() => root("ip", "netns", "del", name));
+      root("ip", "-n", name, "link", "set", "lo", "up");
+    };
+    const address = (ns, dev, at) => {
+      const where = ns ? ["-n", ns] : [];
+      root("ip", ...where, "addr", "add", at, "dev", dev);
+      root("ip", ...where, "link", "set", dev, "up");
+    };
+    // Each machine sits behind a router of its own, as at home: the router
+    // rewrites what goes out and drops what nobody inside asked for.
+    const nets = ["ann", "bob"].map((name, i) => {
+      const ns = `ck-${name}`;
+      const router = `ck-${name}-r`;
+      netns(ns);
+      netns(router);
+      root("ip", "link", "add", `w${name}`, "type", "veth", "peer", "name", "wan", "netns", router);
+      root(
+        "ip",
+        "-n",
+        router,
+        "link",
+        "add",
+        "lan",
+        "type",
+        "veth",
+        "peer",
+        "name",
+        "eth0",
+        "netns",
+        ns,
+      );
+      address(null, `w${name}`, `10.210.${i}.1/24`);
+      address(router, "wan", `10.210.${i}.2/24`);
+      address(router, "lan", `10.220.${i}.1/24`);
+      address(ns, "eth0", `10.220.${i}.2/24`);
+      root("ip", "-n", router, "route", "add", "default", "via", `10.210.${i}.1`);
+      root("ip", "-n", ns, "route", "add", "default", "via", `10.220.${i}.1`);
+      const inside = (...a) => root("ip", "netns", "exec", router, ...a);
+      inside("sysctl", "-qw", "net.ipv4.ip_forward=1");
+      inside("iptables", "-t", "nat", "-A", "POSTROUTING", "-o", "wan", "-j", "MASQUERADE");
+      inside("iptables", "-A", "INPUT", "-i", "wan", "-j", "DROP");
+      return ns;
+    });
+    // The machine of one is not an address the other can name.
+    const reach = spawnSync("sudo", [
+      ..."-n ip netns exec".split(" "),
+      nets[0],
+      ..."ping -c1 -W1 10.220.1.2".split(" "),
+    ]);
+    assert.notEqual(reach.status, 0, "the two can reach each other");
+    const at = "10.201.0.1:4400";
+    await relay(l, at);
+    const [ann, bob] = ["ann", "bob"].map((name, i) => machine(l, name, inNetns(nets[i])));
+    bob.ok("mesh", "join", ann.ok("mesh", "setup", "--relay", at));
+    ann.ok("new", ".", "--name", "c", "--copy");
+    const there = join(l.root, "bob/sent");
+    ann.ok("send", "c", `bob:${there}`, "--copy");
+    assert.equal(readFileSync(join(there, "a"), "utf8"), "punched\n");
+    assert.match(readFileSync(join(l.root, "ann/state/mesh/log"), "utf8"), /reached bob directly/);
   },
 );

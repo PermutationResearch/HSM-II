@@ -42,6 +42,16 @@ priv fn device(name: str) -> (u64, u64, f64, bool, str) fails { Failed } {
 /// Lines of one of the keeper's logs.
 priv fn Shop.logged(s: Shop, file: str) -> Vec<str> needs { std.sys.Fs } { std.text.lines(file_text(std.path.join(s.browser_folder(), file)) ?? "") }
 
+/// What one tab has downloaded, a line each.
+priv fn Shop.downloads_of(s: Shop, target: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in s.logged("downloads.jsonl") {
+        let v = std.json.Value.parse(line) ?? continue
+        if text_at(v, "tab") == target || text_at(v, "tab").is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
 priv fn Shop.requests(s: Shop) -> Vec<Fetched> needs { std.sys.Fs } {
     let out: Vec<Fetched> = []
     for line in s.logged("requests.jsonl") { out.push(std.json.decode<Fetched>(line) ?? continue) }
@@ -87,7 +97,7 @@ priv fn Shop.video(s: Shop, from: str, to: str) -> str needs { Machine } fails {
 }
 
 /// A file of the keeper's, written into the project.
-priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
     if to.is_empty() { fail Failed { why: "give a path to write to" } }
     let data = try std.sys.Fs.read(from)
     let .Ok(bytes) = data else { fail Failed { why: "there is nothing to write" } }
@@ -96,7 +106,7 @@ priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fai
 }
 
 pub fn lasting_action(action: str) -> bool {
-    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke", "webmcp_events", "react_enable", "react_renders", "profile_start", "profile_stop"], action)
+    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "a11y", "har_start", "har_stop", "recording", "record_restart", "record_start", "record_stop", "webmcp_list", "webmcp_invoke", "webmcp_events", "react_enable", "react_renders", "profile_start", "profile_stop"], action)
 }
 
 /// The actions that keep something from one call to the next.
@@ -124,11 +134,14 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             "emulating"
         },
         "init_script" => {
-            if a.reset { p.init = [] }
+            if a.reset && a.id > 0 {
+                if a.id > p.init.len() { fail Failed { why: "there is no init script ${a.id}" } }
+                let _ = try p.init.remove(a.id - 1)
+            } else if a.reset { p.init = [] }
             if !a.script.is_empty() { p.init.push(a.script.clone()) }
             for f in a.files { p.init.push(s.text_of(f)?) }
             s.keep_prefs(p)?
-            "${p.init.len()} init script(s); they run first on the pages opened from now on"
+            listed_scripts(p.init)
         },
         "route" | "unroute" => {
             if a.pattern.is_empty() && !(a.action == "unroute" && a.reset) { fail Failed { why: "give a pattern, such as *://example.com/*" } }
@@ -171,7 +184,13 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             s.shown(out, 20_000)?
         },
         "clear_requests" => { let _ = try std.sys.Fs.remove(std.path.join(folder, "requests.jsonl")); "cleared" },
-        "har" => {
+        "har_start" => {
+            // The keeper watches the tab from its first order on.
+            let _ = s.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "requests.jsonl"))
+            "recording requests"
+        },
+        "har" | "har_stop" => {
             if a.path.is_empty() { fail Failed { why: "give a path to write to" } }
             let all = s.requests()
             s.put(a.path, har_of(all))?
@@ -182,25 +201,32 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             for line in s.logged("console.jsonl") {
                 let said = std.json.decode<str>(line) ?? continue
                 if a.action == "errors" && !said.starts_with("uncaught:") && !said.starts_with("error:") { continue }
+                if !a.level.is_empty() && !said.starts_with("${a.level}:") { continue }
                 out.push("$said\n")
+            }
+            if a.limit > 0 {
+                let lines = std.text.lines(out)
+                if lines.len() > a.limit { out = std.text.join([lines[k].clone() for k in lines.len() - a.limit..lines.len()], "\n") }
             }
             if a.reset { let _ = try std.sys.Fs.remove(std.path.join(folder, "console.jsonl")) }
             if out.is_empty() { "nothing was written to the console" } else { s.shown(out, 20_000)? }
         },
-        "downloads" => { let all = s.logged("downloads.jsonl"); if all.is_empty() { "no downloads" } else { std.text.join(all, "\n") } },
+        "downloads" => { s.deliver(target)?; let all = s.downloads_of(target); if all.is_empty() { "no downloads" } else { std.text.join(all, "\n") } },
         "wait_download" => {
             let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
-            let taken = std.path.join(folder, "downloads-taken")
+            let taken = std.path.join(folder, "downloads-taken-${std.path.file_name(target) ?? "tab"}")
             let seen = std.num.parse_u64(file_text(taken) ?? "0") ?? 0
-            while s.logged("downloads.jsonl").len() <= seen {
+            while s.downloads_of(target).len() <= seen {
                 if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "no download finished in time" } }
                 std.sys.Clock.sleep(std.time.millis(50))
             }
-            let v = std.json.Value.parse(s.logged("downloads.jsonl")[seen]) ?? std.json.Value.Null
+            let v = std.json.Value.parse(s.downloads_of(target)[seen]) ?? std.json.Value.Null
             let _ = try std.sys.Fs.write_atomic(taken, "${seen + 1}")
             if text_at(v, "state") != "completed" { fail Failed { why: "the download of ${text_at(v, "file")} was ${text_at(v, "state")}" } }
-            let name = std.path.file_name(text_at(v, "file")) ?? "download"
-            s.hand_over(std.path.join(folder, "downloads/$name"), if a.path.is_empty() { name } else { a.path })?
+            s.deliver(target)?
+            let into = prefs_of(folder).of_tab(target).downloads.clone()
+            let name = text_at(v, "file")
+            if a.path.is_empty() && !into.is_empty() { "downloaded $name into $into" } else { s.hand_over(text_at(v, "path"), if a.path.is_empty() { name } else { a.path })? }
         },
         "trace_start" => { let _ = s.order("", "Tracing.start", "{\"transferMode\":\"ReportEvents\",\"categories\":\"devtools.timeline,v8.execute,blink.user_timing,loading\"}")?; "tracing" },
         "trace_stop" => {
@@ -226,13 +252,22 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             s.put(a.path, got.encode())?
             "wrote ${a.path} with ${dig(got, ["nodes"]).len()} node(s); open it in the DevTools of a browser"
         },
+        "a11y" => s.a11y_tree(target)?,
+        "recording" => if std.sys.Fs.exists(std.path.join(folder, "recording-on")) ?? false { "recording" } else { "not recording" },
+        "record_restart" => {
+            let done: str = ""
+            if std.sys.Fs.exists(std.path.join(folder, "recording-on")) ?? false && !a.path.is_empty() { done = "${s.lasting(Act { action: "record_stop", path: a.path.clone() }, target)?}; " }
+            "$done${s.lasting(Act { action: "record_start" }, target)?}"
+        },
         "record_start" => {
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "recording-on"), "")
             let _ = try std.sys.Fs.remove(std.path.join(folder, "recording.mjpeg"))
             let _ = s.order(target, "Page.startScreencast", "{\"format\":\"jpeg\",\"quality\":60}")?
             "recording"
         },
         "record_stop" => {
             let _ = s.order(target, "Page.stopScreencast")?
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "recording-on"))
             let taken = std.path.join(folder, "recording.mjpeg")
             if !a.path.ends_with(".mp4") && !a.path.ends_with(".webm") { return s.hand_over(taken, a.path)? }
             s.video(taken, a.path)?

@@ -7,7 +7,7 @@ pub struct Picked { pub at: u64, pub key: str }
 /// `keys`, those letters are actions instead, and it gives back "" each second,
 /// so that what it shows can be made anew. After a `+` they are actions only
 /// while nothing is typed.
-pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Picked> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Picked> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } {
     let line = Line.with([])
     let mixed = keys.starts_with("+")
     let only = !keys.is_empty() && !mixed
@@ -38,7 +38,10 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
             .Ok(n) => if n == 0 { break },
             .Err(e) => if e.kind is .TimedOut { if !only { continue }; found = .Some(Picked { at: if some.is_empty() { 0 } else { some[at] }, key: "" }); break } else { break },
         }
-        let key = std.text.from_utf8_lossy(bytes.view_of())
+        let key = picked_key(std.text.from_utf8_lossy(bytes.view_of()))
+        if key.is_empty() { continue }
+        // Backspace deletes a row too, while there is no query for it to edit.
+        if key == "\x7f" && line.text.is_empty() && keys.contains("\x1b[3~") { key = "\x1b[3~" }
         if key == "\x1b" && !line.text.is_empty() { line = Line.with([]); at = 0; continue }
         if key == "\x1b" || key == "\x03" || key == "\x04" || (key == "q" && only) { break }
         if key == "\x1b[A" || key == "\x1bOA" { at = if at > 0 { at - 1 } else { some.len() }; continue }
@@ -47,14 +50,14 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
         if key == "\x1b[6~" { at += 12; continue }
         if key == "\x1b[H" || key == "\x1b[1~" { at = 0; continue }
         if key == "\x1b[F" || key == "\x1b[4~" { at = some.len(); continue }
-        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && line.text.is_empty() && !key.is_empty() && key != "+" && keys.contains(key)) {
-            if key.len() > 1 { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
+        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[")) && !key.is_empty() && key != "+" && keys.contains(key)) {
+            if key.len() > 1 && key.ends_with("\r") { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
                 for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
                 break }
             if !some.is_empty() { found = .Some(Picked { at: some[at], key }) }
             break
         }
-        if !only { let _ = line.take(bytes.view_of()); at = 0 }
+        if !only { let _ = line.take(std.bytes.of_str(key)); at = 0 }
     }
     let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
     let _ = try std.sys.Stdio.write_out("\r$back\x1b[J\x1b[?25h")
@@ -139,13 +142,14 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
      }
     }
     // The chosen line leaves what running jobs say at its end.
+    let rate: str = if t.set.yes("composer", "tokenRate") && t.tokens().3 > 0 { " · ${t.tokens().3} tok/s" } else { "" }
     if status_chosen(t.set) {
         let branch: str = if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
-        return "${t.status_line(branch, std.num.max(columns(), 20) - 9)}${t.running()}"
+        return "${t.status_line(branch, std.num.max(columns(), 20) - 9)}$rate${t.running()}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
     let cost = t.paid()
-    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
+    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}$rate${t.running()}"
 }
 
 /// The person's own keys: `{"chat": {"keys": {"alt-r": "/review"}}}`.
@@ -157,7 +161,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model next"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/git")]
+pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/git")]
 
 /// `/hotkeys`.
 pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
@@ -261,11 +265,12 @@ pub fn Talk.hub(t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tt
 }
 
 /// `/model next`: the next of the models one named.
-pub fn Talk.next_model(t: Talk) -> str needs { Machine } fails { Failed } {
+pub fn Talk.next_model(t: Talk, back: bool) -> str needs { Machine } fails { Failed } {
     let all = names_in(own_part("models")?)
     let more = t.set.list("chat", "cycle")
     let round = if more.is_empty() { all } else { more }
     if round.is_empty() { fail Failed { why: "name some first: {\"chat\": {\"cycle\": [\"fast\", \"deep\"]}}" } }
-    for k in 0..round.len() { if round[k] == t.kept.model { return round[(k + 1) % round.len()].clone() } }
-    round[0].clone()
+    let n = round.len()
+    for k in 0..n { if round[k] == t.kept.model { return round[(k + if back { n - 1 } else { 1 }) % n].clone() } }
+    round[if back { n - 1 } else { 0 }].clone()
 }

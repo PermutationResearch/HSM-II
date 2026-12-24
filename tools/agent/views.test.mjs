@@ -105,6 +105,34 @@ pi.registerCommand("show", { handler: async (args, ctx) => {
   assert.match(seen(l), /"theme":"light"/);
 });
 
+test("an overlay that comes up during a turn leaves the full screen in place", async (t) => {
+  const l = await lab(t, [{ calls: [["over", {}]] }, { say: "after the overlay" }]);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ tui: { screen: "fullscreen" } }),
+  );
+  const file = module(
+    l,
+    `pi.registerTool({ name: "over", description: "d", parameters: pi.z.object({}), execute: async (id, params, signal, onUpdate, ctx) => {
+  await ctx.ui.custom((ui, theme, keys, done) => ({ render: () => ["OVERLAY"], handleInput: () => done() }), { overlay: true });
+  return { content: [{ type: "text", text: "closed" }] };
+} });`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "go\r"],
+      ["OVERLAY", "x"],
+      ["tokens", "\x04"],
+    ],
+    "-e",
+    file,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /OVERLAY[^]*after the overlay/);
+  assert.equal(r.out.split("\x1b[?1049l").length, 2, "left once, at the end");
+});
+
 test("kitty gets the picture in its own way", async (t) => {
   const l = await lab(t, []);
   const file = module(
@@ -247,7 +275,7 @@ test("the cache is warmed while the person thinks, unless a module says stop", a
   mkdirSync(join(l.root, "config"), { recursive: true });
   writeFileSync(
     join(l.root, "config", "config.json"),
-    JSON.stringify({ cache: { warm: true, warmEvery: 1, warmMost: 5 } }),
+    JSON.stringify({ providers: { cacheWarming: "idle" }, cache: { warmEvery: 1, warmMost: 5 } }),
   );
   const file = module(
     l,

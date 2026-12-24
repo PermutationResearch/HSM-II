@@ -45,6 +45,7 @@ what we use `ovnfs` for.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
   If anything conflicts, nothing is written to the folder. The conflict markers
   go in the checkout, to be resolved there before `apply` runs again.
+  Applies of two checkouts of a folder take turns.
 - `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
   and cannot be told not to.
 - `apply` never carries package folders, ignored files, or `.beads`.
@@ -138,17 +139,28 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
   again. `rm` here ends it, and leaves their checkout with what it had read.
 - `--copy` copies every file instead, so that it works without this Mac; `send`
   does the same by itself, and says why, where no checkout can be mounted there
-  or there is no program for that machine. `push` sends your changes; it does
-  not fetch the unread files as `ovnfs push` does.
+  or there is no program for that machine.
+- `push` has their checkout fetch all it has not read, as `ovnfs push` does, so
+  that it works without this Mac from then on; then it sends your changes.
 
-The other machine needs `ssh` access, a POSIX shell and `tar`.
+`--remote-bin PATH` on `send` and `attach` says where `checkout` is there, and
+nothing is installed. The other machine needs `ssh` access, a POSIX shell and `tar`.
 
 `plan` also says, as `ovnfs plan` does, which of the files the upstream of your
 branch has as they are (`origin`) and which only this machine has (`here`); each
 package folder with the files that decide what is in it and a hash of them
 (`cache:` entries of `.o2/ovnfs.yml`, else the lockfiles beside the folder); and
-a `lock`, which changes with the rules and those hashes. `send` itself takes
-every file from here, and the lock is not the number ovnfs would give.
+a `lock`. The lock is made as ovnfs's public source makes it, from the rules
+with where each is written, the declared caches, `env` and the files read, so
+the same inputs should give ovnfs's number; that was checked against its source,
+not against ovnfs itself. A `.checkout-rules` file gives a number of its own.
+
+`send` uses that split: the other machine is told the upstream's address
+(without any name or password in it) and the last commit both sides have, and
+fetches that commit without history, in the background. What it got that way
+never crosses the link. If it cannot reach the upstream, or has no access, the
+files come over the link as before (`upstream.log` there says why). With
+`--copy` everything comes from here.
 
 - Secrets, hidden paths, ignored files, package folders and Git history are not
   sent. `plan` lists them, and warns about sent files that look like credentials.
@@ -162,10 +174,14 @@ every file from here, and the lock is not the number ovnfs would give.
   leaves the copy, linked for `pull`. Without a terminal, being stopped closes
   the connection but may leave the command running there.
 - `rm` does not delete what was sent.
+- A machine can be listed a moment before it can be reached. `send`, `push` and
+  `pull` try a connection that closes on them again for some seconds, where that
+  does no harm: the command there never started, or may be run twice.
 
 ## Server and mounts
 
     checkout serve start|stop|status|logs     `status` when none is given
+    checkout serve start --proto fuse         how later mounts are made, on Linux
     checkout start|stop|restart|status        the same, as `ovnfs` spells them
     checkout mount fix-dates ~/mnt            a checkout, readable and writable
     checkout mount snap:1 ~/mnt-1             a snapshot, read-only
@@ -175,11 +191,38 @@ every file from here, and the lock is not the number ovnfs would give.
 `serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
-`serve stop` unmounts everything first, and `serve restart` starts it anew.
+`serve stop` unmounts everything. `serve restart` replaces the server under the
+mounts, and they stay. **So does a server that was killed**: the next one takes
+its port and answers the same file handles, so an NFS mount stays where it is
+and a file open in it stays open; what reads or writes meanwhile waits. If the
+port has been taken, or after a restart of the machine, what `mount` and `new`
+had mounted is mounted again, until `unmount` or `rm` says otherwise, and a file
+that was open is then lost. FUSE mounts and `smb` end with their server either
+way. `serve.test.mjs` passes this with the NFS clients of Linux and of macOS.
+
+The server, its watcher and the links kept for `send` end by themselves within
+about 10 s of their state folder being removed, and are not started again. A
+mount it served answers errors until you unmount it.
+
+A server that died under a mount is started again by the next `checkout`
+command (not after `serve stop`). To have it come back with no command:
+
+    checkout serve install       only this adds anything to your system
+    checkout serve uninstall
+
+`install` writes a launchd agent (`~/Library/LaunchAgents`) on macOS, or a
+systemd user unit on Linux, that keeps `checkout serve keep` running; that
+starts the server whenever it finds it gone. `serve stop` still stops it, until
+the next command that starts it. Reading a mount in the seconds before the
+server is back can wait until the old mount gives up. Run `install` again after
+moving the program. Tried with stand-ins for `launchctl` and `systemctl`, not
+with the real ones.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
-instead, lazy checkouts included, and `--proto` chooses.
+instead, lazy checkouts included, and `--proto` chooses. `attach --lazy` and
+`share HOST` still need `mount_nfs` on the other machine, so it has to be a Mac;
+`send` works with either.
 
 With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
@@ -187,6 +230,32 @@ With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 
     checkout ctl status|limit 64M|drop NAME|stop     one request to the server
     checkout serve start --memory 1G
+    checkout ctl OP '{"checkout":"fix-dates"}'       ovnfs's admin requests
+
+`ctl OP 'JSON'` takes the request and argument names of `ovnfs` and prints one
+reply, `{"id":1,"ok":...}` or `{"id":1,"error":{"code","message"}}`. Each is
+done by the verb that does the same, so the fields inside `ok` are those of its
+`--json`, not ovnfs's. A refusal to land has the code `conflict`. The requests: `start`, `status`, `restart`, `stop`
+(`keep_mount`), `version`, `ls`, `new`, `fork`, `snap`, `diff`, `apply`, `land`, `stats`,
+`pull`, `push`, `rm`, `prune`, `drop`, `explain`, `plan`, `grep`, `glob`,
+`attach`, `share`. A field with no meaning here is refused, not ignored.
+`profile` answers `unsupported`: it returns a Go profile of ovnfs's daemon.
+
+`run` and `subscribe` answer with many lines, one JSON object each. ovnfs
+publishes no framing for this, so it is ours:
+
+    checkout ctl run '{"dir":".","command":["npm","test"]}'
+    {"id":1,"stream":{"stdout":"..."}}       or "stderr", as it comes
+    {"id":1,"ok":{"exit":0}}                 last
+
+    checkout ctl subscribe
+    {"at":"...","event":"new","checkout":"fix-dates","detail":"..."}
+
+`stats` has our own fields, not ovnfs's: `since_s`, the number of open
+`checkouts`, how many `events` of each kind there were, and the `server`'s
+status. ovnfs's totals of processor time, jobs and timers are not kept.
+
+    checkout stats --since 2h
 
 The server keeps in memory what it read from Git, at most 256M: `--memory`,
 `CHECKOUTS_MEMORY` or a `memory:` line in the settings file change that.
@@ -215,6 +284,20 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
 - Hard links, device files and sockets cannot be made on a mount.
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.
+
+### Other machines mounting
+
+    checkout serve restart --listen 192.168.1.10:2049 --allow 192.168.1.20
+    checkout ticket fix-dates        prints the mount command for that machine
+
+With `--listen`, the server also answers at that address, and only to the IPv4
+addresses named by `--allow`; this machine's own mounts keep to 127.0.0.1. Each
+mount still needs a ticket, which works once. `serve restart` without
+`--listen`, or a server started again after a crash, answers this machine alone.
+
+**NFS has no passwords and encrypts nothing.** Whoever is at a listed address,
+or can pass for it on the network, can read what is served, and change it.
+Use it only on a network you trust; `serve` warns when you do.
 
 ## Holding small writes
 
@@ -271,13 +354,14 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   Samba does.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
-- A watched folder is compared twice a second, so changes made at one go are told
-  together, and one made and undone between two looks is not told.
+- A watcher is told what SMB clients change as they do it: added, removed,
+  modified, renamed. What is done beside the server is found by comparing the
+  folder, twice a second while someone waits, so a file made and removed between
+  two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Tested on Linux with `smbclient` and `smbtorture`, not with the kernel's
-  `cifs`, macOS or Windows. Some of `smbtorture`'s lock and notice tests fail:
-  zero-length ranges, cancelling and unlocking in unusual orders, and the count
-  of records for many changes at once.
+- Tested on Linux with `smbclient` and `smbtorture`'s `smb2.lock` and
+  `smb2.notify` tests named in `smb.test.mjs`, not with the kernel's `cifs`,
+  macOS or Windows.
 
 ## Mounted checkouts
 
@@ -290,10 +374,14 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 
 - Package folders, and ignored files brought with `--with` or a `local` rule, are
   **the folder's own until the checkout writes them**: an install run in the
-  folder afterwards shows in the checkout. A copy keeps them as they were. Writes
-  in a checkout never reach the folder either way. `--take` always copies.
-- `serve stop` and a restart of the Mac unmount it; the next command that names
-  it mounts it again. Until then its folder is empty.
+  folder afterwards shows in the checkout. A copy keeps them as they were, which
+  is what `ovnfs` documents of its cache paths: a fence at the moment of opening.
+  Writes in a checkout never reach the folder either way. `--take` always copies.
+  For a copy that does follow the folder, name it with a rule, `cache
+  node_modules`: then it is the folder itself, and writes reach it too.
+- `serve stop` and a restart of the Mac unmount it. It is mounted again when the
+  server next starts: by `serve start`, or by the next command that needs it.
+  Until then its folder is empty.
 - `git status` run inside it reads every file once, since Git cannot tell that
   they are unchanged.
 - Reading through NFS is slower than reading a copy.
@@ -320,7 +408,9 @@ connection each, so reuse connections (`ControlMaster`) if there are many.
 machine mounts from it with `mount_nfs`, so it must be a Mac, and needs no
 `checkout`. It reads files as it uses them, what it writes is written here, and
 it is unmounted when the command ends. While it is attached, programs on that
-machine can reach the server's port.
+machine can reach the server's port. A change made through `attach` can take up
+to 5 s to show in the checkout's own mount here, which keeps what it read for
+that long; so can a change a `push` made in a linked checkout over there.
 
     checkout share fix-dates me@box           show it there, read-only, until stopped
     checkout share fix-dates me@box --rw      and let it write
@@ -342,14 +432,25 @@ checkout's folder (`tools/microvm`).
 
 Members then go by their names: `attach --to`, `send`, `pull`, `push`,
 `run --on`, `share` and `new NAME:CHECKOUT` take them, before any `ssh` host of
-the same name. Two members need not reach each other, only the relay.
+the same name. Two members need not reach each other, only the relay. A member
+needs no Remote Login and no `ssh` setup: the mesh runs an `sshd` of its own and
+connects with a key of its own, so `send` leaves a linked checkout there as it
+does on any machine. It does use the OpenSSH programs that macOS and Linux have.
+
+Two members behind routers connect to each other directly when the routers let
+them (**hole punching**). The relay tells each where it sees the other, both
+connect there at once, and the relay is out of the way. Some routers give a new
+port to each destination; then nothing connects in 1.5 seconds, what passes goes
+through the relay, and that pair is not tried again for ten minutes.
+`mesh/log` in the state folder says which way was taken. It has been tried
+between two networks behind address translation made for the test on Linux, not
+across real home routers, and it is IPv4 only.
 
 `--direct ADDRESS:PORT`, on `setup` or `join`, says where other members reach
 this machine itself. A member that gave one is connected to there first, relay
-or not, and by the relay only if that does not answer within a second. There is
-no finding of addresses and no hole punching: you give the address. With
+or not, and by the relay only if that does not answer within a second. With
 `--relay off` there is no relay at all, so every member needs one. No relay is
-hosted for you, as `ovnfs` hosts one: run your own.
+hosted for you, as `ovnfs` hosts one: run your own, which does the same work.
 
 - Each member runs an `sshd` of its own, as you, on 127.0.0.1 and on the
   `--direct` address if you gave one, which others on that network can then try.
@@ -395,6 +496,18 @@ the Blood it was built with.
 
 ## Landing commits
 
+    checkout land fix-dates          onto the branch the folder has checked out
+    checkout land fix-dates --dry-run
+
+`land` does what `ovnfs` documents for it: the commits made in the checkout go
+onto that branch as a fast-forward, and the files they changed are merged into
+the folder, whose uncommitted edits stay, as if you had committed there. It
+refuses, before writing anything, a detached `HEAD`, staged changes on the
+commits' paths, a branch that moved on (`--rebase` replays a clean checkout's
+commits), uncommitted changes in the checkout (`--skip-dirty` leaves them there,
+unless the commits change the same path), and both sides changing the same
+lines (`--markers` writes the markers into the folder and leaves the branch).
+
 `apply --branch NAME` puts the commits made in the checkout on a branch of the
 folder's repository. The files there and the branch checked out stay as they
 are.
@@ -410,12 +523,13 @@ are.
 
 ## Not carried over from ovnfs
 
-- A hosted relay: you run `checkout mesh relay` yourself, and direct connections
-  between members that could reach each other are not tried.
-- `share` does not offer the `remote-fs` socket of ovnfs's own virtual machines.
+- A hosted relay: you run `checkout mesh relay` yourself, which does the same
+  work for your own machines.
+- `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
 - No releases are published: `update` takes them from where you put them.
-- Linux and Windows: copies are macOS `clonefile`.
+- On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
+  a copy copies the data, where macOS shares it.
 
 A repository inside the folder is left out and named when you open the checkout.
 
@@ -468,4 +582,4 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
     blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
-Last run on Linux only, with `mount_nfs` there standing for the one of macOS.
+Where there is no `mount_nfs`, mounts are by FUSE and what needs NFS is skipped.

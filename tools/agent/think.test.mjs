@@ -29,24 +29,26 @@ const read = (path) => ["read", { path }];
 const content = (body) => body.messages.map((m) => String(m.content)).join("\n");
 
 test("a failing server is asked again, as often and as long as retry says", async (t) => {
-  const l = await set(t, { retry: { base_delay_ms: 1 } }, [
+  const l = await set(t, { retry: { baseDelayMs: 1 } }, [
     { status: 500 },
     { status: 429 },
     { say: "HERE" },
   ]);
   const r = await l.pipe("a\n");
   assert.match(r.out, /trying again \(2 of 10\)[^]*HERE/);
+  // The first wait is about `baseDelayMs`, not the half second it is by itself.
+  assert.match(r.out, /\(1 of 10\) in [0-9] ms/);
   assert.equal(l.asked.length, 3);
   const none = await set(t, { retry: { enabled: false } }, [{ status: 500 }]);
   await none.pipe("a\n");
   assert.equal(none.asked.length, 1);
-  const once_ = await set(t, { retry: { max_retries: 1, base_delay_ms: 1 } }, [
+  const once_ = await set(t, { retry: { maxRetries: 1, baseDelayMs: 1 } }, [
     { status: 500 },
     { status: 500 },
   ]);
   await once_.pipe("a\n");
   assert.equal(once_.asked.length, 2);
-  const long = await set(t, { retry: { max_delay_ms: 1000 } }, [
+  const long = await set(t, { retry: { maxDelayMs: 1000 } }, [
     { status: 429, headers: { "retry-after": "600" } },
   ]);
   const said = await long.pipe("a\n");
@@ -60,7 +62,7 @@ test("a failing server is asked again, as often and as long as retry says", asyn
 });
 
 test("another model of the chain takes over, and stays while the first cools", async (t) => {
-  const config = { retry: { fallback_chains: { m: ["spare"] } } };
+  const config = { retry: { fallbackChains: { m: ["spare"] } } };
   const l = await set(t, config, [{ status: 500 }, { say: "ONE" }, { say: "TWO" }]);
   const r = await l.pipe("a\nb\n");
   assert.match(r.out, /trying spare[^]*ONE[^]*TWO/);
@@ -68,14 +70,14 @@ test("another model of the chain takes over, and stays while the first cools", a
     l.asked.map((a) => a.body.model),
     ["m", "spare", "spare"],
   );
-  const off = await set(t, { retry: { ...config.retry, model_fallback: false, max_retries: 0 } }, [
+  const off = await set(t, { retry: { ...config.retry, modelFallback: false, maxRetries: 0 } }, [
     { status: 500 },
   ]);
   await off.pipe("a\n");
   assert.equal(off.asked.length, 1);
   const limits = await set(
     t,
-    { retry: { ...config.retry, fallback_on: "usage-limit", base_delay_ms: 1 } },
+    { retry: { ...config.retry, fallbackOn: "usage-limit", baseDelayMs: 1 } },
     [{ status: 500 }, { say: "SAME" }],
   );
   await limits.pipe("a\n");
@@ -547,7 +549,7 @@ test("an OpenRouter route is named beside the model", async (t) => {
   });
   const url = `http://127.0.0.1:${server.address().port}/v1`;
   const providers = { openrouter: { url, key_env: "AGENT_API_KEY" } };
-  const l = await set(t, { providers, sampling: { openrouter_variant: "nitro" } }, []);
+  const l = await set(t, { providers: { ...providers, openrouterVariant: "nitro" } }, []);
   await l.pipe("a\n", "--model", "openrouter/x/y");
   assert.equal(asked[0].model, "x/y:nitro");
 });
@@ -699,8 +701,8 @@ for (const api of ["anthropic", "responses"]) {
 
 test("a rate limit does not take signed thoughts to another model, unless told", async (t) => {
   const retry = {
-    base_delay_ms: 1,
-    fallback_chains: { "it/claude-opus-5-6": ["it/claude-sonnet-5-6"] },
+    baseDelayMs: 1,
+    fallbackChains: { "it/claude-opus-5-6": ["it/claude-sonnet-5-6"] },
   };
   const steps = [step(1, { say: "A" }), { status: 429, say: "" }, step(3, { say: "B" })];
   for (const [walks, second] of [
@@ -710,7 +712,7 @@ test("a rate limit does not take signed thoughts to another model, unless told",
     const l = await signing(
       t,
       "anthropic",
-      { retry: { ...retry, rate_limit_walks_chain: walks } },
+      { retry: { ...retry, rateLimitWalksChain: walks } },
       steps,
     );
     await l.run("a\nb\n");
@@ -720,8 +722,8 @@ test("a rate limit does not take signed thoughts to another model, unless told",
 
 test("a stream that stays silent is given up and asked again", async (t) => {
   for (const [name, begin] of [
-    ["first_event_seconds", false],
-    ["idle_seconds", true],
+    ["streamFirstEventTimeoutSeconds", false],
+    ["streamIdleTimeoutSeconds", true],
   ]) {
     let asked = 0;
     const server = createServer(async (req, res) => {
@@ -744,7 +746,8 @@ test("a stream that stays silent is given up and asked again", async (t) => {
     });
     const url = `http://127.0.0.1:${server.address().port}/v1`;
     const config = { providers: { it: { url, key_env: "AGENT_API_KEY" } } };
-    const l = await set(t, { ...config, retry: { [name]: 1, base_delay_ms: 1 } }, []);
+    const providers = { ...config.providers, [name]: 1 };
+    const l = await set(t, { providers, retry: { baseDelayMs: 1 } }, []);
     const out = await l.pipe("a\n", "--model", "it/m");
     assert.match(out.out, /LATER/, `${name}: ${out.err}`);
     assert.equal(asked, 2, name);
@@ -876,11 +879,11 @@ test("a handoff is kept on disk when asked, and a summary can come from a server
 
 test("a usage limit the server times is waited out, only when asked", async (t) => {
   const limit = { status: 429, body: "usage limit", headers: { "retry-after-ms": "30" } };
-  for (const [wait_for_usage_reset, times] of [
+  for (const [waitForUsageReset, times] of [
     [true, 2],
     [false, 1],
   ]) {
-    const retry = { max_delay_ms: 5, model_fallback: false, wait_for_usage_reset };
+    const retry = { maxDelayMs: 5, modelFallback: false, waitForUsageReset };
     const l = await set(t, { retry }, [limit, { say: "LATER" }]);
     await l.pipe("a\n");
     assert.equal(l.asked.length, times);
@@ -888,7 +891,7 @@ test("a usage limit the server times is waited out, only when asked", async (t) 
 });
 
 test("with revert never, the model that stood in stays", async (t) => {
-  const retry = { fallback_chains: { m: ["spare"] }, fallback_revert: "never" };
+  const retry = { fallbackChains: { m: ["spare"] }, fallbackRevertPolicy: "never" };
   const l = await set(t, { retry }, [{ status: 500 }, { say: "ONE" }, { say: "TWO" }]);
   await l.pipe("a\n");
   await l.pipe("b\n", "--resume", "last");

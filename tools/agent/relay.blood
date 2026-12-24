@@ -7,7 +7,7 @@ priv const MOST_ROOM: u64 = 67_108_864
 priv const MOST_SAID: u64 = 262_144
 priv const MOST_ROOMS: u64 = 500
 
-pub struct Relay { folder: str }
+pub struct Relay { folder: str, clips: str }
 
 priv fn room_name(text: str) -> bool {
     for i in 0..text.len() {
@@ -33,6 +33,7 @@ priv fn Relay.route(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
     }
     let none = Wrong { status: 404, why: "there is nothing here" }
     let parts = std.text.split(c.path, "/")
+    if parts.len() >= 2 && parts[1] == "clips" { r.clips(mut c)?; return }
     if parts.len() != 4 || parts[1] != "r" || !room_name(parts[2]) { fail none }
     let folder = std.path.join(r.folder, parts[2])
     let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(c.bearer())))
@@ -59,6 +60,30 @@ priv fn Relay.route(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
         _ => fail none,
     }
     if c.status == 0 { c.answer(200, "{\"ok\":true}") }
+}
+
+/// Recordings put here to be read at their address. Unlike a room's words they
+/// are not sealed, and they go when the relay ends.
+priv fn Relay.clips(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
+    let folder = std.path.join(r.folder, "clips")
+    let none = Wrong { status: 404, why: "there is nothing here" }
+    let failed = Wrong { status: 500, why: "it could not be kept" }
+    if c.method == "POST" && c.path == "/clips" {
+        if !r.clips.is_empty() && !same_secret(c.bearer(), r.clips) { fail Wrong { status: 401, why: "a recording needs the relay's token: `agent relay --token` prints it" } }
+        if c.body.len() > 16_777_216 { fail Wrong { status: 413, why: "that is too long" } }
+        if (std.sys.Fs.list(folder) ?? []).len() >= MOST_ROOMS { fail Wrong { status: 503, why: "there are too many clips" } }
+        let text = std.text.from_utf8_lossy(c.body.view_of())
+        let name = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))[0..32].clone()
+        if !(try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(std.path.join(folder, name), text)?; true } catch { _ => false }) { fail failed }
+        c.answer(200, "{\"url\":\"/clips/$name\"}")
+        return
+    }
+    let parts = std.text.split(c.path, "/")
+    if c.method != "GET" || parts.len() != 3 || !room_name(parts[2]) { fail none }
+    let text = std.sys.Fs.read_text(std.path.join(folder, parts[2])) ?? fail none
+    let body = std.bytes.of_str(text)
+    c.begin(200, "text/plain; charset=utf-8", ["Content-Length: ${body.len()}", "X-Content-Type-Options: nosniff", "Referrer-Policy: no-referrer"])
+    c.send(body)
 }
 
 priv fn Relay.keep(r: Relay, folder: str, name: str, c: Caller, most: u64) needs { Machine } fails { Wrong } {
@@ -116,7 +141,7 @@ pub fn grown(path: str, at: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
 
 /// `agent relay`: for chats of several computers. Without `owner` it stays
 /// until it is ended.
-pub fn relay(bind: str, trust: bool, owner: i32) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+pub fn relay(bind: str, trust: bool, owner: i32, open: bool) -> u8 needs { Serving, std.sys.Random } fails { Failed, std.sys.IoError } {
     let home = std.path.parent(desk_of("x")) ?? "."
     for e in std.sys.Fs.list(home) ?? [] {
         if !e.name.starts_with("relay-") { continue }
@@ -127,7 +152,9 @@ pub fn relay(bind: str, trust: bool, owner: i32) -> u8 needs { Serving } fails {
     let _ = try std.sys.Fs.remove_tree(folder)
     std.sys.Fs.create_dir_mode(folder, 448)?
     if owner > 0 { let us = Posix.pid(); if Posix.copy() == 0 { while Posix.alive(owner) && Posix.alive(us) { std.sys.Clock.sleep(std.time.millis(500)) }; let _ = try std.sys.Fs.remove_tree(folder); let _ = Posix.kill(us, 15); std.sys.Process.exit(0) } }
-    stand("relay", bind, .Relay(Relay { folder: folder.clone() }), trust)?
+    let token = if open { "" } else { own_token("relay", false)? }
+    if owner <= 0 { std.sys.Stdio.eprintln(if open { "anyone who reaches this relay may put a recording on it" } else { "putting a recording here needs the token `agent relay --token` prints" }) }
+    stand("relay", bind, .Relay(Relay { folder: folder.clone(), clips: token }), trust)?
     let _ = try std.sys.Fs.remove_tree(folder)
     0
 }

@@ -66,7 +66,7 @@ priv fn has_kind(all: [Kind], name: str) -> bool {
 }
 
 /// The names others use for tools, and ours.
-priv const SAME_TOOLS: [(str, str); 10] = [("grep", "code_grep"), ("search", "code_grep"), ("find", "glob"), ("ls", "read"), ("webfetch", "web_search"), ("websearch", "web_search"), ("multiedit", "edit"), ("notebookedit", "edit"), ("python", "eval"), ("ast_grep", "code_shape")]
+priv const SAME_TOOLS: [(str, str); 9] = [("grep", "code_grep"), ("search", "code_grep"), ("find", "glob"), ("ls", "read"), ("webfetch", "web_search"), ("websearch", "web_search"), ("multiedit", "edit"), ("notebookedit", "edit"), ("python", "eval")]
 
 priv fn kinds_in(folder: str, within: str, own: bool, mut out: Vec<Kind>) needs { std.sys.Fs } {
     for e in std.sys.Fs.list(folder) ?? [] {
@@ -115,7 +115,7 @@ pub fn manage_kinds(what: str, into: str, force: bool, json: bool) -> u8 needs {
 }
 
 priv fn plain_name(name: str) -> bool {
-    for i in 0..name.len() { let b = name.byte(i); if !(b >= 48 && b <= 57 || b >= 97 && b <= 122 || b == 45 || b == 95) { return false } }
+    for i in 0..name.len() { let b = name.byte(i); if !(b >= 48 && b <= 57 || b >= 97 && b <= 122 || b == 45 || b == 95 || b >= 65 && b <= 90) { return false } }
     !name.is_empty()
 }
 
@@ -146,7 +146,7 @@ pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let shaping = if tasks.structured { ",\"output_schema\":{\"type\":\"object\",\"description\":\"A JSON Schema the answer must fit\"}" } else { "" }
     let which = if per_call { ",\"model\":{\"type\":\"string\",\"description\":\"Only if the person or the task calls for one: PROVIDER/MODEL[:level]${if models.is_empty() { "" } else { ", or ${std.text.join(models, ", ")}" }}\"}" } else if models.is_empty() { "" } else { ",\"model\":{\"type\":\"string\",\"enum\":${std.json.encode(models)},\"description\":\"Only if the person or the task calls for one\"}" }
     let about = "Other models that work for you, up to ${s.helpers.most} at once. Each knows only what `what` says. `start` gives out tasks and waits for the answers, or with `background` lets you go on; then `wait` gets them. Those that write work in a copy of the project, which is merged when you get the answer; with `hold` it is not, and you look at it with `diff`, then `apply` or `drop` it. `send` tells one something more, while it works or afterwards: it remembers. Use them when several separate parts must be understood or changed; do small things yourself. Never give two of them the same file to change.${tasks.readiness()}\\n\\nKinds:\\n${std.text.join(kinds, "\\n")}"
-    ",{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[${if tasks.steps { "" } else { "\"what\"" }}],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort$ordered$shaping}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
+    "${tool_task_offer(if tasks.batch { s.helpers.most } else { 1 }, "$which$effort")},{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[${if tasks.steps { "" } else { "\"what\"" }}],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort$ordered$shaping}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
 }
 
 priv fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
@@ -178,9 +178,11 @@ priv fn hand_in(folder: str) -> Hand needs { std.sys.Fs } fails { Failed } {
 
 /// Whether it works, or is about to.
 priv fn at_work(folder: str) -> bool needs { Machine } {
+    // The post first: a helper says "working" before it takes it.
+    let post = has_post(folder)
     let s = standing(folder)
     let sent = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(folder, "sent")) ?? "0") ?? 0
-    Posix.alive(s.pid) && (s.state == "working" || has_post(folder)) || has_post(folder) && Posix.alive(sent.to_i32())
+    Posix.alive(s.pid) && (s.state == "working" || post) || post && Posix.alive(sent.to_i32())
 }
 
 /// Whether the helper of this name is still at work.
@@ -245,7 +247,7 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     let base = if t.kind.is_empty() { "helper" } else { t.kind.clone() }
     let n: u64 = 1
     while name.is_empty() || t.name.is_empty() && (std.sys.Fs.exists(std.path.join(s.crew_folder(), name)) ?? false) { name = "$base-$n"; n += 1 }
-    if !plain_name(name) { fail Failed { why: "a name has only small letters, digits, - and _" } }
+    if !plain_name(name) { fail Failed { why: "a name has only letters, digits, - and _" } }
     let folder = std.path.join(s.crew_folder(), name)
     if std.sys.Fs.exists(folder) ?? true { fail Failed { why: "there is a $name already; `send` gives it more to do" } }
 
@@ -294,28 +296,65 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
 /// The checkout of a helper. Its name must not be that of another chat's.
 priv fn Shop.copy_of(s: Shop, name: str) -> str { "${std.path.file_name(s.desk()) ?? "agent"}-$name" }
 
+priv fn Shop.crew_start(s: Shop, tasks: [Task], background: bool, seconds: u64) -> str needs { Machine } fails { Failed } {
+    let n = tasks.len()
+    let free = s.helpers.most - std.num.min(s.crew_busy(), s.helpers.most)
+    if n == 0 { fail Failed { why: "give at least one task" } }
+    if n > free { fail Failed { why: "only $free more can work now, of ${s.helpers.most}" } }
+    if !tasking(s.root).batch && n > 1 { fail Failed { why: "one task in a call (task.batch is off)" } }
+    let left = s.reserved()
+    if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
+    let names: Vec<str> = []
+    for t in tasks {
+        let r = ext_emit(s.desk(), "before_subagent_spawn", "{\"agent\":${std.json.encode(if t.kind.is_empty() { "task" } else { t.kind })},\"invocationKind\":\"task\",\"task\":${std.json.encode(t.what)}}")?
+        let told: Option<str> = if (dig(r, ["block"]).as_bool() ?? false) { .Some(text_at(r, "reason")) } else { .None }
+        let chosen = Task { forced: text_at(r, "model"), ..t.clone() }
+        let got: Result<str, Failed> = match told { .Some(why) => .Err(Failed { why: why.clone() }), .None => try s.hire(chosen, left / n.to_f64()) }
+        match got { .Ok(x) => names.push(x), .Err(e) => { for x in names { s.dismiss(x) }; fail e } }
+        if n > 1 && names.len() == 1 && run_setting(s.root, "task", "prompt_cache_fanout") is .Some(v) && (v.as_bool() ?? false) { s.first_word(names[0]) }
+    }
+    if background { return "at work: ${std.text.join(names, ", ")}. `wait` gets their answers" }
+    s.crew_wait(names, seconds)?
+}
+
+/// `task`, as omp's: a batch with a shared `context`, or one item by itself.
+/// The helpers go on by themselves. One may change files unless its `agent`
+/// only reads.
+pub fn Shop.tool_task(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let v = std.json.Value.parse(input) ?? fail Failed { why: "task: not JSON" }
+    let items: Vec<std.json.Value> = match dig(v, ["tasks"]) { .List { items } => parts_of(dig(v, ["tasks"])), _ => [v.clone()] }
+    let context = text_at(v, "context")
+    let kinds = knows_of(s.root).kinds()
+    let tasks: Vec<Task> = []
+    for item in items {
+        let what = text_at(item, "task")
+        if std.text.trim(what).is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
+        let agent = text_at(item, "agent")
+        let kind = if agent == "task" { "" } else { agent.clone() }
+        let write = if s.looking { false } else if kind.is_empty() { true } else { tool_kind_writes(kinds, kind) }
+        let full = if context.is_empty() { what.clone() } else { "$context\n\n$what" }
+        let schema = dig(item, ["outputSchema"])
+        // Where answers are checked against a schema, the loop asks for it itself.
+        let checked = tasking(s.root).structured && schema is .Object { .. }
+        if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
+        tasks.push(Task { what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) })
+    }
+    s.crew_start(tasks, !(dig(v, ["wait"]).as_bool() ?? false), 1_800)?
+}
+
+priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
+    for k in kinds { if k.name == name { return k.write } }
+    false
+}
+
+priv fn tool_task_offer(most: u64, which: str) -> str {
+    let item = "\"name\":{\"type\":\"string\"},\"agent\":{\"type\":\"string\",\"description\":\"A kind of `crew`; none means a helper that can do all\"},\"task\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"outputSchema\":{\"type\":\"object\"},\"isolated\":{\"type\":\"boolean\"}$which"
+    ",{\"name\":\"task\",\"description\":\"Start other agents, one for each item, at most $most at once, and go on; `wait` gets their answers. Each knows only `context` and its own `task`. Never give two of them the same file to change.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"context\",\"tasks\"],\"properties\":{\"context\":{\"type\":\"string\",\"description\":\"What all of them should know\"},\"tasks\":{\"type\":\"array\",\"maxItems\":$most,\"items\":{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{$item}}}}}}"
+}
+
 pub fn Shop.crew(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let c = given<CrewCall>("crew", input)?
-    if c.action == "start" {
-        let n = c.tasks.len()
-        let free = s.helpers.most - std.num.min(s.crew_busy(), s.helpers.most)
-        if n == 0 { fail Failed { why: "give at least one task" } }
-        if n > free { fail Failed { why: "only $free more can work now, of ${s.helpers.most}" } }
-        if !tasking(s.root).batch && n > 1 { fail Failed { why: "one task in a call (task.batch is off)" } }
-        let left = s.reserved()
-        if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
-        let names: Vec<str> = []
-        for t in c.tasks {
-            let r = ext_emit(s.desk(), "before_subagent_spawn", "{\"agent\":${std.json.encode(if t.kind.is_empty() { "task" } else { t.kind })},\"invocationKind\":\"task\",\"task\":${std.json.encode(t.what)}}")?
-            let told: Option<str> = if (dig(r, ["block"]).as_bool() ?? false) { .Some(text_at(r, "reason")) } else { .None }
-            let chosen = Task { forced: text_at(r, "model"), ..t.clone() }
-            let got: Result<str, Failed> = match told { .Some(why) => .Err(Failed { why: why.clone() }), .None => try s.hire(chosen, left / n.to_f64()) }
-            match got { .Ok(x) => names.push(x), .Err(e) => { for x in names { s.dismiss(x) }; fail e } }
-            if n > 1 && names.len() == 1 && run_setting(s.root, "task", "prompt_cache_fanout") is .Some(v) && (v.as_bool() ?? false) { s.first_word(names[0]) }
-        }
-        if c.background { return "at work: ${std.text.join(names, ", ")}. `wait` gets their answers" }
-        return s.crew_wait(names, c.seconds)?
-    }
+    if c.action == "start" { return s.crew_start(c.tasks, c.background, c.seconds)? }
     let all = s.crew_names()
     if !c.name.is_empty() && !all.contains(c.name) { fail Failed { why: "there is no helper ${c.name}" } }
     if c.name.is_empty() && !one_of(["wait", "list", "stop"], c.action) { fail Failed { why: "say which one with `name`" } }
@@ -536,9 +575,14 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine, std.sys.Std
     let (ttl, most) = idle_limits(h.root)?
     st.pid = Posix.pid()
     while true {
-        let text = next_post(folder) ?? if st.pid > 0 && !st.answer.is_empty() && linger(folder, ttl, most)? { continue } else { break }
+        if !has_post(folder) {
+            if st.pid > 0 && !st.answer.is_empty() && linger(folder, ttl, most)? { continue }
+            break
+        }
+        // Said before the post is taken: in between, it would look as if it had ended.
         st.state = "working"
         std.sys.Fs.write_atomic(std.path.join(folder, "state.json"), std.json.encode(st))?
+        let text = next_post(folder) ?? ""
         let helped = shop.helped()
         let most = std.num.max(h.share - spent - shop.reserved(), 0.001)
         let went = if h.engine is .Local { try mind.hand_turn(shop, text, st.talk, most, h.seconds) } else { try mind.turn(shop, text, st.talk, most, h.seconds) }

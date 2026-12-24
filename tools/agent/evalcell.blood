@@ -1,0 +1,215 @@
+namespace agent
+
+// `eval`, as omp's: a cell of Python or JavaScript in a process that stays,
+// from which the other tools can be called, and `%load`, `%pip install`,
+// `%bun add` and `%environment`.
+
+priv const TOOL_PYTHON_CELLS: str = r#"import sys,json,traceback,ast,asyncio,inspect,os,shlex,subprocess
+END=['']
+def _host(name,args):
+    print('\n'+END[0]+' call '+json.dumps({'name':name,'args':args}),flush=True)
+    r=json.loads(sys.stdin.readline())
+    if not r['ok']: raise RuntimeError(r['text'])
+    return r['text']
+class _Tool:
+    def __getattr__(self,n):
+        async def call(args=None,**kw): return _host(n,args if args is not None else kw)
+        return call
+def read(path,offset=1,limit=None):
+    with open(path) as f: lines=f.read().splitlines(True)
+    return ''.join(lines[offset-1:None if limit is None else offset-1+limit])
+def write(path,content): _host('write',{'path':path,'content':content})
+def env(key=None,value=None):
+    if key is None: return dict(os.environ)
+    if value is not None: os.environ[key]=value
+    return os.environ.get(key)
+def agent(prompt,**kw): return _host('task',{'tasks':[dict(kw,task=prompt)],'wait':True})
+def log(*a): print(*a)
+def phase(title): print('== '+title)
+g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'log':log,'phase':phase}
+loop=asyncio.new_event_loop()
+while True:
+    line=sys.stdin.readline()
+    if not line: break
+    c=json.loads(line)
+    END[0]=c['end']
+    try:
+        name=c.get('file') or 'cell'
+        if c.get('file'):
+            g['__file__']=name
+            sys.path.insert(0,os.path.dirname(os.path.abspath(name)))
+        if c.get('pip') is not None:
+            p=subprocess.run([sys.executable,'-m','pip','install',*shlex.split(c['pip'])],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            print(p.stdout,end='')
+            if p.returncode: raise RuntimeError('pip ended with '+str(p.returncode))
+        t=ast.parse(c['code'])
+        last=t.body.pop() if t.body and isinstance(t.body[-1],ast.Expr) else None
+        def run(tree,mode):
+            r=eval(compile(tree,name,mode,flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT),g)
+            return loop.run_until_complete(r) if inspect.iscoroutine(r) else r
+        run(t,'exec')
+        if last is not None:
+            v=run(ast.Expression(last.value),'eval')
+            if v is not None: print(repr(v))
+        ok='ok'
+    except BaseException:
+        traceback.print_exc(file=sys.stdout); ok='failed'
+    print('\n'+c['end']+' '+ok,flush=True)
+"#
+
+priv const TOOL_SCRIPT_CELLS: str = r#"const vm=require('vm'),util=require('util'),fs=require('fs'),path=require('path'),{createRequire}=require('module');
+let END='';const waits=[];
+const host=(name,args)=>new Promise((yes,no)=>{waits.push(r=>r.ok?yes(r.text):no(new Error(r.text)));console.log('\n'+END+' call '+JSON.stringify({name,args}))});
+const tool=new Proxy({},{get:(_,n)=>args=>host(n,args||{})});
+const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
+const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
+write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
+agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t)}));
+// Code with `await` runs as a function, which gives back its last expression.
+const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
+let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
+
+@derive(std.Json)
+priv struct ToolCell { language: str, code: str, title: str = "", timeout: f64 = 30.0, reset: bool = false }
+@derive(std.Json)
+priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None }
+@derive(std.Json)
+priv struct ToolCellAsks { name: str, args: std.json.Value }
+
+/// Variables of ours a kernel may have besides the usual ones, with
+/// `eval.envPassthrough.names` and `.prefixes`; never one that names a key.
+priv fn Shop.tool_env_passed(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    let names = tool_words(s.root, "eval", "envPassthrough.names")
+    let prefixes = tool_words(s.root, "eval", "envPassthrough.prefixes")
+    let out: str = ""
+    for pair in std.sys.Env.vars() {
+        let name = pair.0.clone()
+        let wanted = false
+        for n in names { if n == name { wanted = true } }
+        for p in prefixes { if !p.is_empty() && name.starts_with(p) { wanted = true } }
+        if !wanted || tool_names_a_key(name) { continue }
+        out.push("export ${shell_line(["$name=${pair.1}"])}\n")
+    }
+    out
+}
+
+/// A setting that is a list of words.
+priv fn tool_words(root: str, group: str, key: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    match knob(root, group, key) { .Some(v) => [x.as_str() ?? "" for x in parts_of(v)], .None => [] }
+}
+
+priv fn tool_names_a_key(name: str) -> bool {
+    let upper = std.text.upper(name)
+    for word in ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "AUTH"] { if upper.contains(word) { return true } }
+    false
+}
+
+/// `%bun add`: into a folder of the chat's own, or into the project after
+/// `%environment project`.
+priv fn Shop.tool_bun_add(s: Shop, packages: str) -> str needs { Machine } fails { Failed } {
+    let managed = std.path.join(s.scratch, "js-packages")
+    let chosen = std.sys.Fs.read_text(std.path.join(s.scratch, ".eval-environment")) ?? ""
+    let project = chosen == "project"
+    if !project && !(std.sys.Fs.exists(managed) ?? false) {
+        if !knob_on(s.root, "eval", "autoProvision", true) { fail Failed { why: "there is no managed package folder yet and eval.autoProvision is off; `%environment project` installs into the project" } }
+        try { std.sys.Fs.make_dir_all(managed)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot make $managed: ${kind.message()}" } }
+    }
+    let each: Vec<str> = []
+    for w in std.text.split(packages, " ") { if !w.is_empty() { each.push(std.text.replace(std.text.replace(w, "\"", ""), "'", "")) } }
+    let names = shell_line(each)
+    let into = shell_line([if project { s.root.clone() } else { managed.clone() }])
+    let ran = s.run(["/bin/bash", "-c", "cd $into && if command -v bun >/dev/null; then exec bun add --ignore-scripts $names 2>&1; else exec npm install --ignore-scripts $names 2>&1; fi"], 600)?
+    if ran.code != 0 { fail Failed { why: "the install failed: ${clip(ran.text, 4_000)}" } }
+    "${clip(std.text.trim(ran.text), 4_000)}\ninstalled into ${if project { "the project" } else { "this chat's packages" }}"
+}
+
+pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    let a = given<ToolCell>("eval", input)?
+    let python = a.language == "py" || a.language == "python"
+    if !python && a.language != "js" && a.language != "javascript" { fail Failed { why: "language is py or js" } }
+    let sends = ToolCellSend { code: a.code.clone(), end: "--cell-${std.sys.Clock.wall().ns}--" }
+    let first = std.text.trim(a.code)
+    let alone = !first.contains("\n")
+    if alone && first.starts_with("%load ") {
+        let file = std.text.trim_matches(std.text.trim(first[6..first.len()]), "\"'").clone()
+        sends.code = s.text_of(file)?
+        sends.file = file
+    } else if alone && python && first.starts_with("%pip install ") {
+        sends.pip = .Some(first[13..first.len()].clone())
+        sends.code = ""
+    } else if alone && !python && first.starts_with("%bun add ") {
+        return s.tool_bun_add(first[9..first.len()].clone())?
+    } else if alone && !python && first.starts_with("%environment ") {
+        let which = std.text.trim(first[13..first.len()]).clone()
+        if which != "project" && which != "managed" { fail Failed { why: "%environment is project or managed" } }
+        s.keep_scratch(".eval-environment", which)?
+        return "packages now go to ${if which == "project" { "the project" } else { "this chat's own folder" }}"
+    }
+
+    let name = if python { "cells-python" } else { "cells-javascript" }
+    let base = std.path.join(s.jobs_folder(), name)
+    // With `python.kernelMode` "per-call" nothing is kept from cell to cell.
+    if a.reset || python && knob_word(s.root, "python", "kernelMode", "session") == "per-call" { stop_job(base, 2) }
+    if !job_goes(base) {
+        let exact = knob_word(s.root, "python", "interpreter", "")
+        let start = if python { "exec ${if exact.is_empty() { "python3" } else { shell_line([exact]) }} -u -c ${shell_line([TOOL_PYTHON_CELLS.clone()])}" } else { "NODE_PATH=\"$$TMPDIR/js-packages/node_modules\" exec node -e ${shell_line([TOOL_SCRIPT_CELLS.clone()])}" }
+        let _ = s.begin_job("${s.tool_env_passed()}$start", name, false)?
+    }
+    let from = (std.sys.Fs.read_text("$base.log") ?? "").len()
+    s.tool_cell_send(name, std.json.encode(sends))?
+
+    // 0 asks for no limit; `tools.maxTimeout` caps any.
+    let most = knob_number(s.root, "tools", "maxTimeout", 0.0)
+    let wanted = if a.timeout <= 0.0 { 0.0 } else { std.num.clamp(a.timeout, 1.0, 3_600.0) }
+    let given_time = if most > 0.0 && (wanted == 0.0 || wanted > most) { most } else { wanted }
+    let note = if a.timeout != 30.0 && given_time != a.timeout { "[timeout ${a.timeout.to_i64()} s → ${if given_time == 0.0 { "none" } else { "${given_time.to_i64()} s" }}]\n" } else { "" }
+    let until = std.sys.Clock.wall().ns + (if given_time == 0.0 { 86_400.0 } else { given_time } * 1_000_000_000.0).to_i64()
+    let done: u64 = 0
+    let asks = "${sends.end} call "
+    while true {
+        let text = std.sys.Fs.read_text("$base.log") ?? ""
+        let new = text[std.num.min(from, text.len())..text.len()].clone()
+        // What the cell asks of the other tools, one line each.
+        let seen: u64 = 0
+        let waiting: str = ""
+        let said: Vec<str> = []
+        let lines = std.text.split(new, "\n")
+        for k in 0..lines.len() {
+            if !lines[k].starts_with(asks) { said.push(lines[k].clone()); continue }
+            seen += 1
+            if seen > done && k + 1 < lines.len() && waiting.is_empty() { waiting = lines[k][asks.len()..lines[k].len()].clone(); done = seen }
+        }
+        if !waiting.is_empty() {
+            let started = std.sys.Clock.wall().ns
+            let call = std.json.decode<ToolCellAsks>(waiting) ?? ToolCellAsks { name: "", args: .Null }
+            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else { try s.act("eval-$done", call.name.clone(), call.args.encode(), mut far) }
+            let (ok, words) = match got { .Ok(t) => (true, t.clone()), .Err(e) => (false, e.why.clone()) }
+            s.tool_cell_send(name, "{\"ok\":$ok,\"text\":${std.json.encode(words)}}")?
+            // Waiting for a helper is not the cell's own time.
+            if call.name == "task" { until += std.sys.Clock.wall().ns - started }
+            continue
+        }
+        let all = std.text.join(said, "\n")
+        if place(all, "${sends.end} ", 0) is .Some(at) && all[at..all.len()].contains("\n") {
+            let out = std.text.trim(all[0..at])
+            if all[at + sends.end.len() + 1..all.len()].starts_with("failed") { fail Failed { why: "$note$out" } }
+            return "$note${if out.is_empty() { "[no output]" } else { s.shown(out, SHOWN)? }}"
+        }
+        if !job_goes(base) { fail Failed { why: "it ended: ${clip(all, 4_000)}" } }
+        if Halt.asked() || std.sys.Clock.wall().ns > until {
+            // A cell cannot be interrupted, so what it had is lost with it.
+            let _ = try std.sys.Fs.write_atomic("$base.stop", "")
+            fail Failed { why: "$note stopped after ${given_time.to_i64()} seconds, and what earlier cells set is gone: ${clip(all, 4_000)}" }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    ""
+}
+
+priv fn Shop.tool_cell_send(s: Shop, name: str, line: str) needs { Machine } fails { Failed } {
+    let _ = s.job("{\"action\":\"send\",\"name\":\"$name\",\"seconds\":0,\"text\":${std.json.encode("$line\n")}}")?
+}
+
+priv fn Shop.keep_scratch(s: Shop, name: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(s.scratch, name), text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $name: ${kind.message()}" } }
+}

@@ -140,29 +140,35 @@ pub fn Shop.table(s: Shop, path: str, part: str) -> str needs { Machine } fails 
 priv struct Glob { pattern: str = "", path: str = "", kind: str = "file", limit: u64 = 200, newest: bool = true, gitignore: bool = true, hidden: bool = true }
 
 /// Names of files, without those Git ignores.
-pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
-    let a = given<Glob>("glob", input)?
-    // omp puts the pattern in `path`; several with `;` between them.
+/// The files, or folders, that fit one of the patterns, with `;` between them.
+pub fn Shop.tool_files(s: Shop, wanted: str, kind: str = "file", hidden: bool = true, gitignore: bool = true) -> Vec<str> needs { Machine } fails { Failed } {
     let patterns: Vec<str> = []
-    for p in std.text.split(if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }, ";") {
+    for p in std.text.split(wanted, ";") {
         let one = std.text.trim(p)
         if !one.is_empty() { patterns.push(if one == "." || one == "/" { "**" } else { one }) }
     }
     if patterns.is_empty() { patterns.push("**") }
     let ignored = "git ls-files -co --exclude-standard -z 2>/dev/null | tr '\\0' '\\n' | sort -u || true; git rev-parse --git-dir >/dev/null 2>&1 || find . -type f -not -path '*/.git/*' | sed 's/^..//'"
     let every = "find . -type f -not -path '*/.git/*' | sed 's/^..//' | sort"
-    let list = s.run(["/bin/bash", "-c", if a.gitignore { ignored } else { every }], 60)?
+    let list = s.run(["/bin/bash", "-c", if gitignore { ignored } else { every }], 60)?
     let found: Vec<str> = []
     for f in std.text.lines(list.text) {
-        let name = if a.kind == "folder" { std.path.parent(f) ?? "" } else { f.clone() }
-        if name.is_empty() || found.contains(name) && a.kind == "folder" { continue }
-        if !a.hidden && (name.starts_with(".") || name.contains("/.")) { continue }
+        let name = if kind == "folder" { std.path.parent(f) ?? "" } else { f.clone() }
+        if name.is_empty() || found.contains(name) && kind == "folder" { continue }
+        if !hidden && (name.starts_with(".") || name.contains("/.")) { continue }
         // A folder or a file named as it is stands for what is under it.
         let fits_one = false
         for p in patterns { if glob_fits(p, name) || name.starts_with("$p/") { fits_one = true } }
         if !fits_one { continue }
         found.push(name)
     }
+    found
+}
+
+pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<Glob>("glob", input)?
+    // omp puts the pattern in `path`; several with `;` between them.
+    let found = s.tool_files(if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }, a.kind, a.hidden, a.gitignore)?
     if a.newest {
         let times: Vec<(i64, str)> = []
         for f in found { let got = try std.sys.Fs.stat(std.path.join(s.root, f)); times.push((match got { .Ok(x) => x.modified.ns, .Err(_) => 0 }, f.clone())) }
@@ -171,8 +177,8 @@ pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
     }
     if found.is_empty() { return "No files." }
     let n = std.num.min(found.len(), std.num.clamp(a.limit, 1, 200))
-    let shown = [f.clone() for f in found[0..n]]
-    "${std.text.join(shown, "\n")}${if n < found.len() { "\n[${found.len() - n} more]" } else { "" }}"
+    let shown: Vec<str> = [if a.kind == "folder" { "$f/" } else { f.clone() } for f in found[0..n]]
+    "${tool_tree(shown)}${if n < found.len() { "\n[${found.len() - n} more]" } else { "" }}"
 }
 
 /// `*` within a name, `**` across folders, `?`, and `{a,b}`. A pattern without

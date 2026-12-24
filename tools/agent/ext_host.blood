@@ -582,7 +582,7 @@ const composer = {
     hooks.submit = fn;
     hooked();
   },
-  setShape: () => {},
+  setShape: (id) => act("shape", { id: id ?? "" }),
   vimState: () => vimNow,
   onVimChange: adds(hooks.vim),
 };
@@ -594,7 +594,58 @@ const safely = (what, fn) => {
     return undefined;
   }
 };
+// Shapes of extensions, and one row of chrome or of text each of them draws.
+const BUILT_IN_SHAPES = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"];
+const shapes = new Map();
+const bare = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
+const cellsOf = (text) =>
+  [...bare(text)].reduce((n, c) => n + (/\p{M}/u.test(c) ? 0 : /[\u1100-\u115f\u2e80-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\u{1f300}-\u{1faff}]/u.test(c) ? 2 : 1), 0);
+const shapeDrawn = ({ id, rows, width, status }) => {
+  const shape = shapes.get(id);
+  if (!shape) return {};
+  const paddingX = shape.paddingX ?? 0;
+  const side = shape.sideWidth?.(paddingX) ?? 0;
+  const gutter = shape.gutter ?? "";
+  const cx = {
+    width,
+    paddingX,
+    theme: tui.theme,
+    box: { horizontal: "─", vertical: "│", topLeft: "╭", topRight: "╮", bottomLeft: "╰", bottomRight: "╯" },
+    border: (text) => tui.theme.fg("border", text),
+    accent: (text) => tui.theme.fg("accent", text),
+    surface: (text) => tui.theme.bg("userMessageBg", text),
+    status: shape.statusAttachment && status ? { content: status, width: cellsOf(status) } : undefined,
+  };
+  const out = [];
+  const top = shape.top?.(cx);
+  if (top !== undefined) out.push(top);
+  let above = out.length;
+  rows.forEach((text, at) => {
+    const lead = at === 0 ? gutter : " ".repeat(cellsOf(gutter));
+    const room = width - 2 * side - cellsOf(gutter);
+    const made = shape.row({
+      ...cx,
+      text,
+      pad: " ".repeat(Math.max(0, room - cellsOf(text))),
+      gutter: lead,
+      first: at === 0,
+      last: at === rows.length - 1,
+      overflow: 0,
+    });
+    const list = Array.isArray(made) ? made : made.rows;
+    if (at === 0) above += Array.isArray(made) ? 0 : made.textRow;
+    out.push(...list);
+  });
+  const bottom = shape.bottom?.(cx);
+  if (bottom !== undefined) out.push(bottom);
+  if (shape.bottomBar && shape.bottomBar !== "none" && status) out.push(...(shape.bottomBarGap ? [""] : []), status);
+  const holds = Boolean(shape.statusAttachment) || (shape.bottomBar && shape.bottomBar !== "none");
+  return { rows: out.map(String), above, left: side + cellsOf(gutter), status: Boolean(holds) };
+};
 const composing = (message) => {
+  if (message.what === "shape") {
+    return safely("a composer shape", () => shapeDrawn(JSON.parse(message.text))) ?? {};
+  }
   const start = Buffer.from(message.text).subarray(0, message.at).toString().length;
   draft = { text: message.text, at: start };
   const made = { taken: false, key: message.key };
@@ -960,6 +1011,9 @@ const api = (who) => {
       flags.set(name, value);
     },
     getFlag: (name) => flags.get(name),
+    registerComposerShape: (shape) => {
+      if (shape?.id && !BUILT_IN_SHAPES.includes(shape.id)) shapes.set(shape.id, shape);
+    },
     registerProvider: (name, config) => {
       providers.set(name, config);
       changed();

@@ -154,6 +154,7 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
             if name.is_empty() { fail Failed { why: "it is `sessions $what FILE`" } }
             let run: Vec<str> = [me.clone(), "chat"]
             for w in words { run.push(w.clone()) }
+            if what == "record" { start_recorded(name) }
             let all = if what == "play" { player(name) } else { recorder(name, run) }
             let cmd = std.sys.command(all[0])
             for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }

@@ -40,7 +40,8 @@ pub struct Outcome {
 /// Merges what the checkout changed into its source folder. If anything
 /// conflicts the folder is left as it was.
 pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome needs { Disk } fails { Refused } {
-    let lock = hold(std.path.join(p.state, "apply.lock"))?
+    // Two checkouts of one folder merge into it one after the other.
+    let lock = wait_turn(std.path.join(p.state, "apply.lock"))?
     defer std.sys.Fs.close_quiet(move lock)
     let record = r.clone()
     if record.lazy && p.linked(record.source)?.is_some() { fail Refused { why: "${r.name} is a checkout on another machine; `checkout push ${r.name}` puts the changes there", exit: 1 } }
@@ -185,7 +186,7 @@ priv fn marked(r: Repo, changed: Vec<Change>, before: Vec<str>) -> Vec<str> need
 
 /// Refuses before anything is written if a file would have to replace
 /// something git does not know of, such as an ignored folder or a link.
-priv fn Repo.check_room(r: Repo, changes: Vec<Change>) needs { Disk } fails { Refused } {
+pub fn Repo.check_room(r: Repo, changes: Vec<Change>) needs { Disk } fails { Refused } {
     let leaving = [c.path.clone() for c in changes if c.kind == "D"]
     for c in changes {
         if c.kind == "D" { continue }

@@ -80,7 +80,7 @@ priv fn hosted(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.o
     let code: Result<u8, Failed> = try told(w, typed, wanted)
     let _ = try std.sys.Stdio.write_out("\u{1b}[?2004l")
     // A fullscreen chat that failed says why on the screen the person returns to.
-    if code is .Err(_) && Addons.noted("alt") == "on" { let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1049l") }
+    if code is .Err(_) && !Addons.noted("alt").is_empty() { let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1049l") }
     let back = try std.sys.Tty.restore(tty, before)
     guard_done(move guard)
     back?
@@ -257,11 +257,15 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if full.on {
         let _ = try std.sys.Fs.remove(full.log)
         v.log = full.log.clone()
-        Addons.note("alt", "on")
+        Addons.note("alt", if full.mouse { "mouse" } else { "keys" })
+        Addons.note("alt_log", full.log)
         let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
     }
     v.links = hyperlinks_on(t.set)?
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
+    v.rate_shown = t.set.yes("composer", "tokenRate")
+    v.activity = t.set.word("", "display", "toolActivity", "detailed")
+    if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {
         v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
@@ -295,6 +299,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
     }
     for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
+    Addons.note("picking_keys", picking_keys()?)
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
@@ -305,6 +310,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     // When a talk that waits is summed up (compaction.idle_*).
     let idle_at: i64 = 0
     while true {
+        // What was folded and scrolled during the turn stays so at the prompt.
+        if v.full.on { line.full = v.full.clone(); v.full.on = false }
         t.ext_settle(mut v)?
         let text: str = ""
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
@@ -345,6 +352,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             text = meant.clone()
             words = std.text.trim(text)
         }
+        v.full = line.full.clone()
+        v.seen = 0
         text = t.ext_input(text, v)? ?? continue
         words = std.text.trim(text)
         if words.is_empty() { continue }
@@ -447,6 +456,12 @@ pub fn Talk.attached(t: Talk, text: str, v: View) -> str needs { Machine, std.sy
     for part in std.text.split(std.text.replace(text, "\n", " "), " ") {
         if part.len() < 2 || !part.starts_with("@") { continue }
         let path = part[1..part.len()].clone()
+        // A large paste, kept in a file of the chat's own: the person put it there.
+        if path.starts_with(std.path.join(t.mind.desk, "paste-")) && file_text(path) is .Some(body) {
+            v.say("$DIM  + the pasted text$OFF\n")?
+            out.push("\n\n<file path=${std.json.encode(path)}>\n$body\n</file>")
+            continue
+        }
         let at = std.path.join(t.kept.root, path)
         while path.len() > 1 && !(std.sys.Fs.exists(at) ?? false) && ".,;:!?)".contains(path[path.len() - 1..path.len()]) {
             path = path[0..path.len() - 1].clone()
@@ -483,7 +498,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     Halt.rearm()
     v.begin()
     t.mind.within()?
-    Addons.note("warm", if t.set.yes("cache", "warm") { "on" } else { "" })
+    Addons.note("warm", if start_warms(t.set) { "on" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
@@ -540,7 +555,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long() && t.set.word("", "error", "notify", "off") != "off") },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
-    if !t.broke { if v.screen { t.read_out(v.last) }; t.memory_hears(text); if v.screen && t.set.yes("chat", "predict") && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
+    if !t.broke { if v.screen { t.read_out(v.last) }; t.memory_hears(text); if v.screen && (t.set.yes("chat", "predict") || t.set.yes("composer", "predictions")) && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
     t.shop.freeze_tabs()
     t.name_it(mut v)
@@ -648,5 +663,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never") }
+    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64() }
 }

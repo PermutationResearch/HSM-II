@@ -101,6 +101,164 @@ test("killed, a chat still gives the terminal back", async (t) => {
   assert.match(left, /\x1b\[\?2004l\x1b\[\?1049l\x1b\[\?25h/, out);
 });
 
+test("the window scrolls while an answer arrives, and stays where it was put", async (t) => {
+  const l = await lab(t, [
+    { say: rows.join("\n\n"), later: ["\n\nLATE-ROW\n\n", "end"], wait: 2000 },
+  ]);
+  settings(l, {});
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["row55", ESC + "[1;5H"],
+    ["above the newest", ESC + "[1;5F", 3],
+    ["LATE-ROW", ""],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const scrolled = r.out.slice(r.out.indexOf("above the newest"));
+  const held = scrolled.slice(0, scrolled.indexOf("LATE-ROW"));
+  assert.match(r.out, /above the newest[^]*LATE-ROW/);
+  assert.match(held, /\x1b\[2J/, "Ctrl-End draws the newest again");
+  assert.match(r.out, /row01/);
+});
+
+test("a question in the middle of a turn keeps the full screen", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { question: "Which way?" }]] }, { say: "east then" }]);
+  settings(l, {});
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["Which way?", "east\r"],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(r.out.split(ESC + "[?1049l").length, 2, "left once, at the end");
+});
+
+test("two presses take the word, three the row", async (t) => {
+  const l = await lab(t, [{ say: "alpha beta-gamma delta" }]);
+  settings(l, {});
+  const click = (x) => mouse(0, x, 5) + mouse(0, x, 5, "m");
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["tokens", click(10) + click(10)],
+    ["copied", click(10)],
+    [ESC + "]52", "\x04", 0.5],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const copied = [...r.out.matchAll(/\x1b\]52;c;([A-Za-z0-9+/=]+)\x07/g)].map((m) =>
+    Buffer.from(m[1], "base64").toString(),
+  );
+  assert.deepEqual(copied, ["beta-gamma", "  alpha beta-gamma delta"]);
+});
+
+test("keybindings.yml moves the keys of the window", async (t) => {
+  const l = await lab(t, [{ say: rows.join("\n\n") }]);
+  settings(l, {});
+  writeFileSync(
+    join(l.root, "config", "keybindings.yml"),
+    [
+      "app.transcript.top: alt+q",
+      "app.transcript.selectDown: alt+j",
+      "app.transcript.selectLineEnd: alt+l",
+      "app.transcript.copySelection: alt+y",
+    ].join("\n"),
+  );
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["tokens", ESC + "q"],
+    ["row05", ESC + "j" + ESC + "l" + ESC + "y"],
+    ["copied", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const copied = r.out.match(/\x1b\]52;c;([A-Za-z0-9+/=]+)\x07/)[1];
+  assert.match(Buffer.from(copied, "base64").toString(), /^m in [^]*help/);
+});
+
+test("every other key of the window does its work from a chord of one's own", async (t) => {
+  const l = await lab(t, [{ say: rows.join("\n\n") }]);
+  settings(l, {});
+  const names = {
+    a: "lineDown",
+    s: "lineUp",
+    d: "halfPageDown",
+    f: "halfPageUp",
+    g: "pageDown",
+    h: "previousPrompt",
+    i: "nextPrompt",
+    j: "selectDown",
+    k: "selectUp",
+    l: "selectLineEnd",
+    m: "selectLineStart",
+    n: "selectRight",
+    o: "selectLeft",
+    r: "clearSelection",
+    y: "copySelection",
+    q: "top",
+    t: "bottom",
+  };
+  writeFileSync(
+    join(l.root, "config", "keybindings.yml"),
+    Object.entries(names)
+      .map(([key, name]) => `app.transcript.${name}: alt+${key}`)
+      .join("\n"),
+  );
+  const keys = (letters) => [...letters].map((x) => ESC + x).join("");
+  const steps = [
+    // The row at the top of the window, read by marking it: from the top,
+    "q",
+    "qaaaa",
+    "qaaaaaaaass",
+    "qd",
+    "qddf",
+    "qg",
+    // and from the bottom, by requests.
+    "th",
+    "qi",
+  ].map((moves) => moves + "ly");
+  // A mark's far end: three to the right and one back, down, up and to a line's start.
+  steps.push("qnnnnoy", "qjjjy", "qjjjkmy");
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ...steps.map((moves, at) => [at ? "copied" : "tokens", keys("r" + moves), at ? 0.3 : 1]),
+    // With the mark cleared there is nothing to copy.
+    ["copied", keys("ry") + "\x04", 0.5],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const copies = [...r.out.matchAll(/\x1b\]52;c;([A-Za-z0-9+/=]+)\x07/g)].map((m) =>
+    Buffer.from(m[1], "base64")
+      .toString()
+      .replace(/^m in .*/, "header"),
+  );
+  const head = "header\n/help\n› go\n";
+  assert.deepEqual(copies, [
+    "header",
+    "  row01",
+    "  row02",
+    "  row04",
+    "  row04",
+    "  row09",
+    "header",
+    "header",
+    "m i",
+    head,
+    head.slice(0, -4),
+  ]);
+});
+
+test("Esc ends a search where the window was, Shift-Enter steps down", async (t) => {
+  const l = await lab(t, [{ say: rows.join("\n\n") }]);
+  settings(l, {});
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["tokens", ESC + "/row0"],
+    [ESC + "[7mrow0", "\r"],
+    [ESC + "[7mrow0", ESC + "[13;2u"],
+    ["the one below", ESC],
+    ["row60", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /the one below[^]*row60/);
+});
+
 const opener = (l) => {
   const bin = join(l.root, "bin");
   mkdirSync(bin, { recursive: true });
@@ -123,10 +281,10 @@ test("links are clickable, tagged by Alt-O, opened by a letter or a click", asyn
       [PROMPT, "go\r"],
       ["tokens", ESC + "o"],
       ["[b]", "b"],
-      ["opened https://bare.example/b", ESC + "o"],
+      ["opening https://bare.example/b", ESC + "o"],
       ["[a]", "a"],
-      ["opened https://docs.example/a", mouse(0, 10, 5) + mouse(0, 10, 5, "m")],
-      ["opened https://docs.example/a", "\x04"],
+      ["opening https://docs.example/a", mouse(0, 10, 5) + mouse(0, 10, 5, "m")],
+      ["opening https://docs.example/a", "\x04"],
     ],
     env,
   );
@@ -137,6 +295,28 @@ test("links are clickable, tagged by Alt-O, opened by a letter or a click", asyn
     opened(l),
     "https://bare.example/b\nhttps://docs.example/a\nhttps://docs.example/a\n",
   );
+});
+
+test("only web addresses reach the browser, and each is shown whole first", async (t) => {
+  const long = `https://docs.example/${"a".repeat(200)}/end`;
+  const l = await lab(t, [{ say: `see [local](file:///etc/passwd) and [docs](${long})` }]);
+  settings(l, { screen: "inline", hyperlinks: "always" });
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["tokens", "/links file:///etc/passwd\r"],
+      ["only addresses of the web", "/links javascript:alert(1)\r"],
+      ["only addresses of the web", "/links\r"],
+      ["Open which link?", "1\r"],
+      ["opening https://", "\x04"],
+    ],
+    opener(l),
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(opened(l), `${long}\n`);
+  assert.doesNotMatch(r.out, /\x1b\]8;;file:/);
+  const listed = r.out.slice(r.out.indexOf("Open which link?"));
+  assert.ok(listed.indexOf(long) < listed.indexOf("opening "), "whole, and before it opens");
 });
 
 test("showLinkUrl off hides an address only where the label leads there", async (t) => {

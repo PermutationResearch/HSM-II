@@ -460,10 +460,19 @@ priv fn pool_shows(name: str, rule: std.json.Value, e: std.json.Value) -> bool f
 /// The keys the broker has for a server, without those that are used up now;
 /// nothing if there is no broker, or it has none.
 pub fn lent_keys(host: str, account: str = "*") -> Vec<str> needs { Machine } fails { Failed } {
-    let .Some(l) = lender()? else { return [] }
+    lent_from(lent_snapshot()?, host, account)?
+}
+
+/// All the broker has for us, to look through for many servers; null without one.
+pub fn lent_snapshot() -> std.json.Value needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return std.json.Value.Null }
+    l.snapshot()?
+}
+
+pub fn lent_from(snap: std.json.Value, host: str, account: str = "*") -> Vec<str> needs { Machine } fails { Failed } {
     let out: Vec<str> = []
     let until: i64 = 0
-    for e in parts_of(dig(l.snapshot()?, ["credentials"])) {
+    for e in parts_of(dig(snap, ["credentials"])) {
         if text_at(e, "at") != host || text_at(e, "type") != "api_key" || account != "*" && text_at(e, "identityKey") != account { continue }
         let blocked: i64 = 0
         for b in parts_of(dig(e, ["blocks"])) { blocked = std.num.max(blocked, dig(b, ["blockedUntil"]).as_i64() ?? 0) }

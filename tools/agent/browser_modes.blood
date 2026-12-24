@@ -28,7 +28,6 @@ pub fn Shop.choose_browser(s: Shop, mut a: Act, held: bool) -> str needs { Machi
     let set = settings(s.root, "")?
     let only = (std.sys.Env.var("AGENT_BROWSER_RELAY") ?? "") == "only"
     if only && !a.app.is_empty() && a.app != "relay" { fail Failed { why: "only your own Chrome through the relay is open here (AGENT_BROWSER_RELAY=only)" } }
-    if a.app == "tern" { fail Failed { why: "there is no tern browser here: how Tern is driven is its maker's own" } }
     let named = a.app.clone()
     if one_of(["auto", "own", "chromium"], named) { a.app = "" }
     if held || a.action != "open" || !one_of(["", "auto"], named) { return "" }
@@ -43,7 +42,8 @@ pub fn Shop.choose_browser(s: Shop, mut a: Act, held: bool) -> str needs { Machi
         if whole { a.app = cdp; return "" }
         notes = "browser.cdpUrl needs the network `all`, so this is our own browser"
     }
-    if switched(set, "cmux", "AGENT_BROWSER_CMUX", false) && whole && !cmux_socket().is_empty() { a.app = "cmux" }
+    if switched(set, "tern", "AGENT_BROWSER_TERN", true) && whole && !bterm_program().is_empty() { a.app = "tern" }
+    else if switched(set, "cmux", "AGENT_BROWSER_CMUX", false) && whole && !cmux_socket().is_empty() { a.app = "cmux" }
     else if switched(set, "webkit", "AGENT_BROWSER_WEBKIT", false) && !s.webkit_driver()?.is_empty() { a.app = "webkit" }
     notes
 }
@@ -143,18 +143,18 @@ priv fn cmux_socket() -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 @derive(std.Json)
-priv struct Surface { name: str, id: str }
+pub struct Surface { pub name: str, pub id: str }
 
-priv fn Shop.surfaces(s: Shop) -> Vec<Surface> needs { std.sys.Fs } {
-    std.json.decode<Vec<Surface>>(file_text(std.path.join(s.browser_folder(), "cmux.json")) ?? "[]") ?? []
+pub fn Shop.surfaces(s: Shop, file: str) -> Vec<Surface> needs { std.sys.Fs } {
+    std.json.decode<Vec<Surface>>(file_text(std.path.join(s.browser_folder(), file)) ?? "[]") ?? []
 }
 
-priv fn Shop.keep_surfaces(s: Shop, all: Vec<Surface>) needs { Machine } fails { Failed } {
-    try { std.sys.Fs.make_dir_all(s.browser_folder())?; std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), "cmux.json"), std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+pub fn Shop.keep_surfaces(s: Shop, file: str, all: Vec<Surface>) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.make_dir_all(s.browser_folder())?; std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), file), std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
 }
 
 /// Whether this name is a tab of cmux.
-pub fn Shop.in_cmux(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces() { if x.name == name { return true } }; false }
+pub fn Shop.in_cmux(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces("cmux.json") { if x.name == name { return true } }; false }
 
 /// One action in cmux's browser, through its command line.
 pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Failed } {
@@ -162,7 +162,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
     if cmux_socket().is_empty() { fail Failed { why: "there is no cmux here: its socket is not there" } }
     s.person_allows("cmux's browser")?
     let program = std.sys.Env.var("AGENT_CMUX") ?? "cmux"
-    let all = s.surfaces()
+    let all = s.surfaces("cmux.json")
     let at = std.Vec.find_index(all) { x => x.name == a.name }
     if at is .None {
         if a.action != "open" { fail Failed { why: "there is no tab ${a.name}; `open` it first" } }
@@ -171,7 +171,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         for word in std.text.split_whitespace(said) { if word.contains("surface:") { id = word[std.text.find(word, "surface:") ?? 0..word.len()].clone(); break } }
         if id.is_empty() { fail Failed { why: "cmux named no surface: ${clip(said, 300)}" } }
         all.push(Surface { name: a.name.clone(), id: id.clone() })
-        s.keep_surfaces(all)?
+        s.keep_surfaces("cmux.json", all)?
         return "tab ${a.name}: $id in cmux"
     }
     let i = match at { .Some(i) => i, .None => 0 }
@@ -182,7 +182,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         "close" => {
             let _ = desk_run([program, "browser", "tab", "close", id])?
             let _ = try all.remove(i)
-            s.keep_surfaces(all)?
+            s.keep_surfaces("cmux.json", all)?
             return "closed ${a.name}"
         },
         "open" => { if a.url.is_empty() { return "tab ${a.name}: $id in cmux" }; words.push("navigate"); words.push(a.url.clone()) },
@@ -207,6 +207,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         "console" | "errors" => { words.push(a.action.clone()); words.push("list") },
         "cookies" => { words.push("cookies"); words.push("get") },
         "screenshot" => {
+            if picture_kind(a, "png")?.0 != "png" { fail Failed { why: "cmux's browser takes png pictures only" } }
             let out = std.path.join(s.scratch, ".cmux-${std.sys.Clock.wall().ns}.png")
             words.push("screenshot"); words.push("--out"); words.push(out.clone())
             let _ = desk_run(words)?
@@ -220,4 +221,74 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         _ => fail Failed { why: "cmux's browser cannot ${a.action}; open the tab with app chromium" },
     }
     s.shown(desk_run(words)?, 30_000)?
+}
+
+/// The switches a model may start an app with: looks and sound, nothing that
+/// runs or loads something, writes a file, or changes where the app may go.
+/// Anything else is for the person to write in browser.appArgs.
+priv const APP_SWITCHES: str = "disable-background-networking disable-background-timer-throttling disable-dev-shm-usage disable-extensions disable-gpu disable-gpu-compositing disable-notifications disable-renderer-backgrounding disable-software-rasterizer force-dark-mode force-device-scale-factor force-renderer-accessibility headless hide-scrollbars kiosk lang mute-audio no-default-browser-check no-first-run start-fullscreen start-maximized user-agent window-position window-size"
+
+/// Refuses the words a model gives for a program that is started outside the
+/// limits, unless the person's settings take them and each is a switch above.
+pub fn Shop.app_words(s: Shop, argv: Vec<str>) needs { Machine } fails { Failed } {
+    if argv.is_empty() { return }
+    if !settings(s.root, "")?.yes("browser", "app_arguments") { fail Failed { why: "arguments for an app are off; the person turns them on with browser.app_arguments in their settings, or writes them in browser.appArgs" } }
+    for word in argv {
+        let bare = if word.starts_with("--") { word[2..word.len()].clone() } else if word.starts_with("-") { word[1..word.len()].clone() } else { "" }
+        let name = std.text.lower(std.text.split(bare, "=")[0])
+        if !one_of(std.text.split(APP_SWITCHES, " "), name) { fail Failed { why: "the argument $word is not one a model may give an app; only these switches, as --name or --name=value: $APP_SWITCHES. The person can put others in browser.appArgs" } }
+    }
+}
+
+/// A screenshot's kind, and the words DevTools takes it by. The path's ending
+/// decides where no format is given, and must not say otherwise where one is.
+pub fn picture_kind(a: Act, usual: str) -> (str, str) fails { Failed } {
+    let named: str = if a.path.ends_with(".jpg") || a.path.ends_with(".jpeg") { "jpeg" } else if a.path.is_empty() { "" } else { "png" }
+    let kind: str = if !a.format.is_empty() { a.format.clone() } else if named.is_empty() { usual.clone() } else { named.clone() }
+    if kind != "png" && kind != "jpeg" { fail Failed { why: "the format of a screenshot is png or jpeg" } }
+    if !named.is_empty() && named != kind { fail Failed { why: "the path ${a.path} does not name a $kind file" } }
+    if a.quality is .Some(q) && (kind != "jpeg" || q > 100) { fail Failed { why: "quality is 0 to 100, and for jpeg alone" } }
+    (kind.clone(), if kind == "png" { "\"format\":\"png\"" } else { "\"format\":\"jpeg\",\"quality\":${a.quality ?? 80}" })
+}
+
+/// `name` in `folder`, or `name (2)` and so on where it is taken.
+pub fn free_name(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let dot = name.len()
+    let i = name.len()
+    while i > 1 {
+        i -= 1
+        if name[i..name.len()].starts_with(".") { dot = i; break }
+    }
+    let out = name.clone()
+    let n: u64 = 2
+    while std.sys.Fs.exists(std.path.join(folder, out)) ?? false {
+        out = "${name[0..dot]} ($n)${name[dot..name.len()]}"
+        n += 1
+    }
+    out
+}
+
+/// The folder a tab's downloads are to go to, made and tried by a command held
+/// to the chat's limits, so it is one the chat may write in.
+pub fn Shop.download_folder(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$1\" && cd -- \"$$1\" && : > .agent-probe && rm .agent-probe && pwd -P", "folder", path.clone()], 30)?
+    if ran.code != 0 { fail Failed { why: "downloads cannot go to $path: ${clip(std.text.trim(ran.text), 300)}" } }
+    std.text.trim(ran.text)
+}
+
+/// Puts what a tab has downloaded, and was not put there yet, in its folder.
+/// The copy is held to the chat's limits, like any other file the model writes.
+pub fn Shop.deliver(s: Shop, target: str) needs { Machine } fails { Failed } {
+    let folder = s.browser_folder()
+    let to = prefs_of(folder).of_tab(target).downloads.clone()
+    if to.is_empty() || s.looking { return }
+    let given = std.path.join(folder, "downloads-given")
+    for line in std.text.lines(file_text(std.path.join(folder, "downloads.jsonl")) ?? "") {
+        let v = std.json.Value.parse(line) ?? continue
+        let from = text_at(v, "path")
+        if text_at(v, "tab") != target || text_at(v, "state") != "completed" || std.text.lines(file_text(given) ?? "").contains(from) { continue }
+        let _ = s.hand_over(from, std.path.join(to, free_name(to, text_at(v, "file"))))?
+        append(given, "$from\n")?
+    }
 }

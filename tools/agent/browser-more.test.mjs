@@ -140,6 +140,10 @@ test("routes, request log, HAR, allowed hosts, init scripts and emulation last",
   await ok({ action: "init_script", script: "window.early = 'first'" });
   await ok({ action: "reload" });
   assert.equal(await ok({ action: "evaluate", script: "early" }), "first");
+  const scripts = await ok({ action: "init_script", script: "window.late = 'second'" });
+  assert.match(scripts, /2 init script.*\n1\. window\.early = 'first'\n2\. window\.late/s);
+  assert.doesNotMatch(await ok({ action: "init_script", reset: true, id: 2 }), /late/);
+  assert.match(await ok({ action: "a11y" }), /RootWebArea[\s\S]*button/);
   await ok({ action: "init_script", reset: true });
   await ok({ action: "reload" });
   assert.equal(await ok({ action: "evaluate", script: "typeof window.early" }), "undefined");
@@ -184,6 +188,24 @@ test("dialogs wait, downloads arrive, and state is saved and loaded", async (t) 
   assert.equal(readFileSync(join(s.src, "mine.txt"), "utf8"), "downloaded bytes");
   assert.match(await ok({ action: "downloads" }), /got\.txt/);
 
+  // A tab with a folder of its own gets its downloads there, and no other's.
+  await ok({ action: "open", name: "second", url: `${at}/`, downloads: "dl" });
+  assert.equal(await ok({ action: "downloads", name: "second" }), "no downloads");
+  await ok({ action: "click", name: "second", selector: "#get" });
+  assert.match(
+    await ok({ action: "wait_download", name: "second" }),
+    /downloaded got\.txt into .*\/dl$/,
+  );
+  await ok({ action: "click", name: "second", selector: "#get" });
+  assert.match(await ok({ action: "wait_download", name: "second" }), /downloaded got \(2\)\.txt/);
+  assert.equal(readFileSync(join(s.src, "dl/got.txt"), "utf8"), "downloaded bytes");
+  assert.equal(readFileSync(join(s.src, "dl/got (2).txt"), "utf8"), "downloaded bytes");
+  assert.equal(
+    (await b({ action: "open", url: at, name: "third", downloads: "/root/no" })).bad,
+    true,
+  );
+  await ok({ action: "close", name: "second" });
+
   await ok({ action: "storage", key: "who", value: "me" });
   await ok({
     action: "set_cookies",
@@ -217,13 +239,31 @@ test("hover, drag, scroll, console, trace, recording, vitals and React", async (
   await ok({ action: "scroll", dy: 200 });
   await ok({ action: "evaluate", script: "setTimeout(() => { nope() }, 0)" });
   assert.match(await ok({ action: "console" }), /log: hello from \//);
+  assert.doesNotMatch(await ok({ action: "console", level: "warning", limit: 1 }), /hello/);
+  assert.equal(
+    await ok({ action: "run", script: "return args.word", args: { word: "seen" } }),
+    "seen",
+  );
+  await ok({ action: "wait", url: "/^http:.*\\/$/" });
+  await ok({ action: "har_start" });
+  assert.equal(await ok({ action: "screenshot", silent: true }), "a picture was taken");
+  await ok({ action: "open", url: `${at}/`, wait_until: "networkidle0" });
+  await ok({ action: "evaluate", script: "fetch('/api')" });
+  await new Promise((r) => setTimeout(r, 1000));
+  await ok({ action: "har_stop", path: "part.har" });
+  assert.match(readFileSync(join(s.src, "part.har"), "utf8"), /\/api/);
   assert.match(await ok({ action: "errors" }), /uncaught: ReferenceError: nope/);
   await ok({ action: "trace_start" });
   await ok({ action: "record_start" });
   await ok({ action: "reload" });
   await ok({ action: "evaluate", script: "document.body.style.background = 'red'" });
   await ok({ action: "wait", selector: "#h" });
+  assert.equal(await ok({ action: "recording" }), "recording");
+  await ok({ action: "record_restart", path: "first.mjpeg" });
+  await ok({ action: "reload" });
+  await ok({ action: "wait", selector: "#h" });
   await ok({ action: "record_stop", path: "rec.mjpeg" });
+  assert.equal(await ok({ action: "recording" }), "not recording");
   await ok({ action: "trace_stop", path: "trace.json" });
   assert.equal(readFileSync(join(s.src, "rec.mjpeg")).readUInt16BE(0), 0xffd8);
   assert.ok(JSON.parse(readFileSync(join(s.src, "trace.json"), "utf8")).traceEvents.length > 10);

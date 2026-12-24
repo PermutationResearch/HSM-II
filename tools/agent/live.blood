@@ -250,6 +250,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         while !(me.how.one_steer && more.len() > answered) {
             let line = Person.sent() ?? break
+            v.seen = 0
             v.rest()?
             v.tells(Fed { kind: "ask", text: line.clone() })
             v.say("› ${plain(line)}\n")?
@@ -312,6 +313,7 @@ priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: Vie
         if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
         Person.attend()
         v.tick()?
+        v.scrolls()?
         let n = try child.read_stdout_within(mut got, 80_000_000)
         match n {
             .Ok(k) => if k == 0 {
@@ -369,7 +371,9 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
     }
     let keys = c.place.keys()?
-    let k: u64 = 0
+    let k = start_key(c.place, m.desk, keys.len())
+    let spent: u64 = 0
+    let _ = start_on_account(m.desk, c.place, keys.len(), k)
     let tries: u64 = 0
     // Thoughts Claude signed are lost on another model: it keeps a rate
     // limited one, unless `retry.rate_limit_walks_chain` says otherwise.
@@ -402,7 +406,13 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
                     tell_used_up(keys[k], e.why)
                     ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
                 }
-                if k + 1 < keys.len() && used_up(e.why) { k += 1; v.say("${DIM}that key is used up; going on with the next$OFF\n")?; continue }
+                if spent + 1 < keys.len() && used_up(e.why) {
+                    spent += 1
+                    k = (k + 1) % keys.len()
+                    let name = start_on_account(m.desk, c.place, keys.len(), k)
+                    v.say("${DIM}that key is used up; going on with the account ${plain(name)}$OFF\n")?
+                    continue
+                }
                 let r = m.how.retry
                 if !(walk && r.walks(e.why) && !(signed && !r.walk_on_limit && usage_limit(e.why))) && r.on && tries < r.most && passing(e.why) {
                     let ms = wait ?? backoff(r.base_ms, tries + 1)
@@ -442,13 +452,18 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     v.rest()?
     let other = heard?
     if a.broke == 0 && a.circled == 0 { e.finish(mut a, c.model) }
-    // A server that does not stream answers in one piece.
-    if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() && std.text.trim(other).starts_with("{") {
-        if (try whole_answer(c.place.tongue, c.model, other)) is .Ok(w) { a = w.clone(); v.speak(a.said)?; v.rest()? }
-    }
     a.why = e.trouble.clone()
     if Halt.asked() { a.halted = true }
     if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(e.trouble, 600)}" } }
+    // Some servers answer in one piece all the same.
+    if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() && other.starts_with("{") {
+        let read = try whole_answer(c.place.tongue, c.model, other)
+        if read is .Ok(one) && one.whole {
+            if !one.said.is_empty() { v.speak(one.said)?; v.rest()? }
+            ext_told_whole(m.desk, one.said)?
+            return one
+        }
+    }
     if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() { fail Failed { why: "the model server: ${clip(if other.is_empty() { "no answer" } else { std.text.trim(other) }, 600)}" } }
     // A call that did not fully arrive must not run.
     if !a.whole { a.calls = [] }

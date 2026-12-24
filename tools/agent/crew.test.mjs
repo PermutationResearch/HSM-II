@@ -322,3 +322,42 @@ test("research keeps only what measures better", async (t) => {
   assert.match(told[3], /- kept, 8: shorter word\n- not better, 12: longer word\n- broken/);
   assert.deepEqual(l.copies(), []);
 });
+
+test("task starts helpers under omp's fields, with what all should know", async (t) => {
+  const given = [];
+  const l = await crew(t, (who, body) => {
+    const n = rounds(body);
+    if (who === "main") {
+      if (n === 0)
+        return [
+          [
+            "task",
+            {
+              context: "We count words.",
+              tasks: [
+                { name: "AuthLoader", task: "one", outputSchema: { type: "object" } },
+                { name: "Look", agent: "scout", task: "two" },
+              ],
+            },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Both done.";
+    }
+    given.push(body);
+    return "done";
+  });
+  const r = await l.chat("go\n");
+  assert.match(r.out, /Both done\./);
+  assert.match(heard(l)[0], /^at work: AuthLoader, Look/);
+  const told = given.map((b) => b.messages[1].content).sort();
+  assert.match(
+    told[0],
+    /^We count words\.\n\none\n\nEnd your answer with JSON that fits this schema/,
+  );
+  assert.equal(told[1], "We count words.\n\ntwo");
+  // A scout changes nothing; a helper of no kind may.
+  const rules = (word) =>
+    given.find((b) => b.messages[1].content.includes(word)).messages[0].content;
+  assert.match(rules("\n\none"), /what you change is merged/);
+  assert.match(rules("\n\ntwo"), /You can change nothing there/);
+});

@@ -145,9 +145,10 @@ pub fn setup() -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.Io
 }
 
 /// `agent update`: the newest source, built, in place of this program.
-pub fn update(from: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn update(from: str, check: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let source = if from.is_empty() { std.path.parent(std.sys.Fs.resolve(me)?) ?? "." } else { std.sys.Fs.resolve(from)? }
     if !(std.sys.Fs.exists(std.path.join(source, "package.blood"))?) { fail Failed { why: "$source does not hold the source; give the folder with it: agent update FOLDER" } }
+    if check { return start_behind(source)? }
     let own = std.sys.command("git")
     for a in ["-C", source.clone(), "pull", "--ff-only", "--quiet"] { std.sys.arg(mut own, a) }
     let pulled = talk(own, "")?
@@ -216,7 +217,10 @@ pub fn shell_here(dir: str, network: Network, command: str, looking: bool) -> u8
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network, log: std.path.join(folder, "log"), looking }
     let words: Vec<str> = if command.is_empty() { ["/bin/bash", "-i"] } else { ["/bin/bash", "-c", command.clone()] }
-    let cmd = s.confined(words, true)
+    // With no terminal of the person's to shield, a Mac does without one: its
+    // `script` fails when a program calls us with a socket for input.
+    let seen = std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)
+    let cmd = s.confined(words, seen || std.os.linux())
     if cmd.env is .Some(e) {
         let env = [x.clone() for x in e if !x.starts_with("TERM=") && !x.starts_with("NO_COLOR=")]
         env.push("TERM=${std.sys.Env.var("TERM") ?? "xterm"}")

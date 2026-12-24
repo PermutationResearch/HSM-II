@@ -31,6 +31,14 @@ pub struct Line {
     pub offer: str = ""
     pub offer_for: str = ""
     /// What may be asked next, for the empty line.
+    /// What may be asked next, all of them.
+    pub asks: Vec<str> = []
+    /// `paste.largeMenuThreshold` and `paste.autoFileThreshold`, the paste that
+    /// waits for an answer, and the one to write to a file.
+    pub menu_from: u64 = 0
+    pub spill_over: u64 = 0
+    pub offered: str = ""
+    pub to_file: str = ""
     pub next_ask: str = ""
     /// Misspelt words, each followed by what it may have been.
     pub wrong: Vec<Vec<str>> = []
@@ -50,6 +58,21 @@ pub struct Line {
     /// Escapes by themselves that nobody has counted yet.
     pub escapes: u64 = 0
     pub armed_slash: str = ""
+    /// What was cut out, the newest last; `yanked` bytes of one were just put
+    /// back. Then what the text was before each change.
+    pub ring: Vec<str> = []
+    pub ring_at: u64 = 0
+    pub yanked: u64 = 0
+    pub undone: Vec<(str, u64)> = []
+    pub redone: Vec<(str, u64)> = []
+    pub typing: bool = false
+    /// The next letter is where to jump: forward 1, back -1.
+    pub jumping: i64 = 0
+    /// For the terminal: a copy to write, or the screen to draw anew.
+    pub send: str = ""
+    pub redraw: bool = false
+    /// Holding Space does not record.
+    pub no_hold: bool = false
 }
 
 /// Empties the line, keeping what was there for the arrow up.
@@ -73,6 +96,8 @@ pub fn Line.next(mut l: Line) {
     l.text = ""
     l.at = 0
     l.typed = ""
+    l.undone = []
+    l.redone = []
     l.shown = l.past.len()
 }
 
@@ -174,11 +199,12 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
         let key = std.text.from_utf8_lossy(all[k..k + n])
         k += n
         if key == "\u{1b}[200~" { l.pasting = true; continue }
-        if key == "\u{1b}[201~" { l.pasting = false; l.insert(pasted); pasted = ""; continue }
+        if key == "\u{1b}[201~" { l.pasting = false; if !l.large_paste(pasted) { l.keep(l.text, l.at); l.insert(pasted) }; pasted = ""; continue }
         if l.pasting {
             if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
             continue
         }
+        if l.queues(key) && k < all.len() && l.takes_back(all[k..all.len()]) { k += key_length(all[k..all.len()]) ?? 0; continue }
         // Vim's Escape and the next key may come together, as Alt would.
         if l.vim && n == 2 && key.byte(0) == ESC { l.leave(); asked = l.press(key[1..2].clone()) } else { asked = l.press(key) }
     }
@@ -193,6 +219,7 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
 pub fn Line.settle(mut l: Line) {
     if !(l.rest.len() == 1 && l.rest[0] == ESC) { return }
     l.rest = []
+    if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
     l.escapes += 1
     if l.vim { l.leave() }
 }
@@ -208,7 +235,7 @@ pub fn key_bytes(name: str) -> Option<str> {
     .None
 }
 
-pub fn Line.press(mut l: Line, typed: str) -> Asked {
+pub fn Line.basic(mut l: Line, typed: str) -> Asked {
     let name: str = typed.clone()
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }
     if name.is_empty() { return .Nothing }

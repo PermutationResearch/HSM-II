@@ -1,0 +1,337 @@
+namespace checkout
+
+// `ctl OP 'JSON'`: the admin requests of `ovnfs`, by their names and argument
+// names. Each is done by the verb that does the same, run with `--json`, and
+// answered in one frame: `{"id":1,"ok":...}` or `{"id":1,"error":{...}}`.
+
+struct Turned { pub words: Vec<str>, pub code: str = "" }
+
+priv fn bad(why: str) -> Turned fails { Refused } { fail Refused { why: why.clone(), exit: 2 } }
+
+priv fn fields_of(text: str) -> Map<str, std.json.Value> fails { Refused } {
+    let parsed = try std.json.Value.parse(text)
+    let found: Map<str, std.json.Value> = Map.new()
+    match parsed {
+        .Ok(.Object { keys, values }) => { for i in 0..keys.len() { found.insert(keys[i].clone(), values[i].clone()) } },
+        _ => fail Refused { why: "the arguments are a JSON object", exit: 2 },
+    }
+    found
+}
+
+priv fn text_in(v: std.json.Value) -> Option<str> {
+    match v { .Str { value } => .Some(value.clone()), .Number { value } => .Some(value.text.clone()), _ => .None }
+}
+
+/// The text of `name`, or a number as it is written; empty if not given.
+priv fn text(mut f: Map<str, std.json.Value>, name: str) -> str fails { Refused } {
+    let .Some(v) = f.shift_remove(name) else { return "" }
+    text_in(v) ?? fail Refused { why: "$name is a string", exit: 2 }
+}
+
+priv fn need(mut f: Map<str, std.json.Value>, name: str) -> str fails { Refused } {
+    let got = text(mut f, name)?
+    if got.is_empty() { fail Refused { why: "missing field $name", exit: 2 } }
+    got
+}
+
+priv fn yes(mut f: Map<str, std.json.Value>, name: str, unless: bool = false) -> bool fails { Refused } {
+    let .Some(v) = f.shift_remove(name) else { return unless }
+    match v { .Bool { value } => value, _ => fail Refused { why: "$name is true or false", exit: 2 } }
+}
+
+priv fn list(mut f: Map<str, std.json.Value>, name: str) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    let .Some(v) = f.shift_remove(name) else { return out }
+    match v {
+        .List { items } => { for i in 0..items.len() { out.push(text_in(items[i]) ?? fail Refused { why: "$name is a list of strings", exit: 2 }) } },
+        _ => fail Refused { why: "$name is a list of strings", exit: 2 },
+    }
+    out
+}
+
+/// `--flag value` when there is a value.
+priv fn option(mut words: Vec<str>, flag: str, value: str) {
+    if !value.is_empty() { words.push("$flag=$value") }
+}
+
+priv fn switch(mut words: Vec<str>, flag: str, on: bool) {
+    if on { words.push(flag.clone()) }
+}
+
+/// The verb and its arguments for `op`. Positional ones come after `--`, so
+/// that none of them is read as an option.
+priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Refused } {
+    let w: Vec<str> = []
+    let after: Vec<str> = []
+    if op == "start" || op == "status" || op == "restart" {
+        w.push("serve")
+        w.push(op.clone())
+    } else if op == "stop" {
+        w.push("serve")
+        w.push("stop")
+    } else if op == "version" {
+        w.push("version")
+    } else if op == "ls" || op == "prune" {
+        w.push(op.clone())
+        let idle = text(mut f, "idle_s")?
+        if !idle.is_empty() { w.push("--idle=${idle}s") }
+        switch(mut w, "--no-diff", yes(mut f, "no_diff")?)
+        if op == "prune" {
+            switch(mut w, "--dry-run", yes(mut f, "dry_run")?)
+            switch(mut w, "--force", yes(mut f, "force")?)
+            // They always stay here.
+            if !yes(mut f, "sticky_snapshots", true)? { return bad("snapshots always stay: sticky_snapshots cannot be false")? }
+        }
+        let dir = text(mut f, "dir")?
+        if !dir.is_empty() { after.push(dir) }
+    } else if op == "new" {
+        w.push("new")
+        option(mut w, "--name", text(mut f, "name")?)
+        option(mut w, "--rev", text(mut f, "rev")?)
+        option(mut w, "--from", text(mut f, "snapshot")?)
+        for t in list(mut f, "take")? { option(mut w, "--take", t) }
+        for r in list(mut f, "rules")? { option(mut w, "--rule", r) }
+        let dir = text(mut f, "dir")?
+        if !dir.is_empty() { after.push(dir) }
+    } else if op == "fork" || op == "snap" {
+        w.push(op.clone())
+        if op == "fork" { option(mut w, "--name", text(mut f, "name")?) } else { switch(mut w, "--wait", yes(mut f, "wait")?) }
+        option(mut w, "-m", text(mut f, "label")?)
+        after.push(need(mut f, "checkout")?)
+    } else if op == "diff" {
+        w.push("diff")
+        option(mut w, "--since", text(mut f, "from")?)
+        switch(mut w, "--patch", yes(mut f, "patch")?)
+        switch(mut w, "--binary", yes(mut f, "binary")?)
+        after.push(need(mut f, "checkout")?)
+    } else if op == "apply" {
+        w.push("apply")
+        switch(mut w, "--dry-run", yes(mut f, "dry_run")?)
+        switch(mut w, "--force", yes(mut f, "force")?)
+        option(mut w, "--branch", text(mut f, "branch")?)
+        // All or nothing is the only way here.
+        if !yes(mut f, "atomic", true)? { return bad("apply is always atomic: atomic cannot be false")? }
+        after.push(need(mut f, "checkout")?)
+    } else if op == "pull" {
+        w.push("pull")
+        switch(mut w, "--dry-run", yes(mut f, "dry_run")?)
+        switch(mut w, "--force", yes(mut f, "force")?)
+        option(mut w, "--from", text(mut f, "from")?)
+        after.push(need(mut f, "checkout")?)
+    } else if op == "push" {
+        w.push("push")
+        option(mut w, "--to", text(mut f, "to")?)
+        let name = text(mut f, "checkout")?
+        if !name.is_empty() { after.push(name) }
+    } else if op == "rm" {
+        w.push("rm")
+        switch(mut w, "--force", yes(mut f, "force")?)
+        if !yes(mut f, "sticky_snapshots", true)? { return bad("snapshots always stay: sticky_snapshots cannot be false")? }
+        after.push(need(mut f, "checkout")?)
+    } else if op == "drop" {
+        w.push("drop")
+        after.push(need(mut f, "snapshot")?)
+    } else if op == "explain" {
+        w.push("explain")
+        for r in list(mut f, "rules")? { option(mut w, "--rule", r) }
+        let within = either(mut f, "checkout", "dir")?
+        if !within.is_empty() { after.push(within) }
+        after.push(need(mut f, "path")?)
+    } else if op == "plan" {
+        w.push("plan")
+        for r in list(mut f, "rules")? { option(mut w, "--rule", r) }
+        option(mut w, "--on", text(mut f, "on")?)
+        let within = either(mut f, "checkout", "dir")?
+        if !within.is_empty() { after.push(within) }
+    } else if op == "grep" || op == "glob" {
+        w.push(op.clone())
+        if op == "grep" { option(mut w, "--glob", text(mut f, "glob")?) } else {
+            option(mut w, "--type", text(mut f, "type")?)
+            option(mut w, "--limit", text(mut f, "limit")?)
+            switch(mut w, "--mtime", yes(mut f, "mtime")?)
+        }
+        after.push(need(mut f, "pattern")?)
+        let within = either(mut f, "checkout", "dir")?
+        if !within.is_empty() { after.push(within) }
+    } else if op == "attach" {
+        w.push("attach")
+        w.push("--to=${need(mut f, "to")?}")
+        option(mut w, "--name", text(mut f, "name")?)
+        option(mut w, "--remote-bin", text(mut f, "remote_bin")?)
+        let within = either(mut f, "checkout", "dir")?
+        if !within.is_empty() { after.push(within) }
+    } else if op == "share" {
+        w.push("share")
+        switch(mut w, "--rw", yes(mut f, "writable")?)
+        if yes(mut f, "kernel")? { return bad("there is no kernel share: it needs ovnfs's own guest module")? }
+        after.push(need(mut f, "checkout")?)
+    } else if op == "land" {
+        w.push("land")
+        switch(mut w, "--dry-run", yes(mut f, "dry_run")?)
+        switch(mut w, "--markers", yes(mut f, "markers")?)
+        switch(mut w, "--rebase", yes(mut f, "rebase")?)
+        switch(mut w, "--skip-dirty", yes(mut f, "skip_dirty")?)
+        after.push(need(mut f, "checkout")?)
+    } else if op == "stats" {
+        w.push("stats")
+        let since = text(mut f, "since_s")?
+        if !since.is_empty() { w.push("--since=${since}s") }
+    } else {
+        let why = match op {
+            "profile" => "it returns a Go profile of ovnfs's daemon, which this is not",
+            _ => "no such request",
+        }
+        return Turned { words: [], code: why }
+    }
+    if !f.is_empty() { return bad("not a field of $op here: ${std.text.join(f.keys_view().to_vec(), ", ")}")? }
+    if !after.is_empty() {
+        w.push("--")
+        for a in after { w.push(a.clone()) }
+    }
+    Turned { words: w }
+}
+
+/// Whichever of two names the request used.
+priv fn either(mut f: Map<str, std.json.Value>, one: str, other: str) -> str fails { Refused } {
+    let first = text(mut f, one)?
+    let second = text(mut f, other)?
+    if !first.is_empty() && !second.is_empty() { fail Refused { why: "give $one or $other, not both", exit: 2 } }
+    if first.is_empty() { second } else { first }
+}
+
+priv fn failure(code: str, message: str) -> str {
+    "{\"id\":1,\"error\":{\"code\":\"$code\",\"message\":${std.json.encode(message)}}}"
+}
+
+/// Reads the arguments; no words and no refusal is the stop that keeps mounts.
+priv fn turned_from(op: str, args: str) -> Turned fails { Refused } {
+    let f = fields_of(args)?
+    if op == "stop" && yes(mut f, "keep_mount")? && f.is_empty() { return Turned { words: [] } }
+    verb_for(op, mut f)?
+}
+
+// `run` and `subscribe` answer with many lines. ovnfs publishes no framing for
+// that, so this one is ours: one JSON object per line.
+
+/// Sends what has been added to `file` since `at`, whole lines unless `rest`.
+priv fn pass_on(file: view std.os.Fd, at: u64, name: str, rest: bool) -> u64 needs { Disk, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = std.sys.Fs.size(file)?
+    if size <= at { return at }
+    let fresh = std.bytes.Bytes.new()
+    let got = std.sys.Fs.read_at(file, at, std.num.min(size - at, 65536), mut fresh)?
+    let keep = got
+    if !rest && got < 65536 {
+        while keep > 0 && fresh.view_of()[keep - 1] != '\n' { keep -= 1 }
+    }
+    if keep == 0 { return at }
+    let text = std.text.from_utf8_lossy(fresh.view_of()[0..keep])
+    say("{\"id\":1,\"stream\":{\"$name\":${std.json.encode(text)}}}")?
+    at + keep
+}
+
+/// Passes both on while the command runs, and gives the code it ended with.
+priv fn pass_on_until(mut child: std.sys.IoChild, out: view std.os.Fd, err: view std.os.Fd) -> i32 needs { Disk, std.sys.Stdio } fails { std.sys.IoError } {
+    let out_at: u64 = 0
+    let err_at: u64 = 0
+    while true {
+        let state = child.try_wait()?
+        out_at = pass_on(out, out_at, "stdout", state.is_some())?
+        err_at = pass_on(err, err_at, "stderr", state.is_some())?
+        if state is .Some(exit) {
+            // What is left, if one turn did not take it all.
+            let more = true
+            while more {
+                let before = out_at + err_at
+                out_at = pass_on(out, out_at, "stdout", true)?
+                err_at = pass_on(err, err_at, "stderr", true)?
+                more = out_at + err_at != before
+            }
+            return match exit { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    255
+}
+
+/// `ctl run`: `checkout run`, with what it prints sent as it comes, then the
+/// code it ended with.
+pub fn Places.admin_run(p: Places, args: str) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let asked: Result<Vec<str>, Refused> = try { run_words(args)? }
+    let words = match asked {
+        .Ok(w) => w.clone(),
+        .Err(e) => { say(failure("bad_request", e.why))?; return 2 },
+    }
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "run"] { std.sys.arg(mut cmd, a) }
+    for a in words { std.sys.arg(mut cmd, a.clone()) }
+    let out_path = std.path.join(p.state, "ctl-${Mac.getpid()}.out")
+    let err_path = std.path.join(p.state, "ctl-${Mac.getpid()}.err")
+    write(out_path, "")?
+    write(err_path, "")?
+    defer {
+        let _ = try std.sys.Fs.remove(out_path)
+        let _ = try std.sys.Fs.remove(err_path)
+    }
+    let out = std.sys.Fs.open(out_path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move out)
+    let err = std.sys.Fs.open(err_path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move err)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: out_path.clone(), append: true }, stderr: .File { path: err_path.clone(), append: true }, own_group: false, reset_sigpipe: true })?
+    let ran = try pass_on_until(mut child, out, err)
+    child.abort()
+    let code = ran?
+    say("{\"id\":1,\"ok\":{\"exit\":$code}}")?
+    if code >= 0 && code < 256 { code.to_u8() } else { 255 }
+}
+
+priv fn run_words(args: str) -> Vec<str> fails { Refused } {
+    let f = fields_of(args)?
+    let w: Vec<str> = []
+    option(mut w, "--name", text(mut f, "name")?)
+    option(mut w, "--rev", text(mut f, "rev")?)
+    for t in list(mut f, "take")? { option(mut w, "--take", t) }
+    for r in list(mut f, "rules")? { option(mut w, "--rule", r) }
+    switch(mut w, "--keep", yes(mut f, "keep")?)
+    switch(mut w, "--copy", yes(mut f, "copy")?)
+    switch(mut w, "--lazy", yes(mut f, "lazy")?)
+    let dir = text(mut f, "dir")?
+    let command = list(mut f, "command")?
+    if command.is_empty() { fail Refused { why: "missing field command", exit: 2 } }
+    if !f.is_empty() { fail Refused { why: "not a field of run here: ${std.text.join(f.keys_view().to_vec(), ", ")}", exit: 2 } }
+    option(mut w, "--dir", dir)
+    w.push("--")
+    for a in command { w.push(a.clone()) }
+    w
+}
+
+/// The reply to one request, and the code to exit with.
+pub fn Places.admin(p: Places, op: str, args: str) -> (str, u8) needs { Disk } fails { Refused, std.sys.IoError } {
+    let asked: Result<Turned, Refused> = try { turned_from(op, args)? }
+    let turned = match asked { .Ok(t) => t, .Err(e) => return (failure("bad_request", e.why), 2) }
+    if turned.words.is_empty() && turned.code.is_empty() {
+        // `stop` with `keep_mount`: what is mounted stays, for the next server.
+        p.note_stop()?
+        let _ = p.control("leave")
+        return ("{\"id\":1,\"ok\":{}}", 0)
+    }
+    if !turned.code.is_empty() { return (failure("unsupported", turned.code), 2) }
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "--json"] { std.sys.arg(mut cmd, a) }
+    for a in turned.words { std.sys.arg(mut cmd, a.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let done = std.sys.Process.run_status(cmd)?
+    let out = std.text.trim(done.stdout)
+    let said = std.text.trim(done.stderr)
+    let ok = done.status is .Code(code) && code == 0
+    // A verb that says no and why, in JSON, such as an apply that conflicts,
+    // has answered; one that only complains has failed.
+    if !ok && !out.starts_with("{") {
+        let why: str = said.strip_prefix("checkout: ") ?? said
+        if why.starts_with("conflict: ") { return (failure("conflict", why[10..why.len()].clone()), 1) }
+        return (failure("failed", why), 1)
+    }
+    // A patch is text, not JSON.
+    let body = if out.is_empty() { "{}" } else if op == "diff" && !out.starts_with("{") { "{\"patch\":${std.json.encode(done.stdout.clone())}}" } else { out.clone() }
+    ("{\"id\":1,\"ok\":$body}", if ok { 0 } else { 1 })
+}

@@ -92,7 +92,11 @@ priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fai
 
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
-    if start_alias(args) is .Some(words) { return Start { words: words.clone() } }
+    if start_alias(args) is .Some(words) {
+        // The person asked for `find` itself, so it is offered.
+        let env: Vec<(str, str)> = if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { [("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")] } else { [] }
+        return Start { words: words.clone(), env }
+    }
     if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]

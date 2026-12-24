@@ -32,6 +32,8 @@ pub struct Full {
     pub sought: str = ""
     /// The row the search stands on.
     pub found: u64 = 0
+    /// Where the window was when the search began.
+    pub back: u64 = 0
     /// The ends of what is marked, each as a row of the talk and a column.
     pub from_row: u64 = 0
     pub from_col: u64 = 0
@@ -39,6 +41,11 @@ pub struct Full {
     pub to_col: u64 = 0
     pub marking: bool = false
     pub marked: bool = false
+    /// Presses at one place in quick succession: two take the word, three the row.
+    pub clicks: u64 = 0
+    pub clicked: i64 = 0
+    pub press_row: u64 = 0
+    pub press_col: u64 = 0
     /// The rows of the talk as they were laid out last, and the first shown.
     pub rows: Vec<str> = []
     pub top: u64 = 0
@@ -50,6 +57,31 @@ pub struct Full {
     pub hints: Vec<str> = []
     /// The address the person chose, or `all` for the list of them.
     pub chosen: str = ""
+    /// The bytes of a key, and the action of omp it stands for.
+    pub keys: Vec<(str, str)> = []
+}
+
+/// The actions of the window, with the chords they have without a word from
+/// the person.
+pub const FULL_KEYS: [(str, str); 21] = [
+    ("app.transcript.pageUp", "pageup"), ("app.transcript.pageDown", "pagedown"),
+    ("app.transcript.top", "ctrl+home"), ("app.transcript.bottom", "ctrl+end"),
+    ("app.transcript.lineUp", "ctrl+up ctrl+shift+up"), ("app.transcript.lineDown", "ctrl+down ctrl+shift+down"),
+    ("app.transcript.halfPageUp", ""), ("app.transcript.halfPageDown", ""),
+    ("app.transcript.previousPrompt", "alt+pageup"), ("app.transcript.nextPrompt", "alt+pagedown"),
+    ("app.transcript.search", "alt+/"), ("app.transcript.selectLeft", ""),
+    ("app.transcript.selectRight", ""), ("app.transcript.selectUp", ""),
+    ("app.transcript.selectDown", ""), ("app.transcript.selectLineStart", ""),
+    ("app.transcript.selectLineEnd", ""), ("app.transcript.clearSelection", ""),
+    ("app.transcript.copySelection", "alt+c"), ("app.links.hint", "alt+o"),
+    ("app.tools.expand", "ctrl+o"),
+]
+
+/// Those keys as they are without a `keybindings.yml`; Ctrl-T folds thoughts.
+priv fn full_keys() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("\u{14}", "app.thinking.toggle")]
+    for a in FULL_KEYS { for chord in std.text.split(a.1, " ") { if !chord.is_empty() { for b in chord_bytes(chord) { out.push((b.clone(), a.0.clone())) } } } }
+    out
 }
 
 /// A switch of `tui` that is on unless turned off.
@@ -58,7 +90,7 @@ priv fn tui_yes(s: Settings, key: str) -> bool { if s.value("tui", key) is .Some
 pub fn full_of(s: Settings, desk: str) -> Full fails { Failed } {
     let screen = s.word("", "tui", "screen", "inline")
     if screen != "inline" && screen != "fullscreen" { fail Failed { why: "tui.screen is inline or fullscreen" } }
-    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: std.num.max(s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), 1), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript") }
+    Full { on: screen == "fullscreen", log: std.path.join(desk, "transcript"), wheel: std.num.max(s.number(-1.0, "tui", "wheelLines", 3.0).to_u64(), 1), bar: tui_yes(s, "scrollbar"), copies: tui_yes(s, "copyOnSelect"), mouse: tui_yes(s, "fullscreenMouse"), prints: tui_yes(s, "exitTranscript"), keys: full_keys() }
 }
 
 /// Takes the other screen; again after anything that gave it back.
@@ -270,12 +302,35 @@ priv fn Full.go(mut f: Full, by: u64, up: bool) {
     f.up = if up { f.up + by } else if f.up > by { f.up - by } else { 0 }
     let most = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
     f.up = std.num.min(f.up, most)
+    // Keys that come together are all taken before the next drawing.
+    f.top = most - f.up
+}
+
+/// Moves the far end of the mark by rows and columns; the first key marks the
+/// top row of the window.
+priv fn Full.select(mut f: Full, rows: i64, cols: i64) {
+    if f.rows.is_empty() { return }
+    if !f.marked {
+        f.from_row = f.top
+        f.from_col = 0
+        f.to_row = f.top
+        f.to_col = 0
+        f.marked = true
+        if rows == 0 && cols == 1 { return }
+    }
+    f.to_row = std.num.min(std.num.max(f.to_row.to_i64() + rows, 0).to_u64(), f.rows.len() - 1)
+    let width = std.text.str_width(std.text.trim_end(bare(f.rows[f.to_row])))
+    let last = if width > 0 { width - 1 } else { 0 }
+    f.to_col = std.num.min(std.num.max(f.to_col.to_i64() + cols, 0).to_u64(), last)
+    if f.to_row < f.top { f.show(f.to_row) }
+    else if f.to_row >= f.top + f.high && f.to_row + 1 >= f.high { f.show(f.to_row + 1 - f.high) }
 }
 
 /// Brings a row of the talk into the window.
 priv fn Full.show(mut f: Full, r: u64) {
     let most = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
-    let top = std.num.min(r, most)
+    // Two rows below the top: the next frame may be a row or two lower, for a note.
+    let top = std.num.min(if r > 2 { r - 2 } else { 0 }, most)
     f.up = most - top
     f.top = top
 }
@@ -288,7 +343,16 @@ priv fn Full.seek(mut f: Full, from: u64) -> str {
         let k = if pass == 0 { std.num.min(from, f.rows.len()) } else { f.rows.len() }
         while k > 0 {
             k -= 1
-            if bare(f.rows[k]).contains(f.sought) { f.show(k); f.found = k; return "search: ${f.sought} (Enter: the one above, Esc: done)" }
+            if bare(f.rows[k]).contains(f.sought) { f.show(k); f.found = k; return "search: ${f.sought} (Enter: the one above, Esc: back)" }
+        }
+    }
+    "search: ${f.sought} (not found)"
+}
+
+priv fn Full.seek_below(mut f: Full, from: u64) -> str {
+    for pass in 0..2 {
+        for k in (if pass == 0 { std.num.min(from + 1, f.rows.len()) } else { 0 })..f.rows.len() {
+            if bare(f.rows[k]).contains(f.sought) { f.show(k); f.found = k; return "search: ${f.sought} (Shift-Enter: the one below, Esc: back)" }
         }
     }
     "search: ${f.sought} (not found)"
@@ -298,18 +362,55 @@ priv fn Full.seek(mut f: Full, from: u64) -> str {
 priv fn Full.asked(mut f: Full, above: bool) {
     let k = f.top
     while true {
-        if above { if k == 0 { return }; k -= 1 } else { k += 1; if k >= f.rows.len() { f.up = 0; return } }
+        if above { if k == 0 { return }; k -= 1 } else { k += 1; if k >= f.rows.len() { f.go(f.rows.len(), false); return } }
         if bare(f.rows[k]).starts_with("› ") { f.show(k); return }
     }
 }
 
+/// The columns of the word at a column of a row, or none on a blank.
+priv fn word_at(row: str, col: u64) -> (u64, u64) {
+    let text = bare(row)
+    let from: u64 = 0
+    let at: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        let j = char_end(text, k)
+        let next = at + std.text.str_width(text[k..j])
+        if " \t()[]{}<>\"'`,;:|│┃".contains(text[k..j]) {
+            if at > col { return (from, at) }
+            if next > col { return (col, col) }
+            from = next
+        }
+        at = next
+        k = j
+    }
+    if at > col { (from, at) } else { (col, col) }
+}
+
 /// A press, a drag or a release at a column and row of the screen.
-priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -> str {
+priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -> str needs { std.sys.Clock } {
     if button == 64 || button == 65 { f.go(f.wheel, button == 64); return "" }
     if button != 0 && button != 32 { return "" }
     let row = f.top + std.num.min(if y > 0 { y - 1 } else { 0 }, f.high - 1)
     let col = if x > 0 { x - 1 } else { 0 }
     if button == 0 && !released {
+        let now = std.sys.Clock.wall().ns
+        f.clicks = if now - f.clicked < 500_000_000 && row == f.press_row && col == f.press_col && f.clicks < 3 { f.clicks + 1 } else { 1 }
+        f.clicked = now
+        f.press_row = row
+        f.press_col = col
+        if f.clicks > 1 && row < f.rows.len() {
+            let whole: str = std.text.trim_end(bare(f.rows[row]))
+            let span: (u64, u64) = if f.clicks == 2 { word_at(f.rows[row], col) } else { (0, std.text.str_width(whole)) }
+            if span.1 <= span.0 { return "" }
+            f.from_row = row
+            f.from_col = span.0
+            f.to_row = row
+            f.to_col = span.1 - 1
+            f.marking = false
+            f.marked = true
+            return if f.copies { f.yank() } else { "" }
+        }
         f.from_row = row
         f.from_col = col
         f.to_row = row
@@ -336,7 +437,7 @@ priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -
 
 /// Takes the keys that move the window from what was typed, and gives back the
 /// rest, which is for the prompt. `note` gets what there is to say.
-pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> {
+pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std.sys.Clock } {
     let text = std.text.from_utf8_lossy(typed)
     let rest: str = ""
     let k: u64 = 0
@@ -354,35 +455,50 @@ pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> {
             continue
         }
         if f.searching {
-            if key == "\u{1b}" { f.searching = false; f.sought = ""; note = "" }
+            // Esc goes back, Ctrl-Enter stays at the match, Shift-Enter steps down.
+            if key == "\u{1b}" { f.searching = false; f.sought = ""; note = ""; f.up = f.back }
+            else if key == "\u{1b}[13;5u" { f.searching = false; f.sought = ""; note = "" }
+            else if key == "\u{1b}[13;2u" { note = f.seek_below(f.found) }
             else if key == "\r" { note = f.seek(f.found) }
             else if key == "\u{7f}" { f.sought = drop_last(f.sought); note = f.seek(f.rows.len()) }
             else if key.byte(0) >= 32 { f.sought.push(key); note = f.seek(f.rows.len()) }
             continue
         }
+        let action: str = ""
+        for k in f.keys { if k.0 == key { action = k.1.clone() } }
         if f.hinting {
             f.hinting = false
             note = ""
-            if key == "\u{1b}o" || key == "\u{1b}[5~" { f.chosen = "all" }
+            if action == "app.links.hint" || action == "app.transcript.pageUp" { f.chosen = "all" }
             else if key.len() == 1 && key.byte(0) >= 97 && (key.byte(0) - 97).to_u64() < f.hints.len() { f.chosen = f.hints[(key.byte(0) - 97).to_u64()].clone() }
             continue
         }
         let page = if f.high > 1 { f.high - 1 } else { 1 }
-        match key {
-            "\u{1b}[5~" => f.go(page, true),
-            "\u{1b}[6~" => f.go(page, false),
-            "\u{1b}[1;5H" => f.go(f.rows.len(), true),
-            "\u{1b}[1;5F" => f.up = 0,
-            "\u{1b}[1;5A" | "\u{1b}[1;6A" => f.go(1, true),
-            "\u{1b}[1;5B" | "\u{1b}[1;6B" => f.go(1, false),
-            "\u{1b}[5;3~" => f.asked(true),
-            "\u{1b}[6;3~" => f.asked(false),
-            "\u{1b}/" => { f.searching = true; f.marked = false; f.sought = ""; f.found = f.rows.len(); note = "search: " },
-            "\u{1b}o" => { f.hinting = true; note = "a letter opens its link; Alt-O again lists all, Esc leaves" },
-            "\u{f}" => f.cards = !f.cards,
-            "\u{14}" => f.thoughts = !f.thoughts,
-            // Alt-C copies what is marked.
-            "\u{1b}c" => if f.marked { note = f.yank() } else { rest.push(key) },
+        let half = std.num.max(f.high / 2, 1)
+        match action {
+            "app.transcript.pageUp" => f.go(page, true),
+            "app.transcript.pageDown" => f.go(page, false),
+            "app.transcript.halfPageUp" => f.go(half, true),
+            "app.transcript.halfPageDown" => f.go(half, false),
+            "app.transcript.top" => f.go(f.rows.len(), true),
+            "app.transcript.bottom" => { f.go(f.rows.len(), false); f.marked = false },
+            "app.transcript.lineUp" => f.go(1, true),
+            "app.transcript.lineDown" => f.go(1, false),
+            "app.transcript.previousPrompt" => f.asked(true),
+            "app.transcript.nextPrompt" => f.asked(false),
+            "app.transcript.search" => { f.searching = true; f.marked = false; f.sought = ""; f.found = f.rows.len(); f.back = f.up; note = "search: " },
+            "app.transcript.selectLeft" => f.select(0, -1),
+            "app.transcript.selectRight" => f.select(0, 1),
+            "app.transcript.selectUp" => f.select(-1, 0),
+            "app.transcript.selectDown" => f.select(1, 0),
+            "app.transcript.selectLineStart" => f.select(0, -100_000),
+            "app.transcript.selectLineEnd" => f.select(0, 100_000),
+            "app.transcript.clearSelection" => f.marked = false,
+            "app.links.hint" => { f.hinting = true; note = "a letter opens its link; the same key lists all, Esc leaves" },
+            "app.tools.expand" => f.cards = !f.cards,
+            "app.thinking.toggle" => f.thoughts = !f.thoughts,
+            // With nothing marked the key is the prompt's.
+            "app.transcript.copySelection" => if f.marked { note = f.yank() } else { rest.push(key) },
             _ => rest.push(key),
         }
     }
