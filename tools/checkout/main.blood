@@ -31,7 +31,11 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     let p = places(c.mount, c.state)?
     match c.command {
         .Version => {},
-        .Serve { action } => { return p.serve_command(action, c.json)? },
+        .Serve { action, memory } => {
+            let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
+            return p.serve_command(action, limit, c.json)?
+        },
+        .Ctl { op, arg } => say(p.ctl(op, arg)?)?,
         .Mount { what, dir } => say(p.mount(what, dir)?)?,
         .Unmount { dir } => p.unmount(dir)?,
         .Subscribe => p.subscribe()?,
@@ -111,14 +115,14 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let made = p.fork(r, name, at)?
             say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
         },
-        .Run { dir, rev, with, name, take, rule, keep, on, words } => {
+        .Run { dir, rev, with, name, take, rule, keep, on, lazy, words } => {
             if words.is_empty() { fail Refused { why: "say what to run: checkout run -- COMMAND" } }
             // From here on, being stopped must not leave the checkout behind.
             let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
             defer { let _ = try std.sys.Signals.close(move watch) }
             let made = match p.linked(dir)? {
                 .Some(found) => p.open_linked(found.0, found.1, name.clone())?,
-                .None => p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone() })?.record,
+                .None => p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone(), lazy })?.record,
             }
             if on is .Some(host) { return p.run_on(made, host, words, keep, watch)? }
             let code = try attend(words, made.path, watch)

@@ -96,6 +96,8 @@ pub enum Command {
         keep: bool,
         @cli.Command(help: "Run it on another machine, over ssh", value_name: "HOST")
         on: Option<str>,
+        /// Run it in a mounted checkout, as `new --lazy` makes.
+        lazy: bool,
         @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
         words: Vec<str>,
     },
@@ -224,6 +226,15 @@ pub enum Command {
     Serve {
         @cli.Command(positional: true, default: "status", value_name: "start|stop|status|logs")
         action: str,
+        @cli.Command(help: "Most to keep in memory of what was read, such as 64M", value_name: "SIZE")
+        memory: Option<str>,
+    },
+    /// Send one request to the running server and print its answer.
+    Ctl {
+        @cli.Command(positional: true, value_name: "status|limit|drop|stop")
+        op: str,
+        @cli.Command(positional: true)
+        arg: Option<str>,
     },
     /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.
     Mount {

@@ -271,10 +271,20 @@ SetEnv PATH=${path} CHECKOUTS_DIR=${far}/agent-checkouts CHECKOUTS_STATE=${far}/
   LogLevel ERROR
 `;
   writeFileSync(join(dir, "ssh_config"), client("box", port) + client("down", 1));
-  writeFileSync(join(l.root, "bin/ssh"), `#!/bin/sh\nexec /usr/bin/ssh -F ${dir}/ssh_config "$@"\n`, {
-    mode: 0o755,
-  });
-  const sshd = spawn("/usr/sbin/sshd", ["-D", "-f", join(dir, "sshd_config"), "-E", join(dir, "log")]);
+  writeFileSync(
+    join(l.root, "bin/ssh"),
+    `#!/bin/sh\nexec /usr/bin/ssh -F ${dir}/ssh_config "$@"\n`,
+    {
+      mode: 0o755,
+    },
+  );
+  const sshd = spawn("/usr/sbin/sshd", [
+    "-D",
+    "-f",
+    join(dir, "sshd_config"),
+    "-E",
+    join(dir, "log"),
+  ]);
   l.cleanup.push(() => sshd.kill());
   l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
   /** A path on the other machine. */
@@ -354,4 +364,46 @@ test("attach --lazy mounts a checkout on the other machine until it is stopped",
   child.stdin.end();
   assert.equal(await ended, 0);
   assert.ok(!mountTable().includes(l.far("seen")));
+});
+
+test("ctl talks to the server, and its memory limit holds", (t) => {
+  const l = mounts(t, { ...FILES, big: "x".repeat(300000) });
+  assert.equal(l.run("ctl", "status").status, 1);
+  l.ok("serve", "start", "--memory", "100K");
+  const status = () => JSON.parse(l.ok("ctl", "status"));
+  assert.equal(status().limit, 102400);
+  l.ok("new", ".", "--name", "c", "--lazy");
+  assert.equal(readFileSync(join(l.work, "big"), "utf8").length, 300000);
+  assert.ok(status().cached <= 102400, "a file over the limit is not kept");
+  l.ok("ctl", "limit", "2M");
+  assert.equal(status().limit, 2097152);
+  assert.equal(readFileSync(join(l.work, "d/b"), "utf8"), "two\n");
+  assert.ok(status().cached > 0);
+  l.ok("ctl", "limit", "0");
+  assert.equal(status().cached, 0);
+  assert.equal(l.run("ctl", "nonsense").status, 2);
+  const before = status().pid;
+  l.ok("serve", "restart");
+  assert.notEqual(status().pid, before);
+  l.env.CHECKOUTS_MEMORY = "3M";
+  l.ok("serve", "restart");
+  assert.equal(status().limit, 3145728);
+});
+
+test("run --lazy runs a command in a mounted checkout and removes it", (t) => {
+  const l = mounts(t);
+  const out = l.ok(
+    "run",
+    "--lazy",
+    "--",
+    "sh",
+    "-c",
+    '/sbin/mount | grep " on $PWD " && cat d/b && echo x > new',
+  );
+  assert.match(out, /\(nfs.*\ntwo$/s);
+  assert.ok(!mountTable().includes(l.root));
+  assert.deepEqual(
+    readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
+    [],
+  );
 });

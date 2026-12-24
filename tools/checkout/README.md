@@ -137,7 +137,14 @@ Mac. `attach --lazy` (below) reads over the connection instead.
 `serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
-`serve stop` unmounts everything first. `--json` works on `start` and `status`.
+`serve stop` unmounts everything first, and `serve restart` starts it anew.
+`--json` works on `start` and `status`.
+
+    checkout ctl status|limit 64M|drop NAME|stop     one request to the server
+    checkout serve start --memory 1G
+
+The server keeps in memory what it read from Git, at most 256M: `--memory`,
+`CHECKOUTS_MEMORY` or a `memory:` line in the settings file change that.
 
 - Another user of this Mac can reach the port, but not mount or read: `mount`
   leaves a one-time ticket in the state folder, and file handles hold a number
@@ -151,6 +158,7 @@ macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 ## Lazy checkouts
 
     checkout new . --name big --lazy
+    checkout run --lazy -- npm test
 
 `new --lazy` gives a mounted checkout without copying the source's files. It
 takes a Git tree of the folder as it is, which reads only what changed since
@@ -222,7 +230,6 @@ are.
 - A mesh of machines and its relay: `link` and `send` need only `ssh`.
 - `share`, and serving over SMB (NFS does what a Mac needs). A VM can be given
   the checkout's folder (`tools/microvm`).
-- `restart`, `ctl` and the server's memory settings.
 - FUSE and WinFsp: a Mac has neither, so these stay open.
 - `update`: there are no releases to fetch. Build it again.
 - Linux and Windows: copies are macOS `clonefile`.

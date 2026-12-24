@@ -1,6 +1,11 @@
 namespace checkout
 
-pub struct Places { pub work: str, pub state: str }
+pub struct Places {
+    pub work: str
+    pub state: str
+    /// Most bytes the server keeps of what was read.
+    pub memory: u64
+}
 
 /// Where checkouts and our records are kept. An option wins over the
 /// environment (`CHECKOUTS_DIR`, `CHECKOUTS_STATE`), which wins over the
@@ -9,33 +14,49 @@ pub fn places(mount: Option<str>, records: Option<str>) -> Places needs { Disk }
     let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
     let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
     let set = settings(home)?
+    let memory = match env_or("CHECKOUTS_MEMORY", set.2) { .Some(text) => size_of(text)?, .None => 268435456 }
     let p = Places {
+        memory,
         work: match mount { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_DIR") ?? set.0 ?? std.path.join(home, "agent-checkouts") },
         state: match records { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_STATE") ?? set.1 ?? std.path.join(state, "checkouts") },
     }
     folder(p.work)?
     folder(p.state)?
-    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)? } } catch {
+    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)?, memory } } catch {
         std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${p.work}: ${kind.message()}" },
     }
 }
 
-/// `mount:` and `state:` from `~/.config/checkouts/settings`, where one is set.
-priv fn settings(home: str) -> (Option<str>, Option<str>) needs { Disk } fails { Refused } {
+priv fn env_or(name: str, set: Option<str>) -> Option<str> needs { Disk } {
+    match std.sys.Env.var(name) { .Some(v) => .Some(v.clone()), .None => set.clone() }
+}
+
+/// A number of bytes, with `K`, `M` or `G` after it if that is shorter.
+pub fn size_of(text: str) -> u64 fails { Refused } {
+    let unit: u64 = if text.ends_with("K") { 1024 } else if text.ends_with("M") { 1048576 } else if text.ends_with("G") { 1073741824 } else { 1 }
+    let digits = if unit == 1 { text.clone() } else { text[0..text.len() - 1].clone() }
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    match n { .Some(v) => v * unit, .None => fail Refused { why: "not a size: $text" } }
+}
+
+/// `mount:`, `state:` and `memory:` from `~/.config/checkouts/settings`, where one is set.
+priv fn settings(home: str) -> (Option<str>, Option<str>, Option<str>) needs { Disk } fails { Refused } {
     let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
     let file = std.path.join(base, "checkouts/settings")
     let mount: Option<str> = .None
     let state: Option<str> = .None
-    if kind_of(file) is .None { return (mount, state) }
+    let memory: Option<str> = .None
+    if kind_of(file) is .None { return (mount, state, memory) }
     for line in std.text.lines(read(file)?) {
         let text = std.text.trim(line)
         if text.is_empty() || text.starts_with("#") { continue }
         let key = std.text.split(text, ":")[0].clone()
-        if key.len() == text.len() || (key != "mount" && key != "state") { fail Refused { why: "$file: not a setting: $text" } }
+        if key.len() == text.len() || (key != "mount" && key != "state" && key != "memory") { fail Refused { why: "$file: not a setting: $text" } }
         let value = std.text.trim(text[key.len() + 1..text.len()])
+        if key == "memory" { memory = .Some(value); continue }
         if value.starts_with("~/") { value = std.path.join(home, value[2..value.len()].clone()) }
         if !value.starts_with("/") { fail Refused { why: "$file: $key needs a full path" } }
         if key == "mount" { mount = .Some(value) } else { state = .Some(value) }
     }
-    (mount, state)
+    (mount, state, memory)
 }
