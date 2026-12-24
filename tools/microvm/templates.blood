@@ -83,7 +83,7 @@ pub fn template_info(name: str) -> Template needs { Stay } {
 pub fn note_template(name: str, t: Template) needs { Stay } fails { Refused, std.sys.IoError } {
     if !good_name(name) { fail Refused { why: "a template name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
     if !there(templates()) { std.sys.Fs.make_dir_all(main_home())?; std.sys.Fs.create_dir_mode(templates(), 448)? }
-    std.sys.Fs.write_atomic(std.path.join(templates(), "$name.json"), std.bytes.of_str(std.json.encode(t)))?
+    note_shared("templates/$name.json", std.json.encode(t))?
 }
 
 pub fn note_spawn(name: str) needs { Stay } {
@@ -158,7 +158,7 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
     if there(named(images(), name)?) { remove_image(name)? }
     if there(named(snapshots(), name)?) { forget(name)? }
     let info = std.path.join(templates(), "$name.json")
-    if there(info) { std.sys.Fs.remove(info)? }
+    if there(info) { remove_shared("templates/$name.json")? }
     // Its builds go with it: their recipes, logs and the files sent for them.
     for e in std.sys.Fs.list(builds()) ?? [] {
         let made: Option<Built> = try built(e.name)

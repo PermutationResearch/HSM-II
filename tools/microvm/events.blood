@@ -60,6 +60,7 @@ pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } 
     let path = events_file()
     if !there(path) { make_file(path) }
     append_line(path, std.json.encode(e))
+    share_event(e)
     for h in hooks() {
         if h.enabled && (h.events.is_empty() || h.events.contains(kind)) { send_to_hook(e.id, h.id) }
     }
@@ -72,6 +73,19 @@ pub fn events_of(machine: str) -> Vec<Event> needs { Stay } {
         let made = try std.json.decode<Event>(l)
         if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) { out.push(e.clone()) }
     }
+    // What other servers of a cluster told of. A member may write one twice.
+    let theirs = lines_in(std.path.join(home(), "events-shared.jsonl"))
+    if theirs.is_empty() { return out }
+    let have: std.Map<str, bool> = std.Map.new()
+    for e in out { have.insert(e.id.clone(), true) }
+    for l in theirs {
+        let made = try std.json.decode<Event>(l)
+        if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) && have.get_cloned(e.id) is .None {
+            have.insert(e.id.clone(), true)
+            out.push(e.clone())
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
     out
 }
 

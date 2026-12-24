@@ -40,9 +40,9 @@ pub fn users() -> Vec<User> needs { std.sys.Fs, std.sys.Env } {
     match made { .Ok(u) => u.clone(), .Err(_) => [] }
 }
 
-priv fn note_users(all: Vec<User>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn note_users(all: Vec<User>) needs { Stay } fails { Refused, std.sys.IoError } {
     std.sys.Fs.make_dir_all(main_home())?
-    note_private(users_file(), std.json.encode(all))?
+    note_shared("users.json", std.json.encode(all))?
 }
 
 priv fn password_hash(password: str, salt: str) -> str fails { Refused } {

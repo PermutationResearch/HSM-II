@@ -466,6 +466,48 @@ await step(
   },
 );
 
+const cli = (one, ...words) =>
+  execFileSync(bin, words, { env: { ...process.env, MICROVM_HOME: one.home } })
+    .toString()
+    .trim();
+
+await step("teams, keys, templates and events made on one server are on all", async () => {
+  await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
+  // Keys enough that their file is larger than one value of the store.
+  const team = cli(n2, "team", "create", "blue");
+  for (let i = 0; i < 60; i++) cli(n2, "team", "key", team, `many-${i}`);
+  const key = { "X-API-KEY": cli(n2, "team", "key", team, "first") };
+  const listed = (one, headers) => call(one, "GET", "/sandboxes", headers);
+  await until("the key on another", async () => (await listed(n3, key)).status === 200);
+  assert(statSync(`${n3.home}/keys.json`).size > 16_384, "the keys fit in one value");
+  assert((await listed(n1, { "X-API-KEY": "e2b_nobody" })).status === 401, "any key opens");
+  const made = await call(n1, "POST", "/v3/templates", user, { name: "shared-one" });
+  assert(made.status === 202, `${made.status} ${made.text}`);
+  await until("the template on another", async () =>
+    (await call(n3, "GET", "/templates", user)).text.includes("shared-one"),
+  );
+  const box = (await create(n2)).json.sandboxID;
+  await until("its event on every server", async () => {
+    for (const one of [n1, n2, n3]) {
+      const said = (await call(one, "GET", `/events/sandboxes/${box}`)).text;
+      if (!said.includes("lifecycle.created")) return false;
+    }
+    return true;
+  });
+  assert((await call(n1, "DELETE", `/sandboxes/${box}`)).status === 204, "not removed");
+
+  const leader = nodes.get(await leaderSeenBy(n1));
+  const [one, two] = [n1, n2, n3].filter((x) => x !== leader);
+  kill(leader);
+  await until("the key without the leader", async () => (await listed(one, key)).status === 200);
+  const late = await until("a key is made", () => ({
+    "X-API-KEY": cli(one, "team", "key", team, "late"),
+  }));
+  await until("the late key on another", async () => (await listed(two, late)).status === 200);
+  start(leader);
+  await until("the returned one knows it", async () => (await listed(leader, late)).status === 200);
+});
+
 await step("a member that is cut off refuses writes, and catches up when it is back", async () => {
   await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
   const cut = [n1, n2, n3].find((x) => x.name !== "n1") && nodes.get(await leaderSeenBy(n1));

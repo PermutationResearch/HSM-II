@@ -447,9 +447,14 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   disk of its own stays.
 - A node that is not heard for some seconds has its sandboxes given up (the
   event's reason is `orphaned`), and ends them when it returns.
-- Sandboxes and routes are shared. Teams, keys, templates, events and saved
-  snapshots stay on the server that has them; only the operator's key works on
-  all of them. A template that is a snapshot runs where it was saved.
+- Sandboxes, routes, teams, their keys, users and what is known of templates are
+  in the store, and each member writes them to its own folder. Changing them
+  needs a majority; two changes of one file at once refuse the later one. Events
+  are there for a week; each server keeps its own for good.
+- Secrets, webhooks, volumes, refresh tokens, template builds and their logs,
+  and saved snapshots stay on the server that has them. A template that is a
+  snapshot runs where it was saved. A deleted team's sandboxes on other servers
+  are not stopped.
 - Members' messages are signed with the secret, and requests between servers
   carry a proof made from it, but nothing is encrypted: use a private network or
   a tunnel.

@@ -59,9 +59,9 @@ pub fn team_of(id: str) -> Team needs { std.sys.Fs, std.sys.Env } {
     Team { id: "local", name: "local" }
 }
 
-priv fn note_teams(all: Vec<Team>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn note_teams(all: Vec<Team>) needs { Stay } fails { Refused, std.sys.IoError } {
     std.sys.Fs.make_dir_all(main_home())?
-    note_private(teams_file(), std.json.encode(all))?
+    note_shared("teams.json", std.json.encode(all))?
 }
 
 pub fn add_team(name: str, most: u64) -> Team needs { Stay } fails { Refused, std.sys.IoError } {

@@ -42,7 +42,7 @@ pub fn keys() -> Vec<Key> needs { Stay } {
 pub fn drop_keys_of(team: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let kept: Vec<Key> = []
     for k in all_keys() { if k.team != team { kept.push(k.clone()) } }
-    note_private(keys_file(), std.json.encode(kept))?
+    note_shared("keys.json", std.json.encode(kept))?
 }
 
 /// A new key, which is returned once and never again.
@@ -57,7 +57,7 @@ pub fn add_key(name: str) -> (Key, str) needs { Stay } fails { Refused, std.sys.
     let all = all_keys()
     all.push(k.clone())
     if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
-    note_private(keys_file(), std.json.encode(all))?
+    note_shared("keys.json", std.json.encode(all))?
     (k, value)
 }
 
@@ -72,5 +72,5 @@ pub fn change_key(id: str, name: Option<str>) needs { Stay } fails { Refused, st
         if name is .Some(n) { let new = k.clone(); new.name = n.clone(); all.push(new) }
     }
     if !found { fail Refused { why: "there is no key $id" } }
-    note_private(keys_file(), std.json.encode(all))?
+    note_shared("keys.json", std.json.encode(all))?
 }

@@ -380,6 +380,12 @@ priv fn take_snapshot(mut c: Core, text: str) needs { std.sys.Fs, std.sys.Clock,
         for k in s.kv.keys_view() { if s.kv.get_cloned(k) is .Some(v) { c.kv.insert(k.clone(), v) } }
         c.applied = s.index
         c.commit = std.num.max(c.commit, s.index)
+        // The templates that went while this member was away go from its home.
+        let templates = std.path.join(home_of(c), "templates")
+        for e in std.sys.Fs.list(templates) ?? [] {
+            if c.kv.get_cloned("seeded") is .Some(_) && c.kv.get_cloned("file/templates/${e.name}") is .None { let _ = try std.sys.Fs.remove(std.path.join(templates, e.name)) }
+        }
+        for k in s.kv.keys_view() { mirror(c, k) }
     }
 }
 
@@ -460,6 +466,49 @@ priv fn answer_waiting(mut c: Core, w: Asker, a: Answer) needs { std.sys.Net, st
     }
 }
 
+/// The main home of the server this member belongs to.
+priv fn home_of(c: Core) -> str { c.dir[0..c.dir.len() - "/cluster".len()].clone() }
+
+/// The content that "file/NAME" stands for, from its parts.
+priv fn content_of(c: Core, rel: str, head: str) -> Option<str> {
+    let (n, sum) = parts_of(head)
+    let all: Vec<u8> = []
+    for i in 0..n {
+        let part = c.kv.get_cloned("part/$rel/$sum/$i")?
+        all.push_bytes((std.enc.hex_decode_vec(part.value) ?? return .None).view_of())
+    }
+    .Some(std.text.from_utf8_lossy(all.view_of()))
+}
+
+/// Writes to the server's home what a key of the store says, where it says
+/// something for a file: "file/NAME" is the file, "event/TEAM/ID" a line of the
+/// team's events.
+priv fn mirror(c: Core, key: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let home = home_of(c)
+    if key.starts_with("event/") {
+        let .Some(v) = c.kv.get_cloned(key) else { return }
+        let p = std.text.split_once(key[6..key.len()], "/") ?? std.text.Pair { before: "", after: "" }
+        if !p.before.is_empty() && !good_name(p.before) { return }
+        let dir = if p.before.is_empty() { home.clone() } else { std.path.join(std.path.join(home, "t"), p.before) }
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let path = std.path.join(dir, "events-shared.jsonl")
+        if !there(path) { make_file(path) }
+        append_line(path, v.value)
+        return
+    }
+    if !key.starts_with("file/") { return }
+    let rel = key[5..key.len()].clone()
+    if !replicated(rel) { return }
+    let path = std.path.join(home, rel)
+    let .Some(v) = c.kv.get_cloned(key) else { let _ = try std.sys.Fs.remove(path); return }
+    let .Some(text) = content_of(c, rel, v.value) else { return }
+    if rel.starts_with("templates/") { let _ = try std.sys.Fs.make_dir_all(std.path.join(home, "templates")) }
+    let _ = try { note_private(path, text)?; true } catch { std.sys.IoError { .. } => false }
+    if rel != "teams.json" { return }
+    let made = try std.json.decode<Vec<Team>>(text)
+    if made is .Ok(all) { for t in all { let _ = try std.sys.Fs.make_dir_all(std.path.join(std.path.join(home, "t"), t.id)) } }
+}
+
 /// Applies what a majority holds, and answers who waits for it. `lines` get
 /// their answers from the caller, which owns them.
 priv fn apply(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } {
@@ -467,7 +516,10 @@ priv fn apply(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Cl
         let index = c.applied + 1u64
         let e = c.log[index - c.base - 1u64].clone()
         c.applied = index
+        let key = e.cmd.key.clone()
+        let writes = e.cmd.op == "set" || e.cmd.op == "del"
         let a = apply_one(mut c, index, e.cmd)
+        if a.ok && writes { mirror(c, key) }
         let rest: Vec<Asker> = []
         for w in c.waiting.clone() {
             if w.index != index { rest.push(w.clone()); continue }
