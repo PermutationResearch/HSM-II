@@ -9,6 +9,7 @@ pub struct Paint {
     /// Links are made clickable, and whether a named one still shows its address.
     pub links: bool = false
     pub urls: bool = true
+    pub claimed: Vec<str> = []
     priv rest: str = ""
     priv at: u64 = 0
     /// Where the rows after the first of a paragraph or list item begin.
@@ -101,15 +102,18 @@ pub fn Paint.end(mut p: Paint) -> str {
 /// `[label](address)`: the label, which leads there, and the address unless
 /// the person turned it off where the label can be clicked.
 priv fn Paint.named_link(mut p: Paint, label: str, url: str, mut out: str) {
-    if p.links { out.push(osc_link(url)) }
+    // The terminal opens what is linked: the web, and what a module claims.
+    let scheme = std.text.lower(std.text.split(url, ":")[0])
+    let linked = p.links && (scheme == "http" || scheme == "https" || p.claimed.contains(scheme))
+    if linked { out.push(osc_link(url)) }
     let first = true
     for w in std.text.split(label, " ") {
         if !first { p.spaces += 1 }
         p.word(w.clone(), mut out)
         first = false
     }
-    if p.links { out.push(osc_link("")) }
-    if p.urls || !p.links { p.spaces += 1; p.word("($url)", mut out) }
+    if linked { out.push(osc_link("")) }
+    if p.urls || !linked { p.spaces += 1; p.word("($url)", mut out) }
 }
 
 priv fn Paint.close(mut p: Paint, mut out: str) {

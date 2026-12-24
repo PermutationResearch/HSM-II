@@ -433,3 +433,20 @@ test("in a terminal the tree is searched, labelled and followed", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.deepEqual(contents(l.asked.at(-1)), ["one", "A1", "two", "A2", "three!"]);
 });
+
+test("wait ends when a line is typed, and the line reaches the model", async (t) => {
+  const l = await lab(t, [
+    { calls: [["bash", { command: "sleep 20", background: true }]] },
+    { calls: [["wait", {}]] },
+    { say: "heard" },
+    { say: "ok" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["wait", "hurry up\r"],
+    ["heard", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.asked[2].body.messages.at(-2).content, "Wait interrupted by message.");
+  assert.match(last(l, 2), /hurry up/);
+});

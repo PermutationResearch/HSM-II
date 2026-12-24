@@ -11,6 +11,10 @@ pub struct Helpers {
     pub share: f64 = 0.0
     /// This program, which a helper is another run of.
     pub me: str = ""
+    /// How hard the one who asks thinks.
+    pub think: str = ""
+    /// Generations of helpers below the next one.
+    pub deeper: u64 = 0
 }
 
 pub fn engine_word(e: Engine) -> str { match e { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local", .Acp => "acp" } }

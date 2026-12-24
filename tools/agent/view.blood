@@ -46,6 +46,15 @@ pub struct View {
     /// `tui.hyperlinks` and `tui.showLinkUrl`.
     pub links: bool = false
     pub urls: bool = true
+    /// Schemes an extension claims; their links are clickable too.
+    pub claimed: Vec<str> = []
+    /// `display.toolActivity`: detailed, concise or hidden.
+    pub activity: str = "detailed"
+    /// The full screen as the person has it, during a turn.
+    pub full: Full = Full {}
+    /// How many of the typed keys were looked at for it, and when it was drawn.
+    pub seen: u64 = 0
+    pub shown: i64 = 0
 }
 
 /// Writes down one thing that happened, for others who look on.
@@ -65,6 +74,7 @@ pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { 
     let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
     // The working line is written over, and is no part of the talk.
     if !text.starts_with("\r") { v.note_down(themed) }
+    if v.full.holds() { return }
     let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
@@ -102,7 +112,7 @@ pub fn screen_rows() -> u64 needs { std.sys.Tty } {
 /// Starts on a new answer.
 pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.
-    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls }
+    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls, claimed: v.claimed.clone() }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
     v.last = ""
@@ -172,7 +182,7 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fa
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
-    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls }; v.last = "" }
+    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone() }; v.last = "" }
     v.spoke = true
     v.last.push(text)
     v.say(v.paint.feed(text))?
@@ -203,8 +213,10 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
         return
     }
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
+    if v.activity == "hidden" { return }
     let e = std.json.decode<Seen>(input) ?? Seen {}
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
+    if v.activity == "concise" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
     for l in first_lines(e.new, 12) { v.say("$GREEN  + ${plain(l)}$OFF\n")? }
     if name == "write" { for l in first_lines(e.content, 6) { v.say("$GREEN  + ${plain(l)}$OFF\n")? } }
@@ -233,7 +245,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std
     let bad = text.starts_with("Failed: ")
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
     // The change itself was shown, and what was read is for the model.
-    if !bad && (name == "read" || name == "edit" || name == "write") { return }
+    if v.activity != "detailed" || !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }
     for k in 0..std.num.min(found.hits.len(), 5) {
         let h = found.hits[k].clone()

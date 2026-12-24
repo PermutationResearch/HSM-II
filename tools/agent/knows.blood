@@ -355,7 +355,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
-priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"}}"
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false},\"cache\":{\"warm\":true}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -378,6 +378,9 @@ pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys
 priv fn setting_in(v: std.json.Value, part: str, key: str) -> Option<std.json.Value> {
     if v.get_view(part) is .Some(inner) && inner.get_view(key) is .Some(x) { return .Some(x.to_owned()) }
     if v.get_view(key) is .Some(x) { return .Some(x.to_owned()) }
+    let (other, name) = start_omp_name(part, key)
+    if other == part && name == key { return .None }
+    if v.get_view(other) is .Some(inner) && inner.get_view(name) is .Some(x) { return .Some(x.to_owned()) }
     .None
 }
 

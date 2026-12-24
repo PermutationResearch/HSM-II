@@ -620,10 +620,27 @@ test("files from elsewhere can be taken into a checkout, and stay there", (t) =>
   assert.match(r, /^o\nt\n.*\/work\/r$/);
 });
 
+/** The folder where a checkout's own files are: beside the record if it is
+ * mounted, else the checkout itself. */
+function ownFolder(l, name) {
+  const record = readFileSync(join(l.root, "state", name, "record.json"), "utf8");
+  return JSON.parse(record).lazy
+    ? join(l.root, "state", name, "upper")
+    : join(l.root, "work", name);
+}
+
+/** Leaves the files macOS adds beside others to hold their attributes. */
+function leaveAttributeFiles(l, name) {
+  const dir = ownFolder(l, name);
+  mkdirSync(join(dir, "d"), { recursive: true });
+  for (const p of ["._a", "d/._a"]) writeFileSync(join(dir, p), "attributes");
+}
+
 /** Makes a checkout look as if nobody had worked in it for two days. */
 function age(l, name) {
   const then = new Date(Date.now() - 2 * 86400_000);
-  const dir = join(l.root, "work", name);
+  // Not through a mount: macOS writes `._NAME` files when times are set there.
+  const dir = ownFolder(l, name);
   for (const p of [...readdirSync(dir, { recursive: true }), "."])
     utimesSync(join(dir, p), then, then);
   const record = join(l.root, "state", name, "record.json");
@@ -637,6 +654,13 @@ test("ls picks checkouts by idle time and changes", (t) => {
   const l = lab(t, { "d/a": "a\n" });
   for (const name of ["old", "changed", "fresh"]) l.ok("new", ".", "--name", name);
   writeFileSync(join(l.root, "work/changed/d/a"), "b\n");
+  // Alone they are not work, mounted or not.
+  leaveAttributeFiles(l, "old");
+  l.ok("new", ".", "--name", "copied", "--copy");
+  leaveAttributeFiles(l, "copied");
+  assert.equal(l.ok("diff", "old"), "");
+  assert.equal(l.ok("diff", "copied"), "");
+  l.ok("rm", "copied");
   age(l, "old");
   age(l, "changed");
   const names = (...a) => JSON.parse(l.ok("--json", "ls", ...a)).checkouts.map((c) => c.name);
@@ -655,6 +679,7 @@ test("prune removes what matches, says so first, and keeps unapplied work", (t) 
   writeFileSync(join(l.root, "work/changed/a"), "b\n");
   writeFileSync(join(l.root, "work/saved/a"), "c\n");
   l.ok("snap", "saved");
+  leaveAttributeFiles(l, "old");
   for (const name of ["old", "changed", "saved"]) age(l, name);
   const work = () =>
     readdirSync(join(l.root, "work"))
@@ -934,4 +959,35 @@ test("an edit in the folder does not follow a file to the name the checkout gave
   const before = l.state();
   assert.notEqual(l.run("apply", "c").status, 0);
   assert.deepEqual(l.state(), before);
+});
+
+test("a copy follows the folder's caches where a `cache` rule says so", (t) => {
+  const l = lab(t, { ".gitignore": "node_modules/\ntarget/\n", a: "a\n" });
+  l.put("node_modules/m/old.js", "old");
+  l.put("target/built", "old");
+  l.ok("new", ".", "--name", "kept", "--copy");
+  l.ok(
+    "new",
+    ".",
+    "--name",
+    "c",
+    "--copy",
+    "--rule",
+    "cache node_modules",
+    "--rule",
+    "cache target",
+  );
+  // What an install and a build in the folder leave afterwards.
+  l.put("node_modules/n/new.js", "new");
+  l.put("target/built", "new");
+  const read = (name, path) => {
+    const file = join(l.root, "work", name, path);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  };
+  assert.equal(read("c", "node_modules/n/new.js"), "new");
+  assert.equal(read("c", "target/built"), "new");
+  // Without the rule a copy is as the folder was, as ovnfs's cache paths are.
+  assert.equal(read("kept", "node_modules/n/new.js"), null);
+  assert.equal(read("kept", "node_modules/m/old.js"), "old");
+  assert.equal(read("kept", "target/built"), null);
 });

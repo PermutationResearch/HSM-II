@@ -217,7 +217,10 @@ pub fn shell_here(dir: str, network: Network, command: str, looking: bool) -> u8
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network, log: std.path.join(folder, "log"), looking }
     let words: Vec<str> = if command.is_empty() { ["/bin/bash", "-i"] } else { ["/bin/bash", "-c", command.clone()] }
-    let cmd = s.confined(words, true)
+    // With no terminal of the person's to shield, a Mac does without one: its
+    // `script` fails when a program calls us with a socket for input.
+    let seen = std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)
+    let cmd = s.confined(words, seen || std.os.linux())
     if cmd.env is .Some(e) {
         let env = [x.clone() for x in e if !x.starts_with("TERM=") && !x.starts_with("NO_COLOR=")]
         env.push("TERM=${std.sys.Env.var("TERM") ?? "xterm"}")

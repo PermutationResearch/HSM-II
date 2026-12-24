@@ -148,8 +148,9 @@ Parts of `config.json`, with what is done when they are unset.
 ### Where the defaults differ from omp's
 
 Ours are kept where omp's would spend money or remove a limit unasked, and where
-memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
-`config.json` takes the first three of omp's.
+they keep work apart or remembered, as our tools did before.
+`{"defaults": {"set": "omp"}}` in `config.json` takes all of omp's but the time
+limit of a helper: limits on time and money stay.
 
 | Setting                | omp        | Here             |
 | ---------------------- | ---------- | ---------------- |
@@ -160,6 +161,28 @@ memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+
+### Helpers (`task`)
+
+A helper of `--engine local` works in the loop of a chat: it retries, falls back,
+sums up, and takes rules and advice as a chat does. `task` of `config.json`:
+
+| Key                                                                                                       | What it does                                                                              |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit          |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                    |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off           |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                  |
+
+A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
+can use them.
 
 ### Tools
 
@@ -197,10 +220,21 @@ With `context` the model marks a point before a long search, and goes back to it
 only what it found, or forgets the whole talk but its own summary. This needs a
 server; Claude, codex and omp keep their talk themselves.
 
-`code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
-however it is laid out. `make_speech` reads a text into an audio file. With
-`--web` there are also `github` and `gitlab`, which only look, and
-`make_picture`, from the server in `pictures.url` and `pictures.model`.
+`ast_grep` finds code by its shape and `ast_edit` rewrites it: `log($A, $$$REST)`
+fits a call of `log` whatever its spaces and line breaks. `ast_edit` only shows
+what would change until `resolve` applies it; `reject` drops it. With `ast-grep`
+installed it matches by syntax tree, as omp does; without it, piece by piece.
+
+`eval` takes `py` or `js`; a cell calls the other tools as `tool.NAME(args)`,
+under the same leave as the model has, and `%load`, `%pip install`, `%bun add`
+and `%environment` work as in omp. A kernel sees your variables only when
+`eval.envPassthrough` names them, and never one that names a key.
+
+`find` (with a judge) works in stages: file names, then sketches of passages,
+then the passages in full. In a form of `ask`, `-- words` after an answer keeps a
+note with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
+kitty or iTerm draws the form's pictures from files and `data:` addresses; one
+elsewhere is not fetched.
 
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
@@ -659,16 +693,29 @@ The screen and its keys follow omp's settings of the same names: `statusLine`
 for spelling, emoji, speech, dictation and live voice beside ours. The chat takes
 `--motion`, `--spinner-interval`, `--max-fps`, `--hide-thinking`,
 `--no-extensions`, `--hook` and `--trusted-extension` (only those files load). A
-`keybindings.yml` in our settings folder moves the keys of editing and of our
-commands; it names those it cannot bind.
+`keybindings.yml` in our settings folder moves the keys of editing, of lists and
+questions, and of our commands; it names those it cannot bind.
+
+Out of the box the keys are omp's: words by Alt-Left and Alt-Right, Ctrl-Y and
+Alt-Y put back what was cut, Ctrl-- undoes, Ctrl-] jumps to a letter,
+Alt-Shift-L and Alt-Shift-C copy the line or the draft, Alt-L draws anew, Ctrl-P
+goes to the next model and Alt-M or Alt-P picks one, Shift-Tab changes how much
+to think, Alt-Shift-V pastes the clipboard. Ctrl-Enter or Ctrl-Q during an answer
+queues what you typed, Alt-Up right after takes it back; at a question of leave
+they approve. Alt-H folds a question and Alt-N adds a note to the answer. In
+`/resume`, Delete deletes a chat and Alt-K pins it. A chord a terminal cannot
+tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
 the wheel move the talk, Alt-PgUp and Alt-PgDn go from one of your requests to
-the next, Alt-/ searches, a drag copies (OSC 52; `tui.copyOnSelect`, else
-Alt-C), Ctrl-O shows what the tools answered in full and Ctrl-T the thoughts.
-The talk moves while the prompt waits, not while an answer arrives. Leaving
-Links in answers can be clicked (`tui.hyperlinks`), a named one still showing its
+the next, Alt-/ searches (Enter and Shift-Enter step, Esc goes back, Ctrl-Enter
+stays), a drag copies, two clicks take a word and three a row (OSC 52;
+`tui.copyOnSelect`, else Alt-C), Ctrl-O shows what the tools answered in full
+and Ctrl-T the thoughts. All of this works while an answer arrives too: what you
+look at stays put until Ctrl-End. `keybindings.yml` moves these keys
+(`app.transcript.*`, which also has selection by keys). A question in the middle
+of a turn stays on that screen. Links in answers can be clicked (`tui.hyperlinks`), a named one still showing its
 address unless `tui.showLinkUrl` is off; in fullscreen Alt-O puts a letter on
 each link and a click opens it, and `/links` lists them. Leaving
 writes the talk to the normal screen unless `tui.exitTranscript` is off. However
@@ -1179,8 +1226,8 @@ sorts and labels issues, and reviews pull requests.
 
 All three are off unless you ask for them.
 
-`--helpers 4`, for a run or a chat, gives the model a tool `crew` with which up
-to four other models work for it at once. Some only look; others change files,
+`--helpers 4`, for a run or a chat, gives the model the tools `task` and `crew`
+with which up to four other models work for it at once. Some only look; others change files,
 each in a checkout of its own, which is merged into the folder when its answer is
 taken. A change that no longer fits is not merged, and its checkout stays. A
 quarter of `--budget` is kept for them, and they have no helpers of their own.

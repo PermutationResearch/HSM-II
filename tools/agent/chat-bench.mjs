@@ -14,6 +14,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import "./keychain-bench.mjs";
 
 export const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 
@@ -59,17 +60,27 @@ export async function lab(t, steps) {
       for (const piece of JSON.stringify(args).match(/[^]{1,7}/gu))
         out += send({ tool_calls: [{ index, function: { arguments: piece } }] });
     }
+    // What arrives piece by piece after the rest, to be seen while the answer is
+    // on its way.
+    const late = (step.later ?? []).map((content) => send({ content }));
+    let done = "";
     if (!step.cut)
-      out +=
+      done =
         send(
           {},
           { usage: { prompt_tokens: 100, completion_tokens: 7, prompt_cache_hit_tokens: 60 } },
         ) + "data: [DONE]\n\n";
+    if (late.length) late.push(late.pop() + done);
+    else out += done;
     // Break it in the middle of characters and lines.
     const bytes = Buffer.from(out);
     for (let k = 0; k < bytes.length; k += 37) {
       res.write(bytes.subarray(k, k + 37));
       if (k % 370 === 0) await new Promise((r) => setTimeout(r, 1));
+    }
+    for (const part of late) {
+      await new Promise((r) => setTimeout(r, step.wait ?? 1500));
+      res.write(part);
     }
     if (step.hang) {
       await new Promise((r) => {
@@ -92,6 +103,8 @@ export async function lab(t, steps) {
     AGENT_API_KEY: "k-1",
     CODE_INDEX_DB: join(root, "index.sqlite"),
     TERN_PANE: "",
+    // An Ollama of this computer is not part of the test.
+    OLLAMA_HOST: "127.0.0.1:9",
     HSM_COMPANY_OS_NATIVE_GUARD_HOOK: "",
   };
   const words = (...more) => [
@@ -156,11 +169,13 @@ import fcntl,json,os,pty,select,struct,sys,termios,time
 keys=json.loads(sys.argv[1]);pid,fd=pty.fork()
 if pid==0: os.execv(sys.argv[2],sys.argv[2:])
 fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,60,0,0))
-seen=b"";since=0;end=time.time()+25
+seen=b"";since=0;end=time.time()+25;due=None
 while time.time()<end:
     at=seen.find(keys[0][0].encode(),since) if keys else -1
-    if at>=0:
-        since=at+len(keys[0][0].encode());time.sleep(.15);os.write(fd,keys.pop(0)[1].encode())
+    if at>=0 and due is None:
+        since=at+len(keys[0][0].encode());due=time.time()+(keys[0][2] if len(keys[0])>2 else .15)
+    if due is not None and time.time()>=due:
+        os.write(fd,keys.pop(0)[1].encode());due=None
     if select.select([fd],[],[],.05)[0]:
         try: d=os.read(fd,65536)
         except OSError: d=b""

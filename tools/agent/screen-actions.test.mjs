@@ -1,0 +1,213 @@
+// omp's key actions with the chords they have out of the box, through a real
+// terminal. The clipboard tools are stand-ins.
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { lab } from "./chat-bench.mjs";
+
+const PROMPT = "› ";
+const ESC = String.fromCharCode(27);
+const ctrl = (code) => String.fromCharCode(code);
+const WORD_BACK = ctrl(23);
+const [LINE_START, LINE_END, YANK, UNDO, REDO, JUMP] = [1, 5, 25, 31, 30, 29].map(ctrl);
+const NEW_LINE = "\n";
+const CTRL_ENTER = ESC + "[13;5u";
+const said = (l) => l.asked.map((a) => a.body.messages.at(-1).content);
+const config = (l, name, text) => {
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", name), text);
+};
+const tool = (l, name, body) => {
+  const bin = join(l.root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return { PATH: `${bin}:${process.env.PATH}`, WAYLAND_DISPLAY: "" };
+};
+const base64 = (text) => Buffer.from(text).toString("base64");
+
+test("the editor's words, kill ring, undo, jumps and rows", async (t) => {
+  const l = await lab(t, []);
+  const lines = [
+    // Cut two words, put the last cut back, then the one before it.
+    "alpha beta" + WORD_BACK + WORD_BACK + YANK + ESC + "y" + "!",
+    // Two steps back, one forward again.
+    "one two" + UNDO + UNDO + REDO,
+    // To the next c, and back to the last a.
+    "abcabc" + LINE_START + JUMP + "c" + "X" + LINE_END + ESC + JUMP + "a" + "Y",
+    // Word right from the start, then cut the word after.
+    "hello big world" + LINE_START + ESC + "f" + ESC + "d",
+    // Word left by Alt-B and by Ctrl-Left.
+    "red green blue" + ESC + "b" + "_" + ESC + "[1;5D" + ESC + "[1;5D" + "^",
+    // Up and Page Up move by rows of the draft.
+    "ab" + NEW_LINE + "cd" + ESC + "[A" + "X",
+    "ef" + NEW_LINE + "gh" + ESC + "[5~" + "Z" + ESC + "[6~" + "W",
+  ];
+  const r = await l.type([...lines.map((keys) => [PROMPT, keys + "\r"]), [PROMPT, "\x04"]]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(said(l), [
+    "beta!",
+    "one",
+    "abXcYabc",
+    "hello world",
+    "red ^green _blue",
+    "abX\ncd",
+    "efZ\nghW",
+  ]);
+});
+
+test("copying the line or the draft, pasting text, and drawing anew", async (t) => {
+  const l = await lab(t, []);
+  const env = tool(l, "xclip", "printf 'from the clipboard'");
+  const r = await l.type(
+    [
+      [PROMPT, "top" + NEW_LINE + "low" + ESC + "L" + ESC + "C"],
+      ["copied 7", ESC + "l"],
+      [ESC + "[2J", ctrl(21) + ESC + "V"],
+      ["from the clipboard", "\r"],
+      ["tokens", "\x04"],
+    ],
+    env,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes(`${ESC}]52;c;${base64("low")}`), "the line");
+  assert.ok(r.out.includes(`${ESC}]52;c;${base64("top\nlow")}`), "the draft");
+  assert.deepEqual(said(l), ["top\nfrom the clipboard"]);
+});
+
+test("a follow-up waits for the answer, and can be taken back", async (t) => {
+  const l = await lab(t, [{ say: "started ", later: ["done"], wait: 2000 }]);
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["Ctrl-C stops", "queued" + CTRL_ENTER + "held" + ctrl(17) + ESC + "[1;3A"],
+    ["done", "!\r", 1],
+    ["tokens", "\x04", 1],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(said(l), ["go", "queued", "held!"]);
+});
+
+test("models are picked and cycled, and thinking cycled", async (t) => {
+  const l = await lab(t, []);
+  config(l, "config.json", JSON.stringify({ chat: { cycle: ["m", "m-large"] } }));
+  config(l, "keybindings.yml", "app.model.cycleBackward: Alt+z\n");
+  const r = await l.type([
+    [PROMPT, ESC + "p"],
+    ["Model ·", ESC + "[B"],
+    ["m-large", "\r"],
+    ["model: m-large", ESC + "z"],
+    ["model: m", ctrl(16)],
+    ["model: m-large", ESC + "m"],
+    ["Model ·", ESC],
+    [PROMPT, ESC + "[Z"],
+    ["thinking: minimal", ESC + "[Z"],
+    ["thinking: low", "go\r"],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.asked[0].body.model, "m-large");
+  assert.equal(l.asked[0].body.reasoning_effort, "low");
+});
+
+test("Ctrl-Enter approves, and a question folds and takes a note", async (t) => {
+  const l = await lab(t, [
+    { calls: [["bash", { command: "echo approved" }]] },
+    { calls: [["ask", { question: "Which way?", choices: ["east", "west"] }]] },
+    { say: "fine" },
+  ]);
+  config(l, "config.json", JSON.stringify({ chat: { approve: "always" } }));
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["y yes", CTRL_ENTER],
+    ["Which way?", "y"],
+    ["your own words", ESC + "h"],
+    ["(hidden", ESC + "h"],
+    ["west", ESC + "n"],
+    ["a note to go with", "slowly\r"],
+    ["", "2\r", 0.8],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const results = l.asked[2].body.messages.filter((m) => m.role === "tool").map((m) => m.content);
+  assert.match(results[0], /approved/);
+  assert.match(results[1], /west[^]*note: slowly/);
+});
+
+test("the list of chats pins and deletes, with its keys where keybindings.yml puts them", async (t) => {
+  const l = await lab(t, []);
+  await l.pipe("first chat\n");
+  await l.pipe("second chat\n");
+  config(l, "keybindings.yml", "tui.select.down: Alt+j\napp.session.pin: Alt+o\n");
+  const before = l.state().length;
+  const r = await l.type([
+    [PROMPT, "/resume\r"],
+    ["Go to ·", ESC + "j"],
+    ["Go to ·", ESC + "o"],
+    ["* ", ESC + "[3~"],
+    ["Delete ", ESC + "j"],
+    ["yes, delete it", "\r"],
+    ["Go to ·", ESC],
+    [PROMPT, "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(
+    l.state().length,
+    before - 1,
+    "one deleted; this one, with nothing said, is not kept",
+  );
+});
+
+test("tool calls go from detailed to concise to hidden", async (t) => {
+  const call = { calls: [["bash", { command: "echo tool-said-this" }]] };
+  const l = await lab(t, [call, { say: "one" }, call, { say: "two" }, call, { say: "three" }]);
+  config(l, "keybindings.yml", "app.tools.toggleVisibility: Alt+v\n");
+  const r = await l.type([
+    [PROMPT, "a\r"],
+    ["tokens", ESC + "v"],
+    ["tool calls: concise", "b\r"],
+    ["tokens", ESC + "v"],
+    ["tool calls: hidden", "c\r"],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const [first, rest] = r.out.split("tool calls: concise");
+  const [second, third] = rest.split("tool calls: hidden");
+  assert.match(first, /echo tool-said-this[^]*  tool-said-this/);
+  assert.match(second, /bash .*echo tool-said-this/);
+  assert.doesNotMatch(second, /  tool-said-this/);
+  assert.doesNotMatch(third, /tool-said-this/);
+});
+
+test("the keys of a list move as keybindings.yml says", async (t) => {
+  const l = await lab(t, []);
+  await l.pipe("first chat\n");
+  await l.pipe("second chat\n");
+  await l.pipe("third chat\n");
+  config(
+    l,
+    "keybindings.yml",
+    [
+      "tui.select.pageDown: Alt+n",
+      "tui.select.pageUp: Alt+u",
+      "tui.select.down: Alt+j",
+      "tui.select.up: Alt+i",
+      "tui.select.confirm: Alt+y",
+      "tui.select.cancel: Alt+z",
+    ].join("\n"),
+  );
+  const r = await l.type([
+    [PROMPT, "/resume\r"],
+    ["Go to ·", ESC + "z"],
+    [PROMPT, "/resume\r"],
+    // To the end, back to the top, down two and up one: the second chat.
+    ["Go to ·", ESC + "n"],
+    ["Go to ·", ESC + "u"],
+    ["Go to ·", ESC + "j"],
+    ["Go to ·", ESC + "j"],
+    ["Go to ·", ESC + "i"],
+    ["Go to ·", ESC + "y"],
+    ["second chat", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /› second chat\x1b\[0m\r\n\r\n  ok/);
+});

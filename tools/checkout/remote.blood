@@ -151,7 +151,9 @@ priv fn Places.send_linked(p: Places, r: Record, host: str, path: str, program: 
         let listing = std.path.join(p.state, "${r.name}/sent.list")
         write(listing, repo.git(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", shown.clone()])?)?
         let q = quote(remote.socket)
-        let script = "set -e; n=0; until [ -S $q ]; do n=$$((n+1)); [ $$n -lt 100 ] || { echo 'the link back did not come up' >&2; exit 1; }; sleep 0.1; done; t=$$(mktemp); trap 'rm -f \"$$t\"' EXIT; cat >\"$$t\"; c=${run_there(program)}; made=$$(\"$$c\" receive ${quote(r.name)} ${quote(source_name()?)} $q $shown \"$$t\"); d=$d; mkdir -p \"$$(dirname \"$$d\")\"; if [ -L \"$$d\" ]; then rm \"$$d\"; fi; printf '%s\\n' \"$$made\" | { read -r name; read -r at; [ \"$$d\" -ef \"$$at\" ] || { [ ! -d \"$$d\" ] || rmdir \"$$d\"; ln -s \"$$at\" \"$$d\"; }; echo \"$$name\"; }"
+        // What the upstream has need not cross the link: that machine gets it there.
+        let from_upstream = match upstream_source(r.source)? { .Some(found) => "--url ${quote(found.0)} --commit ${quote(found.1)} ", .None => "" }
+        let script = "set -e; n=0; until [ -S $q ]; do n=$$((n+1)); [ $$n -lt 100 ] || { echo 'the link back did not come up' >&2; exit 1; }; sleep 0.1; done; t=$$(mktemp); trap 'rm -f \"$$t\"' EXIT; cat >\"$$t\"; c=${run_there(program)}; made=$$(\"$$c\" receive $from_upstream${quote(r.name)} ${quote(source_name()?)} $q $shown \"$$t\"); d=$d; mkdir -p \"$$(dirname \"$$d\")\"; if [ -L \"$$d\" ]; then rm \"$$d\"; fi; printf '%s\\n' \"$$made\" | { read -r name; read -r at; [ \"$$d\" -ef \"$$at\" ] || { [ ! -d \"$$d\" ] || rmdir \"$$d\"; ln -s \"$$at\" \"$$d\"; }; echo \"$$name\"; }"
         let out = std.path.join(p.state, "${r.name}/sent.name")
         p.there(host, script, listing, out)?
         let made = std.text.trim(read(out)?)

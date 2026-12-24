@@ -31,6 +31,9 @@ const plain = {
 };
 
 /** Servers named after what they speak, and a gateway before them. */
+/** Without the models this computer may serve itself. */
+const ours = (checks) => checks.filter((c) => !["ollama", "vllm"].includes(c.provider));
+
 async function gate(t, steps, { words = [], config = {}, keys = {} } = {}) {
   const l = await lab(t, []);
   const asked = [];
@@ -287,7 +290,7 @@ test("nobody gets in without a token, and nobody hears a key", async (t) => {
     "responses/m1",
   ]);
   const check = await g.ask("/v1/credentials/check");
-  assert.equal(check.json.credentials.filter((c) => c.ok).length, 4);
+  assert.equal(ours(check.json.credentials).filter((c) => c.ok).length, 4);
   assert.ok(!(models.text + check.text).includes("secret-"));
   const none = await g.ask("/v1/chat/completions", { model: "nobody/x", messages: [] });
   assert.equal(none.status, 404);
@@ -474,7 +477,7 @@ test("status and check", async (t) => {
   const run = promisify(execFile);
   const { stdout } = await run(BIN, ["gateway", "check", "--json"], { env: g.env });
   assert.deepEqual(
-    JSON.parse(stdout).map((c) => c.ok),
+    ours(JSON.parse(stdout)).map((c) => c.ok),
     [true, true, true, true],
   );
   assert.ok(!stdout.includes("secret-"));
