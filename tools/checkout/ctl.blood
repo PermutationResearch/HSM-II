@@ -79,8 +79,7 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
         if op == "prune" {
             switch(mut w, "--dry-run", yes(mut f, "dry_run")?)
             switch(mut w, "--force", yes(mut f, "force")?)
-            // They always stay here.
-            if !yes(mut f, "sticky_snapshots", true)? { return bad("snapshots always stay: sticky_snapshots cannot be false")? }
+            keeping(mut w, mut f)?
         }
         let dir = text(mut f, "dir")?
         if !dir.is_empty() { after.push(dir) }
@@ -89,6 +88,7 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
         option(mut w, "--name", text(mut f, "name")?)
         option(mut w, "--rev", text(mut f, "rev")?)
         option(mut w, "--from", text(mut f, "snapshot")?)
+        option(mut w, "--base", text(mut f, "base")?)
         for t in list(mut f, "take")? { option(mut w, "--take", t) }
         for r in list(mut f, "rules")? { option(mut w, "--rule", r) }
         let dir = text(mut f, "dir")?
@@ -103,14 +103,15 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
         option(mut w, "--since", text(mut f, "from")?)
         switch(mut w, "--patch", yes(mut f, "patch")?)
         switch(mut w, "--binary", yes(mut f, "binary")?)
+        switch(mut w, "--stat", yes(mut f, "stat")?)
         after.push(need(mut f, "checkout")?)
+        for path in list(mut f, "paths")? { after.push(path.clone()) }
     } else if op == "apply" {
         w.push("apply")
         switch(mut w, "--dry-run", yes(mut f, "dry_run")?)
         switch(mut w, "--force", yes(mut f, "force")?)
         option(mut w, "--branch", text(mut f, "branch")?)
-        // All or nothing is the only way here.
-        if !yes(mut f, "atomic", true)? { return bad("apply is always atomic: atomic cannot be false")? }
+        switch(mut w, "--atomic", yes(mut f, "atomic")?)
         after.push(need(mut f, "checkout")?)
     } else if op == "pull" {
         w.push("pull")
@@ -126,10 +127,18 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
     } else if op == "rm" {
         w.push("rm")
         switch(mut w, "--force", yes(mut f, "force")?)
-        if !yes(mut f, "sticky_snapshots", true)? { return bad("snapshots always stay: sticky_snapshots cannot be false")? }
+        option(mut w, "--if-id", text(mut f, "if_id")?)
+        option(mut w, "--if-touched", text(mut f, "if_touched")?)
+        switch(mut w, "--commits-only", yes(mut f, "keep_commits")?)
+        keeping(mut w, mut f)?
         after.push(need(mut f, "checkout")?)
+    } else if op == "source" {
+        w.push("source")
+        let name = text(mut f, "checkout")?
+        if !name.is_empty() { after.push(name) }
     } else if op == "drop" {
         w.push("drop")
+        switch(mut w, "--if-unused", yes(mut f, "if_unused")?)
         after.push(need(mut f, "snapshot")?)
     } else if op == "explain" {
         w.push("explain")
@@ -145,10 +154,16 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
         if !within.is_empty() { after.push(within) }
     } else if op == "grep" || op == "glob" {
         w.push(op.clone())
-        if op == "grep" { option(mut w, "--glob", text(mut f, "glob")?) } else {
-            option(mut w, "--type", text(mut f, "type")?)
+        for name in ["type", "path", "max_depth", "workers"] { option(mut w, "--${std.text.replace(name, "_", "-")}", text(mut f, name)?) }
+        for name in ["hidden", "no_ignore", "node_modules", "anchored"] { switch(mut w, "--${std.text.replace(name, "_", "-")}", yes(mut f, name)?) }
+        if op == "grep" {
+            for name in ["glob", "mode", "before", "after", "context", "max_columns", "offset", "max_count", "max_count_per_file", "max_file_size"] { option(mut w, "--${std.text.replace(name, "_", "-")}", text(mut f, name)?) }
+            for name in ["fixed_strings", "literal", "ignore_case", "multiline"] { switch(mut w, "--${std.text.replace(name, "_", "-")}", yes(mut f, name)?) }
+            for x in list(mut f, "exclude")? { option(mut w, "--exclude", x) }
+        } else {
             option(mut w, "--limit", text(mut f, "limit")?)
             switch(mut w, "--mtime", yes(mut f, "mtime")?)
+            switch(mut w, "--git-markers", yes(mut f, "git_markers")?)
         }
         after.push(need(mut f, "pattern")?)
         let within = either(mut f, "checkout", "dir")?
@@ -189,6 +204,16 @@ priv fn verb_for(op: str, mut f: Map<str, std.json.Value>) -> Turned fails { Ref
         for a in after { w.push(a.clone()) }
     }
     Turned { words: w }
+}
+
+/// `sticky_snapshots` keeps the snapshots or releases them; left out, the
+/// settings decide.
+priv fn keeping(mut words: Vec<str>, mut f: Map<str, std.json.Value>) fails { Refused } {
+    let .Some(v) = f.shift_remove("sticky_snapshots") else { return }
+    match v {
+        .Bool { value } => words.push(if value { "--sticky-snapshots" } else { "--drop-snapshots" }),
+        _ => fail Refused { why: "sticky_snapshots is true or false", exit: 2 },
+    }
 }
 
 /// Whichever of two names the request used.

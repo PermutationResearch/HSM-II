@@ -1,0 +1,173 @@
+namespace checkout
+
+// What `rm`, `prune`, `drop` and `ls` go by: ids, the time last worked in,
+// who depends on a snapshot, and when an applied checkout is removed.
+
+/// The mark an `apply` or `land` leaves on a checkout whose folder then holds
+/// all it has. It is removed once the delay has passed, unless its files or
+/// commit change first. Ignored files, such as build output, do not count.
+@derive(std.Json)
+pub struct Stale {
+    pub at: i64
+    pub tree: str
+    pub head: str
+}
+
+/// A time as RFC 3339 with all nine digits, so that two writes in one second
+/// differ.
+pub fn stamp(ns: i64) -> str {
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: ns - ns % 1_000_000_000 })
+    let digits = "${1_000_000_000 + ns % 1_000_000_000}"
+    "${std.text.trim_matches(whole, "Z")}.${digits[1..10]}Z"
+}
+
+/// The open checkout called `given`, or one whose first tree has that id.
+pub fn Places.based_on(p: Places, given: str) -> Held needs { Disk } fails { Refused, std.sys.IoError } {
+    let all = p.records()?
+    for h in all { if h.open && h.record.name == given { if h.record.origin.is_empty() { fail Refused { why: "$given was opened by an older version, which did not keep what it started from", exit: 1 } }; return h.clone() } }
+    for h in all { if h.record.origin == given { return h.clone() } }
+    fail Refused { why: "no checkout $given", exit: 1 }
+}
+
+/// The commits made in a checkout that no ref of its folder's repository
+/// reaches, the newest first. Removing the checkout would lose them.
+pub fn Places.only_here(p: Places, r: Record) -> Vec<str> needs { Disk } fails { Refused } {
+    if r.start.is_empty() { return [] }
+    let commit = p.commits(r)?
+    let out: Vec<str> = []
+    for id in std.text.lines(p.repo(r).git(["rev-list", "${r.start}..$commit"])?) {
+        // A commit the folder does not have at all makes git say no.
+        let found = ask(r.source, ["for-each-ref", "--format=%(refname)", "--contains", id.clone()])? ?? ""
+        // The remotes of checkouts go when they do, so they keep nothing.
+        let kept = false
+        for name in std.text.lines(found) { if !name.starts_with("refs/remotes/ovnfs/") { kept = true } }
+        if !kept { out.push(id.clone()) }
+    }
+    out
+}
+
+/// What would be lost with `r`, as the guard that is asked for sees it: with
+/// `commits` only commits nothing else keeps, as ovnfs does; else any change
+/// that was neither applied nor kept in a snapshot.
+pub fn Places.guard_loss(p: Places, r: Record, commits: bool) -> Option<str> needs { Disk } fails { Refused } {
+    if commits {
+        let lost = p.only_here(r)?
+        if lost.is_empty() { return .None }
+        // A commit's id, shortened as Git shortens it.
+        let end: u64 = 12
+        let newest = lost[0][0..end].clone()
+        return .Some("${lost.len()} commit(s) that nothing else keeps, the newest $newest")
+    }
+    let left = p.unsaved(r)?
+    if left == 0 { return .None }
+    .Some("$left changed file(s) that were not applied")
+}
+
+/// The open checkouts and the snapshots that sit on snapshot `id`.
+pub fn dependents(all: Vec<Held>, id: u64) -> (Vec<str>, Vec<u64>) {
+    let checkouts: Vec<str> = []
+    let snaps: Vec<u64> = []
+    for h in all {
+        let ids = [s.id for s in h.record.snaps]
+        // The checkout it was taken of, until that checkout's next snapshot.
+        for k in 0..ids.len() {
+            if ids[k] != id { continue }
+            if k + 1 < ids.len() { if !snaps.contains(ids[k + 1]) { snaps.push(ids[k + 1]) } }
+            else if h.open && !checkouts.contains(h.record.name) { checkouts.push(h.record.name.clone()) }
+        }
+        if h.record.from_snap == id {
+            if h.open && !checkouts.contains(h.record.name) { checkouts.push(h.record.name.clone()) }
+            // A fork has the older snapshots too: the first taken after this one.
+            for later in ids { if later > id { if !snaps.contains(later) { snaps.push(later) }; break } }
+        }
+    }
+    (checkouts, snaps)
+}
+
+/// Releases the snapshots of a removed checkout that nothing else uses.
+pub fn Places.release_unused(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
+    let all = p.records()?
+    for s in r.snaps {
+        let used = false
+        for h in all {
+            if !h.open { continue }
+            if h.record.from_snap == s.id { used = true }
+            for other in h.record.snaps { if other.id == s.id { used = true } }
+        }
+        if !used { p.release(s.id)? }
+    }
+}
+
+/// How `rm` and `prune` are to treat a checkout: the flags, else the settings.
+pub struct Removal {
+    /// Refuse only commits that nothing else keeps, as ovnfs does.
+    pub commits: bool
+    /// Release the snapshots nothing else uses, as ovnfs does.
+    pub drop_snaps: bool
+}
+
+pub fn removal(commits_only: bool, drop_snapshots: bool, sticky: bool) -> Removal needs { Disk } fails { Refused } {
+    if drop_snapshots && sticky { fail Refused { why: "--drop-snapshots or --sticky-snapshots, not both" } }
+    let set = own_settings()?
+    Removal {
+        commits: commits_only || (set.rm_guard ?? "changes") == "commits",
+        drop_snaps: !sticky && (drop_snapshots || (set.sticky_snapshots ?? "true") == "false"),
+    }
+}
+
+pub fn own_settings() -> Settings needs { Disk } fails { Refused } {
+    settings(std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" })?
+}
+
+/// Deletes a checkout and, where asked, the snapshots that leaves unused.
+pub fn Places.discard_checkout(p: Places, r: Record, how: Removal) needs { Disk } fails { Refused, std.sys.IoError } {
+    p.retire(r)?
+    if how.drop_snaps { p.release_unused(r)? }
+}
+
+/// How long after an apply or land a checkout is removed; 0 is never.
+pub fn stale_delay() -> i64 needs { Disk } fails { Refused } {
+    let text = own_settings()?.stale_purge ?? "24h"
+    if text == "0" { 0 } else { duration(text)? }
+}
+
+/// Marks a checkout whose folder now holds all it has. Gives when it goes.
+pub fn Places.mark_stale(p: Places, name: str) -> Option<i64> needs { Disk } fails { Refused } {
+    let after = stale_delay()?
+    if after == 0 { return .None }
+    let r = p.record(name)?
+    if !p.only_here(r)?.is_empty() { return .None }
+    let head = p.commits(r)?
+    r.stale = .Some(Stale { at: std.sys.Clock.wall().ns, tree: p.snapshot(r)?, head })
+    p.save(r)?
+    .Some(std.sys.Clock.wall().ns + after)
+}
+
+/// Removes the checkouts whose mark is due. One that changed since loses its
+/// mark; one that another command holds is left for the next time.
+pub fn Places.purge_stale(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let after = stale_delay()?
+    if after == 0 { return }
+    let now = std.sys.Clock.wall().ns
+    for h in p.records()? {
+        if !h.open { continue }
+        let mark: (i64, str, str) = match h.record.stale { .Some(s) => (s.at, s.tree.clone(), s.head.clone()), .None => continue }
+        if now - mark.0 < after { continue }
+        let name = h.record.name.clone()
+        // One that cannot be looked at now is looked at again later.
+        let done: Option<()> = try p.purge_one(name, mark.1, mark.2)
+    }
+}
+
+priv fn Places.purge_one(p: Places, name: str, tree: str, head: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let lock = hold(std.path.join(p.state, "$name/lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let r = p.record(name)?
+    if p.snapshot(r)? != tree || p.commits(r)? != head {
+        r.stale = .None
+        p.save(r)?
+        return
+    }
+    p.discard_checkout(r, removal(false, false, false)?)?
+    std.sys.Stdio.eprintln("removed $name: its changes are in ${r.source}")
+}

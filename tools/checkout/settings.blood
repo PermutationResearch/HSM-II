@@ -59,6 +59,20 @@ pub struct Settings {
     pub release_key: Option<str> = .None
     /// How `new` opens a Git folder: `mount` or `copy`.
     pub open: Option<str> = .None
+    /// What `apply` does on a conflict unless told: `merge` or `atomic`.
+    pub apply: Option<str> = .None
+    /// What `rm` refuses to lose: `changes` or `commits`.
+    pub rm_guard: Option<str> = .None
+    /// `false` has `rm` and `prune` release unused snapshots.
+    pub sticky_snapshots: Option<str> = .None
+    /// How long after an apply or land a checkout is removed; 0 is never.
+    pub stale_purge: Option<str> = .None
+    /// `frozen` copies `local` paths into a mounted checkout as it opens.
+    pub local: Option<str> = .None
+    /// `false` leaves the folder's repository without a remote per checkout.
+    pub git_remotes: Option<str> = .None
+    /// `true` has the folder's Git hooks run in its checkouts.
+    pub git_hooks: Option<str> = .None
 }
 
 /// The lines of `~/.config/checkouts/settings`, where one is set.
@@ -71,20 +85,48 @@ pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
         let text = std.text.trim(line)
         if text.is_empty() || text.starts_with("#") { continue }
         let key = std.text.split(text, ":")[0].clone()
-        if key.len() == text.len() || (key != "mount" && key != "state" && key != "memory" && key != "release" && key != "release_key" && key != "write_memory" && key != "open") { fail Refused { why: "$file: not a setting: $text" } }
+        if key.len() == text.len() || !daemon_key(key) && key != "release" && key != "release_key" && key != "open" { fail Refused { why: "$file: not a setting: $text" } }
         let value = std.text.trim(text[key.len() + 1..text.len()])
         if key == "open" {
             if value != "mount" && value != "copy" { fail Refused { why: "$file: open is `mount` or `copy`" } }
             set.open = .Some(value)
             continue
         }
+        if key == "apply" {
+            if value != "merge" && value != "atomic" { fail Refused { why: "$file: apply is `merge` or `atomic`" } }
+            set.apply = .Some(value)
+            continue
+        }
+        if key == "rm_guard" {
+            if value != "changes" && value != "commits" { fail Refused { why: "$file: rm_guard is `changes` or `commits`" } }
+            set.rm_guard = .Some(value)
+            continue
+        }
+        if key == "sticky_snapshots" {
+            if value != "true" && value != "false" { fail Refused { why: "$file: sticky_snapshots is `true` or `false`" } }
+            set.sticky_snapshots = .Some(value)
+            continue
+        }
+        if key == "local" {
+            if value != "virtual" && value != "frozen" { fail Refused { why: "$file: local is `virtual` or `frozen`" } }
+            set.local = .Some(value)
+            continue
+        }
+        if key == "stale_purge" { set.stale_purge = .Some(value); continue }
         if key == "memory" { set.memory = .Some(value); continue }
         if key == "write_memory" { set.write_memory = .Some(value); continue }
+        if key == "git_remotes" || key == "git_hooks" {
+            if value != "true" && value != "false" { fail Refused { why: "$file: $key is `true` or `false`" } }
+            if key == "git_remotes" { set.git_remotes = .Some(value) } else { set.git_hooks = .Some(value) }
+            continue
+        }
         if key == "release_key" { set.release_key = .Some(value); continue }
         if value.starts_with("~/") { value = std.path.join(home, value[2..value.len()].clone()) }
         if key == "release" { set.release = .Some(value); continue }
+        if key != "mount" && key != "state" { continue }
         if !value.starts_with("/") { fail Refused { why: "$file: $key needs a full path" } }
-        if key == "mount" { set.mount = .Some(value) } else { set.state = .Some(value) }
+        if key == "mount" { set.mount = .Some(value) }
+        else if key == "state" { set.state = .Some(value) }
     }
     set
 }

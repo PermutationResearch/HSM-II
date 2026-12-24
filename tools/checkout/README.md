@@ -43,8 +43,12 @@ what we use `ovnfs` for.
   agent confined to its checkout cannot change where `apply` writes, or have
   its own Git settings run.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
-  If anything conflicts, nothing is written to the folder. The conflict markers
-  go in the checkout, to be resolved there before `apply` runs again.
+  As `ovnfs apply` does, it writes every path that merges and puts conflict
+  markers into the text files of the folder that both sides changed; those wait
+  until the markers are gone. What cannot carry markers is left as it is until
+  `--force`. It exits 1 if anything is left. With `--atomic`, or `apply: atomic`
+  in the settings, nothing is written to the folder unless all of it merges, and
+  the markers go in the checkout, to be resolved there before `apply` runs again.
   Applies of two checkouts of a folder take turns.
 - `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
   and cannot be told not to.
@@ -80,6 +84,15 @@ must name the path without `*`.
 `--take SRC:PATH` copies a file or folder from anywhere to PATH in the checkout,
 where it stays. `run` takes `--name`, `--rule` and `--take` too.
 
+In `.o2/ovnfs.yml`, `~/.o2/ovnfs.yml` and `--rule`, as `ovnfs` reads them, the
+first rule that matches wins; in `.checkout-rules` the last does. A rule may use
+`ovnfs`'s predicates: `tracked`, `untracked`, `ignored`, `dir`, `cachedir`,
+`venvdir`, `secret`, `size > 100MB`, joined with `!`, `&`, `|` and parentheses.
+These are settled for the paths there are when the checkout opens. No rule brings
+a secret in, where `ovnfs` copies them by default. `local: frozen` copies `local`
+paths into a mounted checkout as it opens; without it they are read from the
+folder until written.
+
 ## Finding and clearing checkouts
 
     checkout ls --idle 7d --no-diff           not worked in for a week, and unchanged
@@ -91,16 +104,49 @@ checkout; ignored files do not count. `prune` needs at least one of the three,
 keeps checkouts with changes that are neither applied nor in a snapshot (unless
 `--force`), and leaves snapshots, as `rm` does.
 
+`rm` and `prune` keep a checkout with changes that were neither applied nor held
+in a snapshot, and keep its snapshots. `ovnfs` refuses only commits that nothing
+else keeps, and releases snapshots nothing uses: `--commits-only` and
+`--drop-snapshots` do that once, `rm_guard: commits` and
+`sticky_snapshots: false` in the settings always. `--sticky-snapshots` keeps
+them whatever the settings say. `rm --if-id ID` and `--if-touched TIME`, both as
+`ls --json` shows them, remove only the checkout that was looked at;
+`drop --if-unused` refuses while something sits on the snapshot.
+
+A checkout whose folder holds all it has, after `apply` or `land`, is removed 24
+hours later by the next command, unless its files or commit changed. `ls` shows
+when. `stale_purge` in the settings sets the delay; `0` turns this off.
+
 ## Searching
 
     checkout grep 'TODO|FIXME' fix-dates --glob '*.rs' -i -C 2 --max-count 5
-    checkout glob '*.test.mjs' . --type file --limit 20 --mtime
+    checkout glob '**/*.test.{mjs,ts}' . --type file --limit 20 --mtime
 
-`grep` is `git grep -E` (`-F` for plain text) over a folder or a checkout,
-without ignored files; in a folder, secrets and `.env` examples are skipped too.
-It exits 1 if nothing matched. `glob` lists the matching files, links and
-folders, by name, or newest first with `--mtime`; `--type` is `file`, `dir` or
-`symlink`. Both take `--json`.
+`grep` is `git grep -E` (`-F` or `--literal` for plain text) over a folder or a
+checkout, without ignored files, and in a folder without the files that usually
+hold secrets. It exits 1 if nothing matched. As in `ovnfs`, both skip names that
+start with a dot (`--hidden`), `node_modules` (`--node-modules`, or name it in
+the pattern) and `.git`, and take `--no-ignore`, `--anchored`, `--max-depth`,
+`--path` and `--workers`. `grep` also takes `--glob`, `--exclude`, `--type`,
+`--mode content|filesWithMatches|count`, `-A`, `-B`, `-C`, `--max-columns`,
+`--offset`, `--max-count` (in all), `--max-count-per-file` and `--max-file-size`
+(4M of each file unless told). `--multiline` lets a match span lines; it needs
+Perl, and the pattern is then a Perl one. `glob` lists files, links and folders,
+a folder with a slash after it; `--git-markers --hidden` shows `.git` entries.
+
+## Daily use
+
+    checkout config set apply atomic       or get, unset, list, edit; --global
+    checkout source                        the folder of the checkout you are in
+    source <(checkout completion bash)     or zsh, fish
+    checkout diff fix-dates --stat -- src  lines per file, below one path
+    checkout new --base fix-dates          what it started from, to compare with
+
+`config` keeps the program's own settings in `~/.config/checkouts/settings` and
+`rules`, `env.*` and `cache.*` in the project's `.o2/ovnfs.yml`, or with
+`--global` in `~/.o2/ovnfs.yml`. `--color auto|always|never` colours output;
+`auto` colours a terminal, and follows `NO_COLOR` and `CLICOLOR_FORCE`. `ls`
+shows the agent session that opened a checkout, taken from `PI_SESSION_ID`.
 
 ## Throwaway runs
 
