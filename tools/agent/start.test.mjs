@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -71,6 +72,10 @@ test("grep searches a folder, a file and ignored files when asked", (t) => {
   assert.equal(l.run(["grep", "needle", "a.js", "-c"]).stdout, "a.js:2\n");
   assert.equal(l.run(["grep", "needle", "-l", "1"]).stdout, "a.js:2:needle 1\n");
   assert.match(l.run(["grep", "needle", "--no-gitignore"]).stdout, /hid\.txt:1:needle 4/);
+  assert.equal(
+    l.run(["grep", "needle 2", "a.js", "-C", "1"]).stdout,
+    "a.js-2-needle 1\na.js:3:needle 2\n",
+  );
   assert.equal(l.run(["grep", "nothing"]).status, 1);
 });
 
@@ -95,6 +100,21 @@ test("worktree adds through Git, and lists and clears our copies", (t) => {
 
 test("session takes omp's words for our sessions", (t) => {
   const l = lab(t);
+  for (const a of [["share", "chat-none"], ["anonymize"], ["play", "x.cast"]])
+    assert.doesNotMatch(l.run(a).stderr, /unexpected|unrecognized|Usage/, a[0]);
+  const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } };
+  const acp = spawnSync(BIN, ["acp"], {
+    cwd: l.src,
+    encoding: "utf8",
+    input: `${JSON.stringify(hello)}\n`,
+    env: {
+      ...process.env,
+      AGENT_CONFIG: join(l.root, "config"),
+      AGENT_STATE: join(l.root, "state"),
+    },
+    timeout: 20_000,
+  });
+  assert.match(acp.stdout, /"protocolVersion":1/, acp.stderr);
   const out = l.run(["session", "pack", "chat-none"]);
   assert.equal(out.status, 2);
   assert.match(out.stderr, /chat-none/);
@@ -127,4 +147,7 @@ test("mv moves a folder and the chats that belong to it", (t) => {
     join(l.root, "new", "in"),
   );
   assert.equal(l.run(["mv", join(l.root, "new"), l.src]).status, 2);
+  renameSync(join(l.root, "new"), join(l.root, "third"));
+  const after = l.run(["mv", join(l.root, "new"), join(l.root, "third"), "--virtual"]);
+  assert.match(after.stdout, /^1 chats belong/, after.stderr);
 });

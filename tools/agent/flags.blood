@@ -64,7 +64,7 @@ priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fai
 
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    if !args.is_empty() && args[0] == "session" { return Start { words: start_session_words(args) } }
+    if start_alias(args) is .Some(words) { return Start { words: words.clone() } }
     if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]

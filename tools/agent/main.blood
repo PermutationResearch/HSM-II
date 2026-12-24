@@ -538,6 +538,7 @@ priv enum Command {
         id: str = "",
         @cli.Command(help: "The link that only looks")
         view: bool = false,
+        @cli.Command(short: "j")
         json: bool = false,
     },
     /// Show the chats you start in this folder to anybody with the link, who can only look and talk.

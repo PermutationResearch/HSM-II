@@ -183,3 +183,34 @@ pub fn start_session_words(args: [str]) -> Vec<str> {
     }
     out
 }
+
+/// Where omp has a command of its own for what is one of our `sessions` words,
+/// or a mode of `chat`.
+pub fn start_alias(args: [str]) -> Option<Vec<str>> {
+    if args.is_empty() { return .None }
+    let rest: Vec<str> = [a.clone() for a in args[1..args.len()]]
+    let out: Vec<str> = match args[0] {
+        "session" => return .Some(start_session_words(args)),
+        "acp" => ["chat", "--acp"],
+        "anonymize" => ["sessions", "anonymize"],
+        "share" => ["sessions", "share"],
+        "play" => ["sessions", "play"],
+        // The same numbers under omp's names.
+        "bench" => return .Some(start_renamed(args, [("--runs", "--times"), ("--prefill-bytes", "--bytes"), ("--cache-prefix-file", "--prefix")])),
+        _ => return .None,
+    }
+    // omp takes the latest session when none is named.
+    if args[0] == "anonymize" && rest.is_empty() { out.push("last") }
+    for r in rest { out.push(r.clone()) }
+    .Some(out)
+}
+
+priv fn start_renamed(args: [str], names: [(str, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in args {
+        let w = a.clone()
+        for n in names { if w == n.0 { w = n.1.clone() } else if w.starts_with("${n.0}=") { w = "${n.1}${w[n.0.len()..w.len()]}" } }
+        out.push(w)
+    }
+    out
+}
