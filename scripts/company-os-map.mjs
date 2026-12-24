@@ -18,7 +18,16 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SCHEMA = "hsm.company_os.code_map.v1";
 export const SUMMARY_SCHEMA = "hsm.company_os.code_map_summary.v1";
 export const SOURCE_EXTENSIONS = new Set([
-  "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "py", "luau",
+  "rs",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "css",
+  "py",
+  "luau",
 ]);
 // Larger tracked files are generated or vendored blobs, not code anyone edits.
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -110,7 +119,12 @@ export function parseChurn(logText) {
 
 export function buildCodeMap({ root, head, days, generatedAt, files, edits }) {
   const entries = files
-    .map(({ path, lines }) => ({ path, lines, test: isTestPath(path), edits: edits.get(path) ?? 0 }))
+    .map(({ path, lines }) => ({
+      path,
+      lines,
+      test: isTestPath(path),
+      edits: edits.get(path) ?? 0,
+    }))
     .sort((a, b) => a.path.localeCompare(b.path));
   const totals = { files: entries.length, lines: 0, testLines: 0, edits: 0 };
   for (const entry of entries) {
@@ -159,7 +173,8 @@ function git(root, args, { allowFailure = false } = {}) {
 
 export function measureCheckout({ root, days, now = new Date() }) {
   // `--verify --quiet` exits 1 on an unborn HEAD (no commits yet): no head, no churn.
-  const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowFailure: true }).trim() || null;
+  const head =
+    git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowFailure: true }).trim() || null;
   const files = [];
   for (const path of git(root, ["ls-files", "-z"]).split("\0")) {
     if (!path || !isSourcePath(path)) continue;
@@ -179,10 +194,24 @@ export function measureCheckout({ root, days, now = new Date() }) {
   // to it (the base `ls-files` uses) and ignore commits touching only outside it.
   const log = head
     ? git(root, [
-        "log", "-z", "--relative", `--since=${days}.days.ago`, "--no-merges", "--no-renames", "--format=%x01", "--name-only",
+        "log",
+        "-z",
+        "--relative",
+        `--since=${days}.days.ago`,
+        "--no-merges",
+        "--no-renames",
+        "--format=%x01",
+        "--name-only",
       ])
     : "";
-  return buildCodeMap({ root, head, days, generatedAt: now.toISOString(), files, edits: parseChurn(log) });
+  return buildCodeMap({
+    root,
+    head,
+    days,
+    generatedAt: now.toISOString(),
+    files,
+    edits: parseChurn(log),
+  });
 }
 
 function main() {
