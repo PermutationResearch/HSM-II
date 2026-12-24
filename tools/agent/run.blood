@@ -133,13 +133,11 @@ pub struct Place { pub name: str, pub desk: str, pub root: str }
 /// A new checkout of `dir`, and a folder of our own beside it.
 pub fn open_run(kind: str, dir: str, rev: str) -> Place needs { Machine } fails { Failed, std.sys.IoError } {
     let name = fresh_name(kind)
-    let words: Vec<str> = ["--json", "new", dir.clone(), "--name", name.clone()]
-    if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
-    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    let root = own_copy(dir, name, rev)?
     let desk = desk_of(name)
     std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
     std.sys.Fs.create_dir_mode(desk, 448)?
-    Place { name, desk, root: made.checkout.path.clone() }
+    Place { name, desk, root }
 }
 
 /// Runs a task in a checkout of its own.

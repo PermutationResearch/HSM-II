@@ -1,6 +1,6 @@
 namespace agent
 
-pub const MEMORY_TOOL: str = r#",{"name":"memory","description":"What stays known from one chat to the next. `keep` a fact that will matter again and cannot be read from the code: how the person wants things, why something is as it is, a lesson that cost time. `find` by words, or `drop` one by its number. Never secrets.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["keep","find","drop"]},"text":{"type":"string"},"everywhere":{"type":"boolean","description":"In all projects, not only this one"},"number":{"type":"integer"}}}}"#
+pub const MEMORY_TOOL: str = r#",{"name":"memory","description":"What stays known from one chat to the next. `keep` a fact that will matter again and cannot be read from the code: how the person wants things, why something is as it is, a lesson that cost time. `find` by words, `drop` one by its number, or `reflect`: another model answers the question in `text` from all of them. Never secrets.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["keep","find","drop","reflect"]},"text":{"type":"string"},"everywhere":{"type":"boolean","description":"In all projects, not only this one"},"number":{"type":"integer"}}}}"#
 
 @derive(std.Json)
 priv struct Remember { action: str, text: str = "", everywhere: bool = false, number: u64 = 0 }
@@ -41,7 +41,8 @@ pub fn Shop.memory(s: Shop, input: str) -> str needs { Machine } fails { Failed 
             if out.is_empty() { "nothing is known about that" } else { out }
         },
         "drop" => { drop_fact(s.root, a.number)?; "dropped" },
-        _ => fail Failed { why: "action is keep, find or drop" },
+        "reflect" => s.reflect(a.text)?,
+        _ => fail Failed { why: "action is keep, find, drop or reflect" },
     }
 }
 

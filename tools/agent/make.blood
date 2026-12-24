@@ -8,13 +8,15 @@ pub const SPEAK_TOOL: str = r#",{"name":"make_speech","description":"Read a text
 priv struct ForgeCall { words: Vec<str> }
 
 /// What only looks. Everything else could post or change something.
-priv const LOOKS: [str; 30] = ["pr list", "pr view", "pr diff", "pr checks", "pr status", "issue list", "issue view", "issue status", "run list", "run view", "workflow list", "workflow view", "release list", "release view", "repo view", "repo list", "label list", "search issues", "search prs", "search code", "search repos", "search commits", "mr list", "mr view", "mr diff", "ci list", "ci get", "ci status", "ci trace", "pipeline list"]
+priv const LOOKS: [str; 31] = ["pr list", "pr view", "pr diff", "pr checks", "pr status", "issue list", "issue view", "issue status", "run list", "run view", "run watch", "workflow list", "workflow view", "release list", "release view", "repo view", "repo list", "label list", "search issues", "search prs", "search code", "search repos", "search commits", "mr list", "mr view", "mr diff", "ci list", "ci get", "ci status", "ci trace", "pipeline list"]
 
 pub fn Shop.forge(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<ForgeCall>(name, input)?
     let what = if a.words.len() > 1 { "${a.words[0]} ${a.words[1]}" } else { "" }
     if !one_of(LOOKS, what) { fail Failed { why: "only these are possible: ${std.text.join([x.clone() for x in LOOKS], ", ")}" } }
     for w in a.words { if w == "--web" || w == "-w" || w.starts_with("--web=") { fail Failed { why: "no browser is opened here" } } }
+    // Without its number it would ask, and nobody sees the question.
+    if what == "run watch" && a.words.len() < 3 { fail Failed { why: "say which run: its number is in `run list`" } }
     let went = if name == "github" { s.hub(a.words)? } else { s.lab(a.words)? }
     s.shown(if went.is_empty() { "[nothing]" } else { went }, SHOWN)?
 }

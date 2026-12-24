@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 63] = [
+priv const ORDERS: [(str, str); 72] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -48,7 +48,7 @@ priv const ORDERS: [(str, str); 63] = [
     ("/skills", "the skills there are"),
     ("/commands", "your own commands"),
     ("/mcp", "the MCP servers of this chat; add FILE"),
-    ("/memory", "what stays known between chats; /memory add FACT, /memory drop N"),
+    ("/memory", "what stays known between chats; /memory add FACT, drop N, tidy, or about QUESTION"),
     ("/learn", "keep what later chats should know from this one"),
     ("/init", "write an AGENTS.md for this project"),
     ("/commit", "commit what has changed, with a message by the model"),
@@ -61,6 +61,15 @@ priv const ORDERS: [(str, str); 63] = [
     ("/hub", "the helpers as they work (also Alt-A)"),
     ("/settings", "change settings from a list (also Alt-S)"),
     ("/hotkeys", "which keys do what"),
+    ("/worktree", "go on in a checkout of its own; with a name, called that (also /wt)"),
+    ("/shell", "a shell with the limits the model has; /shell COMMAND runs that in the terminal"),
+    ("/fast", "answers sooner for more money, where the server has that"),
+    ("/slow", "answers later for less money, where the server has that"),
+    ("/normal", "neither"),
+    ("/sampling", "how the model picks words: /sampling temperature=0.2, or off"),
+    ("/room", "how many tokens the talk may grow to before it is summed up"),
+    ("/dictate", "speak instead of typing, with a program of yours"),
+    ("/trust", "ask again whether to start the MCP servers this project names"),
     ("/restart", "read all settings and instructions again"),
     ("/help", "this"),
     ("/quit", "leave (also Ctrl-D)"),
@@ -68,7 +77,7 @@ priv const ORDERS: [(str, str); 63] = [
 
 priv const INIT: str = "Write an AGENTS.md at the top of this project for agents that will work here. Look first: the README, the build files, the tests, the CI, and any AGENTS.md or CLAUDE.md there already, which you improve and do not replace. Say how to build, how to run all tests and just one, and what checks must pass; how the code is laid out, where that is not plain from the names; and rules that someone new would break. Try each command you write down. At most 60 lines. Nothing that a glance at the files shows, and nothing general about good code."
 
-priv const COMMIT: str = "Commit what has changed here. Look at `git status`, `git diff HEAD` and the last ten messages with `git log`. Leave out files that do not belong to one piece of work, secrets, and anything another person may be in the middle of, and say so. Stage by path. Write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause."
+priv const COMMIT: str = "Commit what has changed here. Look at `git status`, `git diff HEAD` and the last ten messages with `git log`. Leave out files that do not belong to one piece of work, secrets, and anything another person may be in the middle of, and say so. Stage by path. Write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause. If the project keeps a changelog, add what its users will notice to the part that is not released yet, in its own style, and commit that too."
 
 pub enum Then { Stay, Leave, Go { way: Way } }
 
@@ -290,7 +299,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/context" => t.weigh(v)?,
         "/usage" => {
             v.say("${exchanges(t.name).len()} questions; the last request held ${t.mind.used()} tokens of ${t.mind.room} before the talk is summed up\n")?
-            if t.spent + t.shop.helped() > 0.0 { v.say("$$${std.text.fmt_f64_fixed(t.spent + t.shop.helped(), 3)} of $$${std.text.fmt_f64_fixed(t.budget, 2)}\n")? }
+            if t.paid() > 0.0 { v.say("$$${std.text.fmt_f64_fixed(t.paid(), 3)} of $$${std.text.fmt_f64_fixed(t.budget, 2)}\n")? }
         },
         "/advisor" => {
             if !rest.is_empty() { if rest != "off" { let _ = second_of(rest)? }; t.advisor = if rest == "off" { "" } else { rest.clone() } }
@@ -312,6 +321,8 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             v.say("${if all.is_empty() { "${DIM}none; /mcp add FILE$OFF" } else { plain(all) }}\n")?
         },
         "/memory" => {
+            if rest == "tidy" { Halt.rearm(); v.begin(); t.tidy_memory(mut v)?; return .Stay }
+            if rest.starts_with("about ") { v.say("${plain(t.shop.reflect(rest[6..rest.len()])?)}\n")?; return .Stay }
             if rest.starts_with("add ") { keep_fact(t.kept.root, false, one_line(rest[4..rest.len()].clone(), 1_000))? } else if rest.starts_with("drop ") { drop_fact(t.kept.root, std.num.parse_u64(std.text.trim(rest[5..rest.len()])) ?? 0)? }
             let all = memories(t.kept.root)
             if all.is_empty() { v.say("${DIM}nothing; /memory add FACT, or /learn$OFF\n")? }
@@ -333,6 +344,20 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/hub" => t.hub(mut v)?,
         "/settings" => t.panel(mut v)?,
         "/hotkeys" => t.hotkeys(v)?,
+        "/worktree" | "/wt" => {
+            let at = own_copy(t.kept.root, if rest.is_empty() { fresh_name("wt") } else { rest })?
+            v.say("${DIM}in ${plain(at)}; `checkout diff` and `checkout apply` bring it back$OFF\n")?
+            return .Go { way: Way { dir: at } }
+        },
+        "/shell" => t.shell(rest, v)?,
+        "/fast" | "/slow" | "/normal" => t.pace(word, v)?,
+        "/sampling" => t.sampling(rest, v)?,
+        "/room" | "/extended-context" => t.widen(rest, v)?,
+        "/dictate" => t.dictate(v)?,
+        "/trust" => {
+            t.shop.keep_file("mcp.json", with_project(t.kept.root, usual_servers()?, true)?)?
+            t.shop.servers = servers_in(t.mind.desk)
+        },
         "/restart" => return .Go { way: Way { name: t.name.clone() } },
         _ => {
             for s in knows_of(t.kept.root).sayings() { if word == "/${s.name}" { t.turn(s.with(rest), mut v)?; t.follow(mut v)?; return .Stay } }
@@ -346,7 +371,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
 }
 
 pub fn Talk.help(t: Talk, v: View) needs { std.sys.Stdio } fails { Failed } {
-    for c in ORDERS { v.say("${c.0}${std.text.repeat(" ", 11 - c.0.len())}$DIM${c.1}$OFF\n")? }
+    for c in ORDERS { v.say("${padded(c.0, 14)}$DIM${c.1}$OFF\n")? }
     v.say("!COMMAND   ${DIM}run a command yourself, such as !git diff$OFF\n@FILE      ${DIM}in a question, gives the model that file, folder or picture$OFF\n")?
     if !t.skills.is_empty() { v.say("/SKILL     ${DIM}work by one of the ${t.skills.len()} skills, such as /${t.skills[0].name}$OFF\n")? }
     v.say("\n${DIM}Ctrl-J or Alt-Enter starts a new line, Up and Down bring back what you sent, Tab\ncompletes. What you send while the model works steers it. Ctrl-C stops it.$OFF\n")?

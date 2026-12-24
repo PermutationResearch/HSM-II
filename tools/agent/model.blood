@@ -28,6 +28,10 @@ pub struct Mind {
     pub watch: Vec<Watch> = []
     /// The model takes pictures.
     pub sees: bool = true
+    /// Dollars it may spend with servers we ask ourselves, and until when; 0 for
+    /// no limit.
+    pub most: f64 = 0.0
+    pub until: i64 = 0
 }
 
 /// One turn: from a prompt until the model stops by itself.

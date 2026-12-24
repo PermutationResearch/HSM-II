@@ -9,6 +9,8 @@ pub struct Wish {
     pub think: str
     pub url: str
     pub budget: f64
+    pub minutes: u64 = 0
+    pub warn: f64 = 0.0
     pub helpers: u64
     pub servers: str
     pub me: str
@@ -115,6 +117,10 @@ pub struct Talk {
     every: u64 = 0
     /// The last turn was stopped or failed.
     broke: bool = false
+    /// Say so when it has cost this much.
+    warn: f64 = 0.0
+    /// Put into the line before the person types on.
+    draft: str = ""
 }
 
 priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
@@ -140,6 +146,9 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
     let offered = if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers()? }
+    if !again && w.servers.is_empty() { offered = with_project(kept.root, offered, false)? }
+    // What an earlier part of the chat cost is not held against this one.
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
     if !offered.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), offered)? }
     let k = knows_of(kept.root)
     let skills = k.skills()
@@ -153,8 +162,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let t = Talk {
         name,
         shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: if w.tools.is_empty() { w.set.word("", "chat", "tools", "") } else { w.tools.clone() }, also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
-        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: if own_room > 0 { own_room } else { w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64() }, others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root) },
-        kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(),
+        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: if own_room > 0 { own_room } else { w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64() }, others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root), most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 } },
+        kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(), warn: w.warn,
     }
     let l = t.shop.leaves()
     if !again || !w.approve.is_empty() { l.mode = asking_of(w.set.word(w.approve, "chat", "approve", "never"))? }
@@ -203,7 +212,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 .Due => { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000; text = t.again_ask.clone(); v.say("› ${plain(text)}\n")? },
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
                 .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
-                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
+                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
                 .Editor => { match (try t.edited(line.text)) { .Ok(new) => { line.text = new.clone(); line.at = new.len() }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
             }
         }
@@ -220,8 +229,14 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             .Ok(.Go { way }) => { to = way.clone(); break },
             .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")?,
         }
+        if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
         if v.screen { foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
+    }
+    if t.set.yes("chat", "memory") && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {
+        Halt.rearm()
+        v.begin()
+        if (try t.learn(mut v)) is .Err(e) { v.say("${DIM}nothing kept: ${plain(e.why)}$OFF\n")? }
     }
     tell("clear", "", false)
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
@@ -312,6 +327,7 @@ pub fn Talk.directing(t: Talk) -> bool { t.shop.tools == HANDS_OFF }
 pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     Halt.rearm()
     v.begin()
+    t.mind.within()?
     let k = knows_of(t.kept.root)
     let brief = if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }
     let prompt = "$brief${k.reminder()}${t.shop.crew_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
@@ -340,6 +356,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
     t.name_it(mut v)
+    t.warn_of_cost(v)?
 }
 
 pub fn Talk.running(t: Talk) -> str needs { Machine } {
@@ -382,7 +399,7 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
 }
 
 pub fn Talk.money_left(t: Talk) -> f64 needs { Machine } fails { Failed } {
-    let left = t.budget - t.spent - t.shop.helped() - t.shop.reserved()
+    let left = t.budget - t.paid() - t.shop.reserved()
     if left <= 0.0 { fail Failed { why: "the budget of this chat is spent; start again with a larger --budget" } }
     left
 }
@@ -392,7 +409,7 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
     let left = t.money_left()?
     let turn = if t.kept.engine is .Claude { t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)? } else {
         if v.screen { v.say("${DIM}working · Ctrl-C stops$OFF\n")? }
-        let got = t.mind.turn(t.shop, prompt, t.kept.talk, left, 3_600)?
+        let got = t.mind.turn(t.shop, prompt, t.kept.talk, left, if t.mind.until > 0 { std.num.clamp((t.mind.until - std.sys.Clock.wall().ns) / 1_000_000_000, 1, 3_600).to_u64() } else { 3_600 })?
         if !got.said.is_empty() { v.speak(got.said)?; v.rest()? }
         got
     }

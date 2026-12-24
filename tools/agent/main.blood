@@ -133,8 +133,14 @@ priv enum Command {
         think: str = "",
         @cli.Command(help: "For local: the server. $$AGENT_API_KEY is its key, or $$DEEPSEEK_API_KEY")
         url: str = "",
-        @cli.Command(help: "For claude and omp: stop the chat at this many dollars (5)")
+        @cli.Command(help: "Stop the chat at this many dollars (5), where the price is known")
         budget: f64 = -1.0,
+        @cli.Command(help: "Say so when it has cost this many dollars")
+        warn: f64 = -1.0,
+        @cli.Command(help: "Stop the chat after this many minutes")
+        minutes: f64 = -1.0,
+        @cli.Command(help: "Work in a new checkout of the folder with this name, not in the folder")
+        worktree: str = "",
         @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
         helpers: f64 = -1.0,
         @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
@@ -190,6 +196,77 @@ priv enum Command {
         yes: bool = false,
         @cli.Command(positional: true, trailing_var_arg: true, help: "A file, a folder, or what to say")
         words: Vec<str>,
+    },
+    /// The person's skills: list, add (from a folder or a Git address), remove.
+    Skill {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        from: str = "",
+        @cli.Command(positional: true, help: "For add: only this one")
+        name: str = "",
+    },
+    /// Other machines the model may run commands on, with your ssh: list, add, remove, test.
+    Ssh {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        host: str = "",
+    },
+    /// Ask something again and again, also when no chat is open: list, add, remove, run.
+    Schedule {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        name: str = "",
+        say: str = "",
+        dir: str = ".",
+        @cli.Command(help: "Minutes from one to the next")
+        every: u64 = 0,
+        @cli.Command(help: "Once a day at this time, such as 07:30")
+        at: str = "",
+    },
+    /// Show what is installed, what is missing and which keys there are.
+    Setup,
+    /// Build the newest source in place of this program.
+    Update {
+        @cli.Command(positional: true, help: "The folder with the source, if it is not beside this program")
+        from: str = "",
+    },
+    /// Print what a shell needs to complete our commands: bash, zsh or fish.
+    Completions {
+        @cli.Command(positional: true)
+        shell: str,
+    },
+    /// Print the instructions a chat in a folder would start with.
+    Rules {
+        @cli.Command(positional: true)
+        dir: str = ".",
+    },
+    /// Show where the time of a chat or run went.
+    Debug {
+        @cli.Command(positional: true, help: "Its name; the newest chat of this folder if none is given")
+        name: str = "",
+    },
+    /// Use one tool as the model would, such as: agent try code_grep '{"pattern": "main"}'.
+    Try {
+        @cli.Command(positional: true)
+        tool: str,
+        @cli.Command(positional: true)
+        input: str = "{}",
+        dir: str = ".",
+        @cli.Command(help: "Let it change files")
+        change: bool = false,
+    },
+    /// A shell in a folder with the limits that commands of the model have.
+    Shell {
+        @cli.Command(positional: true)
+        dir: str = ".",
+        @cli.Command(help: "What it may reach: none, local (this computer) or all")
+        network: str = "none",
+        looking: bool = false,
+        @cli.Command(help: "Run only this")
+        run: str = "",
     },
     /// The kinds of helper a chat may call in; `unpack` writes ours to change them.
     Kinds {
@@ -323,13 +400,15 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema)?
         },
-        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
+        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
+            if !worktree.is_empty() && !(resume.is_empty() && from.is_empty() && !restore) { fail Failed { why: "--worktree starts a new chat" } }
+            let dir = if worktree.is_empty() { dir.clone() } else { own_copy(dir, worktree)? }
             let set = settings(std.sys.Fs.resolve(dir)?, profile)?
             let instead = if !system.is_empty() && (std.sys.Fs.exists(system) ?? false) { std.sys.Fs.read_text(system) ?? "" } else { system.clone() }
             let open = web || (match set.value("chat", "web") { .Some(x) => x.as_bool() ?? false, .None => false })
             let w = Wish {
                 dir: dir.clone(), restore, resume: if restore { cut_off(std.sys.Fs.resolve(dir)?)? } else if from.is_empty() { resume.clone() } else { fork(meant(std.sys.Fs.resolve(dir)?, from)?)? }, network: network_of(set.word(network, "chat", "network", "none"))?, engine: engine_of(set.word(engine, "chat", "engine", "local"))?,
-                model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: set.word(url, "chat", "url", ""), budget: set.number(budget, "chat", "budget", 5.0), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
+                model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: set.word(url, "chat", "url", ""), budget: set.number(budget, "chat", "budget", 5.0), warn: set.number(warn, "chat", "warn", 0.0), minutes: set.number(minutes, "chat", "minutes", 0.0).to_u64(), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
                 servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set,
             }
             if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
@@ -337,6 +416,24 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from } => pack(what, from)?,
         .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
+        .Skill { what, from, name } => manage_skills(what, from, name)?,
+        .Ssh { what, host } => manage_hosts(what, host)?,
+        .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
+        .Setup => setup()?,
+        .Update { from } => update(from, me)?,
+        .Completions { shell } => {
+            let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "it is agent completions bash, zsh or fish" } }
+            std.sys.Stdio.write_out(cli.complete(cli.describe<Cli>("agent"), kind))?
+            0
+        },
+        .Rules { dir } => {
+            let k = knows_of(std.sys.Fs.resolve(dir)?)
+            std.sys.Stdio.write_out("${plain(manners(k, "", k.skills()))}\n")?
+            0
+        },
+        .Debug { name } => debug_report(name)?,
+        .Try { tool, input, dir, change } => try_tool(tool, input, dir, change)?,
+        .Shell { dir, network, looking, run: command } => shell_here(dir, network_of(network)?, command, looking)?,
         .Kinds { what } => manage_kinds(what)?,
         .Hand { folder } => run_hand(folder, me)?,
         .Models { only } => list_models(only)?,
@@ -361,7 +458,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

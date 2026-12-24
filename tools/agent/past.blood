@@ -75,7 +75,12 @@ pub fn new_name() -> str needs { Machine } {
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
     let day = std.text.replace(at[0..10].clone(), "-", "")
     let time = std.text.replace(at[11..19].clone(), ":", "")
-    "chat-$day-$time-${Posix.pid()}"
+    let name = "chat-$day-$time-${Posix.pid()}"
+    // One program may start several within a second.
+    let k: u64 = 2
+    let free = name.clone()
+    while std.sys.Fs.exists(desk_of(free)) ?? false { free = "$name-$k"; k += 1 }
+    free
 }
 
 /// Which chat `word` means: a name, a number from the list, or `last`.

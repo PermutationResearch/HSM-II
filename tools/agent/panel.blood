@@ -104,7 +104,7 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine } {
         where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}${if rows.len() > 1 { " +${rows.len() - 1}" } else { "" }}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
-    let cost = t.spent + t.shop.helped()
+    let cost = t.paid()
     "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
 }
 

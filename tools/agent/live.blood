@@ -52,6 +52,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let me = m.clone()
     let retried = false
     for _ in 0..MOST_CALLS {
+        // Not between a question and its first answer: that is kept as one.
+        if unsaved.is_empty() { me.within()? }
         shorten(mut messages)
         v.tick()?
         let got = try me.stream(messages, tools, mut v)
@@ -74,6 +76,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             },
         }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
+        me.pay(a.usage)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
         // DeepSeek refuses a conversation with tools that lacks its thoughts;
         // the others want theirs back as they gave them.
@@ -312,7 +315,7 @@ pub fn Mind.claude_live(m: Mind, s: Shop, prompt: str, talk: str, branch: bool, 
     if branch { how.push("--fork-session") }
     let child = start(m.claude_command(s, prompt, talk, budget, how)?, .Null)?
     let turn = Turn { said: "", talk: talk.clone(), cost: 0.0, trouble: "it ended without an answer" }
-    let heard = try hear_claude(mut child, mut turn, mut v)
+    let heard = try hear_claude(mut child, mut turn, mut v, m.until)
     child.abort()
     v.rest()?
     heard?
@@ -320,12 +323,13 @@ pub fn Mind.claude_live(m: Mind, s: Shop, prompt: str, talk: str, branch: bool, 
     turn
 }
 
-priv fn hear_claude(mut child: std.sys.IoChild, mut turn: Turn, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn hear_claude(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let names: std.Map<str, str> = std.Map.new()
     while true {
         let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
         if line.is_empty() { continue }
+        if until > 0 && std.sys.Clock.wall().ns > until { turn.trouble = LATE.clone(); return }
         let read = try std.json.decode<ClaudeEvent>(line)
         let .Ok(e) = read else { turn.trouble = "claude: ${clip(line, 600)}"; continue }
         let parts = e.message.get("content") ?? std.json.Value.Null

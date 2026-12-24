@@ -72,12 +72,19 @@ the cost.
 | `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
 | `/back 2`, `/tree`      | Goes on from before question 2 in a copy; shows which chat came from which                                                  |
 | `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
+| `/shell`, `/dictate`    | A shell with the limits the model has; speech, by the program in `chat.dictate`, put into the line                          |
+| `/worktree NAME`        | Goes on in a checkout of its own, as `agent chat --worktree NAME` does from the start                                       |
+| `/fast`, `/slow`        | Sooner for more money, later for less, where the server has that; `/sampling temperature=0.2`                               |
 | `/help`                 | All of them                                                                                                                 |
 
 When the model's memory is nearly full, the older part of the talk is summed up
 by itself. The file of the chat keeps all of it. `--resume last` goes on with the
 newest chat in this folder, `--resume NAME` with another one. Lines from a pipe
 are taken as prompts, one each.
+
+`--budget 2`, `--warn 1` and `--minutes 30` stop the chat, or say what it has cost.
+A server we ask ourselves counts only if we know its price (`price`, below). A
+chat that is resumed starts counting anew.
 
 ### What it knows
 
@@ -90,7 +97,11 @@ are taken as prompts, one each.
 - Your own commands: `.agent/commands/greet.md` or `.claude/commands/greet.md`
   is `/greet`, with `$1` and `$ARGUMENTS` filled in.
 - `SYSTEM.md` in `~/.config/agent` replaces our instructions, and
-  `APPEND_SYSTEM.md` adds to them.
+  `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`, `{system}` and `{home}`
+  are filled in. `agent rules` prints what a chat here would start with.
+
+`agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
+`chat.manage_skills` the model may write some itself, and change only those.
 
 ### Settings
 
@@ -114,6 +125,8 @@ forbidden, never what is allowed.
 | `chat.theme`                                                | `light`, `colour-blind`, `mono`, or `{"red": "38;5;208"}`             |
 | `chat.cycle`                                                | The models Alt-M goes through                                         |
 | `chat.tidy`                                                 | Format each file after a change to it                                 |
+| `chat.closed`                                               | Folders and files no tool may see, such as `["private"]`              |
+| `chat.edit`                                                 | `lines`: edit by line numbers, for models that copy text badly        |
 
 ### Tools
 
@@ -146,6 +159,28 @@ however it is laid out. `make_speech` reads a text into an audio file. With
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
 wall: a key it does not recognise goes to the model.
+
+`write` also changes a database: `data.db:people` with a JSON object adds a row,
+`data.db:people:3` changes row 3, or deletes it if the text is empty.
+
+`agent ssh add HOST` lets the model run commands there with your own `ssh`. The
+limits of this computer do not hold on that one.
+
+The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
+OpenCode and Codex) start only after you have seen them and said yes, and you are
+asked again when they change (`/trust`). They run with your rights.
+
+### Everyday commands
+
+    agent setup                          what is installed, what is missing
+    agent update [FOLDER]                pulls the source and builds it in place
+    agent completions zsh                for your shell
+    agent schedule add news --say "What changed?" --at 07:30     or --every 60
+    agent shell                          a shell with the limits of the model
+    agent try code_grep '{"pattern": "main"}'       one tool, which only looks
+    agent debug [CHAT]                   where the time went
+
+A schedule is started by launchd on a Mac and by cron on Linux.
 
 ### Providers, models and keys
 
@@ -188,7 +223,9 @@ that Claude declines goes to the model Anthropic picks instead; `"request":
 
 The model keeps facts for later chats with `memory`, and `/learn` asks it what is
 worth keeping. `/memory` lists them, `/memory add FACT` and `/memory drop 3`
-change them. They are plain files in `~/.config/agent/memory`, one for each
+change them; `/memory tidy` has the model put them together, and `/memory about
+QUESTION` answers from them. With `chat.memory` it does what `/learn` does at the
+end of each chat. They are plain files in `~/.config/agent/memory`, one for each
 project.
 
 ### Hooks, tools of your own, and packs
@@ -397,7 +434,9 @@ Every command, read and write runs under macOS `sandbox-exec`, or `bwrap`
 - No starting apps, and no signals to other programs. What a command leaves
   running is stopped when it ends. Jobs end with the chat.
 
-It can still read your other files, and what it reads goes to the model.
+It can still read your other files, and what it reads goes to the model. Close
+what it should not with `chat.closed`; what Git remembers of those files can still
+be read, and an MCP server is not held by this.
 
 Linux differs in three ways:
 
@@ -461,7 +500,6 @@ instructions.
 
 ## Not carried over
 
-- The row-script edit format. `edit` replaces exact text.
 - Allowing single websites. The network is off, local or on.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
