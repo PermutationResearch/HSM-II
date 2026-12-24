@@ -1,0 +1,162 @@
+namespace agent
+
+// How a chat talks to the model and goes on working, as the settings say it:
+// the parts `retry`, `loop_guard`, `tool_loop_guard`, `compaction`, `sampling`
+// and `keywords` of config.json.
+
+/// What is done when a request fails (think_retry.blood).
+pub struct Retrying {
+    pub on: bool = true
+    pub most: u64 = 10
+    pub base_ms: u64 = 500
+    pub most_ms: u64 = 300_000
+    pub models: bool = true
+    /// any, usage-limit or except-usage-limit.
+    pub when: str = "any"
+    pub walk_on_limit: bool = false
+    /// cooldown-expiry or never.
+    pub back: str = "cooldown-expiry"
+    /// From a model, `provider/*` or `default` to the models that stand in.
+    pub chains: std.json.Value = .Null
+    /// Seconds; 0 waits as long as curl does.
+    pub first_seconds: u64 = 0
+    pub idle_seconds: u64 = 0
+}
+
+/// When a model is taken to be going round in circles (think_loops.blood).
+pub struct Circling {
+    pub on: bool = true
+    pub answers: bool = true
+    pub headers: bool = true
+    pub calls: bool = true
+    pub threshold: u64 = 5
+    pub exempt: Vec<str> = []
+}
+
+/// When and how the talk is made smaller (think_compact.blood).
+pub struct Compacting {
+    pub on: bool = true
+    pub percent: f64 = -1.0
+    pub tokens: f64 = -1.0
+    pub reserve: u64 = 16_384
+    /// Per model: `{"provider/model": {"percent": 70}}` or `{"tokens": 90000}`.
+    pub models: std.json.Value = .Null
+    pub keep: u64 = 20_000
+    pub most_summary: u64 = 0
+    pub mid_turn: bool = true
+    pub drop_useless: bool = true
+    pub supersede: bool = true
+    /// The methods of an automatic pass, in order: shake, soft, handoff.
+    pub methods: Vec<str> = []
+    pub idle: bool = true
+    pub idle_tokens: u64 = 200_000
+    pub idle_seconds: u64 = 300
+    pub promote: bool = false
+}
+
+/// What goes with each request beside the talk.
+pub struct Sampled {
+    /// -1 leaves it to the server.
+    pub temperature: f64 = -1.0
+    pub top_p: f64 = -1.0
+    pub top_k: f64 = -1.0
+    pub min_p: f64 = -1.0
+    pub presence: f64 = -1.0
+    pub repetition: f64 = -1.0
+    pub verbosity: str = ""
+    pub tier_openai: str = "none"
+    pub tier_anthropic: str = "none"
+    pub tier_google: str = "none"
+    /// Tokens of thinking for the models that take a number.
+    pub budgets: std.json.Value = .Null
+    /// Which of a model's routes OpenRouter takes, such as nitro or floor.
+    pub route: str = ""
+    /// Ask for no summaries of the thoughts.
+    pub omit: bool = false
+}
+
+pub struct Ways {
+    pub retry: Retrying = Retrying {}
+    pub circles: Circling = Circling {}
+    pub room: Compacting = Compacting {}
+    pub ask: Sampled = Sampled {}
+    pub advise: Advising = Advising {}
+    /// One message sent while it works goes in at each step, not all.
+    pub one_steer: bool = true
+    /// For a helper: the requests after which it is to finish.
+    pub soft: u64 = 0
+}
+
+priv fn flag(s: Settings, part: str, key: str, usual: bool) -> bool {
+    match s.value(part, key) { .Some(v) => v.as_bool() ?? usual, .None => usual }
+}
+
+priv fn count_of(s: Settings, part: str, key: str, usual: u64) -> u64 {
+    let n = s.number(-1.0, part, key, usual.to_f64())
+    if n < 0.0 { usual } else { n.to_u64() }
+}
+
+priv fn object(s: Settings, part: str, key: str) -> std.json.Value { s.value(part, key) ?? std.json.Value.Null }
+
+priv fn retrying(s: Settings) -> Retrying {
+    let r = Retrying {}
+    Retrying {
+        on: flag(s, "retry", "enabled", r.on), most: count_of(s, "retry", "max_retries", r.most), base_ms: count_of(s, "retry", "base_delay_ms", r.base_ms), most_ms: count_of(s, "retry", "max_delay_ms", r.most_ms),
+        models: flag(s, "retry", "model_fallback", r.models), when: s.word("", "retry", "fallback_on", r.when), walk_on_limit: flag(s, "retry", "rate_limit_walks_chain", r.walk_on_limit),
+        back: s.word("", "retry", "fallback_revert", r.back), chains: object(s, "retry", "fallback_chains"),
+        first_seconds: count_of(s, "retry", "first_event_seconds", 0), idle_seconds: count_of(s, "retry", "idle_seconds", 0),
+    }
+}
+
+priv fn circling(s: Settings) -> Circling needs { std.sys.Env } {
+    let c = Circling {}
+    let exempt: Vec<str> = ["jobs", "crew"]
+    if s.value("tool_loop_guard", "exempt") is .Some(_) { exempt = s.list("tool_loop_guard", "exempt") }
+    Circling {
+        on: flag(s, "loop_guard", "enabled", c.on) && std.sys.Env.var("PI_NO_THINKING_LOOP_GUARD") != .Some("1"), answers: flag(s, "loop_guard", "check_answers", c.answers), headers: flag(s, "loop_guard", "tool_call_reminder", c.headers),
+        calls: flag(s, "tool_loop_guard", "enabled", c.calls), threshold: std.num.max(count_of(s, "tool_loop_guard", "threshold", c.threshold), 2), exempt,
+    }
+}
+
+priv fn compacting(s: Settings) -> Compacting {
+    let c = Compacting {}
+    Compacting {
+        on: flag(s, "compaction", "enabled", c.on), percent: s.number(-1.0, "compaction", "threshold_percent", c.percent), tokens: s.number(-1.0, "compaction", "threshold_tokens", c.tokens),
+        reserve: count_of(s, "compaction", "reserve_tokens", c.reserve),
+        models: if flag(s, "compaction", "model_thresholds_enabled", true) { object(s, "compaction", "model_thresholds") } else { std.json.Value.Null },
+        keep: count_of(s, "compaction", "keep_recent_tokens", c.keep), most_summary: count_of(s, "compaction", "summary_max_tokens", c.most_summary), mid_turn: flag(s, "compaction", "mid_turn", c.mid_turn),
+        drop_useless: flag(s, "compaction", "drop_useless", c.drop_useless), supersede: flag(s, "compaction", "supersede_reads", c.supersede),
+        methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["soft"] },
+        idle: flag(s, "compaction", "idle_enabled", c.idle), idle_tokens: count_of(s, "compaction", "idle_threshold_tokens", c.idle_tokens),
+        idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote),
+    }
+}
+
+priv fn asking(s: Settings) -> Sampled {
+    let a = Sampled {}
+    Sampled {
+        temperature: s.number(-1.0, "sampling", "temperature", a.temperature), top_p: s.number(-1.0, "sampling", "top_p", a.top_p), top_k: s.number(-1.0, "sampling", "top_k", a.top_k), min_p: s.number(-1.0, "sampling", "min_p", a.min_p),
+        presence: s.number(-1.0, "sampling", "presence_penalty", a.presence), repetition: s.number(-1.0, "sampling", "repetition_penalty", a.repetition),
+        verbosity: s.word("", "sampling", "text_verbosity", ""), tier_openai: s.word("", "tier", "openai", "none"), tier_anthropic: s.word("", "tier", "anthropic", "none"), tier_google: s.word("", "tier", "google", "none"),
+        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), omit: flag(s, "chat", "omit_thinking", false),
+    }
+}
+
+priv fn advising(s: Settings) -> Advising {
+    let a = Advising {}
+    let named = if dig(s.value("chat", "models") ?? std.json.Value.Null, ["advisor"]) is .Null { "" } else { "advisor" }
+    let model = s.word("", "advisor", "model", named)
+    Advising {
+        on: flag(s, "advisor", "enabled", a.on) && !model.is_empty(), model, mode: s.word("", "advisor", "review_mode", a.mode), every: count_of(s, "advisor", "review_interval", a.every),
+        most: std.num.clamp(count_of(s, "advisor", "max_notes_per_update", a.most), 1, 32), immune: count_of(s, "advisor", "immune_turns", a.immune), wake: s.word("", "advisor", "continue_severity", a.wake),
+    }
+}
+
+pub fn ways_of(s: Settings) -> Ways needs { std.sys.Env } {
+    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all" }
+}
+
+/// The same from the files, for work that has no settings at hand.
+pub fn ways_at(root: str) -> Ways needs { std.sys.Fs, std.sys.Env } {
+    match (try settings(root, "")) { .Ok(s) => ways_of(s), .Err(_) => Ways {} }
+}

@@ -30,6 +30,8 @@ pub struct Answer {
     broke: u64 = 0
     /// When its first word came, on the clock in nanoseconds.
     first: i64 = 0
+    /// Stopped for going round: 1 the same said again, 2 only planning.
+    circled: u8 = 0
 }
 
 /// Asks, shows the answer as it comes, does what the model asks for, and goes
@@ -43,7 +45,12 @@ pub fn Mind.converse(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut 
 
 pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut v: View, mut far: Outside) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let kept = std.path.join(m.desk, "talk.jsonl")
-    if m.used() > m.room { let _ = m.sum_up_alone(mut messages, mut v)? }
+    let me = m.clone()
+    // A model that stood in earlier may still do so.
+    if me.fallen() is .Some(other) { me.model = other }
+    me.others = me.chain_of(m.others)?
+    let pruned_from: u64 = 0
+    if me.how.room.on && me.used() > me.room { me.make_room(s, mut messages, mut v)? }
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
@@ -51,8 +58,12 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let tools: str = "${s.functions(far)}${context_offer(s)}"
     let turning = Turning {}
     let total = Usage {}
-    let me = m.clone()
     let retried = false
+    let rounds = Rounds {}
+    let advice = Advice { seen: messages.len() - 1 }
+    let circled: u64 = 0
+    let moved = false
+    let gate = Prewalk {}
     for _ in 0..MOST_CALLS {
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
@@ -65,17 +76,19 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
             let sent: Vec<str> = []
             for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
-            try me.stream(if sent.is_empty() { messages } else { sent }, tools, mut v)
-        } else { try me.stream(messages, tools, mut v) }
+            try me.stream(if sent.is_empty() { messages } else { sent }, tools, me.others.len() > 0, mut v)
+        } else { try me.stream(messages, tools, me.others.len() > 0, mut v) }
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }
-            if me.sum_up_alone(mut messages, mut v)? { turning.mark = 0; continue }
+            if me.promote(v)? { continue }
+            if me.how.room.on && me.sum_up_alone(mut messages, mut v)? { turning.mark = 0; continue }
         }
-        if got is .Err(e) && !Halt.asked() && me.others.len() > 0 {
+        if got is .Err(e) && !Halt.asked() && me.others.len() > 0 && me.how.retry.walks(e.why) && !too_long(e.why) {
             v.say("$DIM${plain(me.model)} cannot answer (${plain(clip(e.why, 200))}); trying ${plain(me.others[0])}$OFF\n")?
             let from = me.model.clone()
             me.model = me.others.remove(0) ?? me.model
+            moved = true
             ext_tell(m.desk, "retry_fallback_applied", "{\"from\":${std.json.encode(from)},\"to\":${std.json.encode(me.model)},\"role\":\"default\",\"reason\":${std.json.encode(clip(e.why, 200))}}")?
             continue
         }
@@ -87,7 +100,11 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 fail e
             },
         }
-        if me.model != m.model { ext_tell(m.desk, "retry_fallback_succeeded", "{\"model\":${std.json.encode(me.model)},\"role\":\"default\"}")? }
+        if moved {
+            moved = false
+            me.fell_to(me.model, 0)
+            ext_tell(m.desk, "retry_fallback_succeeded", "{\"model\":${std.json.encode(me.model)},\"role\":\"default\"}")?
+        }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
         me.pay(a.usage)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
@@ -109,6 +126,18 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             for x in std.text.lines(pair) { messages.push(x.clone()) }
             continue
         }
+        if a.circled > 0 && !a.halted {
+            // What was said over and over is not kept.
+            circled += 1
+            v.rest()?
+            if circled > 3 { fail Failed { why: "the model keeps going round in circles; ask in other words, or take another model" } }
+            v.say("${DIM}stopped: the model was going round in circles$OFF\n")?
+            let note = "{\"role\":\"user\",\"content\":${std.json.encode(redirect(a.circled))}}"
+            append(kept, "$unsaved$note\n")?
+            unsaved = ""
+            messages.push(note)
+            continue
+        }
         if !a.halted && !a.said.is_empty() && ext_hears(m.desk, "assistant_message") {
             let r = ext_emit(m.desk, "assistant_message", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")?
             if dig(r, ["content"]).as_str() is .Some(new) { a.said = new.clone() }
@@ -122,6 +151,12 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(last)
             if a.halted { fail Failed { why: "stopped" } }
             if !a.whole { fail Failed { why: if a.why.is_empty() { "the answer broke off" } else { a.why.clone() } } }
+            if advice.at_end(me, messages, mut v)? is .Some(note) {
+                let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
+                append(kept, "$more\n")?
+                messages.push(more)
+                continue
+            }
             return "${total.prompt_tokens} tokens in (${total.prompt_cache_hit_tokens} cached), ${total.completion_tokens} out${me.money(total)}"
         }
         let named: Vec<str> = []
@@ -159,26 +194,51 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             v.tells(Fed { kind: "ask", text: line.clone(), who: guest_of(m.desk, line) })
             v.say("› ${plain(line)}\n")?
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
+            if me.how.one_steer { break }
         }
-        while Person.sent() is .Some(line) {
+        while !(me.how.one_steer && more.len() > answered) {
+            let line = Person.sent() ?? break
             v.rest()?
             v.tells(Fed { kind: "ask", text: line.clone() })
             v.say("› ${plain(line)}\n")?
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
+        }
+        let called: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in a.calls]
+        if rounds.heard(me.how.circles, called) is .Some(steer) {
+            v.rest()?
+            v.say("${DIM}the same call again and again; told to change course$OFF\n")?
+            more.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}")
+        }
+        if gate.after(me, called) is .Some(step) {
+            if !step.model.is_empty() {
+                me.model = step.model.clone()
+                me.stay_on(me.model)
+                v.say("${DIM}going on with ${plain(me.model)} for the work itself$OFF\n")?
+            }
+            more.push("{\"role\":\"user\",\"content\":${std.json.encode(step.note)}}")
         }
         append(kept, "$unsaved${std.text.join(more, "\n")}\n")?
         unsaved = ""
         for x in more { messages.push(x.clone()) }
         turning.turn(m, asked, more[answered..more.len()], mut messages)?
         if Halt.asked() || !Addons.noted("abort").is_empty() { fail Failed { why: "stopped" } }
-        if m.used() > m.room && me.sum_up_alone(mut messages, mut v)? { turning.mark = 0 }
+        if me.how.room.prune_saves(mut messages) { me.save_talk(messages)? }
+        if advice.between(me, messages, mut v)? is .Some(note) {
+            let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
+            append(kept, "$more\n")?
+            messages.push(more)
+        }
+        if me.how.room.on && me.how.room.mid_turn && me.used() > me.room && !me.promote(v)? && me.make_room(s, mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
 }
 
 /// The next line a program prints, showing meanwhile that it is at work. None
 /// at its end, or when the person stops it.
-pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } { next_by(mut child, mut got, mut v, 0)? }
+
+/// The same, failing if nothing came by `by` on the clock; 0 waits.
+priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View, by: i64) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let seen: u64 = 0
     while true {
         for k in seen..got.len() {
@@ -189,6 +249,7 @@ pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View
         }
         seen = got.len()
         if Halt.asked() { return .None }
+        if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
         Person.attend()
         v.tick()?
         let n = try child.read_stdout_within(mut got, 80_000_000)
@@ -211,17 +272,8 @@ pub fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild 
     }
 }
 
-/// How much of the end of a talk stays as it was when the rest is summed up.
+/// The most of the end of a small room that stays as it was.
 priv const KEPT: u64 = 60_000
-
-/// How often to try again when a server is too busy.
-pub const TRIES: u64 = 4
-
-pub fn busy(why: str) -> bool {
-    let w = std.text.lower(why)
-    for x in ["overloaded", "error: 529", "high demand"] { if w.contains(x) { return true } }
-    false
-}
 
 /// Whether another key may do what this one could not.
 priv fn used_up(why: str) -> bool {
@@ -231,15 +283,20 @@ priv fn used_up(why: str) -> bool {
 }
 
 /// Sums up because there is no more room, not because the person said so.
-priv fn Mind.sum_up_alone(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Mind.sum_up_alone(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     ext_tell(m.desk, "auto_compaction_start", "{\"reason\":\"threshold\"}")?
-    let done = m.sum_up("", KEPT, mut messages, mut v)?
+    // Not more than half the room stays as it was, but room for a few answers.
+    // What was asked last stays, however little else is to.
+    let last = if messages.len() > 0 && messages[messages.len() - 1].starts_with("{\"role\":\"user\"") { messages[messages.len() - 1].len() } else { 0 }
+    let keep = std.num.max(std.num.min(m.how.room.keep * 4, std.num.max(m.room * 2, KEPT)), last)
+    let done = m.sum_up("", keep, mut messages, mut v)?
     ext_tell(m.desk, "auto_compaction_end", "{\"aborted\":${!done}}")?
     done
 }
 
-/// Asks and shows the answer while it arrives.
-pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+/// Asks and shows the answer while it arrives. With `walk`, a failure that
+/// another model may mend is given back at once.
+pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let c = m.choice()?
     if c.place.stream { return ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)? }
     let body: str = m.body_for(c, messages, tools, true)
@@ -250,9 +307,14 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer 
     let keys = c.place.keys()?
     let k: u64 = 0
     let tries: u64 = 0
+    // Thoughts Claude signed are lost on another model: it keeps a rate
+    // limited one, unless `retry.rate_limit_walks_chain` says otherwise.
+    let signed = false
+    if c.place.tongue is .Claude { for x in messages { if x.contains("\"signature\"") { signed = true } } }
     while true {
         let from = std.sys.Clock.wall().ns
         let got = try m.stream_once(c, body, keys[k], mut v)
+        let wait = m.asked_to_wait()
         ext_responded(m.desk)?
         match got {
             .Ok(a) => {
@@ -269,10 +331,14 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer 
                     ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
                 }
                 if k + 1 < keys.len() && used_up(e.why) { k += 1; v.say("${DIM}that key is used up; going on with the next$OFF\n")?; continue }
-                if tries < TRIES && busy(e.why) {
+                let r = m.how.retry
+                if !(walk && r.walks(e.why) && !(signed && !r.walk_on_limit && usage_limit(e.why))) && r.on && tries < r.most && passing(e.why) {
+                    let ms = wait ?? backoff(r.base_ms, tries + 1)
+                    if r.most_ms > 0 && ms > r.most_ms { fail Failed { why: "${e.why}\nthe server asks to wait ${ms / 1000} s, longer than retry.max_delay_ms allows" } }
                     tries += 1
-                    ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":$TRIES,\"delayMs\":${500 << tries.to_i64()},\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
-                    std.sys.Clock.sleep(std.time.millis(500 << tries.to_i64()))
+                    ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
+                    v.say("${DIM}the server failed; trying again ($tries of ${r.most}) in ${ms} ms$OFF\n")?
+                    if !pause_ms(ms) { fail Failed { why: "stopped" } }
                     continue
                 }
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":false,\"attempt\":$tries,\"finalError\":${std.json.encode(clip(e.why, 300))}}")? }
@@ -287,8 +353,10 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     let data = std.path.join(m.desk, "request.json")
     try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "1800", "--retry", "4", "-K", "-", "--data-binary", "@$data", c.road(true)] { std.sys.arg(mut cmd, a) }
-    if ext_hears(m.desk, "after_provider_response") { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, std.path.join(m.desk, "response.headers")) }
+    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "1800", "--retry", "0", "-K", "-", "--data-binary", "@$data", c.road(true)] { std.sys.arg(mut cmd, a) }
+    for x in ["-D", std.path.join(m.desk, "response.headers")] { std.sys.arg(mut cmd, x) }
+    // curl gives up on a stream that stays silent this long.
+    if m.how.retry.idle_seconds > 0 { for x in ["--speed-limit", "1", "--speed-time", "${m.how.retry.idle_seconds}"] { std.sys.arg(mut cmd, x) } }
     let child = start(cmd, .Pipe)?
     // The key goes in here, where no list of running programs shows it.
     let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(key)}"))
@@ -300,7 +368,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     let _ = try std.sys.Fs.remove(data)
     v.rest()?
     let other = heard?
-    if a.broke == 0 { e.finish(mut a, c.model) }
+    if a.broke == 0 && a.circled == 0 { e.finish(mut a, c.model) }
     a.why = e.trouble.clone()
     if Halt.asked() { a.halted = true }
     if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(e.trouble, 600)}" } }
@@ -316,8 +384,10 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
     let other: str = ""
     let heard = ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start")
     let told: u64 = 0
+    let by = if m.how.retry.first_seconds > 0 { std.sys.Clock.wall().ns + m.how.retry.first_seconds.to_i64() * 1_000_000_000 } else { 0 }
+    let looked: u64 = 0
     while !a.whole {
-        let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
+        let line = std.text.trim(next_by(mut child, mut got, mut v, if a.first == 0 { by } else { 0 })? ?? break)
         if !line.starts_with("data:") {
             if !line.is_empty() && !line.starts_with(":") && !line.starts_with("event:") && other.len() < 10_000 { other.push("$line\n") }
             continue
@@ -336,6 +406,12 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
             if told == 0 { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
             ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(delta)}}}")?
             told = a.said.len()
+        }
+        let c = m.how.circles
+        if c.on && a.said.len() + a.thought.len() > looked + 200 {
+            looked = a.said.len() + a.thought.len()
+            if going_round(a.thought) || c.answers && going_round(a.said) { a.circled = 1 } else if c.headers && e.tongue is .Gemini && a.calls.is_empty() && only_planning(a.thought) { a.circled = 2 }
+            if a.circled > 0 { a.whole = true; a.calls = [] }
         }
         // Looking once a line is enough, and at the end.
         if !m.watch.is_empty() && (a.whole || piece.contains("\\n")) {

@@ -28,7 +28,7 @@ pub fn aside(kind: str, dir: str, engine: Engine, model: str, url: str, me: str)
         std.sys.Fs.create_dir_mode(scratch, 448)?
         Aside {
             shop: Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(scratch)?, network: .None, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: true },
-            mind: Mind { engine, model: model.clone(), url: url.clone(), rules: "", desk, me: me.clone() },
+            mind: Mind { engine, model: model.clone(), url: url.clone(), rules: "", desk, me: me.clone(), how: ways_at(dir) },
         }
     } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
 }

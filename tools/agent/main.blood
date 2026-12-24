@@ -779,7 +779,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         },
         .Rules { dir } => {
             let k = knows_of(std.sys.Fs.resolve(dir)?)
-            std.sys.Stdio.write_out("${plain(manners(k, "", k.skills()))}\n")?
+            std.sys.Stdio.write_out("${plain(manners(settings(k.root, "")?, k, "", k.skills(), ""))}\n")?
             0
         },
         .Debug { name } => debug_report(name)?,

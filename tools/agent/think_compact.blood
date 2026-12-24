@@ -1,0 +1,117 @@
+namespace agent
+
+// Making the talk smaller (compaction.*).
+
+/// Beyond how many tokens the talk is made smaller. `window` is what the model
+/// takes, 0 if nobody told; `usual` is what was said to sum up at then.
+pub fn Compacting.limit(c: Compacting, model: str, window: u64, usual: u64) -> u64 {
+    let spec = dig(c.models, [model.clone()])
+    let tokens = dig(spec, ["tokens"]).as_f64() ?? c.tokens
+    let percent = dig(spec, ["percent"]).as_f64() ?? c.percent
+    if tokens > 0.0 { return if window > 1 { std.num.min(tokens.to_u64(), window - 1) } else { tokens.to_u64() } }
+    if percent > 0.0 {
+        let of = if window > 0 { window } else { usual }
+        return of * std.num.clamp(percent.to_u64(), 1, 99) / 100
+    }
+    if window == 0 { return usual }
+    // Leave room for the answer: a good part of the window, and no less than
+    // the reserve.
+    window - std.num.min(std.num.max(window * 15 / 100, c.reserve), window / 2)
+}
+
+@derive(std.Json)
+priv struct NamedCall { name: str = "", arguments: str = "{}" }
+@derive(std.Json)
+priv struct CallRow { id: str = "", function: NamedCall = NamedCall {} }
+
+/// A call a result answers.
+priv struct Made { id: str, name: str, path: str, args: str, at: u64 }
+
+priv fn calls_in(messages: [str]) -> Vec<Made> {
+    let out: Vec<Made> = []
+    for k in 0..messages.len() {
+        if !messages[k].starts_with("{\"role\":\"assistant\"") || !messages[k].contains("\"tool_calls\"") { continue }
+        let v = std.json.Value.parse(messages[k]) ?? continue
+        for x in parts_of(dig(v, ["tool_calls"])) {
+            let args = text_at(dig(x, ["function"]), "arguments")
+            let given = std.json.Value.parse(args) ?? std.json.Value.Null
+            out.push(Made { id: text_at(x, "id"), name: text_at(dig(x, ["function"]), "name"), path: text_at(given, "path"), args, at: k })
+        }
+    }
+    out
+}
+
+priv fn answered(message: str) -> (str, str) {
+    let v = std.json.Value.parse(message) ?? std.json.Value.Null
+    (text_at(v, "tool_call_id"), text_at(v, "content"))
+}
+
+priv fn result_of(id: str, text: str) -> str { "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(text)}}" }
+
+priv const SUPERSEDED: str = "[Superseded by a later read of the same file]"
+priv const UNEVENTFUL: str = "[Uneventful result elided]"
+/// Changing what the server has already read costs the cache after it, so
+/// only results near the end are touched.
+priv const NEAR: u64 = 32_000
+
+priv fn found_nothing(text: str) -> bool {
+    let t = std.text.lower(std.text.trim(text))
+    t.len() < 80 && (t.starts_with("no match") || t.starts_with("nothing found") || t.starts_with("no results") || t.starts_with("no files") || t == "[no output]")
+}
+
+/// Takes out results that no longer say anything: a file that was read again,
+/// and searches that found nothing once the model has seen that.
+pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
+    if !c.drop_useless && !c.supersede { return }
+    let calls = calls_in(messages)
+    let after: u64 = 0
+    let seen_since = false
+    let k = messages.len()
+    while k > 0 && after <= NEAR {
+        k -= 1
+        // Claude's signed thoughts hold only while all before them stays as it was.
+        if messages[k].contains("\"signature\"") { return }
+        if messages[k].starts_with("{\"role\":\"assistant\"") { seen_since = true }
+        let size = messages[k].len()
+        if messages[k].starts_with("{\"role\":\"tool\"") {
+            let (id, text) = answered(messages[k])
+            // The call it answers is the nearest before it with its number.
+            let i = calls.len()
+            while i > 0 && !(calls[i - 1].id == id && calls[i - 1].at < k) { i -= 1 }
+            if i > 0 {
+                i -= 1
+                let again = false
+                for j in i + 1..calls.len() {
+                    // A later read of the whole file, or of the same part.
+                    if calls[j].name == "read" && calls[j].path == calls[i].path && calls[j].at > k && (calls[j].args == calls[i].args || calls[j].args == "{\"path\":${std.json.encode(calls[i].path)}}") { again = true }
+                }
+                let new: str = if c.supersede && calls[i].name == "read" && again { SUPERSEDED.clone() } else if c.drop_useless && seen_since && found_nothing(text) { UNEVENTFUL.clone() } else { "" }
+                if !new.is_empty() && (new == UNEVENTFUL || text.len() > new.len()) { messages[k] = result_of(id, new) }
+            }
+        }
+        after += size
+    }
+}
+
+/// `shake`: without asking a model, moves old tool results into files the
+/// model can read again, all but the newest `keep` bytes. Gives back how many
+/// bytes that saved.
+pub fn shake(mut messages: Vec<str>, keep: u64, folder: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let saved: u64 = 0
+    let after: u64 = 0
+    let k = messages.len()
+    while k > 0 {
+        k -= 1
+        let size = messages[k].len()
+        if after > keep && size > 1_000 && messages[k].starts_with("{\"role\":\"tool\"") {
+            let (id, text) = answered(messages[k])
+            let path = std.path.join(folder, "spill-${std.sys.Clock.wall().ns}-$k.log")
+            if (try std.sys.Fs.write_atomic(path, text)) is .Ok(_) {
+                let short = result_of(id, "[Output truncated to save room; all of it is in $path]")
+                if short.len() < size { saved += size - short.len(); messages[k] = short }
+            }
+        }
+        after += size
+    }
+    saved
+}
