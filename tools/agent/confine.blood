@@ -57,6 +57,7 @@ pub extern service Posix {
     fn kill(pid: i32, signal: i32) -> i32 = "kill";
     fn copy() -> i32 = "fork";
     fn ended(pid: i32, status: i64, how: i32, usage: i64) -> i32 = "wait4";
+    fn on_signal(signal: i32, what: u64) -> u64 = "signal";
 }
 
 /// Whether a program of ours still runs.

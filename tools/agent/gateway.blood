@@ -65,7 +65,7 @@ priv fn Client.keys(k: Client, p: Provider) -> Vec<str> needs { Machine } fails 
         match all { .Ok(x) => return x, .Err(e) => fail Wrong { status: 401, why: "no key for ${p.name}: ${one_line(e.why, 200)}" } }
     }
     let out: Vec<str> = []
-    for a in words_in(dig(k.accounts, [p.name.clone()])) { let key = secret_get("agent-chat", "${host_of(p.url)}#$a"); if !key.is_empty() { out.push(key) } }
+    for a in words_in(dig(k.accounts, [p.name.clone()])) { for key in lent_keys(host_of(p.url), a) ?? [] { out.push(key.clone()) }; let key = secret_get("agent-chat", "${host_of(p.url)}#$a"); if !key.is_empty() { out.push(key) } }
     if out.is_empty() { fail Wrong { status: 401, why: "none of the accounts for ${p.name} has a key" } }
     out
 }
@@ -320,6 +320,7 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
             match move got {
                 .Err(w) => { last = w; if final { fail last }; continue },
                 .Ok(f) => {
+                    if f.status == 429 || f.status == 402 { tell_used_up(keys[j], "error: ${f.status}") }
                     if !final && worth_another(f.status) { f.end(); continue }
                     if as_is { c.pass(move f, pick, from, true) } else { c.translate(move f, pick, t, live, "gw_${std.sys.Clock.wall().ns}", from) }
                     return
@@ -541,7 +542,7 @@ priv fn Gate.one_line_of(g: Gate, line: str, lock: str) needs { Serving } fails 
 }
 
 /// `agent gateway`.
-pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, again: bool, json: bool, me: str) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, again: bool, json: bool, me: str) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
     match what {
         "serve" => {
             if no_auth && !clients.is_empty() { fail Failed { why: "--clients has no meaning with --no-auth" } }
@@ -551,7 +552,7 @@ pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, again: bool, j
                 let ours = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(g.token)))
                 for x in clients_in(g.clients)? { if x.0 == ours { fail Failed { why: "${x.1.name} has the gateway's own token" } } }
             }
-            stand("gateway", bind, .Gate(g))?
+            stand("gateway", bind, .Gate(g), trust)?
         },
         "stdio" => Gate { token: "", me: me.clone() }.lines()?,
         "token" => { let t = own_token("gateway", again)?; std.sys.Stdio.write_out(if json { "{\"token\":\"$t\"}\n" } else { "$t\n" })? },

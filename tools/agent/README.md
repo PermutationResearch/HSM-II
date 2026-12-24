@@ -263,6 +263,34 @@ SHA-256 of a token is in the file, which is read again for each request:
 there is not encrypted: put a tunnel or a proxy with TLS before it if `--bind`
 opens it to a network.
 
+#### The broker
+
+`agent broker` keeps keys and sign-ins on one computer; the others borrow them.
+Only that one renews a sign-in, and the word that renews it never leaves it:
+
+    agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
+    agent broker token [--regenerate]
+    agent broker login PROVIDER|URL [ACCOUNT] [--via user@host]
+    agent broker logout PROVIDER [ACCOUNT]
+    agent broker list
+    agent broker import FILE|FOLDER  keys in JSON
+    agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
+    agent broker status              from a computer that borrows
+
+There, set `"broker": {"url": "https://…"}` and put the token in
+`broker.token` beside the settings, or in `$AGENT_BROKER_TOKEN`. An address that
+is not https is refused, except on this computer or with
+`"private_network": true` for one inside a tunnel. What the broker told last is
+kept for an hour, encrypted with the token, so that a short outage stops nobody.
+A key that is used up is blocked for all who borrow it. `"pool"` (or
+`$AGENT_BROKER_POOL_FILE`) hides accounts:
+`{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
+protect: whoever has the token can ask for everything. To give a program less,
+use the gateway.
+
+`agent usage` shows what is left where a server tells it (OpenRouter and
+DeepSeek; `"usage": "openrouter"` on a provider that speaks like one of them).
+
 ### Memory
 
 The model keeps facts for later chats with `memory`, and `/learn` asks it what is

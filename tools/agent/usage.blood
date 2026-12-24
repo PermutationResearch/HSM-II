@@ -1,0 +1,79 @@
+namespace agent
+
+// `agent usage`: what is left of a plan or a balance, where a server tells it.
+
+/// The words of one server about one key.
+priv fn report_of(p: Provider, key: str, which: str) -> str needs { Machine } fails { Failed } {
+    let host = host_of(p.url)
+    let path = if p.url.contains("openrouter.ai") || p.usage_as == "openrouter" { "/key" } else if host == "api.deepseek.com" || p.usage_as == "deepseek" { "/user/balance" } else { return "" }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail-with-body", "--max-time", "20", "-K", "-", "${p.url}$path"] { std.sys.arg(mut cmd, a) }
+    let ran = try { talk(cmd, p.signs(key))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
+    let v = std.json.Value.parse(ran.text) ?? std.json.Value.Null
+    if ran.code != 0 || !v.is_object() { fail Failed { why: "${p.name}: ${one_line(why_in(if ran.text.is_empty() { ran.note } else { ran.text }), 200)}" } }
+    let limits: Vec<str> = []
+    let d = dig(v, ["data"])
+    if d.is_object() {
+        let used = dig(d, ["usage"]).as_f64() ?? 0.0
+        let most = dig(d, ["limit"]).as_f64()
+        limits.push("{\"label\":\"credits\",\"unit\":\"USD\",\"used\":${std.text.fmt_f64_fixed(used, 4)}${match most { .Some(m) => ",\"limit\":${std.text.fmt_f64_fixed(m, 4)},\"remaining\":${std.text.fmt_f64_fixed(dig(d, ["limit_remaining"]).as_f64() ?? (m - used), 4)}", .None => "" }}}")
+    }
+    for b in parts_of(dig(v, ["balance_infos"])) { limits.push("{\"label\":\"balance\",\"unit\":${std.json.encode(text_at(b, "currency"))},\"remaining\":${std.text.fmt_f64_fixed(std.num.parse_f64(text_at(b, "total_balance")) ?? 0.0, 4)}}") }
+    "{\"provider\":${std.json.encode(p.name)},\"key\":${std.json.encode(which)},\"fetchedAt\":${now_ms()},\"limits\":[${std.text.join(limits, ",")}]}"
+}
+
+priv fn reports_file() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "usage-reports.json") }
+
+/// What each server says is left. An answer serves for five minutes, and after
+/// that for as long as the server gives no new one, for a day.
+pub fn reports(provider: str, fresh: bool) -> Vec<str> needs { Machine } {
+    let had = std.json.Value.parse(std.sys.Fs.read_text(reports_file()) ?? "") ?? std.json.Value.Null
+    let out: Vec<str> = []
+    let keep: Vec<str> = []
+    for p in places() ?? [] {
+        if p.url.is_empty() || !(p.cloud is .Nobody) { continue }
+        let wanted = provider.is_empty() || p.name == provider
+        for key in p.keys() ?? [] {
+            let which = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(key)))[0..12].clone()
+            let old: Option<std.json.Value> = .None
+            for r in parts_of(had) { if text_at(r, "provider") == p.name && text_at(r, "key") == which { old = .Some(r.clone()) } }
+            let age = match old { .Some(r) => now_ms() - (dig(r, ["fetchedAt"]).as_i64() ?? 0), .None => 86_400_000 }
+            let new: str = if !wanted || !fresh && age < 300_000 { "" } else { report_of(p, key, which) ?? "" }
+            if new.is_empty() && age < 86_400_000 { if old is .Some(r) { new = r.encode() } }
+            if new.is_empty() { continue }
+            if wanted { out.push(new.clone()) }
+            keep.push(new)
+        }
+    }
+    let _ = try write_secret(reports_file(), std.bytes.of_str("[${std.text.join(keep, ",")}]"))
+    out
+}
+
+/// Makes the next question a new one.
+pub fn forget_reports(provider: str) needs { Machine } {
+    let rest: Vec<str> = []
+    for r in parts_of(std.json.Value.parse(std.sys.Fs.read_text(reports_file()) ?? "") ?? std.json.Value.Null) { if !provider.is_empty() && text_at(r, "provider") != provider { rest.push(r.encode()) } }
+    let _ = try write_secret(reports_file(), std.bytes.of_str("[${std.text.join(rest, ",")}]"))
+}
+
+/// `agent usage`.
+pub fn usage_left(provider: str, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all: Vec<str> = []
+    let far = lender()?
+    if far is .Some(l) {
+        let (status, text) = l.ask("GET", "/v1/usage${if provider.is_empty() { "" } else { "?provider=${web_quoted(provider)}" }}", "", "", 60)
+        if status == 200 { for r in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["reports"])) { all.push(r.encode()) } }
+    }
+    if all.is_empty() { all = reports(provider, true) }
+    if json { std.sys.Stdio.write_out("[${std.text.join(all, ",")}]\n")?; return 0 }
+    for x in all {
+        let r = std.json.Value.parse(x) ?? std.json.Value.Null
+        for l in parts_of(dig(r, ["limits"])) {
+            let words: Vec<str> = []
+            for k in ["used", "limit", "remaining"] { if dig(l, [k.clone()]).as_f64() is .Some(n) { words.push("$k ${std.text.fmt_f64_fixed(n, 2)} ${plain(text_at(l, "unit"))}") } }
+            std.sys.Stdio.write_out("${text_at(r, "provider")} ${plain(text_at(l, "label"))}: ${std.text.join(words, ", ")}\n")?
+        }
+    }
+    if all.is_empty() { std.sys.Stdio.eprintln("no server we have a key for tells what is left; `agent stats` shows what was used") }
+    0
+}

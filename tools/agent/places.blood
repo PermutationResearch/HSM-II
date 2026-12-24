@@ -26,6 +26,8 @@ pub struct Provider {
     pictures: bool = true
     /// Dollars for a million tokens: in, out, and in again from the cache.
     price: Vec<f64> = []
+    /// Whose words it uses to say what is left: `openrouter` or `deepseek`.
+    usage_as: str = ""
 }
 
 priv const PLACES: [(str, str, Tongue, str); 17] = [
@@ -105,6 +107,7 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         for h in base.headers { if h.contains("\n") || h.contains("\"") || h.contains("\\") { fail Failed { why: "a header of the provider $name has characters no header has" } } }
         base.plain = dig(v, ["plain"]).as_bool() ?? base.plain
         base.pictures = dig(v, ["pictures"]).as_bool() ?? base.pictures
+        base.usage_as = text_at(v, "usage")
         for x in parts_of(dig(v, ["price"])) { base.price.push(x.as_f64() ?? 0.0) }
         out.push(base)
     }
@@ -209,6 +212,7 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
         out.push(sound_key(k)?)
     }
     if !ours {
+        if out.is_empty() { out = lent_keys(host)? }
         if out.is_empty() { let k = secret_get("agent-chat", host); if !k.is_empty() { out.push(sound_key(k)?) } }
     }
     for a in p.accounts { let k = secret_get("agent-chat", "$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
@@ -294,6 +298,7 @@ pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, st
             let from: Vec<str> = []
             if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { from.push("$$${p.env}") }
             if !p.command.is_empty() { from.push("its command") }
+            if !(lent_keys(host_of(p.url)) ?? []).is_empty() { from.push("the broker") }
             if !secret_get("agent-chat", host_of(p.url)).is_empty() { from.push(vault_name()) }
             for a in p.accounts { if !secret_get("agent-chat", "${host_of(p.url)}#$a").is_empty() { from.push("${vault_name()}, as $a") } }
             if !from.is_empty() { std.sys.Stdio.write_out("${p.name}: ${std.text.join(from, ", ")}\n")? }
@@ -307,7 +312,10 @@ pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, st
     for p in places()? { if p.name == name { host = host_of(p.url); known = p.accounts.clone() } }
     if host.is_empty() { fail Failed { why: "there is no provider $name; add it to `providers` in ${std.path.join(settings_folder(), "config.json")}" } }
     let full = if account.is_empty() { host } else { "$host#$account" }
-    if what == "add" { secret_ask("agent-chat", full)? } else { secret_drop("agent-chat", full)? }
+    if what == "add" && lender()? is .Some(_) {
+        let key = sound_key(ask_key()?)?
+        if !lend_key(name, host, account, key)? { secret_put("agent-chat", full, key)? }
+    } else if what == "add" { secret_ask("agent-chat", full)? } else if !unlend_key(host, account)? { secret_drop("agent-chat", full)? }
     if what == "add" && !account.is_empty() && !known.contains(account) {
         known.push(account.clone())
         let _ = configure("providers.$name.accounts", std.json.encode(known), false)?

@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -452,6 +453,17 @@ test("stdio: many requests at once, answered as each is done", async (t) => {
     if (l.body) assert.equal(typeof a.body, l.body.stream ? "string" : "object");
   }
   assert.equal(rest.find((r) => r.id === null).status, 400);
+});
+
+test("who sends half a request holds up nobody", async (t) => {
+  const g = await gate(t, []);
+  const slow = connect(Number(new URL(g.up.url).port), "127.0.0.1");
+  slow.write("GET /healthz HTTP/1.1\r\nHost: x");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await g.ask("/healthz")).status, 200);
+  slow.write("\r\n\r\n");
+  const [first] = await once(slow, "data");
+  assert.match(String(first), /^HTTP\/1\.1 200/);
 });
 
 test("status and check", async (t) => {

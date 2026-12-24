@@ -330,8 +330,39 @@ priv enum Command {
         clients: str = "",
         @cli.Command(help: "Every program on this computer may ask, without a token")
         no_auth: bool = false,
+        @cli.Command(help: "A proxy before it says who asks")
+        trust_proxy_headers: bool = false,
         @cli.Command(help: "Make a new token")
         regenerate: bool = false,
+        json: bool = false,
+    },
+    /// Keeps keys and sign-ins for other computers: serve, token, login, logout, list, import, migrate, status.
+    Broker {
+        @cli.Command(positional: true)
+        what: str = "status",
+        @cli.Command(positional: true, help: "A provider, the address of an MCP server, or a file to import")
+        name: str = "",
+        @cli.Command(positional: true, help: "Which key, if there are several")
+        account: str = "",
+        @cli.Command(help: "Where it listens; 127.0.0.1:8765 if left out")
+        bind: str = "",
+        trust_proxy_headers: bool = false,
+        regenerate: bool = false,
+        @cli.Command(help: "Sign in on this other computer, over ssh")
+        via: str = "",
+        dry_run: bool = false,
+        @cli.Command(help: "Move what is kept here to the broker")
+        from_local: bool = false,
+        include_oauth: bool = false,
+        include_env: bool = false,
+        include_disabled: bool = false,
+        provider: str = "",
+        json: bool = false,
+    },
+    /// What is left of a balance, where the server tells it.
+    Usage {
+        @cli.Command(positional: true)
+        provider: str = "",
         json: bool = false,
     },
     /// What the servers were asked for, by model and by day.
@@ -481,7 +512,9 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Hand { folder } => run_hand(folder, me)?,
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
-        .Gateway { what, bind, clients, no_auth, regenerate, json } => gateway(what, bind, clients, no_auth, regenerate, json, me)?,
+        .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,
+        .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
+        .Usage { provider, json } => usage_left(provider, json)?,
         .Stats { days, json } => stats(days, json)?,
         .Bench { models, prompt, times, url } => bench(models, url, prompt, std.num.clamp(times, 1, 100), me)?,
         .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
@@ -502,7 +535,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } | .Gateway { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

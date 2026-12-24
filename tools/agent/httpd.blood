@@ -38,11 +38,19 @@ pub fn Caller.header(c: Caller, name: str) -> str {
     ""
 }
 
+/// What is there already, without waiting for it.
+priv fn take_now(line: std.os.Fd, mut got: std.bytes.Bytes, most: u64) -> std.Result<u64, std.sys.IoError> needs { std.sys.Net } {
+    let _ = try std.sys.Net.set_nonblocking(line, true)
+    let n = try std.sys.Net.recv_upto(line, mut got, most)
+    let _ = try std.sys.Net.set_nonblocking(line, false)
+    n
+}
+
 /// Takes in more; false if nothing comes for that long, or they have left.
 priv fn more_of(line: std.os.Fd, mut got: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Clock } {
     let until = std.sys.Clock.wall().ns + 30_000_000_000
     while std.sys.Clock.wall().ns < until {
-        let n = try std.sys.Net.recv_upto(line, mut got, 65_536)
+        let n = take_now(line, mut got, 65_536)
         match n {
             .Ok(k) => return k > 0,
             .Err(e) => if !(e.kind is .WouldBlock) { return false },
@@ -104,7 +112,7 @@ pub fn Caller.begin(mut c: Caller, status: u64, kind: str, more: [str]) needs { 
     c.status = status
     c.kind = kind.clone()
     if c.line is .None { return }
-    let head = "HTTP/1.1 $status ${if status < 300 { "OK" } else { "No" }}\r\nContent-Type: $kind\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n"
+    let head = "HTTP/1.1 $status ${if status < 300 { "OK" } else { "No" }}\r\nContent-Type: $kind\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Agent-Version: 0.1.0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n"
     for m in more { head.push("$m\r\n") }
     c.send(std.bytes.of_str("$head\r\n"))
 }
@@ -116,7 +124,7 @@ pub fn Caller.answer(mut c: Caller, status: u64, body: str) needs { std.sys.Net,
 }
 
 /// Whose server it is.
-pub enum Host { Gate(Gate) }
+pub enum Host { Gate(Gate), Broker(Broker) }
 
 /// An address such as 127.0.0.1:4000.
 priv fn address(bind: str) -> (std.sys.Ipv4Addr, u16) fails { Failed } {
@@ -128,8 +136,26 @@ priv fn address(bind: str) -> (std.sys.Ipv4Addr, u16) fails { Failed } {
     (ip, port.to_u16())
 }
 
+/// Where they call from.
+priv fn who_calls(raw: i32) -> str needs { std.os.Libc } {
+    let a = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let n = std.os.SockLen { len: 16 }
+    if (try std.os.Libc.getpeername(raw, mut a, mut n)) is .Err(_) { return "?" }
+    "${a.addr & 255}.${a.addr >> 8 & 255}.${a.addr >> 16 & 255}.${a.addr >> 24}"
+}
+
+/// One line on who asked what. What a proxy says of them counts only if it is
+/// trusted, and only for those who got in.
+priv fn Caller.log(c: Caller, peer: str, trust: bool) needs { std.sys.Stdio, std.sys.Clock } {
+    let said = std.text.split(if c.header("x-forwarded-for").is_empty() { c.header("x-real-ip") } else { c.header("x-forwarded-for") }, ",")
+    let who = if trust && c.status != 401 && !said[0].is_empty() { plain(clip(std.text.trim(said[0]), 60)) } else { peer.clone() }
+    let version = c.header("x-agent-version")
+    let path = if c.status == 404 || c.status == 401 || c.status == 0 { "<unrouted>" } else { plain(clip(c.path, 200)) }
+    std.sys.Stdio.eprintln("${std.sys.Clock.wall().ns / 1_000_000_000} $who ${plain(clip(c.method, 10))} $path ${c.status}${if version.is_empty() { "" } else { " agent ${plain(clip(version, 20))}" }}")
+}
+
 /// Waits for callers, and answers each in a process of its own.
-pub fn stand(name: str, bind: str, host: Host) needs { Serving } fails { Failed, std.sys.IoError } {
+pub fn stand(name: str, bind: str, host: Host, trust: bool) needs { Serving } fails { Failed, std.sys.IoError } {
     let (ip, port) = address(bind)?
     let door = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?
     let real = std.sys.Net.local_port(door) ?? port
@@ -141,8 +167,11 @@ pub fn stand(name: str, bind: str, host: Host) needs { Serving } fails { Failed,
         while Posix.ended(-1, 0, 1, 0) > 0 {}
         let .Ok(line) = move new else { std.sys.Clock.sleep(std.time.millis(20)); continue }
         if Posix.copy() == 0 {
-            let c = Caller { line: .Some(line) }
-            match host { .Gate(g) => g.serve(mut c) }
+            let raw = std.os.into_raw(move line)
+            let peer = who_calls(raw)
+            let c = Caller { line: .Some(std.os.from_raw(raw)) }
+            match host { .Gate(g) => g.serve(mut c), .Broker(b) => b.serve(mut c) }
+            c.log(peer, trust)
             c.end()
             std.sys.Process.exit(0)
         } else { std.sys.Net.close_quiet(move line) }

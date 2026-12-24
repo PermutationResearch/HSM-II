@@ -4,21 +4,36 @@ namespace agent
 priv const VAULT: str = "agent-signin"
 
 @derive(std.Json)
-priv struct Signed { access_token: str = "", refresh_token: str = "", expires_at: i64 = 0, client_id: str = "", client_secret: str = "", token_endpoint: str = "", resource: str = "" }
+priv struct Signed { access_token: str = "", refresh_token: str = "", expires_at: i64 = 0, client_id: str = "", client_secret: str = "", token_endpoint: str = "", resource: str = "", minted: i64 = 0 }
 
 /// The token for an address, renewed if it has run out; empty if there is none.
 pub fn token_for(url: str) -> str needs { Machine } fails { Failed } {
-    let had = secret_get(VAULT, url)
-    if had.is_empty() { return "" }
-    let s = std.json.decode<Signed>(had) ?? return ""
+    let lent = lent_token(url)?
+    if lent.is_empty() { renewed(url, 60)? } else { lent }
+}
+
+/// The same for one kept here, renewed if it runs out within so many seconds.
+/// Two at once would each spend the word that renews it.
+priv fn renewed(url: str, within: i64) -> str needs { Machine } fails { Failed } {
+    if secret_get(VAULT, url).is_empty() { return "" }
+    let lock = hold_lock("signin-${id_of("oauth", url, "")}", 60)?
+    let went = try renewed_alone(url, within)
+    let _ = try std.sys.Fs.remove_tree(lock)
+    went?
+}
+
+priv fn renewed_alone(url: str, within: i64) -> str needs { Machine } fails { Failed } {
+    let s = std.json.decode<Signed>(secret_get(VAULT, url)) ?? return ""
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    if s.expires_at == 0 || s.expires_at > now + 60 || s.refresh_token.is_empty() { return s.access_token.clone() }
+    let last = within == std.i64.MAX
+    if s.refresh_token.is_empty() || !last && (s.expires_at == 0 || s.expires_at > now + within) { return s.access_token.clone() }
     let more = if s.client_secret.is_empty() { "" } else { "&client_secret=${web_quoted(s.client_secret)}" }
     let new = tokens(s.token_endpoint, "grant_type=refresh_token&refresh_token=${web_quoted(s.refresh_token)}&client_id=${web_quoted(s.client_id)}$more&resource=${web_quoted(s.resource)}")?
     // Not every server gives a new one with it.
     if !text_at(new, "refresh_token").is_empty() { s.refresh_token = text_at(new, "refresh_token") }
     s.access_token = text_at(new, "access_token")
     s.expires_at = if dig(new, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }
+    s.minted = now
     secret_put(VAULT, url, std.json.encode(s))?
     s.access_token.clone()
 }
@@ -35,7 +50,7 @@ priv fn ask_web(url: str, how: str) -> str needs { Machine } fails { Failed } {
 priv fn tokens(url: str, form: str) -> std.json.Value needs { Machine } fails { Failed } {
     let said = ask_web(url, "data = \"$form\"\n")?
     let v = std.json.Value.parse(said) ?? std.json.Value.Null
-    if text_at(v, "access_token").is_empty() { fail Failed { why: "no sign-in: ${clip(if text_at(v, "error_description").is_empty() { said } else { text_at(v, "error_description") }, 400)}" } }
+    if text_at(v, "access_token").is_empty() { fail Failed { why: "no sign-in: ${clip(if text_at(v, "error_description").is_empty() { said } else { "${text_at(v, "error")}: ${text_at(v, "error_description")}" }, 400)}" } }
     v
 }
 
@@ -56,6 +71,12 @@ priv fn origin_of(url: str) -> str {
 /// Signs in to a server in the browser (OAuth 2.1 with PKCE): finds out where
 /// it wants that, says who we are, and waits on this computer for the answer.
 pub fn sign_in(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+    sign_in_here(url)?
+    // What the broker keeps it renews, and two would get in each other's way.
+    if lend_sign(url, secret_get(VAULT, url))? { let _gone: Option<()> = try secret_drop(VAULT, url) }
+}
+
+pub fn sign_in_here(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
     let origin = origin_of(url)
     let path = url[origin.len()..url.len()].clone()
     let about: std.json.Value = .Null
@@ -77,7 +98,7 @@ pub fn sign_in(url: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys
     for x in [start.clone(), give.clone()] { if !x.starts_with("https://") && !x.starts_with("http://127.0.0.1") && !x.starts_with("http://localhost") { fail Failed { why: "$url does not say where to sign in" } } }
 
     let here = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail Failed { why: "no address" }
-    let door = try { std.sys.Net.listen(std.sys.SocketAddr.v4(here, 0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the browser: ${kind.message()}" } }
+    let door = try { std.sys.Net.listen(std.sys.SocketAddr.v4(here, (std.num.parse_u64(std.sys.Env.var("AGENT_SIGNIN_PORT") ?? "") ?? 0).to_u16()), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the browser: ${kind.message()}" } }
     let port = std.sys.Net.local_port(door) ?? 0u16
     let went = try sign_in_at(url, door, port, about, issuer, doors)
     std.sys.Net.close_quiet(move door)
@@ -111,7 +132,8 @@ priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, 
     let more = if text_at(me, "client_secret").is_empty() { "" } else { "&client_secret=${web_quoted(text_at(me, "client_secret"))}" }
     let got = tokens(give, "grant_type=authorization_code&code=${web_quoted(code)}&redirect_uri=${web_quoted(back)}&client_id=${web_quoted(id)}&code_verifier=$proof&resource=${web_quoted(url)}$more")?
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    secret_put(VAULT, url, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource: url.clone() }))?
+    secret_put(VAULT, url, std.json.encode(Signed { access_token: text_at(got, "access_token"), refresh_token: text_at(got, "refresh_token"), expires_at: if dig(got, ["expires_in"]).as_i64() is .Some(n) { now + n } else { 0 }, client_id: id, client_secret: text_at(me, "client_secret"), token_endpoint: give, resource: url.clone(), minted: now }))?
+    know_signin(url)?
 }
 
 /// Waits up to five minutes until the browser comes back with the code. It
