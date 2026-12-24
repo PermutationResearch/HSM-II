@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 57] = [
+priv const ORDERS: [(str, str); 63] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -55,6 +55,12 @@ priv const ORDERS: [(str, str); 57] = [
     ("/review", "look for bugs in what has changed"),
     ("/paste", "put the picture on the clipboard into the question (also Ctrl-V)"),
     ("/editor", "write the question in your editor (also Ctrl-G)"),
+    ("/open", "the last answer of a tool in full (also Ctrl-O); /open 2 the one before"),
+    ("/scroll", "the whole talk, to scroll and search in (also Alt-/)"),
+    ("/git", "stage, look at and commit what has changed (also Alt-G)"),
+    ("/hub", "the helpers as they work (also Alt-A)"),
+    ("/settings", "change settings from a list (also Alt-S)"),
+    ("/hotkeys", "which keys do what"),
     ("/restart", "read all settings and instructions again"),
     ("/help", "this"),
     ("/quit", "leave (also Ctrl-D)"),
@@ -72,6 +78,13 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/help" => t.help(v)?,
         "/chats" => t.list(rest, v)?,
         "/tree" => v.say("${tree_of(t.kept.root, t.name)}${DIM}/resume NUMBER goes to one$OFF\n")?,
+        "/resume" if rest.is_empty() && v.screen => {
+            let all = earlier(t.kept.root)
+            let rows: Vec<str> = []
+            for n in all { rows.push("${n[5..13]}  ${title_of(n)}") }
+            let got = choose_one("Go to ·", rows, "", 0) ?? return .Stay
+            return .Go { way: Way { name: all[got.at].clone() } }
+        },
         "/resume" => return .Go { way: Way { name: meant(t.kept.root, if rest.is_empty() { "last" } else { rest })? } },
         "/fork" => {
             if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
@@ -144,7 +157,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
                 for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
                 return .Stay
             }
-            if !rest.is_empty() { let name = t.model_named(rest)?; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
+            if !rest.is_empty() { let name = if rest == "next" { t.next_model()? } else { t.model_named(rest)? }; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
             v.say("${DIM}model: ${if t.kept.model.is_empty() { "the engine's own" } else { plain(t.kept.model) }}$OFF\n")?
         },
         "/think" => {
@@ -310,6 +323,16 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/review" => t.turn("Look for bugs in what has changed here (`git diff HEAD` and new files; $rest). Change nothing. Read the callers. List only what is really wrong, the worst first, each with file, line, and the case in which it fails.", mut v)?,
         "/paste" => { t.first = "@${t.pasted()?} $rest"; if rest.is_empty() { v.say("${DIM}add what you want to know: /paste QUESTION, or press Ctrl-V while you type$OFF\n")?; t.first = "" } },
         "/editor" => { let text = t.edited(rest)?; if !std.text.trim(text).is_empty() { t.first = text } },
+        "/open" => {
+            let n = if rest.is_empty() { 1 } else { std.num.parse_u64(rest) ?? 0 }
+            if n == 0 || n > v.cards.len() { fail Failed { why: "no tool has answered that yet" } }
+            t.paged(v.cards[v.cards.len() - n], v)?
+        },
+        "/scroll" => t.scroll(v)?,
+        "/git" => t.staging(mut v)?,
+        "/hub" => t.hub(mut v)?,
+        "/settings" => t.panel(mut v)?,
+        "/hotkeys" => t.hotkeys(v)?,
         "/restart" => return .Go { way: Way { name: t.name.clone() } },
         _ => {
             for s in knows_of(t.kept.root).sayings() { if word == "/${s.name}" { t.turn(s.with(rest), mut v)?; t.follow(mut v)?; return .Stay } }
@@ -414,15 +437,9 @@ pub fn Talk.edited(t: Talk, text: str) -> str needs { Machine, std.sys.Tty, std.
     let editor = std.sys.Env.var("VISUAL") ?? ""
     if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
     if editor.is_empty() { editor = "vi" }
-    let cmd = std.sys.command("/bin/sh")
-    for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $editor \"$$1\"; stty \"$$old\"", "edit", path.clone()] { std.sys.arg(mut cmd, a) }
-    try {
-        std.sys.Fs.write_atomic(path, text)?
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
-        while true { let done = try child.try_wait(); if !(done is .Ok(.None)) { break }; std.sys.Clock.sleep(std.time.millis(30)) }
-        child.abort()
-        std.text.trim_end(std.sys.Fs.read_text(path)?)
-    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot use the editor: ${kind.message()}" }, u => fail Failed { why: "cannot use the editor" } }
+    if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { fail Failed { why: "cannot use the editor: ${e.kind.message()}" } }
+    hand_over(editor, path)?
+    std.text.trim_end(file_text(path) ?? "")
 }
 
 /// A chat as a page that needs nothing else.

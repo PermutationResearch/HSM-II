@@ -32,13 +32,18 @@ pub struct View {
     priv calls: u64 = 0
     /// Why the last answer broke off.
     pub trouble: str = ""
+    /// The person's colours.
+    pub theme: Vec<(str, str)> = []
+    /// What the tools answered in full, the newest last.
+    pub cards: Vec<str> = []
+    priv card: str = ""
 }
 
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
     if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
-    let out = if v.screen { std.text.replace(text, "\n", "\r\n") } else { bare(text) }
+    let out = if v.screen { std.text.replace(if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
 
@@ -153,6 +158,7 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio } fai
         v.event("tool", name, if v.wire is .Lines { ",\"input\":$given" } else { ",\"rawInput\":$given" })?
         return
     }
+    v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
     let e = std.json.decode<Seen>(input) ?? Seen {}
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -177,6 +183,8 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
 pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio } fails { Failed } {
     if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
     v.wipe()?
+    if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
+    v.cards.push("${v.card}${plain(text)}\n")
     let bad = text.starts_with("Failed: ")
     // The change itself was shown, and what was read is for the model.
     if !bad && (name == "read" || name == "edit" || name == "write") { return }

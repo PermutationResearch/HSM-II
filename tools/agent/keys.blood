@@ -20,10 +20,10 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 }
 
 /// What came of typing.
-priv enum Typed { Text { text: str }, End, Due, Picture, Editor }
+priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Lets the person type, starting with what came in during the last answer.
-priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64) -> Typed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, Person, std.os.Libc } fails { std.sys.IoError } {
+priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, foot: str) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
@@ -33,6 +33,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     std.sync.Shared.with_mutex(typed) { mut t => { early = t.clone(); t.clear() } }
     // `line` itself may also hold keys, which came after a return.
     let asked = line.take(early)
+    // What Tab has gone through, and where it is in it.
+    let offers: Vec<str> = []
+    let turn: u64 = 0
+    let files: Option<Vec<str>> = .None
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
@@ -46,7 +50,23 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let seen: Vec<str> = []
         for k in first..last { seen.push(r.rows[k].clone()) }
         let out: str = "\r$back\u{1b}[J${std.text.join(seen, "\r\n")}"
-        let below = last - 1 - r.row
+        // Behind and below the text, unless it is on its way.
+        let extra: Vec<str> = []
+        if asked is .Nothing {
+            let ghost = plain(line.ghost())
+            if !ghost.is_empty() && r.col + 1 < cols { out.push("$DIM${first_columns(ghost, cols - r.col - 1)}$OFF") }
+            let word = line.word_before()
+            if offers.is_empty() && word.len() > 1 && (word.starts_with("@") || (word.starts_with("/") && line.word_before().len() == line.at)) {
+                if word.starts_with("@") && files is .None { files = .Some(names_here(root)) }
+                let near = like(if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
+                for n in near { extra.push("  $DIM${plain(first_columns(n, cols - 3))}$OFF") }
+            }
+            for k in 0..offers.len() { extra.push(if k + 1 == turn { "› ${plain(first_columns(offers[k], cols - 3))}" } else { "  $DIM${plain(first_columns(offers[k], cols - 3))}$OFF" }) }
+            if !foot.is_empty() || line.normal { extra.push("$DIM${if line.normal { "NORMAL  " } else { "" }}${plain(first_columns(foot, cols - 9))}$OFF") }
+            if last - first + extra.len() > most { extra = [] }
+        }
+        for x in extra { out.push("\r\n$x") }
+        let below = last - 1 - r.row + extra.len()
         if below > 0 { out.push("\u{1b}[${below}A") }
         out.push("\r")
         if r.col > 0 { out.push("\u{1b}[${r.col}C") }
@@ -55,7 +75,24 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Text { text } },
             .Quit => { std.sys.Stdio.write_out("$out\r\n")?; return .End },
             .Drop => { line.text = ""; line.at = 0; asked = .Nothing; continue },
-            .Complete => { line.put(completion(root, line.word_before(), commands)); asked = .Nothing; continue },
+            .Complete => {
+                asked = .Nothing
+                if offers.is_empty() {
+                    let word = line.word_before()
+                    let sure = completion(root, word, commands)
+                    line.put(sure)
+                    if !sure.is_empty() || word.len() < 2 { continue }
+                    let at = word.starts_with("@")
+                    if at && files is .None { files = .Some(names_here(root)) }
+                    offers = if at { ["@$n " for n in like(files ?? [], word[1..word.len()].clone())] } else { like([c.clone() for c in commands], word) }
+                    if offers.is_empty() { continue }
+                }
+                line.swap_word(offers[turn % offers.len()])
+                turn = turn % offers.len() + 1
+                continue
+            },
+            .Find => { std.sys.Stdio.write_out("$out\r\n")?; return .Find },
+            .Order => { std.sys.Stdio.write_out("$out\r\n")?; return .Order { text: line.order.clone() } },
             .Picture => { std.sys.Stdio.write_out("$out\r\n")?; return .Picture },
             .Editor => { std.sys.Stdio.write_out("$out\r\n")?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
@@ -68,8 +105,53 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Err(e) => if e.kind is .TimedOut { line.settle(); if line.text.is_empty() && next_post(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         asked = line.take(bytes.view_of())
+        if !(asked is .Complete) { offers = []; turn = 0 }
     }
     .End
+}
+
+/// The files Git knows of in the project, for `@`.
+priv fn names_here(root: str) -> Vec<str> needs { Machine } {
+    let cmd = std.sys.command("git")
+    for a in ["-C", root.clone(), "ls-files", "-co", "--exclude-standard"] { std.sys.arg(mut cmd, a) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    cmd.timeout_ns = 3_000_000_000
+    let ran = try std.sys.Process.run_status(cmd)
+    match ran { .Ok(r) => { let all = std.text.lines(r.stdout); all.truncate(50_000); [a.clone() for a in all] }, .Err(_) => [] }
+}
+
+/// The six that fit best: all letters of `word` are in them, in this order.
+pub fn like(names: Vec<str>, word: str) -> Vec<str> {
+    let low = std.text.lower(word)
+    let best: Vec<(u64, str)> = []
+    for n in names {
+        let here = std.text.lower(n)
+        let k: u64 = 0
+        let last: u64 = 0
+        for i in 0..here.len() { if k < low.len() && here.byte(i) == low.byte(k) { k += 1; last = i } }
+        if k < low.len() { continue }
+        // In one piece, near the end and short is better.
+        let from = if (try std.text.find(here, low)) is .Ok(p) { if p == 0 || here.byte(p - 1) == 47 { 0 } else { 1_000 } } else { 10_000 }
+        best.push((from + here.len() - last + here.len(), n.clone()))
+    }
+    best.sort_by_key({ b => b.0 })
+    let out: Vec<str> = []
+    for b in best { if out.len() < 6 { out.push(b.1.clone()) } }
+    out
+}
+
+pub fn first_columns(text: str, room: u64) -> str {
+    let k: u64 = 0
+    let wide: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        while !std.text.is_char_boundary(text, to) { to += 1 }
+        wide += std.text.str_width(text[k..to])
+        if wide > room { break }
+        k = to
+    }
+    text[0..k].clone()
 }
 
 /// What can be added to the start of a path or command without guessing.

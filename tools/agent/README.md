@@ -59,8 +59,12 @@ the cost.
 | Up, Down                | What you sent before                                                                                                        |
 | Enter during an answer  | Steers it: the model reads this at its next step. Claude, codex and omp get it as the next question                         |
 | `!git diff`             | Runs a command yourself, with the same limits. The model does not see it                                                    |
-| Tab                     | Completes paths and commands                                                                                                |
+| Tab                     | Completes paths and commands; again, goes through the list below. `@mnc` finds `src/main.c`                                 |
 | `@src/main.c`           | Gives the model that file or folder with the question                                                                       |
+| Ctrl-R                  | Searches all you asked in this folder                                                                                       |
+| Right, End              | Takes the dim text behind the cursor: the rest of what you sent before                                                      |
+| Ctrl-O, Alt-/           | The last tool's full answer; the whole talk, to scroll and search in                                                        |
+| Alt-G, Alt-A, Alt-S     | Lists to act on: changed files to stage and commit, helpers at work, settings. `/hotkeys` shows all keys                    |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
 | `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
 | `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
@@ -103,6 +107,10 @@ forbidden, never what is allowed.
 | `chat.context`                                              | The size of the model's memory, in tokens                             |
 | `chat.request`                                              | JSON to add to each request, such as `{"temperature":0.2}`            |
 | `chat.tools`                                                | Only these tools, or all but some: `-bash,-write`                     |
+| `chat.keys`                                                 | Your own keys, such as `{"alt-r": "/review"}`                         |
+| `chat.vim`, `chat.status`                                   | The keys of Vim; `false` hides the line below the text                |
+| `chat.theme`                                                | `light`, `colour-blind`, `mono`, or `{"red": "38;5;208"}`             |
+| `chat.cycle`                                                | The models Alt-M goes through                                         |
 | `chat.tidy`                                                 | Format each file after a change to it                                 |
 
 ### Tools

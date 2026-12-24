@@ -78,7 +78,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     let next = w.clone()
     while true {
         let t = open_talk(next)?
-        let to = t.go_on(typed, View { screen }, mut input)?
+        let to = t.go_on(typed, View { screen, theme: theme_of(t.set) }, mut input)?
         if to.nowhere() { break }
         next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
@@ -179,6 +179,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
     let had = exchanges(t.name)
     let past: Vec<str> = []
+    if v.screen { past = asked_before(t.kept.root) }
     for x in had { past.push(x.asked.clone()) }
     if !had.is_empty() { v.recall(had[had.len() - 1])? }
     let commands: Vec<str> = []
@@ -186,25 +187,30 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for x in t.skills { commands.push("/${x.name} ") }
     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
     let line = Line.with(past)
+    line.keys = own_keys(t.set)?
+    line.vim = t.set.yes("chat", "vim")
+    let foot = if v.screen { t.foot() } else { "" }
     let to = Way {}
     let next_at: i64 = 0
     while true {
         let text: str = ""
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
         if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
-            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, if t.every > 0 { next_at } else { 0 })? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, if t.every > 0 { next_at } else { 0 }, foot)? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             match got {
                 .Text { text: said } => text = said.clone(),
                 .End => break,
                 .Due => { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000; text = t.again_ask.clone(); v.say("› ${plain(text)}\n")? },
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
+                .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
+                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
                 .Editor => { match (try t.edited(line.text)) { .Ok(new) => { line.text = new.clone(); line.at = new.len() }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
             }
         }
         let words = std.text.trim(text)
         if words.is_empty() { continue }
         if words.starts_with("!") { t.by_hand(words[1..words.len()].clone(), v)?; continue }
-        if !words.starts_with("/") || words.contains("\n") { t.turn(text, mut v)?; t.follow(mut v)?; continue }
+        if !words.starts_with("/") || words.contains("\n") { t.turn(text, mut v)?; t.follow(mut v)?; if v.screen { foot = t.foot() }; continue }
         let at = std.text.find(words, " ") ?? words.len()
         let rest = std.text.trim(words[at..words.len()])
         let did = try t.command(words[0..at].clone(), rest, mut v)
@@ -214,6 +220,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             .Ok(.Go { way }) => { to = way.clone(); break },
             .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")?,
         }
+        if v.screen { foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
     tell("clear", "", false)
@@ -226,6 +233,15 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     to
 }
+
+/// A command that a key stands for. It cannot go to another chat.
+priv fn Talk.command_line(mut t: Talk, said: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !said.starts_with("/") { t.turn(said, mut v)?; return }
+    let at = std.text.find(said, " ") ?? said.len()
+    match t.command(said[0..at].clone(), std.text.trim(said[at..said.len()]), mut v)? { .Go { way } => { let _ = way; fail Failed { why: "type $said yourself; it leaves this chat" } }, _ => {} }
+}
+
+priv fn newest_first(all: [str]) -> Vec<str> { let out = [a.clone() for a in all]; out.reverse(); out }
 
 priv fn copied(name: str) -> str needs { Machine } fails { Failed } {
     try { fork(name)? } catch {
