@@ -4,6 +4,7 @@ namespace agent
 /// only way out, and ends it when the chat ends.
 pub fn keep_browser(chrome: str, folder: str, reach: Reachable, owner: i32, args: [str]) -> u8 needs { Machine, std.sys.Dns } fails { Failed } {
     std.sys.Process.ignore_sigpipe()
+    if chrome.starts_with("app:") { return keep_app(chrome[4..chrome.len()].clone(), folder, owner, args)? }
     if chrome.starts_with("attach:") { return keep_watch(chrome[7..chrome.len()].clone(), folder, owner)? }
     let (gate, port) = gate_open(reach)?
     let watching: Vec<Watcher> = []
@@ -37,12 +38,46 @@ pub fn keep_browser(chrome: str, folder: str, reach: Reachable, owner: i32, args
         }
         let done = try child.try_wait()
         if done is .Ok(.Some(_)) { break }
-        if owner > 0 && !Posix.alive(owner) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) { break }
+        if (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) { break }
+        // A tab opened to stay keeps the browser after its chat.
+        if owner > 0 && !Posix.alive(owner) && !stays(folder) { break }
     }
     let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
     child.abort()
     for name in ["ports", "profile/DevToolsActivePort", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
     0
+}
+
+/// Runs a listed app with a debugging port until the chat ends or says stop.
+priv fn keep_app(program: str, folder: str, owner: i32, args: [str]) -> u8 needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "--remote-debugging-port=0")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), kind.message()); fail Failed { why: "cannot start $program" } } }
+    let log = std.bytes.Bytes.new()
+    let told = false
+    while !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) && (owner <= 0 || Posix.alive(owner)) {
+        let _ = try child.read_stdout_within(mut log, 100_000_000)
+        let said = std.text.from_utf8_lossy(log.view_of())
+        // Chromium and Electron say where they listen.
+        if !told && place(said, "DevTools listening on ", 0) is .Some(at) && place(said, "\n", at) is .Some(end) {
+            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "${Posix.pid()}\n${std.text.trim(said[at + 22..end].clone())}")
+            told = true
+        }
+        if log.len() > 8_000 { log.consume(log.len() - 8_000) }
+        let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
+        let done = try child.try_wait()
+        if done is .Ok(.Some(_)) { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child.abort()
+    for name in ["ports", "stop"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+    0
+}
+
+priv fn stays(folder: str) -> bool needs { std.sys.Fs } {
+    for t in prefs_of(folder).tabs { if t.persist { return true } }
+    false
 }
 
 /// The same beside the person's own browser: nothing is started, gated or
@@ -56,6 +91,13 @@ priv fn keep_watch(url: str, folder: str, owner: i32) -> u8 needs { Machine, std
         let went = try w.turn(mut unused)
         if went is .Err(_) { break }
         std.sys.Clock.sleep(std.time.millis(5))
+    }
+    // Tabs we made in their Chrome through the relay end with the chat.
+    if owner > 0 && !Posix.alive(owner) {
+        for target in std.text.lines(file_text(std.path.join(folder, "made")) ?? "") {
+            let _ = try w.close_tab(target)
+        }
+        let _ = try std.sys.Fs.remove(std.path.join(folder, "made"))
     }
     for name in ["ports", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
     0

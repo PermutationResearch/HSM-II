@@ -12,6 +12,9 @@ const simple=v=>{try{return JSON.stringify(v,(k,x)=>typeof x==='function'?'[func
 
 priv const REACT_TREE: str = r#"const out=[];const walk=(f,d)=>{while(f&&out.length<2000){const n=named(f);if(n){const p=f.memoizedProps||{};const shown=Object.entries(p).filter(([k,v])=>k!=='children'&&['string','number','boolean'].includes(typeof v)).map(([k,v])=>k+'='+JSON.stringify(v)).join(' ');out.push('  '.repeat(d)+n+(shown?' '+shown.slice(0,200):''))}walk(f.child,d+(n?1:0));f=f.sibling}};walk(top,0);return out.join('\n')||'no components'"#
 
+/// Each Suspense boundary, in the component that holds it, and what it shows.
+priv const REACT_SUSPENSE: str = r#"const out=[];const walk=(f,owner)=>{for(;f&&out.length<200;f=f.sibling){const n=named(f);if(f.tag===13)out.push('Suspense in '+owner+': '+(f.memoizedState===null?'showing its content':'showing its fallback'));walk(f.child,n||owner)}};walk(top,'the root');return out.join('\n')||'no Suspense boundaries'"#
+
 /// Each component of a name with its props and its state: a class's, or the
 /// values its hooks hold.
 priv const REACT_INSPECT: str = r#"const out=[];const walk=f=>{while(f&&out.length<20){if(named(f)===want){const props={...f.memoizedProps};delete props.children;let state=f.memoizedState;if(typeof f.type==='function'&&!f.type.prototype?.isReactComponent){const hooks=[];for(let h=state;h&&typeof h==='object'&&'next'in h;h=h.next)if(h.queue)hooks.push(h.memoizedState);state=hooks}out.push(want+'\n  props: '+simple(props).slice(0,2000)+'\n  state: '+simple(state).slice(0,2000))}walk(f.child);f=f.sibling}};walk(top);return out.join('\n')||'no component '+want"#
@@ -59,6 +62,7 @@ pub fn Shop.more_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { M
         },
         "vitals" => page_value(mut c, VITALS)?.encode(),
         "react_tree" => s.shown(page_value(mut c, "(()=>{$FIBERS$REACT_TREE})()")?.as_str() ?? "", 20_000)?,
+        "react_suspense" => s.shown(page_value(mut c, "(()=>{$FIBERS$REACT_SUSPENSE})()")?.as_str() ?? "", 20_000)?,
         "react_inspect" => {
             if a.key.is_empty() { fail Failed { why: "react_inspect needs key, the name of a component" } }
             s.shown(page_value(mut c, "((want)=>{$FIBERS$REACT_INSPECT})(${std.json.encode(a.key)})")?.as_str() ?? "", 20_000)?

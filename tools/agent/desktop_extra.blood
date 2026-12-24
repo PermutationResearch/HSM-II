@@ -1,0 +1,237 @@
+namespace agent
+
+/// What a script of the desktop runs in. Each `computer.name(...)` is one of our
+/// actions, asked through files in the script's own folder, which is all it can
+/// write.
+priv const DESK_RUNNER: str = r#"import ast, json, os, sys, time, traceback
+FOLDER = sys.argv[1]
+class Computer:
+    _n = 0
+    def call(self, action, **args):
+        Computer._n += 1
+        new = os.path.join(FOLDER, "req.new")
+        with open(new, "w") as f: json.dump({"n": Computer._n, "args": dict(args, action=action)}, f)
+        os.replace(new, os.path.join(FOLDER, "req.json"))
+        answer = os.path.join(FOLDER, "res-%d.json" % Computer._n)
+        while not os.path.exists(answer): time.sleep(0.005)
+        with open(answer) as f: v = json.load(f)
+        os.remove(answer)
+        if not v["ok"]: raise RuntimeError(v["said"])
+        return v["said"]
+    def __getattr__(self, name): return lambda **args: self.call(name, **args)
+def wait(what, timeout=10, interval=0.1):
+    if not callable(what): return time.sleep(what)
+    until = time.time() + timeout
+    while True:
+        got = what()
+        if got: return got
+        if time.time() > until: raise TimeoutError("waited in vain")
+        time.sleep(interval)
+scope = {"computer": Computer(), "wait": wait}
+tree = ast.parse(open(os.path.join(FOLDER, "code.py")).read())
+last = ast.Expression(tree.body.pop().value) if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+try:
+    exec(compile(tree, "<script>", "exec"), scope)
+    if last is not None:
+        value = eval(compile(last, "<script>", "eval"), scope)
+        if value is not None: print(value if isinstance(value, str) else repr(value))
+except BaseException as why:
+    traceback.print_exc(limit=-1)
+    sys.exit(1)
+"#
+
+@derive(std.Json)
+priv struct DeskAsk { n: i64 = 0, args: std.json.Value = std.json.Value.Null }
+
+/// Runs a Python script that drives the desktop. The script itself is confined:
+/// it reads the project, writes its folder, and reaches the desktop only by
+/// asking us.
+priv fn Shop.desk_script(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.text.is_empty() { fail Failed { why: "run needs text, a Python script" } }
+    let command = "python3 -c '${std.text.replace(a.text, "'", "'\\''")}'"
+    s.permit("bash", "{\"command\":${std.json.encode(command)}}")?
+    let folder = std.path.join(s.scratch, ".desk-run-${std.sys.Clock.wall().ns}")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "runner.py"), DESK_RUNNER)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "code.py"), a.text)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let inside = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: kind.message() } }
+    let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
+    let cmd = box.confined(["/usr/bin/env", "python3", "-I", std.path.join(inside, "runner.py"), inside.clone()], false)
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start python3: ${kind.message()}" } }
+    let out = std.bytes.Bytes.new()
+    let seconds = std.num.clamp(if a.seconds <= 1 { 120 } else { a.seconds }, 1, 600)
+    // The script is stopped however its turns end.
+    let ran = try s.desk_turns(mut child, mut out, inside.clone(), seconds)
+    child.abort()
+    let code = match ran { .Ok(c) => c, .Err(e) => fail Failed { why: e.why.clone() } }
+    let said = std.text.from_utf8_lossy(out.view_of())
+    let _ = try std.sys.Fs.remove_tree(inside)
+    if code != 0 { fail Failed { why: clip(std.text.trim(said), 4_000) } }
+    s.shown(said, 30_000)?
+}
+
+/// Answers the script's questions until it ends; its exit code.
+priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.Bytes, inside: str, seconds: u64) -> i32 needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    let code: i32 = -1
+    while code < 0 {
+        let ask = std.path.join(inside, "req.json")
+        if file_text(ask) is .Some(text) {
+            let _ = try std.sys.Fs.remove(ask)
+            let asked = std.json.decode<DeskAsk>(text) ?? DeskAsk {}
+            let did = try s.desk_step(asked.args)
+            let (ok, said) = match did { .Ok(v) => (true, v.clone()), .Err(e) => (false, e.why.clone()) }
+            try {
+                std.sys.Fs.write_atomic(std.path.join(inside, "res-${asked.n}.json"), "{\"ok\":$ok,\"said\":${std.json.encode(said)}}")?
+            } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+        }
+        let _ = try child.read_stdout_within(mut out, 2_000_000)
+        if out.len() > 200_000 { out.consume(out.len() - 200_000) }
+        let done = try child.try_wait()
+        if done is .Ok(.Some(exit)) { code = match exit { .Code { code } => code.to_i32(), _ => 1 } }
+        if code < 0 && (std.sys.Clock.wall().ns > until || Halt.asked()) { fail Failed { why: "the script ran out of time" } }
+    }
+    for _ in 0..50 { let more = try child.read_stdout_within(mut out, 2_000_000); if more is .Err(_) { break } }
+    code
+}
+
+/// One action a script asks for.
+priv fn Shop.desk_step(s: Shop, args: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let a = std.json.decode<Move>(args.encode()) ?? fail Failed { why: "the arguments are not understood" }
+    if a.action == "run" { fail Failed { why: "a script does not run scripts" } }
+    s.computer(args.encode())?
+}
+
+priv fn linux_only(what: str) fails { Failed } {
+    if !std.os.linux() { fail Failed { why: "$what is for Linux only as yet" } }
+}
+
+/// The picture's pixels of a point, as the screen reader counts them.
+priv fn Shop.on_screen(s: Shop, x: u64, y: u64) -> (str, str) needs { Machine } fails { Failed } { s.real(x, y)? }
+
+/// Menus, and what is at a point or has the keyboard, by the screen reader's tree.
+priv fn Shop.menu_or_point(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    linux_only(a.action)?
+    let (first, second) = match a.action { "element_at" => s.on_screen(a.x, a.y)?, "menu" => (a.name.clone(), ""), _ => ("", "") }
+    let scale = if wayland() { 1.0 } else { screen_size()?.0.to_f64() }
+    let shown = if wayland() { "1.0" } else { "${s.shown_width(screen_size()?.0)?.to_f64() / scale}" }
+    s.shown(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), first, second, a.text.clone(), shown])?, 30_000)?
+}
+
+priv fn between(a: u64, b: u64, n: u64, of: u64) -> u64 {
+    if b >= a { a + (b - a) * n / of } else { a - (a - b) * n / of }
+}
+
+/// A drag through several places, with keys held if asked.
+priv fn Shop.drag_path(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    linux_only("a drag along a path or with keys")?
+    let points = a.points.clone()
+    if points.is_empty() {
+        let from: Vec<u64> = [a.x, a.y]
+        let to: Vec<u64> = [a.to_x, a.to_y]
+        points.push(from); points.push(to)
+    }
+    if points.len() < 2 { fail Failed { why: "a drag needs two places or more" } }
+    let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
+    if a.keys.starts_with("-") { fail Failed { why: "keys are names such as shift or ctrl" } }
+    let words: Vec<str> = ["xdotool"]
+    let held = x_keys(a.keys)
+    for k in 0..points.len() {
+        if points[k].len() != 2 { fail Failed { why: "each place is [x, y]" } }
+        // Programs see a drag only if the pointer passes through the places between.
+        let steps: u64 = if k == 0 { 1 } else { 8 }
+        for n in 1..(steps + 1) {
+            let px = if k == 0 { points[k][0] } else { between(points[k - 1][0], points[k][0], n, steps) }
+            let py = if k == 0 { points[k][1] } else { between(points[k - 1][1], points[k][1], n, steps) }
+            let (x, y) = s.placed(px, py, a.window, a.display)?
+            words.push("mousemove"); words.push("--sync"); words.push(x); words.push(y)
+            if k > 0 { words.push("sleep"); words.push("0.02") }
+        }
+        if k == 0 {
+            if !a.keys.is_empty() { words.push("keydown"); words.push(held.clone()) }
+            words.push("mousedown"); words.push(button.clone())
+        }
+    }
+    words.push("mouseup"); words.push(button.clone())
+    if !a.keys.is_empty() { words.push("keyup"); words.push(held) }
+    let _ = desk_run(words)?
+    "dragged"
+}
+
+/// Puts text, or HTML, on the clipboard and pastes it with ctrl+v.
+priv fn Shop.paste_in(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    linux_only("paste")?
+    if a.html.is_empty() && a.text.is_empty() { fail Failed { why: "paste needs text or html" } }
+    let kind = if a.html.is_empty() { "UTF8_STRING" } else { "text/html" }
+    let body = if a.html.is_empty() { a.text.clone() } else { a.html.clone() }
+    let _ = if wayland() {
+        desk_run(["/bin/bash", "-c", "wl-copy ${if a.html.is_empty() { "" } else { "-t text/html" }} >/dev/null 2>&1"], body)?
+    } else { desk_run(["/bin/bash", "-c", "xclip -selection clipboard -t $kind -i >/dev/null 2>&1"], body)? }
+    let _ = if wayland() { desk_run(["wtype", "-M", "ctrl", "-k", "v"])? } else {
+        let keys: str = if a.keys.is_empty() { "ctrl+v" } else { x_keys(a.keys) }
+        desk_run(["xdotool", "key", "--clearmodifiers", keys])?
+    }
+    "pasted"
+}
+
+/// Pictures of the screen over a while: numbered files in a folder, or a video.
+priv fn Shop.frames_over(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.path.is_empty() { fail Failed { why: "frames needs a path: a folder for pictures, or a .mp4 or .webm file" } }
+    let seconds = std.num.clamp(a.seconds, 1, 60)
+    if a.path.ends_with(".mp4") || a.path.ends_with(".webm") {
+        linux_only("a video of the screen")?
+        if wayland() { fail Failed { why: "a video works on an X display only" } }
+        let (w, h) = screen_size()?
+        let kind = if a.path.ends_with(".mp4") { "mp4" } else { "webm" }
+        let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.$kind")
+        let _ = desk_run(["/usr/bin/env", "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "x11grab", "-framerate", "10", "-video_size", "${w}x$h", "-i", std.sys.Env.var("DISPLAY") ?? ":0", "-t", "$seconds", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", file.clone()])?
+        return s.take_in(file, a.path)?
+    }
+    let count = std.num.clamp(a.count, 2, 60)
+    let each = seconds.to_i64() * 1_000 / count.to_i64()
+    for k in 0..count {
+        let began = std.sys.Clock.wall().ns
+        let _ = s.computer(std.json.encode(Move { action: "screenshot", window: a.window.clone(), display: a.display.clone(), path: std.path.join(a.path, "frame-${if k < 9 { "0" } else { "" }}${k + 1}.jpg") }))?
+        let left = each - (std.sys.Clock.wall().ns - began) / 1_000_000
+        if left > 0 && k + 1 < count { std.sys.Clock.sleep(std.time.millis(left)) }
+    }
+    "wrote $count pictures to ${a.path}"
+}
+
+/// A file made outside, taken into the project.
+priv fn Shop.take_in(s: Shop, file: str, to: str) -> str needs { Machine } fails { Failed } {
+    let data = try std.sys.Fs.read(file)
+    let .Ok(bytes) = data else { fail Failed { why: "nothing was recorded" } }
+    let _ = try std.sys.Fs.remove(file)
+    if bytes.is_empty() { fail Failed { why: "nothing was recorded" } }
+    s.put_coded(std.enc.base64_str(bytes, .Standard), to)?
+    "wrote $to (${bytes.len()} bytes)"
+}
+
+/// What the computer plays, as a WAV file. It asks each time.
+priv fn Shop.record_audio(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    linux_only("record_audio")?
+    if !a.path.ends_with(".wav") { fail Failed { why: "record_audio needs a path that ends in .wav" } }
+    let seconds = std.num.clamp(a.seconds, 1, 300)
+    let said = Person.ask(Ask { kind: "allow", text: "Let the model record everything this computer plays for $seconds second(s)?" }) ?? fail Failed { why: "only the person can allow that, and nobody is there" }
+    if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
+    let file = std.path.join(s.scratch, ".sound-${std.sys.Clock.wall().ns}.wav")
+    // Stopped by the clock, which `timeout` says with 124.
+    let _ = desk_run(["/bin/bash", "-c", "command -v parec >/dev/null || { echo 'parec is not here' >&2; exit 1; }; timeout -s INT \"$$1\" parec --latency-msec=100 -d @DEFAULT_MONITOR@ --file-format=wav \"$$2\"; r=$$?; [ $$r = 124 ] || [ $$r = 0 ] || exit $$r", "record", "$seconds", file.clone()])?
+    s.take_in(file, a.path)?
+}
+
+/// The third set of actions, or nothing for those of the first two.
+pub fn Shop.extra_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
+    match a.action {
+        "run" => .Some(s.desk_script(a)?),
+        "menu" | "element_at" | "focused" => .Some(s.menu_or_point(a)?),
+        "drag" => if a.points.is_empty() && a.keys.is_empty() { .None } else { .Some(s.drag_path(a)?) },
+        "paste" => .Some(s.paste_in(a)?),
+        "frames" => .Some(s.frames_over(a)?),
+        "record_audio" => .Some(s.record_audio(a)?),
+        _ => .None,
+    }
+}

@@ -1,0 +1,241 @@
+// Scripts, menus, text selection, the agent's cursor and captures, with a GTK
+// program on a real X server.
+//   blood build -o agent && node --test desktop-extra.test.mjs
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { server } from "./hands-bench.mjs";
+
+const APP = `
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+def say(x): print(x, flush=True)
+w = Gtk.Window(title="Orders"); w.set_default_size(500, 300)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+bar = Gtk.MenuBar(); top = Gtk.MenuItem(label="File"); menu = Gtk.Menu(); top.set_submenu(menu)
+for name in ("Save", "Close"):
+    item = Gtk.MenuItem(label=name); item.connect("activate", lambda i: say("menu " + i.get_label())); menu.append(item)
+off = Gtk.MenuItem(label="Print"); off.set_sensitive(False); menu.append(off)
+bar.append(top)
+entry = Gtk.Entry(); entry.set_text("one two one")
+rich = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+def pasted(e):
+    got = rich.wait_for_contents(Gdk.Atom.intern("text/html", False))
+    if got: say("html " + got.get_data().decode())
+entry.connect("paste-clipboard", pasted)
+entry.connect("notify::selection-bound", lambda e, p: e.get_selection_bounds() and say("selected %d %d" % e.get_selection_bounds()))
+area = Gtk.DrawingArea(); area.set_size_request(400, 100)
+area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.BUTTON_MOTION_MASK)
+moved = []
+area.connect("button-press-event", lambda a, e: moved.clear())
+area.connect("motion-notify-event", lambda a, e: moved.append((int(e.x), int(e.y))))
+area.connect("button-release-event", lambda a, e: say("drag shift=%d through=%d" % (bool(e.state & Gdk.ModifierType.SHIFT_MASK), any(y > 60 for x, y in moved))))
+for x in (bar, entry, area): box.pack_start(x, False, False, 0)
+w.add(box); w.show_all(); w.move(100, 50)
+GLib.timeout_add(500, lambda: say("ready"))
+Gtk.main()
+`;
+
+async function desktop(t) {
+  const x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1000x700x24"], {
+    stdio: ["ignore", "ignore", "ignore", "pipe"],
+  });
+  const [n] = await once(x.stdio[3], "data");
+  const DISPLAY = `:${String(n).trim()}`;
+  const bus = spawn("dbus-daemon", ["--session", "--print-address", "--nofork"], {
+    stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, DISPLAY },
+  });
+  const [address] = await once(bus.stdout, "data");
+  const env = { DISPLAY, DBUS_SESSION_BUS_ADDRESS: String(address).trim(), NO_AT_BRIDGE: "0" };
+  const app = spawn("/usr/bin/python3", ["-c", APP], {
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let said = "";
+  app.stdout.on("data", (d) => (said += d));
+  t.after(() => {
+    app.kill();
+    bus.kill();
+    x.kill();
+  });
+  const saw = async (pattern) => {
+    for (let k = 0; k < 100; k++) {
+      if (pattern.test(said)) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.fail(`never ${pattern}: ${said}`);
+  };
+  await saw(/ready/);
+  return { env, saw };
+}
+
+function computer(t, d, settings = {}, env = {}) {
+  const s = server(t, ["--answering"], {
+    settings: { computer: { enabled: true, max_width: 1000, ...settings } },
+    env: { ...d.env, ...env },
+  });
+  const allowed = s.answer("y");
+  const c = async (args) => {
+    const r = await s.call("computer", args);
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  return { s, c, allowed };
+}
+
+const tree = async (c) => {
+  let all = "";
+  for (let k = 0; k < 20 && !all.includes("menu bar"); k++) all = await c({ action: "tree" });
+  return all;
+};
+const middle = (all, pattern) => {
+  const [, x, y] = all.match(new RegExp(`${pattern}[^\\n]*at (\\d+),(\\d+)`));
+  return { x: Number(x), y: Number(y) };
+};
+
+test("menus run, elements are found by place and focus, text is selected and actions performed", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  const all = await tree(c);
+  const items = await c({ action: "menu" });
+  assert.match(items, /^File > Save$/m);
+  assert.match(items, /^File > Print \(disabled\)$/m);
+  await c({ action: "menu", text: "File > Save" });
+  await d.saw(/menu Save/);
+
+  const entry = all.match(/\[([\d.]+)\] text /)[1];
+  const place = middle(all, "\\] text ");
+  assert.match(await c({ action: "element_at", ...place }), new RegExp(`\\[${entry}\\] text`));
+  await c({ action: "act", element: entry, act: "focus" });
+  assert.match(await c({ action: "focused" }), new RegExp(`\\[${entry}\\] text`));
+  await c({ action: "act", element: entry, act: "select_text", text: "one", prefix: "two " });
+  await d.saw(/selected 8 11/);
+  assert.match(await c({ action: "act", element: entry, act: "actions" }), /activate/);
+  await c({ action: "act", element: entry, act: "perform", text: "activate" });
+});
+
+test("a drag follows its path with keys held, and HTML is pasted", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  const all = await tree(c);
+  const area = middle(all, "drawing area");
+  await c({
+    action: "drag",
+    keys: "shift",
+    points: [
+      [area.x - 100, area.y - 30],
+      [area.x, area.y + 40],
+      [area.x + 100, area.y - 30],
+    ],
+  });
+  await d.saw(/drag shift=1 through=1/);
+  await c({ action: "click", ...middle(all, "\\] text ") });
+  await c({ action: "paste", html: "<b>bold</b>" });
+  await d.saw(/html <b>bold<\/b>/);
+});
+
+test("a script drives the desktop and can do nothing else", async (t) => {
+  const d = await desktop(t);
+  const { s, c } = computer(t, d);
+  await tree(c);
+  writeAllow(s);
+  const run = async (text) => {
+    const call = s.call("computer", { action: "run", text });
+    await s.answer("y");
+    return call;
+  };
+  const r = await run(`import re
+all = wait(lambda: computer.tree() or None)
+computer.menu(text="File > Close")
+x, y = map(int, re.search(r"\\] text [^\\n]*at (\\d+),(\\d+)", all).groups())
+computer.click(x=x, y=y)
+print("at", computer.focused().strip())
+len(computer.windows())>0`);
+  assert.equal(r.bad, false, r.text);
+  assert.match(r.text, /^at \[[\d.]+\] text/m);
+  assert.match(r.text, /True/);
+  await d.saw(/menu Close/);
+  const out = await run(`import os
+open(os.path.expanduser("~/.from-script"), "w").write("x")`);
+  assert.equal(out.bad, true);
+  assert.match(out.text, /PermissionError|Read-only|OSError/);
+  assert.match((await run("computer.run(text='1')")).text, /does not run scripts/);
+});
+
+function writeAllow(s) {
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+}
+
+test("a ring shows where the agent points and is not in its pictures", async (t) => {
+  const d = await desktop(t);
+  const { s, c } = computer(t, d, { agent_cursor: true });
+  await c({ action: "move", x: 700, y: 500 });
+  const env = { ...process.env, ...d.env };
+  const ring = () => execFileSync("xwininfo", ["-name", "agent-cursor"], { env }).toString();
+  assert.match(ring(), /Absolute upper-left X: {2}684\n[^\n]*Absolute upper-left Y: {2}484/);
+  assert.match(ring(), /IsViewable/);
+  // The pointer itself is where it was sent, and the ring takes no clicks.
+  assert.match(execFileSync("xdotool", ["getmouselocation"], { env }).toString(), /x:700 y:500/);
+  await c({ action: "screenshot", path: "shot.jpg" });
+  const red = execFileSync("convert", [
+    join(s.src, "shot.jpg"),
+    "-format",
+    "%[fx:int(255*p{700,486}.r)] %[fx:int(255*p{700,486}.g)]",
+    "info:",
+  ]).toString();
+  const [r, g] = red.split(" ").map(Number);
+  assert.ok(!(r > 180 && g < 80), red);
+});
+
+test("pictures over a while, a video, and what is played", async (t) => {
+  const d = await desktop(t);
+  const sound = `/tmp/pulse-${process.pid}`;
+  const PULSE = { PULSE_RUNTIME_PATH: sound, PULSE_SERVER: `unix:${sound}/native` };
+  execFileSync(
+    "pulseaudio",
+    [
+      "--start",
+      "--exit-idle-time=-1",
+      "-n",
+      "--load=module-null-sink",
+      `--load=module-native-protocol-unix socket=${sound}/native`,
+    ],
+    // A named server is one it will not start.
+    { env: { ...process.env, PULSE_RUNTIME_PATH: sound } },
+  );
+  t.after(() => execFileSync("pulseaudio", ["--kill"], { env: { ...process.env, ...PULSE } }));
+  const { s, c, allowed } = computer(t, d, {}, PULSE);
+  await c({ action: "frames", seconds: 2, count: 4, path: "shots" });
+  await allowed;
+  assert.equal(readdirSync(join(s.src, "shots")).length, 4);
+  await c({ action: "frames", seconds: 2, path: "screen.mp4" });
+  assert.ok(statSync(join(s.src, "screen.mp4")).size > 500);
+
+  // A tone, played while it listens.
+  const tone = join(sound, "tone.wav");
+  execFileSync("ffmpeg", [
+    "-loglevel",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=440:duration=8",
+    tone,
+  ]);
+  const player = spawn("paplay", [tone], { env: { ...process.env, ...PULSE } });
+  t.after(() => player.kill());
+  const call = s.call("computer", { action: "record_audio", seconds: 3, path: "heard.wav" });
+  await s.answer("y");
+  const r = await call;
+  assert.equal(r.bad, false, r.text);
+  assert.ok(existsSync(join(s.src, "heard.wav")));
+  const data = readFileSync(join(s.src, "heard.wav")).subarray(44);
+  let loud = 0;
+  for (let i = 0; i + 1 < data.length; i += 2) loud = Math.max(loud, Math.abs(data.readInt16LE(i)));
+  assert.ok(loud > 1000, `loudest ${loud}`);
+});

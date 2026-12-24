@@ -1,0 +1,96 @@
+namespace agent
+
+/// A ring that shows where the agent points, on an X display. It takes no
+/// clicks, never moves the pointer, and is put away while a picture is taken.
+priv const CURSOR: str = r#"import ctypes as C, os, sys, time
+FILE, OWNER, SIZE = sys.argv[1], int(sys.argv[2]), 32
+x, shape = C.CDLL("libX11.so.6"), C.CDLL("libXext.so.6")
+P, W, I = C.c_void_p, C.c_ulong, C.c_int
+x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = P, [C.c_char_p]
+x.XDefaultRootWindow.restype, x.XDefaultRootWindow.argtypes = W, [P]
+class Attributes(C.Structure):
+    _fields_ = [("background_pixmap", W), ("background_pixel", W), ("border_pixmap", W), ("border_pixel", W),
+        ("bit_gravity", I), ("win_gravity", I), ("backing_store", I), ("backing_planes", W), ("backing_pixel", W),
+        ("save_under", I), ("event_mask", C.c_long), ("do_not_propagate_mask", C.c_long), ("override_redirect", I),
+        ("colormap", W), ("cursor", W)]
+x.XCreateWindow.restype = W
+x.XCreateWindow.argtypes = [P, W, I, I, C.c_uint, C.c_uint, C.c_uint, I, C.c_uint, P, W, P]
+x.XStoreName.argtypes = [P, W, C.c_char_p]
+x.XMoveWindow.argtypes = [P, W, I, I]
+for f in (x.XMapRaised, x.XUnmapWindow): f.argtypes = [P, W]
+x.XSync.argtypes = [P, I]
+class Rect(C.Structure): _fields_ = [("x", C.c_short), ("y", C.c_short), ("w", C.c_ushort), ("h", C.c_ushort)]
+shape.XShapeCombineRectangles.argtypes = [P, W, I, I, I, P, I, I, I]
+d = x.XOpenDisplay(None)
+if not d: sys.exit("no display")
+red = Attributes(background_pixel=0xff0000, override_redirect=1)
+w = x.XCreateWindow(d, x.XDefaultRootWindow(d), 0, 0, SIZE, SIZE, 0, 0, 1, None, (1 << 1) | (1 << 9), C.byref(red))
+x.XStoreName(d, w, b"agent-cursor")
+# The ring, row by row, as the window's outline; nothing of it takes a click.
+r, rows = SIZE / 2, []
+for y in range(SIZE):
+    half = lambda radius: max(radius * radius - (y + 0.5 - r) ** 2, 0) ** 0.5
+    outer, inner = int(round(half(r))), int(round(half(r - 5)))
+    if inner == 0: rows.append((int(r) - outer, y, 2 * outer, 1))
+    else: rows += [(int(r) - outer, y, outer - inner, 1), (int(r) + inner, y, outer - inner, 1)]
+rects = (Rect * len(rows))(*[Rect(*v) for v in rows])
+shape.XShapeCombineRectangles(d, w, 0, 0, 0, rects, len(rows), 0, 0)
+shape.XShapeCombineRectangles(d, w, 2, 0, 0, None, 0, 0, 0)
+last = None
+while True:
+    try: os.kill(OWNER, 0)
+    except OSError: break
+    try: said = open(FILE).read().split()
+    except OSError: said = []
+    seen = FILE + ".seen"
+    if said != last or not os.path.exists(seen):
+        if len(said) == 2:
+            x.XMoveWindow(d, w, int(said[0]) - SIZE // 2, int(said[1]) - SIZE // 2)
+            x.XMapRaised(d, w)
+        else: x.XUnmapWindow(d, w)
+        x.XSync(d, 0)
+        open(seen, "w").write(" ".join(said))
+        last = said
+    time.sleep(0.02)
+"#
+
+priv fn Shop.cursor_wanted(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !std.os.linux() || wayland() { return false }
+    let set = settings(s.root, "") ?? return false
+    set.yes("computer", "agent_cursor")
+}
+
+/// Writes where the ring is to be, `x y` or nothing, and waits for it to say
+/// it has seen that.
+priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed } {
+    let file = std.path.join(s.desk(), "cursor")
+    let seen = "$file.seen"
+    let _ = try std.sys.Fs.remove(seen)
+    try { std.sys.Fs.write_atomic(file, place_text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let pid_file = std.path.join(s.desk(), "cursor.pid")
+    let pid = (std.num.parse_u64(file_text(pid_file) ?? "") ?? 0).to_i32()
+    if pid <= 0 || !Posix.alive(pid) {
+        let owner = if s.owner > 0 { s.owner } else { Posix.pid() }
+        let cmd = std.sys.command("/usr/bin/python3")
+        for w in ["-I", "-c", CURSOR.clone(), file.clone(), "$owner"] { std.sys.arg(mut cmd, w) }
+        let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot show the cursor: ${kind.message()}" } }
+        let started = child.pid()
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still) },
+        }
+        let _ = try std.sys.Fs.write_atomic(pid_file, "$started")
+    }
+    // A ring that cannot come up holds nothing back.
+    let until = std.sys.Clock.wall().ns + 3_000_000_000
+    while file_text(seen) is .None && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(10)) }
+}
+
+/// Before an action: the ring goes where it points, or away for a picture.
+pub fn Shop.show_cursor(s: Shop, a: Move) needs { Machine } fails { Failed } {
+    if !s.cursor_wanted() { return }
+    if one_of(["click", "move", "drag", "hold"], a.action) && (a.x > 0 || a.y > 0) {
+        let (x, y) = s.placed(if a.action == "drag" && a.to_x > 0 { a.to_x } else { a.x }, if a.action == "drag" && a.to_y > 0 { a.to_y } else { a.y }, a.window, a.display)?
+        s.ring_at("$x $y")?
+    } else if one_of(["screenshot", "zoom", "ocr", "frames"], a.action) { s.ring_at("")? }
+}

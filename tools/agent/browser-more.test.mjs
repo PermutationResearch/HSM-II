@@ -287,6 +287,9 @@ test("a page's own tools are listed and called", async (t) => {
   await ok({ action: "open", url: `${at}/mcp` });
   assert.match(await ok({ action: "webmcp_list" }), /add: Adds two numbers/);
   assert.match(await ok({ action: "webmcp_invoke", key: "add", value: '{"a":2,"b":3}' }), /5/);
+  const events = await ok({ action: "webmcp_events", reset: true });
+  assert.match(events, /added add[^]*invoked add [^]*answered [^]*5/);
+  assert.match(await ok({ action: "webmcp_events" }), /nothing has happened/);
   assert.match((await b({ action: "webmcp_invoke", key: "no" })).text, /no tool no/);
 });
 
@@ -506,6 +509,14 @@ test(
       if (req.url === "/react.js") return res.end(file("react.production.min.js"));
       if (req.url === "/dom.js") return res.end(file("react-dom.production.min.js"));
       res.setHeader("content-type", "text/html");
+      if (req.url === "/wait")
+        return res.end(`<title>Wait</title><div id="root"></div><script src="/react.js"></script><script src="/dom.js"></script><script>
+const h = React.createElement;
+const Never = React.lazy(() => new Promise(() => {}));
+const Now = () => h('p', null, 'here');
+function Page() { return h('div', null, h(React.Suspense, { fallback: 'soon' }, h(Never)), h(React.Suspense, { fallback: 'no' }, h(Now))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Page));
+</script>`);
       res.end(`<title>Real</title><div id="root"></div><script src="/react.js"></script><script src="/dom.js"></script><script>
 const h = React.createElement;
 function Item({ label }) { return h('li', null, label); }
@@ -539,6 +550,22 @@ ReactDOM.createRoot(document.getElementById('root')).render(h(App));
     assert.match(
       await ok({ action: "react_inspect", key: "Item" }),
       /props: \{"label":"one"\}[^]*"two"/,
+    );
+    assert.match(await ok({ action: "react_renders" }), /call react_enable first/);
+    await ok({ action: "react_enable" });
+    await ok({ action: "wait", text: "Add" });
+    assert.equal(
+      await ok({ action: "react_renders", reset: true }),
+      "1 commit(s)\nApp: 1\nItem: 1\nTotal: 1",
+    );
+    await ok({ action: "click", selector: "button" });
+    await ok({ action: "wait", text: "two" });
+    assert.equal(await ok({ action: "react_renders" }), "1 commit(s)\nItem: 2\nApp: 1\nTotal: 1");
+    await ok({ action: "open", url: `http://127.0.0.1:${web.address().port}/wait` });
+    await ok({ action: "wait", text: "soon" });
+    assert.equal(
+      await ok({ action: "react_suspense" }),
+      "Suspense in Page: showing its fallback\nSuspense in Page: showing its content",
     );
   },
 );
