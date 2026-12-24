@@ -105,6 +105,7 @@ On an M-series Mac with an external disk, an empty machine of 512 MiB took
     microvm start job --minutes 30                 thrown away after half an hour
     microvm start job --seconds 90 --at-end pause  or written to disk then
     microvm timeout job --minutes 5                a new end, from now; nothing takes it away
+    microvm lease job 30                           thrown away unless said again in 30 s
     microvm start w --count 3 --tag team=red       w-1, w-2, w-3: all or none
     microvm list --tag team=red --state running
     microvm fork job --count 4 [--as NAME] [--rw]  copies of a running machine
@@ -118,6 +119,13 @@ On an M-series Mac with an external disk, an empty machine of 512 MiB took
 A lifetime counts while the machine runs; one that goes on after it was paused
 at its end gets as long again. A copy is made through a snapshot that is thrown
 away, so the machine stands still for a moment.
+
+A machine that runs also has a socket, `control` in its folder under
+`MICROVM_HOME`, which only its owner may open. It takes one JSON request a line,
+`{"id":1,"method":"ping","params":{}}`: `ping`, `info`, `metrics`, `pause`,
+`snapshot` with `name`, `quit`, `extend` with `secs`, and `rearm_owner_lease`
+with `secs`, which is `microvm lease`. A paused machine has no socket, so
+`resume` only says that one runs.
 
 A webhook gets each event as JSON, three times at most until it answers 2xx.
 `e2b-signature` is the SHA-256 of the secret followed by the body, in base64

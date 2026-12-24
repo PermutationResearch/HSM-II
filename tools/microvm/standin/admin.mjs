@@ -509,6 +509,64 @@ await step("one build and one start at a time, and lines of JSON", async () => {
   assert.match(said, /\{"time":"[^"]+","method":"POST","path":"\/sandboxes","status":201,/);
   await restart("");
 });
+// Asks the control socket of a sandbox, one JSON line each way.
+const control = (id, ...requests) =>
+  execSync(
+    `sudo python3 -c 'import socket,sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+f = s.makefile("rw")
+for line in sys.argv[2:]:
+    f.write(line + chr(10))
+    f.flush()
+    print(f.readline(), end="")
+' ${process.env.MICROVM_HOME}/machines/${id}/control ${requests.map((r) => `'${r}'`).join(" ")}`,
+    { encoding: "utf8" },
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+
+await step("the control socket, and an owner's lease", async () => {
+  const one = await Sandbox.create("base", { timeoutMs: 60_000 });
+  const ask = (id, method, params) => JSON.stringify({ id, method, params });
+  const [ping, info, metrics, extended, odd, bad] = control(
+    one.sandboxId,
+    ask(1, "ping"),
+    ask(2, "info"),
+    ask(3, "metrics"),
+    ask(4, "extend", { secs: 600 }),
+    ask(5, "halt_and_catch_fire"),
+    ask(6, "extend", { secs: 0 }),
+  );
+  assert.deepEqual(ping, { id: 1, ok: true, result: {} });
+  assert.equal(info.result.state, "running");
+  assert.ok(info.result.cpus >= 1 && info.result.mem_mib >= 128 && info.result.uptime_ms >= 0);
+  assert.ok(metrics.result.memTotal > 0, JSON.stringify(metrics));
+  assert.ok(extended.result.deadline_unix - Date.now() / 1000 > 590);
+  assert.equal(odd.error.code, "unknown_method");
+  assert.equal(bad.error.code, "bad_request");
+  const [snapped] = control(one.sandboxId, ask(7, "snapshot", { name: "from-control" }));
+  assert.deepEqual(snapped, { id: 7, ok: true, result: {} });
+  cli("forget", "from-control");
+  const [paused] = control(one.sandboxId, ask(8, "pause"));
+  assert.equal(paused.ok, true);
+  assert.equal((await api("GET", `/sandboxes/${one.sandboxId}`, user)).json.state, "paused");
+  await api("POST", `/sandboxes/${one.sandboxId}/resume`, user, { timeout: 60 });
+  // Re-armed, it stays; left alone, it ends.
+  const [armed] = control(one.sandboxId, ask(9, "rearm_owner_lease", { secs: 3 }));
+  assert.equal(armed.ok, true);
+  await pause(1500);
+  cli("lease", one.sandboxId, "3");
+  await pause(2000);
+  assert.equal((await api("GET", `/sandboxes/${one.sandboxId}`, user)).status, 200);
+  await pause(2500);
+  assert.equal((await api("GET", `/sandboxes/${one.sandboxId}`, user)).status, 404);
+  const two = await Sandbox.create("base", { timeoutMs: 60_000 });
+  const [quit] = control(two.sandboxId, ask(10, "quit"));
+  assert.equal(quit.ok, true);
+  assert.equal((await api("GET", `/sandboxes/${two.sandboxId}`, user)).status, 404);
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);

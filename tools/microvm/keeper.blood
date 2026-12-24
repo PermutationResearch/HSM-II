@@ -21,7 +21,7 @@ pub struct Job {
 pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
 
 /// Someone on a line. `channel` is 0 until they have a command.
-priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false }
+priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64 }
 
 priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
 
@@ -115,22 +115,43 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
         life.ends = now_s() + life.seconds.to_i64()
         note_life(dir, life)?
     }
+    // Whoever owned it before it was paused speaks again, or has no hold on it.
+    if life.lease > 0i64 { life.lease = 0i64; note_life(dir, life)? }
     if !k.quiet && !k.once { emit(if paused || from_disk { "sandbox.lifecycle.resumed" } else { "sandbox.lifecycle.created" }, name, life.template, "") }
     log_line(dir, "info", if paused || from_disk { "the machine went on" } else { "the machine started" })
 
     let at = std.path.join(dir, "line")
     let _ = try std.sys.Fs.remove(at)
     let door = std.sys.Unix.listen(at, 64i32)?
-    let ended = attend(Held { name: name.clone(), dir: dir.clone(), kind: k, line }, door, mut box)
+    let beside = std.path.join(dir, "control")
+    let _ = try std.sys.Fs.remove(beside)
+    let second = try std.sys.Unix.listen(beside, 8i32)
+    let .Ok(control) = move second else {
+        let _ = try std.sys.Net.close(move door)
+        fail Refused { why: "cannot listen at $beside" }
+    }
+    let ended = attend(Held { name: name.clone(), dir: dir.clone(), kind: k, line }, door, control, mut box)
     let _ = try std.sys.Net.close(move door)
-    let _ = try std.sys.Fs.remove(at)
+    let _ = try std.sys.Net.close(move control)
+    for p in [at, beside] { let _ = try std.sys.Fs.remove(p) }
     if ended is .Over && there(dir) { std.sys.Fs.remove_tree(dir)? }
 }
 
-priv fn say_to(mut p: Peer, kind: u8, body: [u8]) { p.out.bytes.push_bytes(frame(kind, 0u8, body).view_of()) }
+priv fn say_to(mut p: Peer, kind: u8, body: [u8]) {
+    if !p.control { p.out.bytes.push_bytes(frame(kind, 0u8, body).view_of()); return }
+    // A request on the control socket is answered in a line of JSON.
+    let line = if kind == READY { answered(p.id, "{}") } else if kind == REFUSAL { refused(p.id, "busy", std.text.from_utf8_lossy(body)) } else if kind == OUT {
+        p.about = "${p.about}${std.text.from_utf8_lossy(body)}"
+        ""
+    } else if kind == EXIT {
+        let said = std.text.trim(p.about)
+        if said.starts_with("{") { answered(p.id, said) } else { refused(p.id, "internal", "the machine gave no numbers") }
+    } else { "" }
+    p.out.bytes.push_bytes(std.bytes.of_str(line))
+}
 
 /// Answers, and hangs up once that has gone out.
-priv fn last_word(mut p: Peer, kind: u8, body: [u8]) { say_to(mut p, kind, body); p.leaving = true }
+priv fn last_word(mut p: Peer, kind: u8, body: [u8]) { say_to(mut p, kind, body); p.leaving = !p.control }
 
 priv fn who_has(peers: [Peer], channel: u8) -> Option<u64> {
     if channel == 0u8 { return .None }
@@ -169,7 +190,7 @@ priv fn to_log(dir: str, mut j: Job, kind: u8, piece: [u8]) needs { std.sys.Fs }
 }
 
 /// Serves until the machine is over or paused.
-priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { Stay } {
+priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inbox) -> End needs { Stay } {
     without_waiting(h.line)
     let to_guest = queue()
     let doing = doing_in(h.dir)
@@ -179,10 +200,14 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
     let checked = 0i64
     let reason = ""
     let last_use = std.sys.Clock.wall().ns
+    let since = last_use
     while Machine.alive() {
         let fds: Vec<i32> = [door.borrow().raw_fd(), h.line]
         let wants: Vec<u8> = [if peers.len() < 100 { TO_READ } else { 0u8 }, TO_READ | (if to_guest.bytes.len() > 0 { TO_WRITE } else { 0u8 })]
         for p in peers { fds.push(p.line); wants.push((if to_guest.bytes.len() < 4_194_304 { TO_READ } else { 0u8 }) | (if p.out.bytes.len() > 0 { TO_WRITE } else { 0u8 })) }
+        fds.push(control.borrow().raw_fd())
+        wants.push(if peers.len() < 100 { TO_READ } else { 0u8 })
+        let asking = wants.len() - 1u64
         let came = wait(fds.view_of(), wants.view_of(), 1000i32)
 
         // The guest
@@ -191,7 +216,7 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
         while next_frame(mut from_guest) is .Some(f) {
             if who_has(peers.view_of(), f.channel) is .Some(i) {
                 say_to(mut peers[i], f.kind, f.body.view_of())
-                if f.kind == EXIT { peers[i].leaving = true; peers[i].channel = 0u8; if h.kind.once { over = true } }
+                if f.kind == EXIT { peers[i].leaving = !peers[i].control; peers[i].channel = 0u8; if h.kind.once { over = true } }
                 continue
             }
             for i in 0..doing.jobs.len() {
@@ -210,8 +235,20 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
         // Those with a line
         let ending: Option<End> = if over { .Some(.Over) } else { .None }
         for i in 0..peers.len() {
-            if (came.get(i + 2) ?? 0u8 & TO_READ) != 0u8 && !hear(peers[i].line, mut peers[i].box) { peers[i].gone = true }
-            while ending is .None && next_frame(mut peers[i].box) is .Some(f) {
+            // The one just after the others is the control socket itself.
+            if i + 2u64 < asking && (came[i + 2u64] & TO_READ) != 0u8 && !hear(peers[i].line, mut peers[i].box) { peers[i].gone = true }
+            while ending is .None {
+                let next: Option<Frame> = .None
+                if !peers[i].control { next = next_frame(mut peers[i].box) } else if peers[i].channel == 0u8 {
+                    // One request at a time; `metrics` waits for the machine.
+                    let text = next_line(mut peers[i].box) ?? break
+                    let r = control_request(h.dir, h.kind, since, text)
+                    peers[i].id = r.id
+                    peers[i].about = ""
+                    peers[i].out.bytes.push_bytes(std.bytes.of_str(r.out))
+                    if r.asked is .Frame { kind, body } { next = .Some(Frame { kind, channel: 0u8, body: body.clone() }) } else { continue }
+                }
+                let f = next ?? break
                 let c = peers[i].channel
                 match f.kind {
                     IN | SIZE | KILL => if c != 0u8 { to_guest.bytes.push_bytes(frame(f.kind, c, f.body.view_of()).view_of()) },
@@ -284,7 +321,10 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
         if ending is .None && now != checked {
             checked = now
             let life = life_in(h.dir)
-            if life.ends > 0i64 && now >= life.ends {
+            if life.lease > 0i64 && now >= life.lease {
+                ending = .Some(.Over)
+                reason = "owner lease"
+            } else if life.ends > 0i64 && now >= life.ends {
                 if life.at_end == "pause" {
                     // Those who wait lose their line; their commands stay as they are.
                     for p in peers { if p.channel != 0u8 && !p.leaving { doing.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG }) } }
@@ -336,6 +376,14 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
                 let line = std.os.into_raw(move fd)
                 without_waiting(line)
                 peers.push(Peer { line, box: Inbox {}, out: queue() })
+            }
+        }
+        if (came[asking] & TO_READ) != 0u8 {
+            let new = try std.sys.Unix.accept(control)
+            if move new is .Ok(fd) {
+                let line = std.os.into_raw(move fd)
+                without_waiting(line)
+                peers.push(Peer { line, box: Inbox {}, out: queue(), control: true, quiet: true })
             }
         }
     }

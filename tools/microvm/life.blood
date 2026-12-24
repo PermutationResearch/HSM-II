@@ -10,6 +10,8 @@ pub struct Life {
     /// How long it may run, 0 for as long as it likes; and when that is over.
     pub seconds: u64 = 0u64
     pub ends: i64 = 0i64
+    /// When whoever owns it must have spoken again, else it is ended; 0 for never.
+    pub lease: i64 = 0i64
     /// What happens then: "kill" or "pause".
     pub at_end: str = "kill"
     /// Each as KEY=VALUE.
@@ -54,6 +56,28 @@ pub fn tag_of(text: str) -> Option<(str, str)> {
 pub fn tagged(tags: Vec<str>, wanted: Vec<str>) -> bool {
     for w in wanted { if !tags.contains(w) { return false } }
     true
+}
+
+/// A new end, counted from now: of its lifetime, or else of its owner's lease.
+priv fn rearm(dir: str, seconds: u64, lifetime: bool) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let l = life_in(dir)
+    let until = now_s() + seconds.to_i64()
+    if lifetime { l.seconds = seconds; l.ends = until } else { l.lease = until }
+    note_life(dir, l)?
+    until
+}
+
+/// Ends a machine unless this is called for it again within `seconds`; 0 takes
+/// that away.
+pub fn set_lease(name: str, seconds: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    if seconds > 86_400u64 { fail Refused { why: "a lease is at most a day" } }
+    if seconds > 0u64 { let _ = rearm(dir, seconds, false)? } else {
+        let l = life_in(dir)
+        l.lease = 0i64
+        note_life(dir, l)?
+    }
 }
 
 /// Gives a running machine a new end, counted from now; 0 seconds takes the end away.

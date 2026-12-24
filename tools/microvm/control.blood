@@ -1,0 +1,71 @@
+/// The control socket of a machine that runs, `control` in its folder: one JSON
+/// request to a line, `{"id":1,"method":"ping","params":{}}`, and one answer to
+/// each. The keeper turns a request into what it does for its own users, so
+/// there is one way in which a machine is paused, saved or ended.
+namespace microvm
+
+/// The most that one request may hold.
+priv const MOST_REQUEST: u64 = 65_536u64
+
+/// What the keeper still has to do for a request.
+priv enum Asked { Done, Frame { kind: u8, body: Vec<u8> } }
+
+priv fn answered(id: u64, result: str) -> str { "{\"id\":$id,\"ok\":true,\"result\":$result}\n" }
+
+priv fn refused(id: u64, code: str, why: str) -> str { "{\"id\":$id,\"ok\":false,\"error\":{\"code\":${std.json.encode(code.clone())},\"message\":${std.json.encode(why.clone())}}}\n" }
+
+priv fn field(v: std.json.Value, name: str) -> std.json.Value { v.get(name) ?? std.json.Value.Null }
+
+/// The next whole line of what has come, if there is one.
+priv fn next_line(mut b: Inbox) -> Option<str> {
+    for i in b.at..b.held.len() {
+        if b.held[i] != 10u8 { continue }
+        let line = std.text.from_utf8_lossy(b.held[b.at..i])
+        b.at = i + 1u64
+        return .Some(line)
+    }
+    if b.held.len() - b.at > MOST_REQUEST { b.bad = true }
+    .None
+}
+
+priv struct Request1 { id: u64, out: str, asked: Asked }
+
+/// Reads one request and does what needs only the machine's own folder.
+priv fn control_request(dir: str, kind: Kind, since: i64, line: str) -> Request1 needs { Stay } {
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    let id = field(v, "id").as_u64() ?? 0u64
+    let params = field(v, "params")
+    let method = field(v, "method").as_str() ?? ""
+    let out = ""
+    let asked = Asked.Done
+    if method == "ping" || method == "resume" {
+        // What answers runs already.
+        out = answered(id, "{}")
+    } else if method == "info" {
+        let life = life_in(dir)
+        let up = (std.sys.Clock.wall().ns - since) / 1_000_000
+        out = answered(id, "{\"cpus\":${kind.cpus},\"mem_mib\":${kind.memory},\"state\":\"running\",\"deadline_unix\":${if life.ends > 0i64 { "${life.ends}" } else { "null" }},\"owner_lease_unix\":${if life.lease > 0i64 { "${life.lease}" } else { "null" }},\"uptime_ms\":$up}")
+    } else if method == "pause" {
+        asked = .Frame { kind: PAUSE, body: [] }
+    } else if method == "snapshot" {
+        let name = field(params, "name").as_str() ?? ""
+        if !good_name(name) { out = refused(id, "bad_request", "snapshot params.name must be a name") } else {
+            let body: Vec<u8> = []
+            body.push_bytes(std.bytes.of_str(name))
+            asked = .Frame { kind: SNAPSHOT, body }
+        }
+    } else if method == "quit" {
+        asked = .Frame { kind: DROP, body: [] }
+    } else if method == "metrics" {
+        asked = .Frame { kind: RUN, body: order_bytes(Order { words: ["\x01metrics"], folder: "/", user: "root", quiet: true }) }
+    } else if method == "extend" || method == "rearm_owner_lease" {
+        let secs = field(params, "secs").as_u64() ?? 0u64
+        if secs == 0u64 || secs > 86_400u64 { out = refused(id, "bad_request", "$method params.secs must be between 1 and 86400") } else {
+            let done: Option<i64> = try rearm(dir, secs, method == "extend")
+            out = if done is .Some(until) { answered(id, "{\"deadline_unix\":$until}") } else { refused(id, "internal", "cannot keep the new deadline") }
+        }
+    } else {
+        out = refused(id, "unknown_method", "unknown lifecycle method $method")
+    }
+    Request1 { id, out, asked }
+}

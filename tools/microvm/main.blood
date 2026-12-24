@@ -292,6 +292,13 @@ priv enum Command {
         @cli.Command(help: "Only those that are running, paused, lost or snapshot")
         state: Option<str>,
     },
+    /// End a machine unless this is run for it again within so many seconds.
+    Lease {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        seconds: u64,
+    },
     /// Give a machine that runs a new end, counted from now; 0 takes it away.
     Timeout {
         @cli.Command(positional: true)
@@ -438,6 +445,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Stop { name } => stop(name)?,
         .Forget { snapshot: gone } => forget(gone)?,
         .Hold { name } => hold(name)?,
+        .Lease { name, seconds } => set_lease(name, seconds)?,
         .Timeout { name, minutes, seconds, at_end } => set_lifetime(name, minutes * 60u64 + seconds, at_end ?? "")?,
         .Fork { name, own, count, rw, tag } => fork_of(name, own ?? "$name-copy", count, rw, life_of(0u64, 0u64, "kill", tag, [], name)?, me)?,
         .Metrics { name, json } => {
