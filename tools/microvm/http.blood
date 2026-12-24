@@ -184,6 +184,7 @@ pub fn raw_send(mut c: Conn, bytes: [u8]) -> bool needs { std.sys.Net } {
 priv fn reason(status: u16) -> str {
     match status {
         101u16 => "Switching Protocols", 200u16 => "OK", 201u16 => "Created", 202u16 => "Accepted", 204u16 => "No Content",
+        206u16 => "Partial Content", 304u16 => "Not Modified", 406u16 => "Not Acceptable", 416u16 => "Range Not Satisfiable",
         400u16 => "Bad Request", 401u16 => "Unauthorized", 403u16 => "Forbidden", 404u16 => "Not Found", 409u16 => "Conflict",
         413u16 => "Content Too Large", 415u16 => "Unsupported Media Type", 500u16 => "Internal Server Error",
         501u16 => "Not Implemented", 502u16 => "Bad Gateway", 503u16 => "Service Unavailable", 507u16 => "Insufficient Storage",

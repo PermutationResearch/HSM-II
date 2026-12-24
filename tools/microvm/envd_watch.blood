@@ -88,14 +88,14 @@ priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, 
 priv struct Kept { job: u32 = 0u32, nonce: str = "", path: str = "", user: str = "", entry: bool = false, at: u64 = 0u64 }
 
 priv fn watcher_file(id: str, watcher: str) -> str needs { Stay } fails { Wrong, Refused } {
-    if !good_name(watcher) { fail missing("there is no such watcher") }
+    if !good_name(watcher) { fail missing("watcher with id $watcher not found") }
     std.path.join(named(machines(), id)?, "$watcher.watch")
 }
 
 priv fn kept_watcher(id: str, watcher: str) -> Kept needs { Stay } fails { Wrong, Refused } {
     let read: Option<str> = try std.sys.Fs.read_text(watcher_file(id, watcher)?)
-    let made = try std.json.decode<Kept>(read ?? fail missing("there is no such watcher"))
-    match made { .Ok(k) => k.clone(), .Err(_) => fail missing("there is no such watcher") }
+    let made = try std.json.decode<Kept>(read ?? fail missing("watcher with id $watcher not found"))
+    match made { .Ok(k) => k.clone(), .Err(_) => fail missing("watcher with id $watcher not found") }
 }
 
 priv fn create_watcher(id: str, user: str, ask: FileAsk, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {

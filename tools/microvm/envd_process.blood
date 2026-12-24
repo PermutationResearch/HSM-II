@@ -91,12 +91,14 @@ priv fn about_of(j: Job) -> About {
 /// The running process that a selector names.
 priv fn selected(id: str, which: Selector) -> Job needs { Stay } fails { Wrong } {
     let d = doing(id) ?? fail Wrong { status: 503u16, why: "the sandbox is not running" }
+    let tag = match which.tag { .Some(t) => t.clone(), .None => "" }
+    if which.pid is .None && tag.is_empty() { fail wrong("process selector (pid or tag) is required") }
     for j in d.jobs {
         if j.over || j.what.is_empty() || about_of(j).config.cmd.is_empty() { continue }
         if which.pid is .Some(p) && p == j.id.to_u32() { return j.clone() }
-        if which.tag is .Some(t) && !t.is_empty() && about_of(j).tag == t { return j.clone() }
+        if !tag.is_empty() && about_of(j).tag == tag { return j.clone() }
     }
-    fail missing("there is no such process")
+    fail missing(match which.pid { .Some(p) => "process with pid $p not found", .None => "process with tag $tag not found" })
 }
 
 /// Tells the keeper something about one command; false when it says no.
@@ -123,7 +125,7 @@ priv fn feed(id: str, job: u8, bytes: [u8], me: str) needs { Stay } fails { Wron
         body.push_bytes(bytes[at..at + n])
         let why = tell(id, FEED, body.view_of(), me)?
         if why.is_empty() { at += n; continue }
-        if !std.text.contains(why, "not taken") { fail wrong(why) }
+        if !std.text.contains(why, "not taken") { fail Wrong { status: 500u16, why: "stdin is not enabled or was closed" } }
         if std.sys.Clock.wall().ns > end { fail Wrong { status: 408u16, why: why.clone() } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
@@ -136,9 +138,11 @@ priv fn input_of(i: Input) -> Vec<u8> fails { Wrong } {
 
 priv fn process_call(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let said: Option<Reply> = .None
+    // A stream says what went wrong in its last message, not in its status.
+    let streams = method == "Start" || method == "Connect"
     try { said = .Some(process_method(s, mut c, r, id, user, method)?) } catch {
-        Wrong { status, why } => if c.answered { c.open = false; said = .Some(done_reply()) } else { said = .Some(fault_reply(status, why)) },
-        Refused { why } => if c.answered { c.open = false; said = .Some(done_reply()) } else { said = .Some(fault_reply(status_of(why), why)) },
+        Wrong { status, why } => if c.answered { c.open = false; said = .Some(done_reply()) } else if streams { said = .Some(failed_stream(mut c, status, why)) } else { said = .Some(fault_reply(status, why)) },
+        Refused { why } => if c.answered { c.open = false; said = .Some(done_reply()) } else if streams { said = .Some(failed_stream(mut c, status_of(why), why)) } else { said = .Some(fault_reply(status_of(why), why)) },
         _ => ?,
     }
     said ?? done_reply()
@@ -174,11 +178,17 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
     }
     let job = selected(id, ask.process)?
     match method {
-        "SendInput" => feed(id, job.id, input_of(ask.input ?? Input {})?.view_of(), s.me)?,
+        "SendInput" => {
+            let input = ask.input ?? Input {}
+            let terminal = about_of(job).pty
+            if terminal && input.pty is .None { fail Wrong { status: 500u16, why: "process has a pty; send pty input instead" } }
+            if !terminal && input.pty is .Some(_) { fail Wrong { status: 500u16, why: "process does not have a pty" } }
+            feed(id, job.id, input_of(input)?.view_of(), s.me)?
+        },
         "SendSignal" => {
             let named = ask.signal.as_str() ?? ""
             let number = ask.signal.as_u64() ?? 0u64
-            let sign: u8 = if named == "SIGNAL_SIGKILL" || number == 9u64 { 9u8 } else if named == "SIGNAL_SIGTERM" || number == 15u64 { 15u8 } else { fail wrong("the signal is SIGNAL_SIGTERM or SIGNAL_SIGKILL") }
+            let sign: u8 = if named == "SIGNAL_SIGKILL" || number == 9u64 { 9u8 } else if named == "SIGNAL_SIGTERM" || number == 15u64 { 15u8 } else { fail Wrong { status: 501u16, why: "invalid signal: ${if named.is_empty() { "$number" } else { named.clone() }}" } }
             let why = tell(id, STOP_JOB, [job.id, sign], s.me)?
             if !why.is_empty() { fail wrong(why) }
         },
@@ -187,6 +197,7 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
             if !why.is_empty() { fail wrong(why) }
         },
         "Update" => {
+            if !about_of(job).pty { fail Wrong { status: 500u16, why: "process does not have a pty" } }
             let size = (ask.pty ?? fail wrong("pty is needed")).size
             let body: Vec<u8> = [job.id]
             body.push_bytes(two(size.rows.to_u16())[0..2])
@@ -200,7 +211,12 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
 }
 
 priv fn start_process(id: str, user: str, ask: Begin, me: str) -> Job needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
-    if ask.process.cmd.is_empty() { fail wrong("process.cmd is needed") }
+    if ask.process.cmd.is_empty() { fail wrong("process cmd is required") }
+    let cwd = ask.process.cwd.clone()
+    if !cwd.is_empty() {
+        let said = capture(id, Order { words: ["\x01file-stat", cwd.clone()], user: user.clone() }, me)?
+        if said.code != 0u8 || !std.text.contains(std.text.from_utf8_lossy(said.out.view_of()), "FILE_TYPE_DIRECTORY") { fail wrong("cwd '$cwd' does not exist") }
+    }
     let words: Vec<str> = [ask.process.cmd.clone()]
     for a in ask.process.args { words.push(a.clone()) }
     let env: Vec<str> = []

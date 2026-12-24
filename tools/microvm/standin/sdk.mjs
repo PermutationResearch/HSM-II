@@ -29,6 +29,127 @@ await step("list, page by page", async () => {
   assert.notEqual(first[0].sandboxId, second[0].sandboxId);
   await more.kill();
 });
+await step("files and processes answer as envd does", async () => {
+  const base = process.env.E2B_API_URL;
+  const lead = {
+    "X-API-KEY": process.env.E2B_API_KEY,
+    "E2b-Sandbox-Id": box.sandboxId,
+    "E2b-Sandbox-Port": "49983",
+  };
+  const file = (path, headers = {}, more = {}) =>
+    fetch(`${base}/files?path=${encodeURIComponent(path)}`, {
+      ...more,
+      headers: { ...lead, "Accept-Encoding": "identity", ...headers },
+    });
+  const rpc = async (method, body) => {
+    const r = await fetch(`${base}/${method}`, {
+      method: "POST",
+      headers: { ...lead, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, ...(await r.json()) };
+  };
+  // What a header says of a file is kept with it.
+  const put = await file(
+    "/var/tmp/about/m.txt",
+    { "Content-Type": "application/octet-stream", "X-Metadata-Color": "red" },
+    { method: "POST", body: "0123456789" },
+  );
+  assert.equal(put.status, 200, await put.clone().text());
+  const [made] = await put.json();
+  assert.deepEqual(made.metadata, { color: "red" });
+  // A path told of is from the root, with "." and ".." worked out.
+  const at = made.path;
+  const dir = at.slice(0, -"/m.txt".length);
+  const stat = await rpc("filesystem.Filesystem/Stat", { path: `${dir}/../about/./m.txt` });
+  assert.equal(stat.entry.path, at, JSON.stringify(stat));
+  assert.equal(stat.entry.metadata.color, "red");
+  // The whole, a part, one that is not there, and "has it changed".
+  const whole = await file(at);
+  assert.equal(whole.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(whole.headers.get("accept-ranges"), "bytes");
+  assert.equal(whole.headers.get("content-disposition"), 'inline; filename="m.txt"');
+  const part = await file(at, { Range: "bytes=2-4" });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-range"), "bytes 2-4/10");
+  assert.equal(await part.text(), "234");
+  assert.equal(await (await file(at, { Range: "bytes=-3" })).text(), "789");
+  const past = await file(at, { Range: "bytes=20-" });
+  assert.equal(past.status, 416);
+  const changed = whole.headers.get("last-modified");
+  assert.match(changed, /^\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT$/);
+  const same = await file(at, { "If-Modified-Since": changed });
+  assert.equal(same.status, 304);
+  const packed = await file(at, { "Accept-Encoding": "gzip" });
+  assert.equal(packed.headers.get("content-encoding"), "gzip");
+  assert.equal(await packed.text(), "0123456789");
+  const none = await file(at, { "Accept-Encoding": "identity;q=0" });
+  assert.equal(none.status, 406);
+  const said = async (r, status, message) =>
+    assert.deepEqual([r.status, (await r.json()).message], [status, message]);
+  await said(await file("/tmp/none"), 404, "path '/tmp/none' does not exist");
+  await said(await file(dir), 400, `path '${dir}' is a directory`);
+  const post = (type, more = {}, path = "/tmp/x") =>
+    file(path, { "Content-Type": type, ...more }, { method: "POST", body: "x" });
+  await said(await post("text/plain"), 400, "unsupported content type: text/plain");
+  await said(
+    await post("application/octet-stream", { "Content-Encoding": "br" }),
+    400,
+    "unsupported Content-Encoding: br",
+  );
+  // The filesystem service's refusals.
+  const fs = async (method, body, code, message) => {
+    const r = await rpc(`filesystem.Filesystem/${method}`, body);
+    assert.deepEqual([r.code, r.message], [code, message], method);
+  };
+  const about = { path: dir };
+  await fs("MakeDir", about, "already_exists", `directory '${dir}' already exists`);
+  await fs(
+    "MakeDir",
+    { path: at },
+    "invalid_argument",
+    `path '${at}' already exists and is not a directory`,
+  );
+  await fs("ListDir", { path: at }, "invalid_argument", `path '${at}' is not a directory`);
+  await fs("Stat", { path: "/tmp/none" }, "not_found", "path '/tmp/none' does not exist");
+  assert.equal((await rpc("filesystem.Filesystem/Remove", { path: "/tmp/none" })).status, 200);
+  // Names in order, a folder's own right after it.
+  for (const path of ["/tmp/order/b", "/tmp/order/a/z", "/tmp/order/a.txt"]) {
+    await box.files.write(path, "x");
+  }
+  const list = await rpc("filesystem.Filesystem/ListDir", { path: "/tmp/order", depth: 2 });
+  assert.deepEqual(
+    list.entries.map((e) => e.path.slice("/tmp/order/".length)),
+    ["a", "a/z", "a.txt", "b"],
+  );
+  // The process service's.
+  const process_ = async (method, body, code, message) => {
+    const r = await rpc(`process.Process/${method}`, body);
+    assert.deepEqual([r.code, r.message], [code, message], method);
+  };
+  const gone = { process: { pid: 999_999 }, signal: "SIGNAL_SIGKILL" };
+  await process_("SendSignal", gone, "not_found", "process with pid 999999 not found");
+  await process_(
+    "SendSignal",
+    { process: { tag: "no" }, signal: "SIGNAL_SIGKILL" },
+    "not_found",
+    "process with tag no not found",
+  );
+  const sleeper = await box.commands.run("sleep 30", { background: true });
+  const it = { process: { pid: sleeper.pid } };
+  await process_(
+    "SendSignal",
+    { ...it, signal: "SIGNAL_SIGHUP" },
+    "unimplemented",
+    "invalid signal: SIGNAL_SIGHUP",
+  );
+  await process_("Update", { ...it, pty: { size: {} } }, "internal", "process does not have a pty");
+  await sleeper.kill();
+  await assert.rejects(
+    box.commands.run("true", { cwd: "/no/such" }),
+    /cwd '\/no\/such' does not exist/,
+  );
+});
 await step("run a command", async () => {
   const r = await box.commands.run("echo $A-$((1+1)); echo no >&2");
   assert.equal(r.stdout, "1-2\n");

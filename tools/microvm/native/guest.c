@@ -20,6 +20,9 @@ extern int strcmp(const char *, const char *), strncmp(const char *, const char 
 extern int rmdir(const char *), link(const char *, const char *), mknod(const char *, unsigned, unsigned long), lchown(const char *, unsigned, unsigned), utimensat(int, const char *, const long *, int);
 extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
 extern int inotify_init1(int), inotify_add_watch(int, const char *, unsigned);
+extern long lseek(int, long, int), atol(const char *);
+extern long llistxattr(const char *, char *, size_t), lgetxattr(const char *, const char *, void *, size_t);
+extern int fsetxattr(int, const char *, const void *, size_t, int), lremovexattr(const char *, const char *);
 extern int getpagesize(void), swapon(const char *, int);
 extern long sysconf(int);
 extern char *strstr(const char *, const char *);
@@ -855,14 +858,41 @@ static int failed(const char *what, const char *path) {
   return e > 0 && e < 120 ? e : 1;
 }
 
-// A path as given, or below the home folder.
+// A path as given, or below the home folder, with "." and ".." worked out of
+// its text as envd does it.
 static int full_path(const char *p, char *to, size_t cap) {
   const char *home = getenv("HOME");
   if (p[0] == '~' && (p[1] == '/' || !p[1])) p += p[1] ? 2 : 1;
+  else if (p[0] == '~') { say(2, "path '"); say(2, p); say(2, "' is invalid: cannot expand user-specific home dir\n"); return 0; }
   int n = p[0] == '/' ? snprintf(to, cap, "%s", p) : snprintf(to, cap, "%s/%s", home ? home : "/tmp", p);
   if (n < 0 || (size_t)n >= cap) return 0;
-  while (n > 1 && to[n - 1] == '/') to[--n] = 0;
+  size_t out = 0;
+  for (const char *at = to; *at; ) {
+    while (*at == '/') at++;
+    const char *end = at;
+    while (*end && *end != '/') end++;
+    size_t len = end - at;
+    if (len == 2 && at[0] == '.' && at[1] == '.') { while (out && to[--out] != '/') {} }
+    else if (len && !(len == 1 && at[0] == '.')) { to[out++] = '/'; for (size_t i = 0; i < len; i++) to[out++] = at[i]; }
+    at = end;
+  }
+  if (!out) to[out++] = '/';
+  to[out] = 0;
   return 1;
+}
+
+// Says what became of a file, in envd's words; the exit code is the number.
+static int refused(int code, const char *before, const char *path, const char *after) {
+  say(2, before); say(2, "'"); say(2, path); say(2, "'"); say(2, after); say(2, "\n");
+  return code;
+}
+
+static int no_file(const char *path) {
+  int e = *__errno_location();
+  if (e == 2 || e == 20) return refused(2, "path ", path, " does not exist");
+  if (e == 13 || e == 1) return refused(13, "permission denied for ", path, "");
+  refused(1, "error accessing ", path, "");
+  return e > 0 && e < 120 ? e : 1;
 }
 
 // Text as it stands in JSON, without the quotes.
@@ -905,6 +935,48 @@ static void name_of(const char *file, unsigned id, char *out, size_t cap) {
   }
 }
 
+// envd keeps a file's metadata in attributes of its own.
+#define METADATA "user.e2b."
+
+static void say_metadata(const char *path) {
+  static char names[8192], value[4200];
+  long have = llistxattr(path, names, sizeof names);
+  int any = 0;
+  for (long at = 0; at < have; at += strlen(names + at) + 1) {
+    const char *name = names + at;
+    if (strncmp(name, METADATA, 9)) continue;
+    long n = lgetxattr(path, name, value, sizeof value - 1);
+    if (n < 0) continue;
+    value[n] = 0;
+    say(1, any++ ? ",\"" : ",\"metadata\":{\""); escaped(name + 9); say(1, "\":\""); escaped(value); say(1, "\"");
+  }
+  if (any) say(1, "}");
+}
+
+// What a written file held before is not what it holds now.
+static void forget_metadata(const char *path) {
+  static char names[8192];
+  long have = llistxattr(path, names, sizeof names);
+  for (long at = 0; at < have; at += strlen(names + at) + 1)
+    if (!strncmp(names + at, METADATA, 9)) lremovexattr(path, names + at);
+}
+
+// w: each as KEY=VALUE.
+static void keep_metadata(int f, char **w) {
+  static char name[300];
+  for (; *w; w++) {
+    const char *eq = *w;
+    while (*eq && *eq != '=') eq++;
+    if (!*eq) continue;
+    snprintf(name, sizeof name, "%s", METADATA);
+    size_t n = eq - *w;
+    if (n > 246) continue;
+    memcpy(name + 9, *w, n);
+    name[9 + n] = 0;
+    fsetxattr(f, name, eq + 1, strlen(eq + 1), 0);
+  }
+}
+
 // One line of JSON about a file.
 static int entry(const char *path) {
   byte s[256], behind[256];
@@ -942,8 +1014,10 @@ static int entry(const char *path) {
   field("owner", owner);
   field("group", group);
   if (is_link) field("symlinkTarget", to);
+  say_metadata(path);
   char rest[96];
-  int k = snprintf(rest, sizeof rest, ",\"mode\":%u,\"mtime\":%lu,\"isSymlink\":%s}\n", mode & 07777, when, is_link ? "true" : "false");
+  // As envd 0.6 tells it: a link has the type of what it leads to, and no flag.
+  int k = snprintf(rest, sizeof rest, ",\"mode\":%u,\"mtime\":%lu,\"isSymlink\":false}\n", mode & 0777, when);
   whole(1, rest, k);
   return 0;
 }
@@ -1061,57 +1135,73 @@ static int disk_writes(int held) {
 static int files(const char *what, char **w) {
   static char a[4096], b[4096];
   if (!w[0] || !full_path(w[0], a, sizeof a)) return 22;
-  if (!strcmp(what, "stat")) return entry(a) ? failed("find", a) : 0;
+  if (!strcmp(what, "stat")) return entry(a) ? no_file(a) : 0;
   if (!strcmp(what, "list")) {
     int depth = w[1] ? atoi(w[1]) : 1;
-    if (is_folder(a) == 0) { if (plain_file(a) < 0) return failed("find", a); return 20; }
+    if (is_folder(a) == 0) { if (plain_file(a) < 0) return no_file(a); return refused(20, "path ", a, " is not a directory"); }
     return list_dir(a, strlen(a), depth < 1 ? 1 : depth);
   }
   if (!strcmp(what, "mkdir")) {
-    if (is_folder(a)) return 17;
+    if (is_folder(a)) return refused(17, "directory ", a, " already exists");
+    if (plain_file(a) >= 0) return refused(22, "path ", a, " already exists and is not a directory");
     parents(a);
-    if (mkdir(a, 0755)) return failed("make", a);
+    if (mkdir(a, 0755)) return *__errno_location() == 20 ? refused(22, "path ", a, " is not a directory") : no_file(a);
     return entry(a);
   }
   if (!strcmp(what, "move")) {
     if (!w[1] || !full_path(w[1], b, sizeof b)) return 22;
+    byte s[256];
+    if (lstat(a, s)) return no_file(a);
     parents(b);
-    if (rename(a, b)) return failed("move", a);
+    if (rename(a, b)) return no_file(a);
     return entry(b);
   }
   if (!strcmp(what, "remove")) {
     byte s[256];
-    if (lstat(a, s)) return failed("find", a);
+    // What is not there is gone already.
+    if (lstat(a, s)) return *__errno_location() == 2 ? 0 : no_file(a);
     if (strlen(a) < 2) return 22;
     tear_down(a, strlen(a));
     return lstat(a, s) ? 0 : failed("remove", a);
   }
   if (!strcmp(what, "cat")) {
     int kind = plain_file(a);
-    if (kind < 0) return failed("find", a);
-    if (!kind) return 21;
+    if (kind < 0) return no_file(a);
+    if (!kind) return refused(21, "path ", a, " is a directory");
     int f = open(a, RDONLY | CLOEXEC);
-    if (f < 0) return failed("read", a);
-    return !pour(f, 1);
+    if (f < 0) return no_file(a);
+    // w: from where, and how much, when a part is asked for.
+    if (!w[1]) return !pour(f, 1);
+    if (lseek(f, atol(w[1]), 0) < 0) return no_file(a);
+    static char piece[65536];
+    for (long left = atol(w[2]); left > 0; ) {
+      long got = read(f, piece, left < (long)sizeof piece ? left : (long)sizeof piece);
+      if (got <= 0) return 1;
+      if (!whole(1, piece, got)) return 1;
+      left -= got;
+    }
+    return 0;
   }
   if (!strcmp(what, "put")) {
-    if (is_folder(a)) return 21;
+    if (is_folder(a)) return refused(21, "path ", a, " is a directory");
     parents(a);
     int f = open(a, WRONLY | CREATE | CLOEXEC | 01000 /* empty it */, 0644);
-    if (f < 0) return failed("write", a);
-    if (!pour(0, f)) return failed("write", a);
+    if (f < 0) return no_file(a);
+    forget_metadata(a);
+    if (!pour(0, f)) return no_file(a);
+    keep_metadata(f, w + 1);
     close(f);
     return entry(a);
   }
   if (!strcmp(what, "compose")) { // w: the result, then its pieces, which go
     parents(a);
     int f = open(a, WRONLY | CREATE | CLOEXEC | 01000, 0644);
-    if (f < 0) return failed("write", a);
+    if (f < 0) return no_file(a);
     for (int i = 1; w[i]; i++) {
       if (!full_path(w[i], b, sizeof b)) return 22;
       int from = open(b, RDONLY | CLOEXEC);
-      if (from < 0) return failed("read", b);
-      if (!pour(from, f)) return failed("write", a);
+      if (from < 0) return no_file(b);
+      if (!pour(from, f)) return no_file(a);
       close(from);
     }
     close(f);
@@ -1149,7 +1239,11 @@ static int watch(char **w) {
   static char top[4096], buffer[8192], name[1024];
   if (!w[0] || !full_path(w[0], top, sizeof top)) return 22;
   int recursive = w[1] && w[1][0] == '1';
-  if (!is_folder(top)) return plain_file(top) < 0 ? failed("find", top) : 20;
+  if (!is_folder(top)) {
+    if (plain_file(top) < 0) return no_file(top);
+    say(2, "path "); say(2, top); say(2, " not a directory\n");
+    return 20;
+  }
   int in = inotify_init1(CLOEXEC);
   add_watch(in, top, "", recursive);
   say(1, "{}\n"); // it watches from now on

@@ -49,6 +49,12 @@ priv fn end_stream(mut c: Conn, status: u16, why: str) needs { std.sys.Net } {
     let _ = end_chunks(mut c)
 }
 
+/// A stream that fails before it says anything.
+priv fn failed_stream(mut c: Conn, status: u16, why: str) -> Reply needs { std.sys.Net } {
+    if start_stream(mut c) { end_stream(mut c, status, why) }
+    done_reply()
+}
+
 /// The one message that opens a stream.
 priv fn stream_request<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     let body = body_all(mut c, MOST_JSON)?

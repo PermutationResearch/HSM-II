@@ -16,6 +16,7 @@ priv struct Found {
     mode: u32 = 0u32
     mtime: i64 = 0i64
     isSymlink: bool = false
+    metadata: Option<std.Map<str, str>> = .None
 }
 
 /// The same entry as envd tells it.
@@ -32,12 +33,13 @@ priv struct FileEntry {
     modifiedTime: str
     @std.Json(omit_empty: true) symlinkTarget: str = ""
     isSymlink: bool
+    metadata: Option<std.Map<str, str>> = .None
 }
 
 priv fn entry_of(f: Found) -> FileEntry {
     FileEntry {
         name: f.name.clone(), r#type: f.r#type.clone(), path: f.path.clone(), size: f.size.clone(), mode: f.mode, permissions: f.permissions.clone(),
-        owner: f.owner.clone(), group: f.group.clone(), modifiedTime: rfc(f.mtime), symlinkTarget: f.symlinkTarget.clone(), isSymlink: f.isSymlink,
+        owner: f.owner.clone(), group: f.group.clone(), modifiedTime: rfc(f.mtime), symlinkTarget: f.symlinkTarget.clone(), isSymlink: f.isSymlink, metadata: f.metadata.clone(),
     }
 }
 
@@ -110,8 +112,8 @@ priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str
     }
     let ask: FileAsk = read_json(mut c)?
     match method {
-        "Stat" => one_entry(file_command(id, user, ["\x01file-stat", needed(ask.path)?], s.me)?)?,
-        "MakeDir" => one_entry(file_command(id, user, ["\x01file-mkdir", needed(ask.path)?], s.me)?)?,
+        "Stat" => one_entry(file_command(id, user, ["\x01file-stat", ask.path.clone()], s.me)?)?,
+        "MakeDir" => one_entry(file_command(id, user, ["\x01file-mkdir", ask.path.clone()], s.me)?)?,
         "Move" => one_entry(file_command(id, user, ["\x01file-move", needed(ask.source)?, needed(ask.destination)?], s.me)?)?,
         "Remove" => {
             let _ = file_command(id, user, ["\x01file-remove", needed(ask.path)?], s.me)?
@@ -119,7 +121,10 @@ priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str
         },
         "ListDir" => {
             let depth = std.num.min(std.num.max(ask.depth, 1u64), 32u64)
-            json_reply(200u16, All { entries: file_command(id, user, ["\x01file-list", needed(ask.path)?, "$depth"], s.me)? })
+            let all = file_command(id, user, ["\x01file-list", ask.path.clone(), "$depth"], s.me)?
+            // Each folder's names in order, its own contents right after it.
+            all.sort_by { x, y => std.Ord.cmp(std.text.replace(x.path, "/", "\x01"), std.text.replace(y.path, "/", "\x01")) }
+            json_reply(200u16, All { entries: all })
         },
         "CreateWatcher" => create_watcher(id, user, ask, s.me)?,
         "GetWatcherEvents" => watcher_events(id, user, ask.watcherId, s.me)?,
@@ -132,7 +137,7 @@ priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str
 priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() == 2 && seg[1] == "compose" && r.method == "POST" { return compose(mut c, id, user, s.me)? }
     if seg.len() != 1 { fail missing("there is no such address") }
-    if r.method == "GET" { return download(mut c, id, user, needed(r.param("path"))?, std.text.contains(r.header("accept-encoding"), "gzip"), s.me)? }
+    if r.method == "GET" { return download(mut c, r, id, user, s.me)? }
     if r.method != "POST" { fail missing("there is no such address") }
     upload(mut c, r, id, user, s.me)?
 }
@@ -141,13 +146,13 @@ priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg:
 priv struct Composing { source_paths: Vec<str> = [], destination: str = "" }
 
 @derive(std.Json)
-priv struct Written { name: str, r#type: str, path: str }
+priv struct Written { name: str, r#type: str, path: str, metadata: Option<std.Map<str, str>> = .None }
 
-priv fn written(e: FileEntry) -> Written { Written { name: e.name.clone(), r#type: "file", path: e.path.clone() } }
+priv fn written(e: FileEntry) -> Written { Written { name: e.name.clone(), r#type: "file", path: e.path.clone(), metadata: e.metadata.clone() } }
 
 priv fn compose(mut c: Conn, id: str, user: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: Composing = read_json(mut c)?
-    if ask.source_paths.is_empty() { fail wrong("source_paths is needed") }
+    if ask.source_paths.is_empty() { fail wrong("source_paths must not be empty") }
     let words: Vec<str> = ["\x01file-compose", needed(ask.destination)?]
     for p in ask.source_paths { words.push(p.clone()) }
     let all = file_command(id, user, words, me)?
@@ -155,44 +160,3 @@ priv fn compose(mut c: Conn, id: str, user: str, me: str) -> Reply needs { Servi
     json_reply(200u16, written(all[0]))
 }
 
-/// A file that fits is packed when the caller takes that; a larger one goes as it is.
-priv const MOST_PACKED: u64 = 8_388_608
-
-priv fn download(mut c: Conn, id: str, user: str, path: str, packed: bool, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
-    let cmd = command_in(id, Order { words: ["\x01file-cat", path.clone()], user: user.clone() }, me)?
-    defer { leave(cmd.line) }
-    let _ = send(cmd.line, IN, [])
-    let errors: Vec<u8> = []
-    let held: Vec<u8> = []
-    let packing = packed
-    while true {
-        while next_piece(mut cmd)? is .Some(f) {
-            if f.kind == ERR { errors.push_bytes(f.body.view_of()); continue }
-            if packing {
-                held.push_bytes(f.body.view_of())
-                if held.len() <= MOST_PACKED { continue }
-                packing = false
-            }
-            if !c.answered && !begin_answer(mut c, 200u16, "application/octet-stream", .None, []) { return done_reply() }
-            if !held.is_empty() {
-                if !send_chunk(mut c, held.view_of()) { return done_reply() }
-                held = []
-            } else if !send_chunk(mut c, f.body.view_of()) { return done_reply() }
-        }
-        if cmd.over { break }
-        if wait([cmd.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { fail Wrong { status: 500u16, why: "the sandbox ended" } }
-    }
-    if cmd.code != 0u8 {
-        // With part of the file sent, breaking off is the way to say so.
-        if c.answered { c.open = false; return done_reply() }
-        fail guest_fault(cmd.code, std.text.from_utf8_lossy(errors.view_of()))
-    }
-    if packing {
-        let small = std.compress.gzip.compress(held.view_of())
-        let how: Vec<str> = ["Content-Encoding: gzip"]
-        if !begin_answer(mut c, 200u16, "application/octet-stream", .None, how) { return done_reply() }
-        let _ = send_chunk(mut c, small.view_of())
-    } else if !c.answered && !begin_answer(mut c, 200u16, "application/octet-stream", .None, []) { return done_reply() }
-    let _ = end_chunks(mut c)
-    done_reply()
-}
