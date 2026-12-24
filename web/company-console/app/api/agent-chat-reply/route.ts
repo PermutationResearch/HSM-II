@@ -38,7 +38,10 @@ export const maxDuration = 360;
  * resolved) and the binding check runs before any upstream call so a missing
  * or mismatched session can never run a turn under host authority.
  */
-async function handlePost(req: NextRequest, session: CompanyPrincipalSession | null): Promise<NextResponse> {
+async function handlePost(
+  req: NextRequest,
+  session: CompanyPrincipalSession | null,
+): Promise<NextResponse> {
   const limit = await chatRateLimitFromRequest(req, "agent-chat-reply", session);
   if (!limit.ok) {
     const retryAfterMs = limit.retryAfterMs ?? 0;
@@ -62,10 +65,7 @@ async function handlePost(req: NextRequest, session: CompanyPrincipalSession | n
     body = null;
   }
   if (!body) {
-    return NextResponse.json(
-      { error: "companyId, taskId, and persona required" },
-      { status: 400 },
-    );
+    return NextResponse.json({ error: "companyId, taskId, and persona required" }, { status: 400 });
   }
 
   const parsed = parseAgentChatTurnRequest(body);
@@ -87,18 +87,26 @@ async function handlePost(req: NextRequest, session: CompanyPrincipalSession | n
   // Replay protection: an explicit Idempotency-Key, or a key derived from the
   // bound principal and the message, refuses a second billed turn.
   const claim = await claimTurn({
-    explicitKey: explicitIdempotencyKey(req.headers.get("idempotency-key"), parsed.request.idempotencyKey),
+    explicitKey: explicitIdempotencyKey(
+      req.headers.get("idempotency-key"),
+      parsed.request.idempotencyKey,
+    ),
     identity: {
-      principal: binding.session.token,
+      principal: binding.session.principal || binding.session.token,
       companyId: binding.session.companyId,
       taskId: parsed.request.taskId,
       persona: parsed.request.persona,
-      lastOperatorText: [...parsed.request.notes].reverse().find((note) => note.actor === "operator")?.text ?? "",
+      lastOperatorText:
+        [...parsed.request.notes].reverse().find((note) => note.actor === "operator")?.text ?? "",
     },
   });
   if (claim.duplicate) {
     return NextResponse.json(
-      { error: "This message is already being processed.", code: "chat_turn_duplicate", idempotency: claim.source },
+      {
+        error: "This message is already being processed.",
+        code: "chat_turn_duplicate",
+        idempotency: claim.source,
+      },
       { status: 409 },
     );
   }
