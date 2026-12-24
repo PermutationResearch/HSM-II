@@ -35,6 +35,48 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   };
   assert.equal((await api("POST", "/init", inside, { envVars: { LATER: "yes" } })).status, 204);
   assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
+  // The time, a certificate, a name for the events host, the ids and a new token.
+  const at = new Date(Date.now() + 100_000).toISOString();
+  // A real certificate, so that the store it is added to stays readable.
+  const pem = execSync(
+    "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=added -keyout /dev/null 2>/dev/null",
+    { encoding: "utf8" },
+  ).trim();
+  const given = {
+    timestamp: at,
+    caBundle: pem,
+    hyperloopIp: "192.0.2.7",
+    sandboxID: "me'; false",
+    accessToken: "a-token-of-our-own",
+  };
+  assert.equal((await api("POST", "/init", inside, given)).status, 204);
+  assert.equal((await api("GET", "/envs", inside)).status, 401);
+  const renewed = { ...inside, "X-Access-Token": "a-token-of-our-own" };
+  assert.equal((await api("GET", "/envs", renewed)).status, 200);
+  const shown = await api("GET", `/sandboxes/${box.sandboxId}`, user);
+  assert.equal(shown.json.envdAccessToken, "a-token-of-our-own");
+  const again = await Sandbox.connect(box.sandboxId);
+  const lines = pem.split("\n").length;
+  const said = await again.commands.run(
+    `date +%s; tail -n ${lines} /etc/ssl/certs/ca-certificates.crt; grep events.e2b /etc/hosts; cat /run/e2b/.E2B_SANDBOX_ID`,
+  );
+  // The guest's clock is this machine's in the test, so it is put back at once.
+  execSync("sudo date -s '-100 seconds' >/dev/null");
+  const [now, ...rest] = said.stdout.split("\n");
+  assert.ok(Number(now) - Date.parse(at) / 1000 < 30, now);
+  assert.equal(rest.join("\n"), `${pem}\n192.0.2.7 events.e2b.local\nme'; false`);
+  // A call that is older than the last one changes nothing.
+  const old = { timestamp: "2001-01-01T00:00:00Z", envVars: { LATER: "no" } };
+  assert.equal((await api("POST", "/init", renewed, old)).status, 204);
+  assert.equal((await again.commands.run("echo $LATER")).stdout, "yes\n");
+  assert.equal(
+    (await api("POST", "/init", renewed, { volumeMounts: [{ path: "/x" }] })).status,
+    400,
+  );
+  assert.equal((await api("POST", "/init", renewed, { hyperloopIp: "a b" })).status, 400);
+  // Back to the token it had, for what follows.
+  const back = { accessToken: box.envdAccessToken };
+  assert.equal((await api("POST", "/init", renewed, back)).status, 204);
 });
 await step("signing in, and what a token opens", async () => {
   const url = process.env.E2B_API_URL;

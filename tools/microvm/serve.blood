@@ -244,7 +244,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if own && team_of_request(s, r) is .None {
         let _ = named(machines(), seg[1])?
         enter_team_of(seg[1])?
-        if !same(r.header("x-access-token"), token_for(s, "envd:${seg[1]}")) { fail Wrong { status: 401u16, why: "this is not the sandbox's token" } }
+        if !same(r.header("x-access-token"), access_of(s, seg[1])) { fail Wrong { status: 401u16, why: "this is not the sandbox's token" } }
         return sandbox_route(s, mut c, r, seg)?
     }
     if top == "admin" || top == "nodes" {
