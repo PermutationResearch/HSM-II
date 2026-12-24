@@ -1,0 +1,16 @@
+diff --git a/src/company_os/effective_guardrails.rs b/src/company_os/effective_guardrails.rs
+index 9517926d9..8f89950d7 100644
+--- a/src/company_os/effective_guardrails.rs
++++ b/src/company_os/effective_guardrails.rs
+@@ -48,11 +48,6 @@ const BASELINE_READ_ONLY_TOOLS: &[&str] = &[
+     "grep",
+     "list_directory",
+     "read",
+-    // Deferred discovery (`require_deferred_tool_discovery`) exposes only this
+-    // schema, so without it no tool is reachable. It searches the turn's own
+-    // registry, which holds only contract-allowed tools, and grants nothing:
+-    // each activated tool still meets this contract on every call.
+-    hsm_agent_tools::tool_search::TOOL_SEARCH_NAME,
+ ];
+ 
+ fn baseline_tool_policy() -> BTreeMap<String, ToolDisposition> {

@@ -59,6 +59,9 @@ async fn register_trusted(pool: &PgPool, company_id: Uuid, extension_id: &str) -
         extension_trust::register_extension(pool, company_id, &manifest, &hash, false, &[])
             .await
             .unwrap();
+    extension_trust::grant_capabilities(pool, company_id, extension.id, &["crm.customer.read"])
+        .await
+        .unwrap();
     extension_trust::transition_extension(pool, company_id, extension.id, "reviewed", None)
         .await
         .unwrap();
@@ -82,7 +85,7 @@ async fn build_fixture(pool: &PgPool) -> Fixture {
             .await
             .unwrap();
     let run_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agent_runs(company_id,goal,status) VALUES ($1,'telemetry','queued') RETURNING id",
+        "INSERT INTO agent_runs(company_id,status) VALUES ($1,'running') RETURNING id",
     )
     .bind(company_id)
     .fetch_one(pool)

@@ -1,0 +1,1 @@
+DATABASE_URL="${DATABASE_URL:-postgres://hsm:hsm@127.0.0.1:5499/hsm_company_os}" bash scripts/cargo-reliable.sh test --lib -- company_os::effective_guardrails::tests::a_fresh_company_can_discover_its_baseline_tools --exact

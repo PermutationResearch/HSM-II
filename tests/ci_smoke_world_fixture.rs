@@ -5,7 +5,7 @@ use std::{env, fs, io::Write, path::PathBuf, process::Command};
 use anyhow::{ensure, Context};
 use hyper_stigmergy::{
     embedded_graph_store::{EmbeddedGraphStore, EMBEDDED_GRAPH_STORE_FILE},
-    skill::SkillCuration,
+    skill::{SkillBank, SkillCuration},
     trace2skill::MergedTraceSkill,
     HyperStigmergicMorphogenesis,
 };
@@ -45,7 +45,15 @@ fn synthetic_world_bootstrap_and_trace2skill_apply_persist() -> anyhow::Result<(
     // Zero agents avoids randomized drives; timestamps are intentionally not
     // compared. The fixture is semantically reproducible, not a frozen blob.
     let world = HyperStigmergicMorphogenesis::new(0);
-    assert_eq!(world.skill_bank.total_skills(), 0, "fixture starts empty");
+    // Every new world starts with the built-in seed skills and nothing else.
+    let seeded = SkillBank::new_with_seeds();
+    let seeds = seeded.total_skills();
+    assert_eq!(
+        world.skill_bank.total_skills(),
+        seeds,
+        "fixture starts with the seed skills only"
+    );
+    let general_seeds = seeded.general_skills.len();
     assert!(
         EmbeddedGraphStore::save_world(&world, None)? > 0,
         "synthetic World bootstrap must persist bytes"
@@ -59,8 +67,8 @@ fn synthetic_world_bootstrap_and_trace2skill_apply_persist() -> anyhow::Result<(
     );
     assert_eq!(
         loaded.skill_bank.total_skills(),
-        0,
-        "bootstrap reload stays empty"
+        seeds,
+        "bootstrap reload adds no skill"
     );
 
     let proposal_text = include_str!("fixtures/ci-smoke/trace2skill-proposal.json");
@@ -87,13 +95,18 @@ fn synthetic_world_bootstrap_and_trace2skill_apply_persist() -> anyhow::Result<(
     let (persisted, _) = EmbeddedGraphStore::load_world()?;
     assert_eq!(
         persisted.skill_bank.total_skills(),
-        1,
+        seeds + 1,
         "apply persisted one skill"
+    );
+    assert_eq!(
+        persisted.skill_bank.general_skills.len(),
+        general_seeds + 1,
+        "the applied skill is a general skill"
     );
     let skill = persisted
         .skill_bank
         .general_skills
-        .first()
+        .last()
         .context("persisted skill")?;
     assert_eq!(
         skill.title, proposal.title,
