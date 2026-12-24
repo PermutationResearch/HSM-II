@@ -30,13 +30,30 @@ pub fn Shop.keep_prefs(s: Shop, p: Prefs) needs { Machine } fails { Failed } {
 
 /// Screens to pretend to be: width, height, scale, mobile and what they call themselves.
 priv fn device(name: str) -> (u64, u64, f64, bool, str) fails { Failed } {
-    match std.text.lower(std.text.replace(name, " ", "")) {
-        "iphone" | "iphone14" => (390, 844, 3.0, true, "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"),
+    let wanted = std.text.lower(std.text.replace(name, " ", ""))
+    match wanted {
+        "iphone" => (390, 844, 3.0, true, "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"),
         "pixel" | "pixel7" | "android" => (412, 915, 2.625, true, "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"),
-        "ipad" => (820, 1180, 2.0, true, "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"),
         "desktop" => (1920, 1080, 1.0, false, ""),
-        _ => fail Failed { why: "device is iphone, pixel, ipad or desktop" },
+        _ => {
+            if puppeteer_device(wanted) is .Some(found) { return found }
+            if wanted.ends_with("landscape") && puppeteer_device(wanted[0..wanted.len() - 9].clone()) is .Some(found) {
+                let (w, h, scale, mobile, agent) = found
+                return (h, w, scale, mobile, agent)
+            }
+            fail Failed { why: "there is no device $name; `devices` lists them" }
+        },
     }
+}
+
+priv fn puppeteer_device(wanted: str) -> Option<(u64, u64, f64, bool, str)> {
+    for line in std.text.lines(DEVICES) {
+        let part = std.text.split(line, "|")
+        if part.len() != 6 || std.text.lower(std.text.replace(part[0], " ", "")) != wanted { continue }
+        let agent = std.text.lines(std.text.trim(DEVICE_AGENTS))[std.num.parse_u64(part[5]) ?? return .None].clone()
+        return .Some((std.num.parse_u64(part[1]) ?? return .None, std.num.parse_u64(part[2]) ?? return .None, std.num.parse_f64(part[3]) ?? return .None, part[4] == "1", agent))
+    }
+    .None
 }
 
 /// Lines of one of the keeper's logs.
