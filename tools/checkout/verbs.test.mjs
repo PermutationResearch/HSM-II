@@ -1,9 +1,9 @@
 // The spellings `ovnfs` has for what `checkout` does under other names too.
 // Build first: blood build -o checkout && node --test verbs.test.mjs
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
@@ -68,8 +68,10 @@ test("plan splits what the upstream has, and says what the caches go by", (t) =>
   // As ovnfs has it: the name, a zero byte, and the file's digest.
   const sha = (x) => createHash("sha256").update(x).digest("hex");
   assert.equal(cache.dist.key_hash, `sha256:${sha(`b\0${sha("changed\n")}\n`)}`);
-  assert.notEqual(split.lock, alone.lock);
-  assert.equal(plan().lock, split.lock);
+  // The lock is of what is declared; `key_hash` follows the files.
+  assert.equal(split.lock, alone.lock);
+  l.put(".o2/ovnfs.yml", "cache:\n  dist:\n    rebuild: make other\n");
+  assert.notEqual(plan().lock, split.lock);
 });
 
 test("applies from two checkouts of a folder take turns", async (t) => {
@@ -172,4 +174,70 @@ test("ctl answers the admin requests of ovnfs, one by one", (t) => {
 
   ask("stop", {});
   assert.equal(l.run("serve", "status").status, 1);
+});
+
+test("plan's lock is the hash ovnfs makes of the same rules, caches and env", (t) => {
+  const l = lab(t, {
+    ".gitignore": "web/out/\n",
+    a: "a\n",
+    ".o2/ovnfs.yml": [
+      "# comment",
+      "rules: |",
+      "  local notes/*  # mine",
+      "",
+      "  cache web/out",
+      "cache:",
+      "  web/out:",
+      "    rebuild: make <all> && true",
+      "    key: [a]",
+      "env:",
+      "  image: project-image",
+      "",
+    ].join("\n"),
+  });
+  const home = join(l.root, "home");
+  mkdirSync(join(home, ".o2"), { recursive: true });
+  writeFileSync(
+    join(home, ".o2/ovnfs.yml"),
+    "rules: |\n  hidden private\nenv:\n  image: mine\n  setup:\n    - one\n",
+  );
+  const rule = (cls, origin, text) => ({ class: cls, origin, text });
+  const builtin = [
+    ["hidden", ".DS_Store | ._* | Thumbs.db | desktop.ini"],
+    ["local", "secret"],
+    ["hidden", "!tracked & (venvdir | dir & (.venv | .tox | .nox))"],
+    [
+      "cache",
+      "cachedir | dir & (node_modules | __pycache__ | .next | .nuxt | .turbo | .gradle | .pytest_cache | .mypy_cache | .ruff_cache)",
+    ],
+    ["cache", "ignored & dir"],
+    ["local", "ignored"],
+    ["local", "size > 100MB"],
+    ["source", "*"],
+  ].map(([cls, text], i) => rule(cls, `builtin:${i + 1}`, text));
+  // Keys in order, as ovnfs has them, and `<`, `>`, `&` escaped as Go does.
+  const lock = {
+    cache: { "web/out": { key: ["a"], rebuild: "make <all> && true" } },
+    env: { image: "project-image", setup: ["one"] },
+    files: [".o2/ovnfs.yml", "~/.o2/ovnfs.yml"],
+    rules: [
+      rule("hidden", "flag", "tmp"),
+      rule("local", ".o2/ovnfs.yml:3", "notes/*"),
+      rule("cache", ".o2/ovnfs.yml:5", "web/out"),
+      rule("hidden", "~/.o2/ovnfs.yml:2", "private"),
+      ...builtin,
+    ],
+  };
+  const escaped = JSON.stringify(lock).replace(
+    /[<>&]/g,
+    (c) => `\\u00${c.charCodeAt(0).toString(16)}`,
+  );
+  const want = `sha256:${createHash("sha256").update(escaped).digest("hex")}`;
+  const r = spawnSync(BIN, ["--json", "plan", ".", "--rule", "hidden tmp"], {
+    cwd: l.src,
+    encoding: "utf8",
+    env: { ...l.env, HOME: home },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).lock, want);
 });

@@ -83,9 +83,21 @@ pub enum Command {
         @cli.Command(positional: true)
         name: str,
     },
+    /// What `receive` leaves running to get what the upstream has.
+    @cli.Command(hidden: true)
+    Warm {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        url: str,
+        @cli.Command(positional: true)
+        commit: str,
+    },
     /// What `send` runs on the other machine.
     @cli.Command(hidden: true)
     Receive {
+        url: Option<str>,
+        commit: Option<str>,
         @cli.Command(positional: true)
         name: str,
         @cli.Command(positional: true)

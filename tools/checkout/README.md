@@ -147,8 +147,17 @@ nothing is installed. The other machine needs `ssh` access, a POSIX shell and `t
 branch has as they are (`origin`) and which only this machine has (`here`); each
 package folder with the files that decide what is in it and a hash of them
 (`cache:` entries of `.o2/ovnfs.yml`, else the lockfiles beside the folder); and
-a `lock`, which changes with the rules and those hashes. `send` itself takes
-every file from here, and the lock is not the number ovnfs would give.
+a `lock`. The lock is made as ovnfs's public source makes it, from the rules
+with where each is written, the declared caches, `env` and the files read, so
+the same inputs should give ovnfs's number; that was checked against its source,
+not against ovnfs itself. A `.checkout-rules` file gives a number of its own.
+
+`send` uses that split: the other machine is told the upstream's address
+(without any name or password in it) and the last commit both sides have, and
+fetches that commit without history, in the background. What it got that way
+never crosses the link. If it cannot reach the upstream, or has no access, the
+files come over the link as before (`upstream.log` there says why). With
+`--copy` everything comes from here.
 
 - Secrets, hidden paths, ignored files, package folders and Git history are not
   sent. `plan` lists them, and warns about sent files that look like credentials.

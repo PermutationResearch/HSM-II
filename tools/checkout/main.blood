@@ -124,7 +124,11 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .LinkPipe { .. } => {},
         .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
         .Fill { name } => p.fetch_rest(name)?,
-        .Receive { name, source, socket, tree, listing } => p.receive(name, source, socket, tree, listing)?,
+        .Receive { name, source, socket, tree, listing, url, commit } => {
+            let upstream: Option<(str, str)> = if url is .Some(u) && commit is .Some(id) { .Some((u.clone(), id.clone())) } else { .None }
+            p.receive(name, source, socket, tree, listing, upstream)?
+        },
+        .Warm { name, url, commit } => p.warm(name, url, commit)?,
         .Tree { name } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
