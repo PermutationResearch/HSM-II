@@ -21,7 +21,7 @@ pub struct Wrong { pub status: u16, pub why: str }
 /// What a handler answers; status 0 when it has answered itself.
 pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
 
-pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub max_builds: u64, pub log: bool, pub log_json: bool }
+pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub max_builds: u64, pub log: bool, pub log_json: bool, pub secret: str, pub node_id: str }
 
 priv fn done_reply() -> Reply { Reply { status: 0u16 } }
 priv fn empty_reply(status: u16) -> Reply { Reply { status } }
@@ -185,6 +185,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     let seg: Vec<str> = []
     for p in parts { if !p.is_empty() { seg.push(p.clone()) } }
     if envd_target(r, name_of_host(s.domain)) is .Some(target) {
+        if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, target.0)? is .Some(done) { return done } }
         let _ = named(machines(), target.0)?
         enter_team_of(target.0)?
         if !there(std.path.join(machines(), target.0)) {
@@ -202,6 +203,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if r.method == "GET" && seg.len() == 1 && seg[0] == "health" { return empty_reply(204u16) }
     if !seg.is_empty() && (seg[0] == "v2" || seg[0] == "v3") { let _ = try seg.remove(0u64) }
     if seg.is_empty() { fail missing("there is no such address") }
+    if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, "")? is .Some(done) { return done } }
     // The address of an upload holds its own token.
     if seg.len() == 3 && seg[0] == "uploads" && r.method == "PUT" {
         for team in team_ids() {
@@ -289,9 +291,9 @@ priv fn talk(s: Server, sock: i32) needs { Serving } {
 
 priv const MOST_AT_ONCE: u32 = 128u32
 
-pub fn serve(listen: str, port: u16, told: ServeSettings, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOptions, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     let ip = std.sys.Ipv4Addr.parse(listen) ?? fail Refused { why: "--listen is an IPv4 address, such as 127.0.0.1" }
-    let key = server_key()?
+    if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
     enter("")
     let door = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?
     let real = std.sys.Net.local_port(door) ?? port
@@ -300,14 +302,23 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, me: str) needs { Servi
     if !(told.log.is_empty() || told.log == "off" || told.log == "info") { fail Refused { why: "--log is off or info" } }
     note_private(std.path.join(main_home(), "boot-concurrency"), "${told.boot_concurrency}")?
     let tls_port = start_front(told.clone(), real)?
+    let (secret, node_id) = start_member(cluster, listen, real, me)?
+    let key = server_key()?
     let s = Server {
-        me: me.clone(), key, port: real, listen: listen.clone(), tls_port, max_builds: told.max_builds, log: told.log == "info", log_json: told.log_json,
+        me: me.clone(), key, port: real, listen: listen.clone(), tls_port, max_builds: told.max_builds, log: told.log == "info", log_json: told.log_json, secret, node_id,
         domain: if told.domain.is_empty() { "localhost:$real" } else { std.text.lower(told.domain) },
     }
     // Where the egress proxies send what a sandbox asks about itself.
     note_private(std.path.join(main_home(), "port"), "$real")?
     if listen != "127.0.0.1" { std.sys.Stdio.eprintln("microvm: warning: others on your network can reach this server, without encryption") }
     std.sys.Stdio.write_out("http://$listen:$real\nthe key is in ${std.path.join(main_home(), "key")}; `microvm key` prints it\n")?
+    if !s.secret.is_empty() {
+        if Door.fork() == 0i32 {
+            leave(sock)
+            cluster_upkeep(s)
+            std.sys.Process.exit(0u8)
+        }
+    }
     let at_once = 0u32
     while true {
         let came = wait([sock], [if at_once < MOST_AT_ONCE { TO_READ } else { 0u8 }], 200i32)

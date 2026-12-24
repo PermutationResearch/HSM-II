@@ -403,6 +403,47 @@ process on Linux, so that the server can be tried where there is no Mac.
 `standin/check.sh` does that with the SDK, on a machine to throw away. A pause
 there keeps no memory, and a command is not kept apart from the machine.
 
+## Several hosts
+
+Servers that share a secret are one cluster. A request may go to any of them.
+
+```sh
+microvm serve --cluster-listen 10.0.0.1:7100 --cluster-secret-file secret --bootstrap-expect 3
+microvm serve --cluster-listen 10.0.0.2:7100 --cluster-secret-file secret --bootstrap-expect 3 --join 10.0.0.1:7100
+microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role node --join 10.0.0.1:7100
+```
+
+- `--role` is `driver` (keeps the store, runs no new sandbox), `node` (runs
+  sandboxes, keeps no log) or `both`, the default. The server's `--listen`
+  address must be one the others reach, at the IP it advertises.
+- `--cluster-advertise` takes several addresses. The one that a member was last
+  heard from is used; while there is none, they are tried in turn. Every member
+  tells every other that it lives, which is meant for tens of hosts.
+- Drivers keep a key-value store with Raft: a leader, a log on disk, a write
+  acknowledged once a majority has it. Without a majority it refuses reads and
+  writes. A value has at most 16 KiB, and a listing must fit a datagram, about a
+  thousand sandboxes. `--resp-listen IP:PORT` speaks the Redis protocol over it:
+  `AUTH` (the cluster secret), `PING`, `QUIT`, `GET`, `SET` with `NX`, `XX`, `EX`
+  and `PX`, `DEL` and `EXISTS` of one key.
+- A new sandbox goes to a node of the image's architecture that has room (at
+  most four CPUs of sandboxes for each of the host's, twice its memory, 512 MiB
+  of free disk) and the features it needs; `--node-cpus` and `--node-memory-mb`
+  offer less than the host has. A node that lacks the image copies it from one
+  that has it, without the parts that are zero.
+- `GET /nodes` lists the members; `POST /nodes/NAME {"status":"draining"}` moves
+  its sandboxes elsewhere. **Memory does not move**, as Apple's framework has no
+  way to: a moved sandbox starts again from its disk, so its processes end. A
+  paused one stays paused. One with a shared folder, a volume of the host or no
+  disk of its own stays.
+- A node that is not heard for some seconds has its sandboxes given up (the
+  event's reason is `orphaned`), and ends them when it returns.
+- Sandboxes and routes are shared. Teams, keys, templates, events and saved
+  snapshots stay on the server that has them; only the operator's key works on
+  all of them. A template that is a snapshot runs where it was saved.
+- Members' messages are signed with the secret, and requests between servers
+  carry a proof made from it, but nothing is encrypted: use a private network or
+  a tunnel.
+
 ## Setup
 
 Needs an Apple Silicon Mac, Rust's `aarch64-unknown-linux-musl` target (only
@@ -458,8 +499,8 @@ you name, not even through a link.
 
 The Rust provider's grant protocol in `crates/company-os-remote-exec`, which
 still uses `vmon`. Copying a running machine's memory lazily, sharing equal
-memory, moving a machine's memory to another Mac, NVIDIA cards and vibemon's
-cluster have no counterpart on a Mac. `tools/parity` lists every feature.
+memory, moving a machine's memory to another Mac and NVIDIA cards have no
+counterpart on a Mac. `tools/parity` lists every feature.
 
 ## Tests
 
@@ -467,3 +508,5 @@ cluster have no counterpart on a Mac. `tools/parity` lists every feature.
 
 They start real machines. Those with disks need `mke2fs`, as images do:
 `brew install e2fsprogs`. `blood test` checks how recipes are read.
+`standin/check.sh` checks on a throwaway Linux machine what needs no Mac, and
+`standin/cluster.sh` runs a cluster of several servers there.

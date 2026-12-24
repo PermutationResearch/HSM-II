@@ -9,6 +9,7 @@ priv extern service Machine {
     fn alive() -> bool = "mv_alive"
     fn end() = "mv_end"
     fn balloon(mib: u64) = "mv_balloon"
+    fn parent() -> i32 = "getppid"
     fn clone(from: [u8], to: [u8]) -> bool = "mv_clone"
     fn wait(fds: [i32], wants: [u8], mut came: [u8], ms: i32) -> i32 = "mv_wait"
 }
@@ -281,6 +282,28 @@ priv enum Command {
         max_builds: Option<str>,
         @cli.Command(help: "The most machines starting at once; MICROVM_BOOT_CONCURRENCY")
         boot_concurrency: Option<str>,
+        @cli.Command(help: "Join a cluster, taking its members' messages on this IP:PORT; MICROVM_CLUSTER_LISTEN")
+        cluster_listen: Option<str>,
+        @cli.Command(help: "Members to start from, as IP:PORT,IP:PORT; MICROVM_CLUSTER_JOIN")
+        join: Option<str>,
+        @cli.Command(help: "The addresses others are told, first tried first; MICROVM_CLUSTER_ADVERTISE")
+        cluster_advertise: Option<str>,
+        @cli.Command(help: "The file with the cluster's secret; MICROVM_CLUSTER_SECRET_FILE")
+        cluster_secret_file: Option<str>,
+        @cli.Command(help: "driver, node or both; MICROVM_CLUSTER_ROLE, else both")
+        role: Option<str>,
+        @cli.Command(help: "The drivers there are at the start; MICROVM_CLUSTER_EXPECT, else 1")
+        bootstrap_expect: Option<str>,
+        @cli.Command(help: "This node's name; MICROVM_CLUSTER_ID, else one made once")
+        node_id: Option<str>,
+        @cli.Command(help: "Answer the Redis protocol on this IP:PORT; MICROVM_CLUSTER_RESP")
+        resp_listen: Option<str>,
+        @cli.Command(help: "Seconds after which a driver that is gone is not counted; MICROVM_CLUSTER_REAP_AFTER, else 600")
+        reap_after: Option<str>,
+        @cli.Command(help: "The processors this node offers; MICROVM_CLUSTER_CPUS, else all")
+        node_cpus: Option<str>,
+        @cli.Command(help: "The memory this node offers, in MiB; MICROVM_CLUSTER_MEMORY_MB, else all")
+        node_memory_mb: Option<str>,
         @cli.Command(help: "info for a line for each request; MICROVM_LOG, else off")
         log: Option<str>,
         @cli.Command(help: "Write those lines as JSON; MICROVM_LOG_JSON")
@@ -372,6 +395,8 @@ priv enum Command {
     BuildJob { @cli.Command(positional: true) id: str },
     @cli.Command(hidden: true)
     Mount { @cli.Command(positional: true) name: str, @cli.Command(positional: true) index: u64 },
+    @cli.Command(hidden: true)
+    Member { @cli.Command(positional: true) dir: str },
     @cli.Command(hidden: true)
     Egress { @cli.Command(positional: true) name: str },
     @cli.Command(hidden: true)
@@ -469,6 +494,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .BuildJob { id } => build_job(id, me)?,
         .Egress { name } => egress(name, me)?,
+        .Member { dir } => member(dir)?,
         .Mount { name, index } => serve_mount(name, index, me)?,
         .Ruled { name, host } => ruled_from_input(name, host)?,
         .Images { json, remove, prune } => {
@@ -516,7 +542,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
         },
         .Deliver { event, hook } => deliver(event, hook)?,
-        .Serve { listen, port, domain, tls_listen, tls_cert, tls_key, max_builds, boot_concurrency, log, log_json } => {
+        .Serve { listen, port, domain, tls_listen, tls_cert, tls_key, max_builds, boot_concurrency, log, log_json, cluster_listen, join, cluster_advertise, cluster_secret_file, role, bootstrap_expect, node_id, resp_listen, reap_after, node_cpus, node_memory_mb } => {
             let told = ServeSettings {
                 domain: setting(domain, "MICROVM_DOMAIN"), tls_listen: setting(tls_listen, "MICROVM_TLS_LISTEN"),
                 tls_cert: setting(tls_cert, "MICROVM_TLS_CERT"), tls_key: setting(tls_key, "MICROVM_TLS_KEY"),
@@ -527,7 +553,15 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             let listen = listen ?? std.sys.Env.var("MICROVM_LISTEN") ?? "127.0.0.1"
             let given = std.sys.Env.var("MICROVM_PORT") ?? "3999"
             let port = port ?? (std.num.parse_u64(given) ?? fail Refused { why: "MICROVM_PORT is a number" }).to_u16()
-            serve(listen, port, told, me)?
+            let cluster = ClusterOptions {
+                listen: setting(cluster_listen, "MICROVM_CLUSTER_LISTEN"), join: setting(join, "MICROVM_CLUSTER_JOIN"),
+                advertise: setting(cluster_advertise, "MICROVM_CLUSTER_ADVERTISE"), secret_file: setting(cluster_secret_file, "MICROVM_CLUSTER_SECRET_FILE"),
+                role: setting(role, "MICROVM_CLUSTER_ROLE"), expect: setting(bootstrap_expect, "MICROVM_CLUSTER_EXPECT"),
+                id: setting(node_id, "MICROVM_CLUSTER_ID"), resp: setting(resp_listen, "MICROVM_CLUSTER_RESP"),
+                reap: setting(reap_after, "MICROVM_CLUSTER_REAP_AFTER"), cpus: setting(node_cpus, "MICROVM_CLUSTER_CPUS"),
+                memory: setting(node_memory_mb, "MICROVM_CLUSTER_MEMORY_MB"),
+            }
+            serve(listen, port, told, cluster, me)?
         },
         .Team { what, words } => team_command(what, words)?,
         .User { what, words } => user_command(what, words)?,

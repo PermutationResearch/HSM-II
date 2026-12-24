@@ -13,3 +13,5 @@ blood build microvm.main --emit ir --target aarch64-apple-darwin --all-errors -o
 standin/build.sh >/dev/null 2>&1 # also writes native/page.inc
 blood test 2>&1 | tail -4
 standin/try.sh sdk.mjs admin.mjs sdk.py cli.mjs interpreter.mjs
+# Several servers as one cluster.
+standin/cluster.sh

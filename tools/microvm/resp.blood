@@ -1,0 +1,99 @@
+/// The Redis protocol (RESP2) in front of the cluster's store, as vibemon has it:
+/// AUTH with the cluster secret, then PING, QUIT, GET, SET [NX|XX] [EX s|PX ms],
+/// DEL (one key) and EXISTS (one key). One command at a time on a connection.
+namespace microvm
+
+/// The words of the first command that is complete, taken off `got`. `.None`
+/// when there is none yet; an empty one when it cannot be read.
+priv fn resp_words(mut got: std.bytes.Bytes) -> Option<Vec<str>> {
+    let v = got.view_of()
+    if v.is_empty() { return .None }
+    let at = 0u64
+    let words: Vec<str> = []
+    if v[0] != 42u8 {
+        // Inline: a line of words.
+        while at < v.len() && v[at] != 10u8 { at += 1u64 }
+        if at == v.len() { return .None }
+        let line = std.text.trim(std.text.from_utf8_lossy(v[0u64..at]))
+        words = std.text.split_whitespace(line)
+        got.consume(at + 1u64)
+        return .Some(words)
+    }
+    let count = resp_number(v, mut at) ?? return .None
+    if count > 16u64 { got.consume(got.len()); return .Some([]) }
+    for _ in 0..count {
+        if at >= v.len() { return .None }
+        if v[at] != 36u8 { got.consume(got.len()); return .Some([]) }
+        let n = resp_number(v, mut at) ?? return .None
+        if n > 65_536u64 { got.consume(got.len()); return .Some([]) }
+        if at + n + 2u64 > v.len() { return .None }
+        words.push(std.text.from_utf8_lossy(v[at..at + n]))
+        at += n + 2u64
+    }
+    got.consume(at)
+    .Some(words)
+}
+
+/// The number after a mark and before the end of its line; moves past it.
+priv fn resp_number(v: [u8], mut at: u64) -> Option<u64> {
+    let from = at + 1u64
+    let end = from
+    while end < v.len() && v[end] != 13u8 { end += 1u64 }
+    if end + 1u64 >= v.len() { return .None }
+    at = end + 2u64
+    .Some(std.num.parse_u64(std.text.from_utf8_lossy(v[from..end])) ?? 1_000_000u64)
+}
+
+/// The next command that the store is to take; the others are answered here.
+priv fn resp_command(mut l: Talk, secret: [u8]) -> Option<Cmd> {
+    while true {
+        let words = resp_words(mut l.got) ?? break
+        if words.is_empty() { l.out.bytes.push_bytes(std.bytes.of_str("-ERR protocol error\r\n")); l.leaving = true; return .None }
+        let name = std.text.upper(words[0])
+        let n = words.len()
+        let say = ""
+        if name == "QUIT" { l.out.bytes.push_bytes(std.bytes.of_str("+OK\r\n")); l.leaving = true; return .None }
+        if name == "AUTH" && (n == 2u64 || (n == 3u64 && words[1] == "default")) {
+            let right = std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(words[n - 1u64])), std.crypto.sha256(secret))
+            l.authed = right
+            say = if right { "+OK\r\n" } else { "-WRONGPASS invalid password\r\n" }
+        } else if !l.authed { say = "-NOAUTH Authentication required.\r\n" } else if name == "PING" && n <= 2u64 {
+            say = if n == 2u64 { "$$${words[1].len()}\r\n${words[1]}\r\n" } else { "+PONG\r\n" }
+        } else if name == "GET" && n == 2u64 {
+            return .Some(Cmd { op: "get", key: words[1].clone() })
+        } else if name == "EXISTS" && n == 2u64 {
+            return .Some(Cmd { op: "get", key: words[1].clone(), mode: "exists" })
+        } else if name == "DEL" && n == 2u64 {
+            return .Some(Cmd { op: "del", key: words[1].clone() })
+        } else if name == "SET" && n >= 3u64 {
+            let cmd = Cmd { op: "set", key: words[1].clone(), value: words[2].clone() }
+            let i = 3u64
+            let good = true
+            while i < n {
+                let o = std.text.upper(words[i])
+                if o == "NX" { cmd.mode = "nx"; i += 1u64 } else if o == "XX" { cmd.mode = "xx"; i += 1u64 } else if (o == "EX" || o == "PX") && i + 1u64 < n {
+                    let t = std.num.parse_u64(words[i + 1u64]) ?? 0u64
+                    cmd.ttl_ms = if o == "EX" { t * 1_000u64 } else { t }
+                    if t == 0u64 { good = false }
+                    i += 2u64
+                } else { good = false; break }
+            }
+            if good { return .Some(cmd) }
+            say = "-ERR syntax error\r\n"
+        } else { say = "-ERR unknown command or wrong number of arguments\r\n" }
+        l.out.bytes.push_bytes(std.bytes.of_str(say))
+    }
+    .None
+}
+
+/// The store's answer in the protocol. A get is told apart by what it carries,
+/// a set that did not take by `ok`.
+priv fn resp_of(a: Answer) -> str {
+    if !a.error.is_empty() { return "-ERR ${a.error}\r\n" }
+    match a.what {
+        "get" => if a.found { "$$${a.value.len()}\r\n${a.value}\r\n" } else { "$$-1\r\n" },
+        "exists" => if a.found { ":1\r\n" } else { ":0\r\n" },
+        "del" => if a.found { ":1\r\n" } else { ":0\r\n" },
+        _ => if a.ok { "+OK\r\n" } else { "$$-1\r\n" },
+    }
+}
