@@ -12,6 +12,7 @@ pub struct View {
     pub screen: bool
     priv paint: Paint = Paint {}
     pub look: MdLook = MdLook {}
+    pub working: Working = Working {}
     pub gallery: Gallery = Gallery {}
     pub drawn_pictures: u64 = 0
     /// Part of an answer is on the screen.
@@ -167,7 +168,9 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     let used = std.text.str_width(head) + 5
     let more = if v.thought.is_empty() || used >= room { "" } else { " · ${last_columns(one_line(v.thought, 1_000), room - used)}" }
     v.status = true
-    v.say("\r\u{1b}[2K$DIM$head$more$OFF")?
+    let turn = (now / std.num.max(v.pace, 100_000_000)).to_u64()
+    if !v.working.title.is_empty() { v.say(title_frame(v.working.title, turn))? }
+    v.say("\r\u{1b}[2K$DIM${shimmered(head, v.working.shimmer, turn)}$more$OFF")?
 }
 
 /// The end of a text, as far as it fits.

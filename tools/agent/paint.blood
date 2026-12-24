@@ -11,6 +11,8 @@ pub struct MdLook {
     pub frame: Option<bool> = .None
     /// Mermaid blocks drawn in characters.
     pub art: bool = false
+    /// Without the space kept at the left edge (`tui.tight`).
+    pub tight: bool = false
     /// Bars under a table of numbers.
     pub graph: bool = false
     /// First headings twice the size (Kitty's OSC 66).
@@ -120,7 +122,7 @@ pub fn Paint.end(mut p: Paint) -> str {
     if !word.is_empty() { p.word(word, mut out) }
     if !p.fresh || p.fence || p.hidden { p.close(mut out) }
     // A block that never ended is shown as it came.
-    for line in p.chart { out.push("  $line\n") }
+    for line in p.chart { out.push("${p.edge()}$line\n") }
     p.chart = []
     p.drawing = false
     p.fence = false
@@ -155,7 +157,7 @@ priv fn Paint.close(mut p: Paint, mut out: str) {
     p.hidden = false
     p.glued = false
     p.at = 0
-    p.indent = 2
+    p.indent = p.edge().len()
     p.fresh = true
     p.spaces = 0
     p.bold = false
@@ -177,20 +179,20 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
                 p.drawing = false
                 p.hidden = true
                 let art = mermaid_art(p.chart, p.cols - std.num.min(p.cols, 2))
-                for line in if art.is_empty() { p.chart } else { art } { out.push("  $line\n") }
+                for line in if art.is_empty() { p.chart } else { art } { out.push("${p.edge()}$line\n") }
                 p.chart = []
                 return
             }
             match p.look.frame {
-                .Some(true) => out.push("  $DIM${hairline("", p.cols)}$OFF"),
-                .Some(false) => out.push("  $DIM```$OFF"),
+                .Some(true) => out.push("${p.edge()}$DIM${hairline("", p.cols)}$OFF"),
+                .Some(false) => out.push("${p.edge()}$DIM```$OFF"),
                 .None => p.hidden = true,
             }
         } else if p.drawing {
             p.chart.push(word.clone())
             p.hidden = true
         } else {
-            out.push("  ${coloured(word, p.lang)}")
+            out.push("${p.edge()}${coloured(word, p.lang)}")
         }
         return
     }
@@ -202,14 +204,14 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
             p.drawing = p.look.art && std.text.trim(p.lang) == "mermaid"
             if p.drawing { p.hidden = true; return }
             match p.look.frame {
-                .Some(true) => out.push("  $DIM${hairline(std.text.trim(p.lang), p.cols)}$OFF"),
-                .Some(false) => out.push("  $DIM${word.clone()}$OFF"),
+                .Some(true) => out.push("${p.edge()}$DIM${hairline(std.text.trim(p.lang), p.cols)}$OFF"),
+                .Some(false) => out.push("${p.edge()}$DIM${word.clone()}$OFF"),
                 .None => p.hidden = true,
             }
             return
         }
         p.fresh = false
-        p.indent = 2 + std.num.min(p.spaces, 12)
+        p.indent = p.edge().len() + std.num.min(p.spaces, 12)
         p.spaces = 0
         out.push(std.text.repeat(" ", p.indent))
         p.at = p.indent
@@ -301,6 +303,9 @@ priv fn cells(row: str) -> Vec<str> {
     out
 }
 
+/// What stands before a row.
+priv fn Paint.edge(p: Paint) -> str { if p.look.tight { "" } else { "  " } }
+
 /// Shows the table that has ended, its columns under each other. One that is
 /// wider than the window stays as it was written.
 priv fn Paint.lay_out(mut p: Paint, mut out: str) {
@@ -323,18 +328,18 @@ priv fn Paint.lay_out(mut p: Paint, mut out: str) {
     let all: u64 = 0
     for w in wide { all += w + 2 }
     if all > p.cols {
-        for line in p.table { out.push("  $line\n") }
+        for line in p.table { out.push("${p.edge()}$line\n") }
     } else {
         for r in 0..rows.len() {
             let shown: str = ""
             for k in 0..rows[r].len() {
-                shown.push("  ${rows[r][k]}")
+                shown.push("${if k == 0 { p.edge() } else { "  " }}${rows[r][k]}")
                 if k + 1 < rows[r].len() { shown.push(std.text.repeat(" ", wide[k] - std.text.str_width(rows[r][k]))) }
             }
             let head: str = if p.look.colorful { "\u{1b}[1m\u{1b}[36m$shown\u{1b}[39m\u{1b}[22m\n" } else { "\u{1b}[1m$shown\u{1b}[22m\n" }
             out.push(if r == 0 { head } else { "$shown\n" })
         }
-        if p.look.graph { for bar in table_bars(rows, p.cols) { out.push("  $bar\n") } }
+        if p.look.graph { for bar in table_bars(rows, p.cols) { out.push("${p.edge()}$bar\n") } }
     }
     p.table = []
 }
@@ -355,7 +360,7 @@ pub fn md_look(s: Settings) -> MdLook needs { Machine } {
     let frame: Option<bool> = match s.value("tui", "codeFrame") { .Some(v) => v.as_bool(), .None => .None }
     let art: bool = match s.value("tui", "renderMermaid") { .Some(v) => v.as_bool() ?? true, .None => true }
     let graph: bool = !graphics_kind().is_empty() && s.word("", "tui", "autoGraph", "auto") != "off"
-    MdLook { colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
+    MdLook { tight: s.yes("tui", "tight"), colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
 }
 
 /// A number as a table writes it: `1,200`, `$3.5`, `40%`.

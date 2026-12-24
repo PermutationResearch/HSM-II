@@ -22,7 +22,7 @@ priv const SEGMENTS: str = " vim pr pi model mode path git subagents context_pct
 
 /// Whether the person chose anything of the status line.
 pub fn status_chosen(s: Settings) -> bool {
-    for k in ["preset", "separator", "leftSegments", "rightSegments", "segmentOptions"] { if s.value("statusLine", k) is .Some(_) { return true } }
+    for k in ["preset", "separator", "leftSegments", "rightSegments", "segmentOptions", "contextLine", "transparent", "compactThinkingLevel"] { if s.value("statusLine", k) is .Some(_) { return true } }
     false
 }
 
@@ -40,7 +40,10 @@ pub fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs {
             let think = t.segment_option("model", "showThinkingLevel").as_bool() ?? true
             let account = std.sys.Fs.read_text(std.path.join(t.mind.desk, "account")) ?? ""
             let who: str = if account.is_empty() { model.clone() } else { "$model @$account" }
-            if think && !t.kept.think.is_empty() { "$who (${t.kept.think})" } else { who }
+            if !think || t.kept.think.is_empty() { who } else if t.set.yes("statusLine", "compactThinkingLevel") {
+                let icon: str = match t.kept.think { "off" | "minimal" => "○", "low" => "◔", "medium" => "◑", "high" => "◕", _ => "●" }
+                "$who $icon"
+            } else { "$who (${t.kept.think})" }
         },
         "mode" => if t.shop.looking { "plan mode" } else { "" },
         "path" => {
@@ -169,6 +172,6 @@ pub fn Talk.status_line(t: Talk, branch: str, room: u64) -> str needs { Machine 
     let right = t.segments(t.side("rightSegments", right_names), branch, ascii, between)
     if right.is_empty() { return left }
     let used = std.text.str_width(left) + std.text.str_width(right)
-    let gap: str = if room > used + 2 { std.text.repeat(" ", room - used) } else { between.clone() }
-    "$left$gap$right"
+    let gap: str = if room > used + 2 { t.status_gap(room - used) } else { between.clone() }
+    status_backed(t.set, "$left$gap$right")
 }
