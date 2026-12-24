@@ -97,6 +97,37 @@ first, from P0 to P3, and a verdict:
 
 `--json` prints the verdict for a program to read.
 
+## Helpers, a second model and MCP servers
+
+All three are off unless you ask for them.
+
+`--helpers 4`, for a run or a chat, gives the model a tool that asks up to four
+questions about the project at once. Each goes to another model of the same
+engine, which reads and searches but changes nothing, and has no helpers of its
+own. A quarter of `--budget` is kept for them. You can ask such a question
+yourself:
+
+    agent ask "Who calls total(), and with what?"
+
+`--second codex` or `--second claude:opus` lets another model review the change
+once the check passes. What it finds goes back to the first model, once. If it
+still does not agree, or gives no verdict, the run ends with exit code 1 and
+says why; the diff is there for you to judge. In our own trials a review round
+did not make Haiku pass more hidden tests, so use it with a stronger model than
+the one that does the work.
+
+`--mcp servers.json` offers the tools of MCP servers as well, in the usual form:
+
+    {"mcpServers": {"docs": {"command": "docs-server", "args": [], "env": {}}}}
+
+These servers run with your rights and environment, outside the limits below, so
+name only those you trust. Every call is still on the record and passes the
+guard hook. They start again for each turn of a run and each prompt of a chat,
+and are left out in plan mode and for helpers and reviews. The file is copied
+when the run or chat begins, so the agent cannot change which programs start.
+
+Ctrl-C or `kill` ends a run together with its models and helpers.
+
 ## Measured
 
 With Haiku on 2026-12-23, on six bug reports scored by tests no agent sees
@@ -179,8 +210,9 @@ agent cannot change.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
 - From omp: its `eval` sessions that stay open (`bash` runs Python), images,
-  subagents, MCP servers, asking before each action (`/plan` and the sandbox
-  instead) and themes.
+  subagents that write (start several runs instead), a language server that
+  stays open, MCP servers at a URL, asking before each action (`/plan` and the
+  sandbox instead) and themes.
 
 ## Tests
 

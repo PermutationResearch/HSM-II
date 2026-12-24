@@ -13,9 +13,9 @@ pub struct Review {
 }
 
 @derive(std.Json)
-priv struct Finding { priority: u64, file: str = "", line: u64 = 0, title: str, body: str = "" }
+pub struct Finding { priority: u64, file: str = "", line: u64 = 0, title: str, body: str = "" }
 @derive(std.Json)
-priv struct Judgement { correct: bool, explanation: str = "", findings: Vec<Finding> = [] }
+pub struct Judgement { pub correct: bool, explanation: str = "", findings: Vec<Finding> = [] }
 
 /// Everything that differs from the base, new files too. Those are noted in a
 /// copy of the index, with a store of its own, since the folder may not be changed.
@@ -59,44 +59,56 @@ priv fn verdict_in(said: str) -> Option<Judgement> {
     .None
 }
 
-/// Judges a change. The answer is 0 if it is correct, 1 if not.
-pub fn review(a: Review) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let desk = desk_of(fresh_name("review"))
-    std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
-    std.sys.Fs.create_dir_mode(desk, 448)?
-    let scratch = std.path.join(desk, "tmp")
-    std.sys.Fs.create_dir_mode(scratch, 448)?
-    let shop = Shop { root: std.sys.Fs.resolve(a.dir)?, scratch: std.sys.Fs.resolve(scratch)?, network: .None, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: true }
-    let change = shop.run(["/bin/bash", "-c", CHANGES.clone(), "changes", a.base.clone()], 120)?
-    if change.code != 0 || !change.note.is_empty() { fail Failed { why: "cannot tell what changed: ${clip(std.text.trim("${change.text}\n${change.note}"), 600)}" } }
-    if std.text.trim(change.text).is_empty() { fail Failed { why: "nothing has changed since ${a.base}" } }
+/// For the person, and for the model that has to mend it.
+pub fn Judgement.shown(v: Judgement) -> str {
+    let out: str = ""
+    for f in v.findings {
+        let place = if f.file.is_empty() { "" } else if f.line == 0 { "${plain(f.file)}  " } else { "${plain(f.file)}:${f.line}  " }
+        out.push("P${f.priority}  $place${plain(f.title)}\n    ${plain(f.body)}\n\n")
+    }
+    "$out${if v.correct { "Correct" } else { "Not correct" }}: ${plain(v.explanation)}\n"
+}
 
-    let mind = Mind { engine: a.engine, model: a.model.clone(), url: a.url.clone(), rules: review_rules(shop.root), desk: desk.clone(), me: a.me.clone() }
-    let seconds = a.limits.minutes * 60
-    let turn = mind.turn(shop, "Review this change, given as `git diff`:\n\n${shop.shown(change.text, 100_000)?}", "", a.limits.budget, seconds)?
+/// What the model makes of a change, and what that cost. `task` is what the
+/// change was meant to do, if that is known.
+pub fn Aside.judge(b: Aside, change: str, task: str, budget: f64, seconds: u64) -> (Judgement, f64) needs { Machine } fails { Failed } {
+    let mind = b.mind.clone()
+    mind.rules = review_rules(b.shop.root)
+    let meant = if task.is_empty() { "" } else { "The change was meant to do this; it is also a problem if it does not:\n\n$task\n\n" }
+    let turn = mind.turn(b.shop, "${meant}Review this change, given as `git diff`:\n\n${b.shop.shown(change, 100_000)?}", "", budget, seconds)?
     let spent = turn.cost
     let found = verdict_in(turn.said)
-    if found is .None && turn.trouble.is_empty() && spent < a.limits.budget {
-        turn = mind.turn(shop, "Give your verdict now: only the JSON object.", turn.talk, a.limits.budget - spent, seconds)?
+    if found is .None && turn.trouble.is_empty() && spent < budget {
+        turn = mind.turn(b.shop, "Give your verdict now: only the JSON object.", turn.talk, budget - spent, seconds)?
         spent += turn.cost
         found = verdict_in(turn.said)
     }
-    let _ = try std.sys.Fs.remove_tree(scratch)
     let .Some(v) = found else { fail Failed { why: "the review ended without a verdict: ${clip(if turn.trouble.is_empty() { turn.said } else { turn.trouble }, 600)}" } }
     // Its word for the whole must fit what it found.
     let sorted: Vec<Finding> = []
     for p in 0..4 { for f in v.findings { if std.num.min(f.priority, 3) == p { sorted.push(f.clone()) } } }
     if !sorted.is_empty() && sorted[0].priority < 2 { v.correct = false }
     v.findings = sorted
+    (v, spent)
+}
 
+/// Judges a change. The answer is 0 if it is correct, 1 if not.
+pub fn review(a: Review) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let b = aside("review", a.dir, a.engine, a.model, a.url, a.me)?
+    defer b.end()
+    a.look(b)?
+}
+
+priv fn Review.look(a: Review, b: Aside) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let change = b.shop.run(["/bin/bash", "-c", CHANGES.clone(), "changes", a.base.clone()], 120)?
+    if change.code != 0 || !change.note.is_empty() { fail Failed { why: "cannot tell what changed: ${clip(std.text.trim("${change.text}\n${change.note}"), 600)}" } }
+    if std.text.trim(change.text).is_empty() { fail Failed { why: "nothing has changed since ${a.base}" } }
+
+    let (v, spent) = b.judge(change.text, "", a.limits.budget, a.limits.minutes * 60)?
     if a.json {
         std.sys.Stdio.write_out("${std.json.encode(v)}\n")?
     } else {
-        for f in v.findings {
-            let place = if f.file.is_empty() { "" } else if f.line == 0 { "${f.file}  " } else { "${f.file}:${f.line}  " }
-            std.sys.Stdio.write_out("P${f.priority}  $place${plain(f.title)}\n    ${plain(f.body)}\n\n")?
-        }
-        std.sys.Stdio.write_out("${if v.correct { "Correct" } else { "Not correct" }}: ${plain(v.explanation)}\n")?
+        std.sys.Stdio.write_out(v.shown())?
     }
     if spent > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(spent, 3)}") }
     if v.correct { 0 } else { 1 }

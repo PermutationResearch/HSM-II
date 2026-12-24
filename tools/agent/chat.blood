@@ -9,6 +9,8 @@ pub struct Wish {
     pub think: str
     pub url: str
     pub budget: f64
+    pub helpers: u64
+    pub servers: str
     pub me: str
 }
 
@@ -100,13 +102,14 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
+    if !w.servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), read_servers(w.servers)?)? }
     let skills = skills_of(kept.root)
     let rules = manners(kept.root, skills)
     let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}"]
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
         name,
-        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking },
+        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
         mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone() },
         kept, messages, skills, key, again, budget: w.budget,
     }
@@ -283,7 +286,9 @@ priv fn Talk.attached(t: Talk, text: str, v: View) -> str needs { Machine, std.s
         // It may be a name of something else, such as `@types/node`.
         let found = try std.sys.Fs.stat(at)
         let .Ok(f) = found else { continue }
-        let got = if f.kind is .Dir { try t.shop.act("attach", "bash", "{\"command\":${std.json.encode("ls -1p -- ${quoted(path)}")}}") } else { try t.shop.act("attach", "read", "{\"path\":${std.json.encode(path)}}") }
+        let far = Outside.none()
+        let got = if f.kind is .Dir { try t.shop.act("attach", "bash", "{\"command\":${std.json.encode("ls -1p -- ${quoted(path)}")}}", mut far) } else { try t.shop.act("attach", "read", "{\"path\":${std.json.encode(path)}}", mut far) }
+        far.close()
         match got {
             .Ok(body) => { v.say("$DIM  + ${plain(path)}$OFF\n")?; out.push("\n\n<file path=${std.json.encode(path)}>\n$body\n</file>") },
             .Err(e) => v.say("$RED  ${plain(path)}: ${plain(e.why)}$OFF\n")?,
@@ -312,7 +317,7 @@ priv fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.
 
 /// A turn with an engine that runs its own loop. Gives back what it cost.
 priv fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    let left = t.budget - t.spent
+    let left = t.budget - t.spent - t.shop.helped() - t.shop.reserved()
     if left <= 0.0 { fail Failed { why: "the budget of this chat is spent; start again with a larger --budget" } }
     let turn = if t.kept.engine is .Claude { t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)? } else {
         if v.screen { v.say("${DIM}working · Ctrl-C stops$OFF\n")? }
