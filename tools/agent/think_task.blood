@@ -23,21 +23,38 @@ pub struct Tasking {
     pub eager: str = "default"
     /// Budgets of requests by kind of helper.
     pub budgets: std.json.Value = .Null
+    /// A helper never thinks harder than the one who asked for it.
+    pub capped: bool = true
+    pub steps: bool = false
+    pub structured: bool = false
+    /// Writers work in checkouts of their own.
+    pub isolated: bool = true
+    /// patch or branch: how what a writer changed is brought in.
+    pub merge: str = "patch"
+    /// generic or ai: who words the commit of a branch.
+    pub commits: str = "generic"
+    pub lsp: bool = false
     pub off: Vec<str> = []
     pub models: std.json.Value = .Null
 }
+
+priv fn said(s: Settings, key: str, usual: bool) -> bool { if s.value("task", key) is .None { usual } else { s.yes("task", key) } }
 
 pub fn tasking(root: str) -> Tasking needs { std.sys.Fs, std.sys.Env } {
     let t = Tasking {}
     let .Ok(s) = try settings(root, "") else { return t }
     let ms = s.number(-1.0, "task", "max_runtime_ms", 0.0)
     Tasking {
+        capped: said(s, "cap_effort_at_parent", true), steps: said(s, "steps", false), structured: said(s, "structured", false), isolated: said(s, "isolation_enabled", true), merge: s.word("", "task", "isolation_merge", t.merge), commits: s.word("", "task", "isolation_commits", t.commits), lsp: said(s, "enable_lsp", false),
         most: s.number(-1.0, "task", "max_concurrency", t.most.to_f64()).to_u64(), depth: s.number(-1.0, "task", "max_recursion_depth", t.depth.to_f64()).to_u64(),
         seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else { t.seconds },
-        soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), notice: s.value("task", "soft_request_budget_notice") is .None || s.yes("task", "soft_request_budget_notice"),
-        batch: s.value("task", "batch") is .None || s.yes("task", "batch"), apply: s.value("task", "isolation_apply") is .None || s.yes("task", "isolation_apply"), effort: s.yes("task", "enable_effort"), max_effort: s.word("", "task", "max_effort", t.max_effort), eager: s.word("", "task", "eager", t.eager), budgets: s.value("task", "agent_soft_request_budget") ?? std.json.Value.Null, models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
+        soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), notice: said(s, "soft_request_budget_notice", true),
+        batch: said(s, "batch", true), apply: said(s, "isolation_apply", true), effort: s.yes("task", "enable_effort"), max_effort: s.word("", "task", "max_effort", t.max_effort), eager: s.word("", "task", "eager", t.eager), budgets: s.value("task", "agent_soft_request_budget") ?? std.json.Value.Null, models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
     }
 }
+
+/// The generations of helpers that the first ones may call.
+pub fn deeper_than(root: str) -> u64 needs { std.sys.Fs, std.sys.Env } { std.num.max(tasking(root).depth, 1) - 1 }
 
 /// How many helpers a chat may have, given what `--helpers` allows.
 pub fn Tasking.helpers(t: Tasking, asked: u64) -> u64 { if t.depth == 0 { 0 } else { std.num.min(asked, t.most) } }

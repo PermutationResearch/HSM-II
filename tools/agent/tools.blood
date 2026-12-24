@@ -90,6 +90,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         "lsp" => s.lsp(input, mut far)?,
         "debug" => s.debug(input, mut far)?,
         "crew" if s.helpers.most > 0 => s.crew(input)?,
+        "message" => s.message(input)?,
         "eval" => s.tool_eval(input, mut far)?,
         "task" if s.helpers.most > 0 => s.tool_task(input)?,
         _ => {

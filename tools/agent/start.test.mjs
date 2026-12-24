@@ -16,6 +16,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import "./keychain-bench.mjs";
 
 const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 
@@ -28,6 +29,8 @@ function lab(t) {
     ...process.env,
     AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),
+    // An Ollama of this computer is not part of the test.
+    OLLAMA_HOST: "127.0.0.1:9",
   };
   const run = (args, more = {}) =>
     spawnSync(BIN, args, { cwd: src, encoding: "utf8", env: { ...env, ...more } });
@@ -210,6 +213,20 @@ test("gc takes its phases and ages from the gc settings", (t) => {
   assert.match(gc(all), /archive {2}chat-old/);
   assert.doesNotMatch(gc({ ...all, archive: false }), /chat-old/);
   assert.doesNotMatch(gc({ ...all, coldArchiveAfterDays: 5 }), /chat-old/);
+  writeFileSync(join(desk, "talk.jsonl"), '{"role":"assistant","content":"a","reasoning":"b"}\n');
+  const off = { archive: false };
+  assert.doesNotMatch(gc(off), /strip/);
+  assert.match(gc({ ...off, strip: true, stripAfterDays: 0 }), /strip {2,}chat-old/);
+  assert.doesNotMatch(gc({ ...off, strip: true, stripAfterDays: 5 }), /strip/);
+  const tenDays = Date.now() / 1000 - 10 * 86400;
+  for (const name of [".try-1", ".try-2"]) {
+    mkdirSync(join(l.root, "config", name), { recursive: true });
+    utimesSync(join(l.root, "config", name), tenDays, tenDays);
+  }
+  const stale = (more) => gc({ ...off, staleRetainDays: 5, staleRetainNewest: 0, ...more });
+  assert.match(stale({}), /\.try-1[^]*\.try-2/);
+  assert.doesNotMatch(stale({ staleRetainNewest: 1 }), /\.try-2/);
+  assert.doesNotMatch(stale({ staleRetainDays: 20 }), /\.try-/);
 });
 
 test("agents lists the kinds and unpacks them where asked", (t) => {
@@ -303,17 +320,18 @@ test("clip uploads to our relay after yes", async (t) => {
     await new Promise((r) => setTimeout(r, 50));
   const file = join(l.root, "rec");
   writeFileSync(file, "hello from the recording\n");
-  const out = execFileSync(
-    "script",
-    ["-qec", `${BIN} clip ${file} --server ${url} -t Demo`, "/dev/null"],
-    {
-      env: l.env,
-      input: "yes\n",
-      encoding: "utf8",
-    },
-  );
+  // Through a pipe of the shell: a Mac's `script` takes no socket, as Node gives.
+  const words = [BIN, "clip", file, "--server", url, "-t", "Demo"].join(" ");
+  const line =
+    process.platform === "darwin" ? `-q /dev/null ${words}` : `-qec '${words}' /dev/null`;
+  const out = execFileSync("/bin/sh", ["-c", `(sleep 2; echo yes) | script ${line}`], {
+    env: l.env,
+    encoding: "utf8",
+  });
   const at = out.match(/http:\/\/127\.0\.0\.1:\d+\/clips\/[0-9a-f]{32}/)[0];
   assert.equal(await (await fetch(at)).text(), "Demo\nhello from the recording\n");
+  const bare = await fetch(`${url}/clips`, { method: "POST", body: "x" });
+  assert.equal(bare.status, 401);
 });
 
 test("dry-balance shows how chats spread over a provider's keys", (t) => {

@@ -11,7 +11,10 @@ priv fn in_group(v: std.json.Value, group: str, key: str) -> Option<std.json.Val
     let keys: Vec<str> = [group.clone()]
     for k in std.text.split(key, ".") { keys.push(k.clone()) }
     let found = dig(v, keys)
-    if found is .Null { .None } else { .Some(found) }
+    if !(found is .Null) { return .Some(found) }
+    let (other, name) = start_omp_name(group, key)
+    let omp = dig(v, [other, name])
+    if omp is .Null { .None } else { .Some(omp) }
 }
 
 pub fn Settings.part(s: Settings, group: str, key: str) -> Option<std.json.Value> {

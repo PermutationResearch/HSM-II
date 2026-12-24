@@ -80,7 +80,7 @@ priv fn hosted(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.o
     let code: Result<u8, Failed> = try told(w, typed, wanted)
     let _ = try std.sys.Stdio.write_out("\u{1b}[?2004l")
     // A fullscreen chat that failed says why on the screen the person returns to.
-    if code is .Err(_) && Addons.noted("alt") == "on" { let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1049l") }
+    if code is .Err(_) && !Addons.noted("alt").is_empty() { let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1049l") }
     let back = try std.sys.Tty.restore(tty, before)
     guard_done(move guard)
     back?
@@ -212,7 +212,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
         name,
-        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: tools_left(w.set, w.tools), also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: tasking(kept.root).helpers(w.helpers), engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
+        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: tools_left(w.set, w.tools), also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: tasking(kept.root).helpers(w.helpers), engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone(), think: kept.think.clone(), deeper: deeper_than(kept.root) } },
         mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: ways_of(w.set).room.limit(kept.model, own_room, w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64()), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: if memory_yes(w.set, "ttsr", "enabled") { watches(kept.root) } else { [] }, most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 }, how: ways_of(w.set) },
         kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), draft: w.draft.clone(), fleeting: w.fleeting, advisor: if w.advisor.is_empty() { w.set.role("advisor") } else { w.advisor.clone() }, planner: if w.planner.is_empty() { w.set.role("plan") } else { w.planner.clone() }, warn: w.warn,
     }
@@ -256,11 +256,14 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if full.on {
         let _ = try std.sys.Fs.remove(full.log)
         v.log = full.log.clone()
-        Addons.note("alt", "on")
+        Addons.note("alt", if full.mouse { "mouse" } else { "keys" })
+        Addons.note("alt_log", full.log)
         let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
     }
     v.links = hyperlinks_on(t.set)?
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
+    v.activity = t.set.word("", "display", "toolActivity", "detailed")
+    if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {
         v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
@@ -294,6 +297,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
     }
     for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
+    Addons.note("picking_keys", picking_keys()?)
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
@@ -304,6 +308,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     // When a talk that waits is summed up (compaction.idle_*).
     let idle_at: i64 = 0
     while true {
+        // What was folded and scrolled during the turn stays so at the prompt.
+        if v.full.on { line.full = v.full.clone(); v.full.on = false }
         t.ext_settle(mut v)?
         let text: str = ""
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
@@ -344,6 +350,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             text = meant.clone()
             words = std.text.trim(text)
         }
+        v.full = line.full.clone()
+        v.seen = 0
         text = t.ext_input(text, v)? ?? continue
         words = std.text.trim(text)
         if words.is_empty() { continue }
@@ -482,7 +490,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     Halt.rearm()
     v.begin()
     t.mind.within()?
-    Addons.note("warm", if t.set.yes("cache", "warm") { "on" } else { "" })
+    Addons.note("warm", if start_warms(t.set) { "on" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
@@ -503,7 +511,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let era = t.mind.era()
     let mind = t.mind.clone()
     // A word for how much to think, and another model for plans.
-    if !words.0.is_empty() { t.mind.think = words.0.clone() }
+    if !words.0.is_empty() { t.mind.think = words.0.clone(); t.shop.helpers.think = words.0.clone() }
     if t.shop.looking && !t.planner.is_empty() { t.mind.model = t.planner.clone() }
     let system = t.messages[0].clone()
     t.ext_note(v.screen, false)
@@ -517,6 +525,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let _ = ext_emit(t.mind.desk, "agent_start", "{}")?
     t.ext_show(v)?
     let listed = std.json.encode(t.shop.steps())
+    if t.kept.engine is .Local && t.mind.before_task(t.set, prompt, mut v)? is .Some(note) { prompt.push("\n\n$note") }
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system

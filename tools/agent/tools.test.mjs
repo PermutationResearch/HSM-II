@@ -76,7 +76,7 @@ async function until(what, ms = 10_000) {
 test("a service outlives its chat, and is looked after from outside", async (t) => {
   const s = shop(t);
   const command =
-    "trap 'echo bye; exit 5' TERM; trap 'echo int' INT; echo up; while :; do read -t 0.2 x && echo GOT $x; done";
+    "trap 'echo bye; exit 5' TERM; trap 'echo int' INT; echo up; while :; do read -t 1 x && echo GOT $x; done";
   await s.call("bash", { command, background: true, name: "web", stays: "detached" });
   await s.call("bash", { command: "sleep 62.3", background: true, name: "own" });
   s.child.kill();
@@ -136,7 +136,8 @@ test("a service that fails is started again, and one that will not end is killed
 });
 
 test("a job is waited for until it is ready", async (t) => {
-  const s = shop(t);
+  // On a Mac no network means no port of one's own either.
+  const s = shop(t, ["--network", "local"]);
   const go = (command, ready, name = "r") =>
     s.call("bash", { command, background: true, name, ready });
   assert.match(

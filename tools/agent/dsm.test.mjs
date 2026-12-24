@@ -2,7 +2,7 @@
 // rizin and Ghidra that record what they are asked, and radare2 where it is.
 //   blood build -o agent && node --test dsm.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,10 +10,17 @@ import { server } from "./hands-bench.mjs";
 
 const PROGRAM = `#include <stdio.h>
 #include <string.h>
+const char *words[] = {"one word", "two words", "three words", "four words", "five words", "six words", "seven words", "eight words"};
 __attribute__((noinline)) int secret_check(const char *s) { return strcmp(s, "open sesame") == 0; }
 __attribute__((noinline)) int gate(const char *s) { return secret_check(s) + 1; }
 int main(int argc, char **argv) { printf("%d\\n", gate(argc > 1 ? argv[1] : "")); return 0; }
 `;
+
+/** A Mac puts `_` before the names of C and calls with `bl`; read here as Linux has it. */
+const plain = (text) =>
+  process.platform === "darwin"
+    ? text.replace(/(?<!\w)_(?=[a-z])/gu, "").replaceAll("\tbl\t", "\tcall\t")
+    : text;
 
 function built(s) {
   writeFileSync(join(s.src, "p.c"), PROGRAM);
@@ -27,12 +34,12 @@ test("binutils gives functions, code, strings, symbols and who calls whom", asyn
   const d = async (args) => {
     const r = await s.call("dsm", { path: "prog", ...args });
     assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
-    return r.text;
+    return plain(r.text);
   };
-  assert.match(await d({ action: "headers" }), /file format elf/);
+  assert.match(await d({ action: "headers" }), /file format elf|Mach header/);
   const functions = await d({ action: "functions" });
   assert.match(functions, /0x[0-9a-f]+ {2}secret_check/);
-  assert.match(await d({ action: "overview" }), /\.text[^]*gate/);
+  assert.match(await d({ action: "overview" }), /(?:\.|__)text[^]*gate/);
   assert.match(await d({ action: "symbols" }), / T main/);
   assert.match(await d({ action: "imports" }), /strcmp/);
   assert.match(await d({ action: "exports" }), /secret_check/);
@@ -47,8 +54,8 @@ test("binutils gives functions, code, strings, symbols and who calls whom", asyn
   assert.match(calls, /calls strcmp/);
   assert.match(await d({ action: "hexdump", target: at, size: 16 }), /Contents of section/);
 
-  const read = async (path) => (await s.call("read", { path })).text;
-  assert.match(await read("prog"), /file format elf[^]*Views: prog:overview/);
+  const read = async (path) => plain((await s.call("read", { path })).text);
+  assert.match(await read("prog"), /(?:file format elf|Mach header)[^]*Views: prog:overview/);
   assert.match(await read("prog:strings"), /open sesame/);
   assert.match(await read("prog:gate:asm"), /<gate>:/);
   assert.match(await read("prog:gate"), /<gate>:/);
@@ -57,7 +64,7 @@ test("binutils gives functions, code, strings, symbols and who calls whom", asyn
   const bad = async (args) => {
     const r = await s.call("dsm", { path: "prog", ...args });
     assert.equal(r.bad, true, r.text);
-    return r.text;
+    return plain(r.text);
   };
   assert.match(await bad({ action: "disasm", target: "nothing_here" }), /no function/);
   assert.match(await bad({ action: "disasm", target: "a;!id" }), /not a plain name/);
@@ -132,7 +139,7 @@ test("a database holds names, comments, types and functions; the program stays a
   const d = async (args) => {
     const r = await s.call("dsm", args);
     assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
-    return r.text;
+    return plain(r.text);
   };
   const id = (await d({ action: "open", path: "prog" })).match(/database (\S+)/)[1];
   assert.match(await d({ action: "list" }), new RegExp(id));
@@ -160,7 +167,7 @@ test("a database holds names, comments, types and functions; the program stays a
     (await d({ action: "disasm", path: "prog", target: "gate", lines: "1-2" })).split("\n").length,
     2,
   );
-  const read = async (path) => (await s.call("read", { path })).text;
+  const read = async (path) => plain((await s.call("read", { path })).text);
   // One range comes with a line before it and three after, as omp gives it.
   assert.match(
     await read("prog:strings:2-4"),
@@ -205,7 +212,9 @@ test("a database holds names, comments, types and functions; the program stays a
   assert.doesNotMatch(functions, /door/);
 });
 
-test("read gives the headers of a Windows program", async (t) => {
+const noObjcopy = spawnSync("objcopy", ["--version"]).error && "objcopy is not installed";
+
+test("read gives the headers of a Windows program", { skip: noObjcopy }, async (t) => {
   const s = server(t);
   built(s);
   execFileSync("objcopy", ["-O", "pei-x86-64", "-j", ".text", "-j", ".data", "prog", "win.exe"], {
@@ -262,7 +271,7 @@ test("exec keeps its variables between calls until the database is closed", asyn
   const d = async (args) => {
     const r = await s.call("dsm", args);
     assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
-    return r.text;
+    return plain(r.text);
   };
   const id = (await d({ action: "open", path: "prog" })).match(/database (\S+)/)[1];
   const run = async (code, more = {}) => {
@@ -303,14 +312,17 @@ function universal(to, parts) {
 }
 
 test("each part of a universal program is looked at and has its own database", async (t) => {
-  // The parts are Linux programs: the header and the cutting are what is tried.
+  // On Linux the parts are Linux programs: the header and the cutting are what
+  // is tried. A Mac builds real ones for both processors.
+  const part = (arch) => (process.platform === "darwin" ? ["-arch", arch] : []);
   const s = server(t, [], { settings: { disassembler: { backend: "binutils" } } });
-  built(s);
+  writeFileSync(join(s.src, "p.c"), PROGRAM);
+  execFileSync("cc", [...part("x86_64"), "-O1", "-o", "prog", "p.c"], { cwd: s.src });
   writeFileSync(
     join(s.src, "q.c"),
     "int only_arm(void) { return 7; }\nint main(void) { return only_arm(); }\n",
   );
-  execFileSync("cc", ["-O0", "-o", "other", "q.c"], { cwd: s.src });
+  execFileSync("cc", [...part("arm64"), "-O0", "-o", "other", "q.c"], { cwd: s.src });
   universal(join(s.src, "fat"), [
     [0x01000007, join(s.src, "prog")],
     [0x0100000c, join(s.src, "other")],
@@ -318,7 +330,7 @@ test("each part of a universal program is looked at and has its own database", a
   const d = async (args) => {
     const r = await s.call("dsm", args);
     assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
-    return r.text;
+    return plain(r.text);
   };
   assert.match(await d({ action: "functions", path: "fat:@x86_64" }), /secret_check/);
   assert.match(await d({ action: "functions", path: "fat", arch: "arm64" }), /only_arm/);
@@ -408,7 +420,7 @@ test("radare2 itself: views, notes, and one session that stays", { skip: !R2 }, 
   const d = async (args) => {
     const r = await s.call("dsm", { path: "prog", ...args });
     assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
-    return r.text;
+    return plain(r.text);
   };
   assert.match(await d({ action: "headers" }), /elf[^]*\.text/i);
   const functions = await d({ action: "functions" });
@@ -448,7 +460,7 @@ test("radare2 itself: views, notes, and one session that stays", { skip: !R2 }, 
     await s.answer("y");
     const r = await call;
     assert.equal(r.bad, false, r.text);
-    return r.text;
+    return plain(r.text);
   };
   assert.match(await run("len(r2.cmdj('aflj')) > 2"), /True/);
   // A flag set by a script is still there: the views and scripts share it.
@@ -595,7 +607,7 @@ def load(path): return V()
   standIn(
     join(ida.src, "fake"),
     "python",
-    'PYTHONPATH="$(cd "$(dirname "$0")" && pwd)/lib" exec python3 "$@"',
+    '[ "$1" = -I ] && shift; PYTHONPATH="$(cd "$(dirname "$0")" && pwd)/lib" exec python3 "$@"',
   );
   const lib = join(ida.src, "fake/lib");
   mkdirSync(lib);
@@ -610,4 +622,22 @@ def load(path): return V()
   writeFileSync(join(lib, "ida_funcs.py"), "");
   const i = await ida.call("dsm", { action: "functions", path: "prog" });
   assert.equal(i.text.trim(), "0x40  from_library", i.text);
+
+  // In `exec` its objects are there, opened on a copy, and a handle reaches the
+  // database until it is closed.
+  writeFileSync(
+    join(lib, "ida_domain.py"),
+    "class Database:\n    @staticmethod\n    def open(): return 'the database'\n",
+  );
+  const id = (await ida.call("dsm", { action: "open", path: "prog" })).text.match(
+    /database (\S+)/,
+  )[1];
+  const code = "(list(idautils.Functions()), idc.get_func_name(64), db)";
+  const e = await ida.call("dsm", { action: "exec", id, code });
+  assert.match(e.text, /\[64\], 'from_library', 'the database'/, e.text);
+  const handle = (await ida.call("dsm", { action: "handle", id })).text.trim();
+  assert.match(handle, /^dsm:/);
+  assert.match((await ida.call("dsm", { action: "get", id: handle })).text, new RegExp(id));
+  await ida.call("dsm", { action: "close", id });
+  assert.match((await ida.call("dsm", { action: "get", id: handle })).text, /expired/);
 });

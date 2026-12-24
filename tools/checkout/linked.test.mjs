@@ -120,3 +120,29 @@ test("--remote-bin says which checkout to run on the other machine", (t) => {
   for (const verb of [/^receive c /m, /^fill /m, /^--json diff /m]) assert.match(ran, verb);
   l.ok("rm", "--force", "c");
 });
+
+test("what the upstream has is fetched from there, and only the rest over the link", async (t) => {
+  const l = remoteLab(t, { "d/pushed": "at the upstream too\n", a: "1\n" });
+  const upstream = join(l.root, "upstream.git");
+  execFileSync("git", ["init", "-q", "--bare", "--initial-branch=main", upstream]);
+  l.git("remote", "add", "origin", upstream);
+  l.git("push", "-qu", "origin", "HEAD:main");
+  l.put("d/only-here", "not pushed\n");
+  l.git("add", "-A");
+  l.git("commit", "-qm", "local");
+  l.ok("new", "--name", "c");
+  l.ok("send", "c", "far");
+  const store = l.far("far", ".local/state/checkouts/c/git");
+  const has = (path) =>
+    execFileSync(
+      "git",
+      [`--git-dir=${store}`, "cat-file", "--batch-all-objects", "--batch-check"],
+      { encoding: "utf8" },
+    ).includes(l.git("rev-parse", `HEAD:${path}`));
+  // Nothing has been read there.
+  await until("fetched what the upstream has", () => has("d/pushed"));
+  assert.ok(!has("d/only-here"), "what only this machine has was sent unasked");
+  const read = (path) => readFileSync(l.far("far", join("agent-checkouts/c", path)), "utf8");
+  assert.equal(read("d/only-here"), "not pushed\n");
+  l.ok("rm", "--force", "c");
+});

@@ -1,0 +1,75 @@
+namespace agent
+
+// The `judge` of `models`, asked about a task before it is worked on:
+// whether it is worth a handoff (prewalk.auto, task.agent_prewalk_auto) and
+// which parts of it can go at once (task.auto_parallel). omp asks a
+// classifier; ours is any model, asked for a probability, and nothing is
+// judged without one.
+
+@derive(std.Json)
+priv struct Weighed { route: str = "", probability: f64 = 0.0, parts: Vec<str> = [] }
+
+priv const PREWALK_Q: str = "You sort one programming task by where its costly thinking lies, not by how large it is. Answer with only JSON: {\"route\":\"prewalk\"|\"primary\"|\"direct\",\"probability\":0..1}. prewalk: the thinking can be done at the start, as a plan a cheaper model can then follow. primary: the thinking is spread through the work. direct: small. In doubt between prewalk and primary, say primary."
+priv const PARALLEL_Q: str = "Which parts of this request can be done at the same time, by workers who do not see each other's work? Answer with only JSON: {\"parts\":[\"...\"]}. One part or none if it is best done in one go."
+
+priv fn Mind.verdict(m: Mind, rules: str, task: str, seconds: u64) -> Option<Weighed> needs { Machine } {
+    let .Ok(models) = try own_part("models") else { return .None }
+    if dig(models, ["judge"]) is .Null { return .None }
+    let how = m.how.clone()
+    how.retry.on = false
+    let judge = Mind { model: "judge", others: [], watch: [], editor: "", extra: "", how, think: "", ..m.clone() }
+    let ask: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}", "{\"role\":\"user\",\"content\":${std.json.encode(clip(task, 8_000))}}"]
+    // It fails open: a judge that cannot answer changes nothing.
+    let .Ok(answer) = try judge.post(ask, "", seconds) else { return .None }
+    judge.pay(answer.usage)
+    last_json<Weighed>(answer.said)
+}
+
+priv fn reachable_word(word: str, url: str) -> bool needs { Machine } {
+    match (try choose(word, url)) { .Ok(_) => true, .Err(_) => false }
+}
+
+priv fn Mind.worth_a_handoff(m: Mind, task: str, seconds: u64) -> bool needs { Machine } {
+    match m.verdict(PREWALK_Q, task, seconds) { .Some(v) => v.route == "prewalk" && v.probability >= 0.7, .None => false }
+}
+
+/// Before a new task of the person: arms a handoff where the judge finds one
+/// worth it, and gives the note to add about parts that can go at once.
+pub fn Mind.before_task(mut m: Mind, set: Settings, task: str, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio } fails { Failed } {
+    // What an earlier task was handed to does not outlive it.
+    let started = std.path.join(m.desk, "auto-walk")
+    if std.sys.Fs.exists(started) ?? false {
+        for x in ["auto-walk", "fallen", "prewalk"] { let _ = try std.sys.Fs.remove(std.path.join(m.desk, x)) }
+    }
+    let how = set.word("", "prewalk", "auto", "off")
+    if how != "off" && m.prewalk_into() is .None && !set.yes("prewalk", "enabled") {
+        let from = set.word("", "prewalk", "from", "")
+        let moves = how == "escalate" && !from.is_empty() && from != m.model
+        let seconds = if moves { std.num.max(set.number(-1.0, "prewalk", "escalate_timeout_ms", 1_000.0).to_u64(), 1_000) / 1_000 } else { 4 }
+        if m.worth_a_handoff(task, seconds) {
+            let target = set.word("", "prewalk", "auto_target", "")
+            let into = if target == "@initial" && moves { m.model.clone() } else if target.is_empty() || target == "@initial" { prewalk_target(set) } else { target }
+            if how == "suggest" {
+                v.say("${DIM}this task looks worth a handoff to ${plain(into)}$OFF\n")?
+            } else if !into.is_empty() && reachable_word(into, m.url) {
+                let _ = try std.sys.Fs.write_atomic(started, "")
+                if moves && reachable_word(from, m.url) { m.model = from }
+                m.arm_prewalk(into)
+                v.say("${DIM}planning with ${plain(m.model)}; ${plain(into)} takes over at the first change$OFF\n")?
+            }
+        }
+    }
+    if !set.yes("task", "auto_parallel") { return .None }
+    let found = m.verdict(PARALLEL_Q, task, 4) ?? return .None
+    if found.parts.len() < 2 { return .None }
+    .Some("[These parts can be done at the same time; where it pays, give each to a helper with `crew`:\n${std.text.join(["- $p" for p in found.parts], "\n")}]")
+}
+
+/// Whether a helper of this kind should hand over (`task.agent_prewalk_auto`),
+/// and to which model.
+pub fn Mind.judged_prewalk(m: Mind, set: Settings, root: str, kind: str, task: str) -> Option<str> needs { Machine } {
+    let word = by_kind(root, "agent_prewalk_auto", kind).as_str() ?? return .None
+    if one_of(["", "off"], word) || !m.worth_a_handoff(task, 4) { return .None }
+    let into = if word == "on" { let target = set.word("", "prewalk", "auto_target", ""); if target.is_empty() || target == "@initial" { prewalk_target(set) } else { target } } else { word.clone() }
+    if into.is_empty() { .None } else { .Some(into) }
+}

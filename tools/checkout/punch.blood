@@ -1,0 +1,120 @@
+namespace checkout
+
+// Hole punching, so that two members need the relay only to find each other.
+// Each reaches the relay from a port it can use again. The relay tells each
+// where it sees the other come from, and both connect to that at once, from
+// that port: the first packet each sends opens its own router to the answer of
+// the other (TCP simultaneous open). Where a router gives a different port to
+// each destination this cannot work, and what passes goes through the relay.
+
+/// How long the two try.
+pub const PUNCH_MS: i64 = 1500
+
+/// A TCP socket on `port` (0: any free one) that other sockets may share it with.
+priv fn shared(port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = std.os.socket_stream()?
+    for name in [std.os.SO_REUSEADDR, std.os.SO_REUSEPORT] {
+        let set = try std.os.Libc.setsockopt(raw, std.os.SOL_SOCKET, name, std.os.SockOpt { value: 1 }, 4)
+        if set is .Err(e) {
+            std.os.close_quiet(std.os.from_raw(raw))
+            fail e
+        }
+    }
+    let fd = std.os.from_raw(raw)
+    let bound = try std.os.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0), port))
+    if bound is .Err(e) {
+        std.os.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+/// Connects to the relay from a port that `punch` can use again.
+pub fn dial_shared(relay: std.sys.SocketAddr) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = shared(0)?
+    let done = try std.os.connect_fd(fd, relay)
+    if done is .Err(e) {
+        std.os.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+/// Whether `fd` can be read from, or with `writing` written to, within `ms`.
+priv fn ready(raw: i32, writing: bool, ms: i64) -> bool needs { std.os.Libc } {
+    let batch = std.os.poll_batch(raw, if writing { std.os.POLLOUT } else { std.os.POLLIN })
+    let n = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms.to_i32())
+    match n { .Ok(found) => found > 0, .Err(_) => false }
+}
+
+/// One try from `port` to `to`.
+priv fn connect_once(port: u16, to: std.sys.SocketAddr, ms: i64) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = shared(port)?
+    let done: Result<(), std.os.Errno> = try {
+        std.os.set_nonblocking(fd)?
+        let started = try std.os.connect_fd(fd, to)
+        if started is .Err(e) {
+            if e.code != std.os.EINPROGRESS { fail e }
+            let raw = std.os.into_raw(move fd)
+            let answered = ready(raw, true, ms)
+            fd = std.os.from_raw(raw)
+            // With no answer yet there is no error to read either.
+            if !answered { fail e }
+            std.os.tcp_connect_finish(fd)?
+        }
+    }
+    if done is .Err(e) {
+        std.os.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+/// Tries until it connects or the time is up.
+pub fn punch(port: u16, to: std.sys.SocketAddr) -> Option<std.os.Fd> needs { Disk, std.os.Libc } {
+    let until = std.sys.Clock.wall().ns + PUNCH_MS * 1_000_000
+    while std.sys.Clock.wall().ns < until {
+        let got = try connect_once(port, to, 300)
+        match got { .Ok(fd) => return .Some(fd), .Err(_) => std.sys.Clock.sleep(std.time.millis(40)) }
+    }
+    .None
+}
+
+/// `punch` from the port that `raw` is connected from, to `at`.
+pub fn punch_from(raw: i32, at: str) -> Option<std.os.Fd> needs { Disk, std.os.Libc, std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let port = try std.sys.Net.local_port(fd)
+    let _ = std.os.into_raw(move fd)
+    let to = try address(at)
+    match port {
+        .Ok(p) => match to { .Ok(there) => punch(p, there), .Err(_) => .None },
+        .Err(_) => .None,
+    }
+}
+
+/// Where the other end of a connection is, as `ADDRESS:PORT`.
+pub fn seen_at(raw: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let addr = std.os.sockaddr_in(0, 0)
+    let len = std.os.SockLen { len: 16 }
+    let _ = std.os.Libc.getpeername(raw, mut addr, mut len)?
+    // Both numbers are kept with the high byte first.
+    "${std.sys.Ipv4Addr.from_bits(addr.addr.swap_bytes()).text()}:${addr.port.swap_bytes()}"
+}
+
+/// Reads up to the next line end, waiting at most `ms`, and not a byte more.
+pub fn line_from(raw: i32, ms: i64) -> Option<str> needs { Disk, std.os.Libc, std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let until = std.sys.Clock.wall().ns + ms * 1_000_000
+    while got.len() < 128 {
+        let left = (until - std.sys.Clock.wall().ns) / 1_000_000
+        if left <= 0 || !ready(raw, false, left) { return .None }
+        let fd = std.os.from_raw(raw)
+        let read = try std.sys.Net.recv_upto(fd, mut got, 1)
+        let _ = std.os.into_raw(move fd)
+        match read { .Ok(n) => if n == 0 { return .None }, .Err(_) => return .None }
+        if got.view_of()[got.len() - 1] == '\n' {
+            return .Some(got.view_of()[0..got.len() - 1].to_str() catch { std.Malformed { .. } => "" })
+        }
+    }
+    .None
+}

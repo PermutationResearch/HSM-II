@@ -134,10 +134,11 @@ pub fn start_find(query: str, path: str, keywords: Vec<str>, json: bool, model: 
     0
 }
 
-/// The key a chat begins with: chats are spread over the keys of a provider,
-/// and one chat stays on its own.
-pub fn start_key(chat: str, keys: u64) -> u64 {
-    if keys < 2 { return 0 }
+/// The key a chat begins with: chats are spread over the stored accounts of a
+/// provider, and one chat stays on its own. Other lists of keys, such as a
+/// broker's, keep their order.
+pub fn start_key(p: Provider, chat: str, keys: u64) -> u64 {
+    if keys < 2 || p.accounts.is_empty() { return 0 }
     let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(chat)))
     let n: u64 = 0
     for i in 0..8 { let b = sum.byte(i).to_u64(); n = n * 16 + if b >= 97 { b - 87 } else { b - 48 } }
@@ -153,17 +154,10 @@ pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
     let c = chosen?
     let keys = c.place.keys()?
-    // Stored accounts come last among the keys, in the order they are listed.
-    let named: Vec<str> = []
-    for acct in c.place.accounts { if !secret_get("agent-chat", "${host_of(c.place.url)}#$acct").is_empty() { named.push(acct.clone()) } }
-    let labels: Vec<str> = []
-    for k in 0..keys.len() {
-        let first = keys.len() - named.len()
-        labels.push(if k >= first && named.len() <= keys.len() { named[k - first].clone() } else { "default" })
-    }
+    let labels: Vec<str> = [start_account(c.place, keys.len(), k) for k in 0..keys.len()]
     let counts: Vec<u64> = [0 for _ in keys]
     let n = std.num.clamp(count, 1, 10_000)
-    for i in 0..n { counts[start_key("chat-$i", keys.len())] += 1 }
+    for i in 0..n { counts[start_key(c.place, "chat-$i", keys.len())] += 1 }
     if json {
         let rows: Vec<str> = ["{\"account\":${std.json.encode(labels[k])},\"sessions\":${counts[k]}}" for k in 0..keys.len()]
         std.sys.Stdio.write_out("{\"provider\":${std.json.encode(c.place.name)},\"sessions\":$n,\"accounts\":[${std.text.join(rows, ",")}]}\n")?
@@ -185,7 +179,7 @@ pub fn start_recorded(file: str) needs { std.sys.Fs, std.sys.Env } {
 
 /// `agent clip`: the newest recording, or FILE, to a server the person set,
 /// after they have seen it and said yes.
-pub fn start_clip(file: str, title: str, description: str, server: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn start_clip(file: str, title: str, description: str, server: str, token: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random } fails { Failed, std.sys.IoError } {
     let path = if file.is_empty() { std.sys.Fs.read_text(start_last_clip()) ?? "" } else { file.clone() }
     if path.is_empty() { fail Failed { why: "nothing is recorded yet: `agent sessions record FILE` records, or name a FILE" } }
     let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path" }
@@ -199,16 +193,54 @@ pub fn start_clip(file: str, title: str, description: str, server: str) -> u8 ne
     let head = "${if title.is_empty() { "" } else { "$title\n" }}${if description.is_empty() { "" } else { "$description\n" }}"
     let all = "$head$text"
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "uploading needs a person at a terminal, who reads it and says yes" } }
-    std.sys.Stdio.write_out("${plain(all)}\n\nThese ${all.len()} bytes go to $to, which keeps them unsealed: anyone with the address it gives can read them. Upload? Type yes: ")?
+    std.sys.Stdio.write_out("${plain(all)}\n\nThese ${all.len()} bytes go to $to, which keeps them unsealed: anyone with the address can read the clip. Upload? Type yes: ")?
     let typed = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in(mut typed)?
     if std.text.trim(std.text.from_utf8_lossy(typed.view_of())) != "yes" { std.sys.Stdio.eprintln("nothing was uploaded"); return 1 }
     let base = std.text.trim_matches(to, "/")
+    let key: str = if !token.is_empty() { token.clone() } else { std.sys.Env.var("AGENT_RELAY_TOKEN") ?? "" }
+    // A relay on this computer is ours.
+    if key.is_empty() && !base.starts_with("https://") { key = own_token("relay", false)? }
+    if !key.is_empty() { let _ = sound_key(key)? }
+    let body = std.path.join(std.path.parent(desk_of("x")) ?? ".", ".clip-${Posix.pid()}")
+    std.sys.Fs.write_atomic(body, all)?
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--fail", "--max-time", "60", "-X", "POST", "-H", "Content-Type: text/plain", "--data-binary", "@-", "--", "$base/clips"] { std.sys.arg(mut cmd, a) }
-    let ran = talk(cmd, all)?
+    for a in ["-sS", "--fail", "--max-time", "60", "-X", "POST", "-H", "Content-Type: text/plain", "-K", "-", "--data-binary", "@$body", "--", "$base/clips"] { std.sys.arg(mut cmd, a) }
+    // The token goes in here, where no list of running programs shows it.
+    let got = try talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })
+    let _ = try std.sys.Fs.remove(body)
+    let ran = got?
     if ran.code != 0 { fail Failed { why: "it was not taken: ${clip(std.text.trim(ran.note), 400)}" } }
     let at = text_at(std.json.Value.parse(ran.text) ?? std.json.Value.Null, "url")
     std.sys.Stdio.write_out("${if at.starts_with("/") { "$base$at" } else { plain(ran.text) }}\n")?
     0
+}
+
+/// The name of one of the keys: stored accounts come last among them, in the
+/// order they are listed. Never the key.
+pub fn start_account(p: Provider, keys: u64, k: u64) -> str needs { Machine } {
+    let named: Vec<str> = []
+    for acct in p.accounts { if !secret_get("agent-chat", "${host_of(p.url)}#$acct").is_empty() { named.push(acct.clone()) } }
+    let first = if keys > named.len() { keys - named.len() } else { 0 }
+    if k >= first && k - first < named.len() { named[k - first].clone() } else { "default" }
+}
+
+/// Keeps which account a chat is on, where there are several.
+pub fn start_on_account(chat: str, p: Provider, keys: u64, k: u64) -> str needs { Machine } {
+    let at = std.path.join(chat, "account")
+    if keys < 2 { let _ = try std.sys.Fs.remove(at); return "" }
+    let name = start_account(p, keys, k)
+    let _ = try std.sys.Fs.write_atomic(at, name)
+    name
+}
+
+/// `/review`, by the `slow` model where one is named (`--slow`).
+pub fn Talk.start_review(mut t: Talk, ask: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let slow = t.set.role("slow")
+    if slow.is_empty() { t.turn(ask, mut v)?; return }
+    let was = t.mind.model.clone()
+    t.mind.model = slow
+    let went = try t.turn(ask, mut v)
+    t.mind.model = was
+    went?
 }

@@ -56,6 +56,7 @@ async function lab(t) {
     return {
       PATH: process.env.PATH,
       HOME: homedir(),
+      AGENT_KEYCHAIN: process.env.AGENT_KEYCHAIN,
       AGENT_CONFIG: join(root, name),
       AGENT_STATE: join(root, "state"),
     };
