@@ -389,6 +389,16 @@ priv enum Command {
         @cli.Command(short: "o", help: "Write a WAV file instead of playing it")
         out: str = "",
     },
+    /// Signs in through the vendor's own program: claude, codex, omp, vertex, bedrock
+    Login {
+        @cli.Command(positional: true, help: "Where; without it, who is signed in")
+        name: str = "",
+    },
+    /// Signs out again
+    Logout {
+        @cli.Command(positional: true, help: "Of what")
+        name: str = "",
+    },
     /// What there is here for speech; `get NAME` fetches a model that listens
     Voice {
         @cli.Command(positional: true, help: "check or get")
@@ -757,6 +767,8 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Predict { text, dir } => predict(std.sys.Fs.resolve(dir)?, text)?,
         .TinyModels { what, model, json } => tiny_models(what, model, json)?,
         .Say { text, file, voice, speed, out } => say_aloud(text, file, voice, speed, out)?,
+        .Login { name } => vendor_sign("login", name)?,
+        .Logout { name } => vendor_sign("logout", name)?,
         .Voice { what, name } => voice_setup(what, name)?,
         .MemoryWork { what, name, more } => memory_work(what, name, more, me)?,
         .Hand { folder } => run_hand(folder, me)?,
@@ -838,7 +850,7 @@ priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails 
 
 priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } { return run(c, me, natives)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } { return run(c, me, natives)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

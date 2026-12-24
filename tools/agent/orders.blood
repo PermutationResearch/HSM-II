@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 80] = [
+priv const ORDERS: [(str, str); 82] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -80,6 +80,8 @@ priv const ORDERS: [(str, str); 80] = [
     ("/join", "take part in a chat that somebody shares: /join LINK"),
     ("/leave", "stop sharing this chat"),
     ("/help", "this"),
+    ("/login", "sign in with a plan: claude, codex, omp, vertex or bedrock"),
+    ("/logout", "sign out of one of these again"),
     ("/quit", "leave (also Ctrl-D)"),
 ]
 
@@ -100,6 +102,8 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
 priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match word {
         "/quit" | "/exit" => return .Leave,
+        "/login" => t.sign("login", rest, v)?,
+        "/logout" => t.sign("logout", rest, v)?,
         "/help" => t.help(v)?,
         "/collab" => t.collab(rest, mut v)?,
         "/leave" => t.collab("stop", mut v)?,

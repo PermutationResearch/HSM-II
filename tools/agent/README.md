@@ -219,6 +219,10 @@ Two clouds serve Claude under their own sign-in:
 They were tried against stand-ins that check the signature, not the real clouds.
 
     agent models [PART]              what can be used now, local servers included
+    agent login claude|codex|omp     sign in with a plan, through that program, which keeps
+                                     the login; also `vertex` and `bedrock`, `/login` in a
+                                     chat, and `agent logout`
+    agent login                      who is signed in, and which keys there are
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
     agent stats [--days 7] [--json]  what was used, by model and day
