@@ -840,6 +840,26 @@ pub struct VcsBrokerDaemonConfig {
     acceptance_barrier_root: Option<PathBuf>,
 }
 
+/// The directory's metadata, once its change time is old enough that any later
+/// change must get another one. Linux moves these times in steps of up to 10 ms,
+/// so a swap right after the last change would otherwise look like no change.
+fn settled_metadata(directory: &std::fs::File) -> std::io::Result<std::fs::Metadata> {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(20);
+    for _ in 0..50 {
+        let metadata = directory.metadata()?;
+        let changed = std::time::UNIX_EPOCH
+            + std::time::Duration::new(
+                metadata.ctime().try_into().unwrap_or(0),
+                metadata.ctime_nsec().try_into().unwrap_or(0),
+            );
+        match changed.elapsed() {
+            Ok(age) if age < STEP => std::thread::sleep(STEP),
+            _ => return Ok(metadata),
+        }
+    }
+    Err(std::io::Error::other("it keeps changing"))
+}
+
 impl VcsBrokerDaemonConfig {
     pub fn load(path: &Path, broker_uid: u32, broker_gid: u32) -> Result<Self, String> {
         Self::load_inner(path, broker_uid, broker_gid, || {})
@@ -877,7 +897,7 @@ impl VcsBrokerDaemonConfig {
             .file_name()
             .ok_or_else(|| "VCS broker daemon config filename is unavailable".to_string())?;
         let parent_handle = open_broker_directory(parent, "daemon config parent")?;
-        let parent_before = parent_handle.metadata().map_err(|error| {
+        let parent_before = settled_metadata(&parent_handle).map_err(|error| {
             format!("VCS broker daemon config parent identity is unavailable: {error}")
         })?;
         if parent_before.uid() != broker_uid || parent_before.gid() != broker_gid {
