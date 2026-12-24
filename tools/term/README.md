@@ -168,6 +168,12 @@ leaves the keyboard where it is. A program drives the page with `snapshot`,
 for it with `wait PANE`. `bterm ctl --help` lists every word. In each shell of a
 pane `HSM_BTERM` is the path of the running `bterm`.
 
+It can also send real keys and pointer events (`key`, `mouse`), read the page's
+`console` lines, `requests` and `dialogs` (`--since N` for what is new), answer a
+`dialog`, give files to a file field (`upload`), and save a `pdf` or a `record`ing.
+`eval` waits for a promise. The page's own lines are told by a script in the page,
+so a hostile page can add to them or leave some out.
+
 `bterm ctl browser canvas FILE` is a whiteboard in such a pane.
 
 ## Other machines

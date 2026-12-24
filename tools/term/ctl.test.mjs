@@ -1192,8 +1192,20 @@ test("a kept program that asks for it is started again after a restart", { skip 
   assert.equal(keep("resume").stdout, "", "one that was ended stays ended");
 
   assert.equal(keep("at-login", "on").status, 0);
-  const plist = readFileSync(path.join(m.root, "Library/LaunchAgents/dev.hsm.keep.plist"), "utf8");
-  assert.match(plist, /<string>resume<\/string>/);
+  // launchd on a Mac, systemd elsewhere.
+  if (process.platform === "darwin") {
+    const plist = readFileSync(
+      path.join(m.root, "Library/LaunchAgents/dev.hsm.keep.plist"),
+      "utf8",
+    );
+    assert.match(plist, /<string>resume<\/string>/);
+  } else {
+    const units = path.join(m.env.XDG_CONFIG_HOME, "systemd/user");
+    assert.match(
+      readFileSync(path.join(units, "default.target.wants/keep-resume.service"), "utf8"),
+      /ExecStart="[^"]+" resume/,
+    );
+  }
   assert.equal(keep("at-login").stdout, "on\n");
   assert.equal(keep("at-login", "off").status, 0);
   assert.equal(keep("at-login", "status").stdout, "off\n");
@@ -1394,7 +1406,13 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
 
 /** `plugin install|link` at a terminal, where the person types `answer`. */
 function atTerminal(m, how, source, answer) {
-  return spawnSync("script", ["-qec", `${BTERM} ctl plugin ${how} '${source}'`, "/dev/null"], {
+  const words = [BTERM, "ctl", "plugin", how, source];
+  // macOS `script` takes the command as it is and needs a real pipe, not Node's socket.
+  const [program, args] =
+    process.platform === "darwin"
+      ? ["sh", ["-c", 'cat | script -q /dev/null "$@"', "sh", ...words]]
+      : ["script", ["-qec", `${BTERM} ctl plugin ${how} '${source}'`, "/dev/null"]];
+  return spawnSync(program, args, {
     env: m.env,
     cwd: m.root,
     encoding: "utf8",
