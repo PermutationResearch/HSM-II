@@ -28,7 +28,8 @@ priv fn start_camel(key: str) -> str {
 
 /// Whether an entry under `providers` is one of omp's settings and no server.
 pub fn start_not_a_provider(name: str, v: std.json.Value) -> bool {
-    if !(v is .Object { .. }) { return true }
+    // Limits by provider, not a provider.
+    if !(v is .Object { .. }) || name == "maxInFlightRequests" { return true }
     one_of(["antigravity-cli", "muse-code", "openai-codex", "ollama-cloud", "anthropic"], name) && text_at(v, "url").is_empty() && text_at(v, "key_env").is_empty() && text_at(v, "key_command").is_empty() && dig(v, ["accounts"]) is .Null && dig(v, ["headers"]) is .Null && text_at(v, "api").is_empty() && start_has_omp_key(v)
 }
 
@@ -37,8 +38,27 @@ priv fn start_has_omp_key(v: std.json.Value) -> bool {
     false
 }
 
+/// omp's `providers.anthropic.cacheKeepalive`: the one-hour cache, asked again
+/// before it ends. Off unless set, since each time costs tokens.
+pub fn start_keeps_alive(set: Settings) -> bool {
+    (set.part("providers", "anthropic.cacheKeepalive") ?? std.json.Value.Null).as_bool() ?? false
+}
+
 /// `cache.warm`, or omp's `providers.cacheWarming` = `idle`, which is when ours
 /// refreshes: between the questions.
 pub fn start_warms(set: Settings) -> bool {
     set.yes("cache", "warm") || set.word("", "providers", "cacheWarming", "off") == "idle"
+}
+
+/// The skills the model is told of: not those of `skills.manualSkills`, nor
+/// those that say `hide: true`. A person can still call them by name.
+pub fn start_listed(skills: [Skill], root: str) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
+    let hidden = (settings(root, "") ?? return [s.clone() for s in skills]).names_of("skills", "manualSkills")
+    let out: Vec<Skill> = []
+    for s in skills {
+        let shown = head_value(std.sys.Fs.read_text(s.file) ?? "", "hide") != "true"
+        for p in hidden { if glob_fits(p, s.name) { shown = false } }
+        if shown { out.push(s.clone()) }
+    }
+    out
 }

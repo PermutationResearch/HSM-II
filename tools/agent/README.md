@@ -1610,3 +1610,42 @@ with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
 passes to the next when it is used up. `dry-balance` shows that spread.
+
+## Pictures
+
+`read photo.png?q=what does the sign say` answers about the picture: the model of
+`modelRoles.vision`, else the default, else the one you talk to
+(`images.questionRouting: "active"` for that one only;
+`images.questionTimeoutMs`). `images.describeForTextModels` gives a model that
+cannot see a description instead, `images.noAutoResize` sends files at their own
+size, and beyond what a provider takes the oldest pictures are left out, in steps
+of `images.evictionStep` percent.
+
+`images.urls.enabled` sends an address in place of the picture. Backends
+(`images.urls.backends`): `command` (`images.urls.command`, `{file}`, `{mime}`,
+`{ext}`; its last printed address is used), `direct` (our own server on
+`images.urls.bindHost`, named by `publicBaseUrl`, for `ttlHours`) and `ssh` (a
+reverse tunnel to `sshTarget`:`sshRemotePort`). Anyone with such an address can
+see the picture. Where no backend works, or the provider cannot fetch it, the
+picture goes in the request. `agent images status|doctor|probe|purge`.
+
+## More on MCP servers
+
+`mcp.startupTimeoutMs` is how long a server has at the start of a turn; one that
+is not ready is left out until the next (unset: we wait up to a minute).
+`mcp.idleStopMinutes` stops a shared server nobody uses (unset: never).
+`mcp.namespaceThreshold` presents a server with more tools than that as one,
+`NAME__tools`; its calls are checked and recorded as the tool they name (unset:
+off). `mcp.builtinTransforms` (on) leaves out Codex's `node_repl` while `eval`
+runs JavaScript. `mcp.notifications` subscribes to a server's resources and says
+at the next turn which changed. A session an editor drives over ACP takes the
+editor's servers, and of those on this computer only `mcp.acpServers`.
+
+## Sealed links
+
+With `share.serverUrl` set to a server of yours (`agent relay` serves `/s`),
+`/share` and `agent sessions share` seal the chat on this computer and upload the
+sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
+(on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
+gist instead. Unset, `sessions share` makes a plain gist after you have read it.
+`stream.serverUrl` is the server of `agent stream`.

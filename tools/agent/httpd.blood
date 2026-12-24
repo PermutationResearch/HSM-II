@@ -133,7 +133,7 @@ pub fn Caller.answer(mut c: Caller, status: u64, body: str) needs { std.sys.Net,
 }
 
 /// Whose server it is.
-pub enum Host { Gate(Gate), Broker(Broker), Relay(Relay), Usage }
+pub enum Host { Gate(Gate), Broker(Broker), Relay(Relay), Blobs(Blobs), Usage }
 
 /// An address such as 127.0.0.1:4000.
 priv fn address(bind: str) -> (std.sys.Ipv4Addr, u16) fails { Failed } {
@@ -179,7 +179,7 @@ pub fn stand(name: str, bind: str, host: Host, trust: bool) needs { Serving } fa
             let raw = std.os.into_raw(move line)
             let peer = who_calls(raw)
             let c = Caller { line: .Some(std.os.from_raw(raw)), raw }
-            match host { .Gate(g) => g.serve(mut c), .Broker(b) => b.serve(mut c), .Relay(r) => r.serve(mut c), .Usage => c.show_usage() }
+            match host { .Gate(g) => g.serve(mut c), .Broker(b) => b.serve(mut c), .Relay(r) => r.serve(mut c), .Blobs(b) => b.serve(mut c), .Usage => c.show_usage() }
             c.log(peer, trust)
             c.end()
             std.sys.Process.exit(0)

@@ -66,7 +66,7 @@ pub fn working_rules(root: str, last: str = "") -> str needs { Machine } {
     let extra = k.guides()
     let skills = k.skills()
     if !skills.is_empty() { extra.push("\n\nInstructions for some kinds of work; read the file, or for a bare name use the `skill` tool, when one fits:\n") }
-    for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
+    for x in start_listed(skills, root) { extra.push("\n- ${x.path}: ${x.about}") }
     "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
 
 You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.

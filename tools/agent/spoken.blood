@@ -110,8 +110,7 @@ pub fn live_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails
     0
 }
 
-/// Connects. A server elsewhere is reached through `openssl`, which checks who
-/// it is; it joins us on a port only for it, with a word only it was told.
+/// Connects to the voice and talks until it ends.
 priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, offer: std.json.Value) -> str needs { Machine } fails { Failed } {
     let c = choose(set.word("", "voice", "live", LIVE_USUAL), "")?
     if !(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
@@ -132,57 +131,10 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     let road = "/${if path.is_empty() { "" } else { "$path/" }}realtime?$asked"
     // What the one that talks needs to know of the module's own connection.
     let peer = if offer is .Null { offer.clone() } else { std.json.Value.parse(changed(offer, "answer", .Some(std.json.encode(answer)))) ?? offer.clone() }
-    let colon = std.text.rfind(host, ":") ?? host.len()
-    let machine = host[0..colon].clone()
-    let port = if colon < host.len() { host[colon + 1..host.len()].clone() } else if far { "443" } else { "80" }
-    if !far {
-        let sock = dialled(if machine == "localhost" { "127.0.0.1" } else { machine }, ((std.num.parse_u64(port) ?? 0) % 65_536).to_u16()) ?? fail Failed { why: "nothing listens at $host" }
-        defer shut(sock)
-        return live_on(ws_on(sock, host, road, heads, c.place.url)?, set, name, desk, root, owner, peer)?
-    }
-    let program = std.sys.which("openssl", .AllowScripts) ?? fail Failed { why: "a voice at $host needs openssl" }
-    // The one of macOS cannot check the name of a server.
-    let which = try { hear_all(std.sys.argv_command([program.clone(), "version"]), 5)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run openssl: ${kind.message()}" } }
-    if !which.text.starts_with("OpenSSL ") { fail Failed { why: "a voice at $host needs OpenSSL itself, not ${one_line(which.text, 40)}: brew install openssl" } }
-    let word = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns}/${Posix.pid()}/$key")))
-    let door = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
-    let here = std.sys.Net.local_port(door) ?? 0u16
-    let raw = loose(move door)
-    let cmd = with_env("exec 3<>/dev/tcp/127.0.0.1/$$NEAR; printf '%s\\n' \"$$WORD\" >&3; exec \"$$PROGRAM\" s_client -quiet -nocommands -verify_return_error -verify_hostname \"$$FAR\" -servername \"$$FAR\" -connect \"$$FAR:$$PORT\" <&3 >&3", [("NEAR", "$here"), ("WORD", word.clone()), ("PROGRAM", program), ("FAR", machine), ("PORT", port)])
-    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: std.path.join(desk, "voice.err") }, own_group: true, reset_sigpipe: true })
-    match move made {
-        .Err(e) => { shut(raw); fail Failed { why: "cannot run openssl: ${e.kind.message()}" } },
-        .Ok(child) => {
-            let went = try live_through(raw, word, host, road, heads, c.place.url, set, name, desk, root, owner, peer)
-            shut(raw)
-            child.abort()
-            let note = std.text.trim(file_text(std.path.join(desk, "voice.err")) ?? "")
-            let _ = try std.sys.Fs.remove(std.path.join(desk, "voice.err"))
-            match went { .Ok(x) => x, .Err(e) => fail Failed { why: if note.contains("verify error") { "$host is not who it says: ${one_line(note, 200)}" } else { e.why } } }
-        },
-    }
-}
-
-/// Waits for `openssl` to come, and knows it by its word.
-priv fn live_through(door: i32, word: str, host: str, road: str, heads: str, url: str, set: Settings, name: str, desk: str, root: str, owner: i32, peer: std.json.Value) -> str needs { Machine } fails { Failed } {
-    let until = std.sys.Clock.wall().ns + 10_000_000_000
-    while std.sys.Clock.wall().ns < until {
-        let fd = std.os.from_raw(door)
-        let new = try std.sys.Net.accept_nonblocking(fd)
-        let _ = std.os.into_raw(move fd)
-        match move new {
-            .Err(_) => std.sys.Clock.sleep(std.time.millis(5)),
-            .Ok(l) => {
-                let sock = loose(move l)
-                defer shut(sock)
-                let got = std.bytes.Bytes.new()
-                while got.len() < word.len() + 1 && std.sys.Clock.wall().ns < until { match came(sock, mut got) { .Some => {}, .End => break, .Nothing => std.sys.Clock.sleep(std.time.millis(2)) } }
-                if std.text.from_utf8_lossy(got.view_of()) != "$word\n" { continue }
-                return live_on(ws_on(sock, host, road, heads, url)?, set, name, desk, root, owner, peer)?
-            },
-        }
-    }
-    fail Failed { why: "cannot reach $host" }
+    let ws = start_dial(c.place.url, road, heads, desk)?
+    let sock = ws.sock
+    defer shut(sock)
+    live_on(ws, set, name, desk, root, owner, peer)?
 }
 
 /// What a voice remembers of the moment.
