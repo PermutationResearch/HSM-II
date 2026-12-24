@@ -4,6 +4,7 @@ namespace agent
 /// was sent before, or of a word in it. Right or End takes it.
 pub fn Line.ghost(l: Line) -> str {
     if l.text.is_empty() { return l.next_ask.clone() }
+    if l.at == l.text.len() { for a in l.asks { if a.len() > l.text.len() && a.starts_with(l.text) { return a[l.text.len()..a.len()].clone() } } }
     if l.at != l.text.len() || l.text.len() < 2 || l.text.contains("\n") { return "" }
     for k in 0..l.past.len() {
         let p = l.past[l.past.len() - 1 - k].clone()

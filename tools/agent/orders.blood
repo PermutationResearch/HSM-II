@@ -527,6 +527,8 @@ priv fn to_clipboard(text: str) needs { Machine } fails { Failed } {
 /// `/resume`: the chats of this folder, pinned ones first.
 priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let at: u64 = 0
+    // The chat just pinned or unpinned stays the chosen one, wherever it moved.
+    let held: str = ""
     while true {
         let all: Vec<str> = []
         let rows: Vec<str> = []
@@ -537,6 +539,8 @@ priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.St
                 rows.push("${if pinned { "*" } else { " " }} ${n[5..13]}  ${title_of(n)}")
             }
         }
+        for k in 0..all.len() { if all[k] == held { at = k } }
+        held = ""
         let got = choose_one("Go to · Delete deletes, Alt-K pins, Alt-Shift-K unpins ·", rows, "+\x1b[3~\x1bk\x1bK", at) ?? return .Stay
         at = got.at
         let name = all[got.at].clone()
@@ -548,6 +552,7 @@ priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.St
             continue
         }
         let pin = got.key == "\x1bk"
+        held = name.clone()
         if name == t.name { t.kept.pinned = pin; t.settle()? } else {
             let k = kept_of(name)?
             k.pinned = pin

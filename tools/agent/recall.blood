@@ -283,7 +283,14 @@ pub fn memory_work(what: str, name: str, more: str, me: str) -> u8 needs { Machi
     if what == "dictation" { return dictation_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
     if what == "live" { return live_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
     if what == "aloud" { return aloud_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
-    if what == "predict" { if (try next_asks(name, k.root, worker_for(k, me))) is .Err(e) { memory_trouble(k.root, "predict: ${e.why}") }; return 0 }
+    if what == "predict" {
+        // `composer.predictions` asks the model the chat is with, not the small one.
+        let read = try settings(k.root, "")
+        let active = match read { .Ok(s) => s.yes("composer", "predictions"), .Err(_) => false }
+        let who = if active { Worker { engine: k.engine, model: k.model.clone(), url: k.url.clone(), me: me.clone() } } else { worker_for(k, me) }
+        if (try next_asks(name, k.root, who)) is .Err(e) { memory_trouble(k.root, "predict: ${e.why}") }
+        return 0
+    }
     if what == "read" { digest_read(k.root, more, worker_for(k, me))?; return 0 }
     // The question is noted first, so that nothing is lost while others work.
     if what == "decided" { decisions_note(name, std.num.parse_u64(more) ?? 0, k.root, worker_for(k, me)) }

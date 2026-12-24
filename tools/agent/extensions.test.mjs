@@ -1179,6 +1179,7 @@ test("helpers and runs tell of the request, the answer and a retry", async (t) =
   commit(l);
   const chat = await l.pipe("go\n", "--engine", "local", "--helpers", "1");
   assert.equal(chat.code, 0, chat.err + chat.out);
+  // The answer of a helper comes in pieces, as that of a chat does.
   for (const line of [
     "response sub 529",
     "retry sub 1",
