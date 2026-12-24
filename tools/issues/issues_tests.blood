@@ -11,7 +11,9 @@ test "a signature must be right, whole and made with a secret" {
 }
 
 test "an order starts with our call, and may choose a model" {
-    assert order_in("/agent", "/agent: use a flag\n/model opus\nand test it") == .Some(("use a flag\nand test it", "opus"))
+    assert order_in("/agent", "/agent: use a flag\n/model opus\nand test it") is .Some(o) && o.said == "use a flag\nand test it" && o.model == "opus"
+    assert order_in("/agent", "/agent /thinking=High /model gpt\ngo") is .Some(p) && p.said == "go" && p.model == "gpt" && p.think == "high"
+    assert order_in("/agent", "/agent /model is slow") is .Some(q) && q.said == "/model is slow" && q.model.is_empty()
     assert order_in("/agent", "/agents are nice") is .None
     assert order_in("/agent", "please /agent do it") is .None
 }
@@ -27,6 +29,34 @@ test "one thing for each issue at a time, orders first" {
     let b = e.clone(); b.id = "b"; b.made = 2; all.push(b)
     let c = e.clone(); c.id = "c"; c.number = 2; c.made = 3; c.order = true; all.push(c)
     let d = e.clone(); d.id = "d"; d.number = 3; d.after = 99; all.push(d)
-    assert due(all, 5, 10) == ["c", "a"]
-    assert due(all, 1, 10) == ["c"]
+    assert due(all, Settings { parallel: 5 }, 10) == ["c", "a"]
+    assert due(all, Settings { parallel: 1 }, 10) == ["c"]
+}
+
+test "a repository has a limit of its own" {
+    let e = Event { id: "a", kind: "triage", repo: "o/r", number: 1, made: 1 }
+    let b = e.clone(); b.id = "b"; b.number = 2
+    let c = e.clone(); c.id = "c"; c.number = 3; c.repo = "o/x"
+    let s = Settings { parallel: 5, repos: [Repo { name: "o/r", dir: "", parallel: 1 }] }
+    assert due([e, b, c], s, 10) == ["a", "c"]
+}
+
+test "profiles lie under the entry of a repository" {
+    let v = std.json.Value.parse(r#"{"profiles":{"mine":{"profile":"rust","minutes":9,"check":"a"}},"repos":[{"name":"o/r","dir":"d","profile":"mine","check":"b","typo":1}]}"#) ?? std.json.Value.Null
+    let r = parts_of(dig(resolved(v)?, ["repos"]))[0].clone()
+    assert text_at(r, ["check"]) == "b" && number_at(r, ["minutes"]) == 9 && parts_of(dig(r, ["gates"])).len() == 3
+    assert strange(v) == ["o/r: typo"]
+}
+
+test "keys do not get into a text for others" {
+    assert masked("a ghp_0123456789abcdefghij b https://me:pw@host/x and x@y.z") == "a [secret] b https://[secret]@host/x and x@y.z"
+    assert masked("ghp_short https://host/a:b@c") == "ghp_short https://host/a:b@c"
+}
+
+test "gates run only where they fit, and one can be left out" {
+    let r = Repo { name: "o/r", dir: "", check: "last", gates: [Gate { name: "fmt", run: "f", changes: true }, Gate { name: "lint", run: "l", when: ["it's"] }, Gate { name: "test", run: "t", script: "test" }] }
+    assert r.gate_words(true, []) .contains("( f\n)")
+    let w = r.gate_words(false, ["lint"])
+    assert !w.contains("( l\n)") && w.contains("grep -q") && w.contains("( last\n)")
+    assert r.gate_words(false, []).contains("[ -e 'it'\\''s' ]")
 }

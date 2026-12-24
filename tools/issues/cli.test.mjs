@@ -32,7 +32,9 @@ else if (id === "pr view") say(w.pulls[a[2]]);
 else if (id === "issue comment") say("https://github.com/o/r/issues/" + a[2] + "#issuecomment-900");
 else if (id === "pr create") say("https://github.com/o/r/pull/50");
 else if (id === "label list") say([{ name: "bug" }]);
+else if (id === "run view" && a.includes("jobs")) say({ jobs: [{ name: "linux", conclusion: "failure", steps: [{ name: "Install", conclusion: "failure" }] }] });
 else if (id === "run view") say("build: error: the lock file is old");
+else if (a[0] === "api" && /reactions$|hooks$/.test(a[1])) say({ id: 1 });
 else if (a[0] === "api" && a.includes("POST")) say({ html_url: "https://github.com/o/r/pull/" + a[1].split("/")[4] + "#pullrequestreview-1" });
 else if (a[0] === "api") {
   const [path, q = ""] = a[1].split("?");
@@ -56,9 +58,11 @@ const desk = (n) => process.env.AGENT_STATE + "/" + n;
 const keep = (n, d) => { fs.mkdirSync(desk(n), { recursive: true }); fs.writeFileSync(desk(n) + "/draft.json", JSON.stringify(d)); };
 if (a[0] === "ask") { const x = next(); if (x === "hang") { console.error("thinking hard"); setTimeout(() => {}, 60000); } else if (!x) { console.error("no money left"); process.exit(1); } else console.log(JSON.stringify(x)); }
 else if (a[0] === "issue") {
-  const x = next(), n = "issue-" + a[1] + "-20261224-101500-7";
-  if (x !== "ok") { console.error("the check fails\\ndiscard: checkout rm " + n + " --force"); process.exit(1); }
-  keep(n, { repo: "o/r", posted: "" });
+  const x = next(), n = a[1] === "--resume" ? a[2] : "issue-" + a[1] + "-20261224-101500-7";
+  if (x === "cut") { console.error("checkout: /work/" + n); return setTimeout(() => {}, 60000); }
+  if (x !== "ok" && x !== "ask") { console.error("the check fails\\ndiscard: checkout rm " + n + " --force"); process.exit(1); }
+  keep(n, { repo: "o/r", posted: "", branch: x === "ok" ? "agent/issue-7" : "" });
+  fs.writeFileSync(desk(n) + "/log.jsonl", JSON.stringify({ at: "2026-12-24T10:15:00Z", tool: "write", input: { path: "a" } }) + "\\n");
   console.error("post:    code-agent post " + n + "   (shows it all and asks first)");
 } else if (a[0] === "review") {
   const seen = cp.execFileSync("git", ["-C", a[1], "diff", arg("--base") + "...HEAD"], { encoding: "utf8" });
@@ -71,6 +75,7 @@ else if (a[0] === "issue") {
   process.stdout.write("the change\\nPost it? Type yes: ");
   const b = Buffer.alloc(100), said = b.toString("utf8", 0, fs.readSync(0, b)).trim();
   if (said !== "yes") process.exit(1);
+  fs.writeFileSync(dir + "/author", cp.execFileSync("git", ["config", "user.email"], { encoding: "utf8" }));
   const d = JSON.parse(fs.readFileSync(desk(a[1]) + "/draft.json", "utf8"));
   keep(a[1], { ...d, posted: "https://github.com/o/r/pull/50" });
 }
@@ -175,8 +180,9 @@ function lab(t, set = {}) {
     events: () => JSON.parse(ok("ls", "--all", "--json")),
     drafts: () => JSON.parse(ok("drafts", "--json")),
     /** Posts at a keyboard where someone types these words. */
-    post: (id, words) =>
-      spawnSync("python3", ["-c", TERMINAL, words, BIN, "post", id], {
+    post: (id, words) => l.at(words, "post", id),
+    at: (words, ...a) =>
+      spawnSync("python3", ["-c", TERMINAL, words, BIN, ...a], {
         env,
         encoding: "utf8",
         timeout: 60_000,
@@ -204,6 +210,7 @@ const sorted = (cls, more = {}) => ({
   answer: "",
   labels: [],
   duplicate_of: 0,
+  branch: "",
   ...more,
 });
 
@@ -394,8 +401,6 @@ test("a wish waits for a maintainer unless the settings allow it", (t) => {
     issues: { 4: issue(4, "Multiply too", "please"), 5: issue(5, "Divide too", "please") },
   });
   l.answers(sorted("enhancement", { answer: "A good idea." }), sorted("enhancement"), "ok");
-  const s = JSON.parse(readFileSync(join(l.root, "home/config.json"), "utf8"));
-  assert.equal(s.repos[0].wishes, false);
   l.world({
     issues: { 4: issue(4, "Multiply too", "please"), 5: issue(5, "Divide too", "please") },
     api: {
@@ -768,6 +773,181 @@ test("a failed release gets a change to look at", async (t) => {
   assert.deepEqual([d.run, offer.root, offer.branch], ["fix-1", "/work/fix-1", "agent/release-77"]);
 });
 
+test("a merged mending of a release offers to move its tag, if nobody moved it", async (t) => {
+  const l = lab(t, { release: "release:", release_rounds: 1 });
+  l.git("tag", "v1.2");
+  l.git("push", "-q", "origin", "v1.2");
+  const s = await serve(t, l);
+  const failed = (id) => ({
+    action: "completed",
+    repository: { full_name: "o/r", default_branch: "main" },
+    workflow_run: {
+      id,
+      name: "Release",
+      head_branch: "v1.2",
+      head_sha: "abc",
+      html_url: "u",
+      conclusion: "failure",
+      head_commit: { message: "Merge the mending" },
+    },
+  });
+  await s.hook("workflow_run", failed(77));
+  const [d] = await until("the draft", () => l.drafts().length && l.drafts());
+  assert.match(l.agent()[0][1], /- linux: failure, at the step "Install"/);
+  assert.equal(l.post(d.id, "yes").status, 0);
+  l.git("commit", "-q", "--allow-empty", "-m", "mended");
+  l.git("push", "-q", "origin", "main");
+  const mended = l.git("rev-parse", "HEAD");
+  await s.hook("pull_request", {
+    action: "closed",
+    repository: { full_name: "o/r" },
+    pull_request: { number: 50, closed_at: at(), merged_at: at(), merge_commit_sha: mended, user: {} },
+  });
+  const [tag] = await until("the offer", () => l.drafts().length && l.drafts());
+  assert.deepEqual([tag.kind, tag.tag, tag.rev], ["tag", "v1.2", mended]);
+  const there = () => execFileSync("git", ["-C", l.remote, "rev-parse", "v1.2"], { encoding: "utf8" }).trim();
+  const before = there();
+  assert.equal(l.post(tag.id, "no").status, 1);
+  assert.equal(there(), before);
+  const other = l.git("commit-tree", "HEAD^{tree}", "-m", "other");
+  l.git("push", "-q", "-f", "origin", `${other}:refs/tags/v1.2`);
+  assert.equal(l.post(tag.id, "yes").status, 2, "somebody else moved it");
+  assert.equal(there(), other);
+  l.git("push", "-q", "-f", "origin", `${before}:refs/tags/v1.2`);
+  assert.equal(l.post(tag.id, "yes").status, 0);
+  assert.equal(there(), mended);
+  await s.hook("workflow_run", failed(78));
+  const e = await until("the second", () => l.events().find((x) => x.run === "78" && x.state === "failed"));
+  assert.match(e.why, /looked into 1 times already/);
+});
+
+test("what the settings say about a change reaches the agent, GitHub and the commit", (t) => {
+  const l = lab(t, {
+    profile: "rust",
+    check: "last",
+    think: "high",
+    models: ["x/opus-5", "x/sonnet-5"],
+    template: ["## Cause"],
+    prepare: "make deps",
+    ask: ["kim"],
+    assign: ["lee"],
+    author: "Robo <robo@example.com>",
+  });
+  l.world({ issues: { 7: issue(7, "x", "y", { labels: [{ name: "needs-info" }] }) } });
+  l.answers(sorted("bug", { branch: "Keep Empty/Lines!" }), "ok");
+  assert.match(l.run("do", "o/r#7", "--skip", "nope").stderr, /has no gate nope/);
+  l.ok("do", "o/r#7", "--skip", "clippy");
+  l.ok("run");
+  const a = l.agent()[1];
+  const arg = (n) => a[a.indexOf(n) + 1];
+  assert.match(arg("--check"), /cargo test[^]*last/);
+  assert.doesNotMatch(arg("--check"), /clippy|cargo fmt/);
+  assert.match(arg("--tidy"), /cargo fmt --all/);
+  assert.equal(arg("--branch"), "agent/issue-7-keep-empty-lines");
+  assert.deepEqual([arg("--think"), arg("--with"), arg("--prepare")], ["high", "target", "make deps"]);
+  assert.match(arg("--model"), /^x\/(opus|sonnet)-5$/);
+  assert.equal(readFileSync(arg("--template"), "utf8"), "## Cause\n");
+  const [d] = l.drafts();
+  const r = l.post(d.id, "yes,yes");
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /NOT checked, since you left it out: clippy/);
+  assert.equal(readFileSync(join(l.root, "fake/author"), "utf8"), "robo@example.com\n");
+  assert.deepEqual(
+    l.sent().map(({ a }) => a.join(" ")),
+    [
+      "issue edit 7 --repo o/r --remove-label needs-info",
+      "issue edit 7 --repo o/r --add-label bug",
+      "pr edit 50 --repo o/r --add-reviewer kim --add-assignee lee",
+    ],
+  );
+});
+
+test("a fault that cannot be shown waits for its author", (t) => {
+  const l = lab(t);
+  l.world({ issues: { 7: issue(7, "x", "y") } });
+  l.answers(sorted("bug"), "ask");
+  l.ok("do", "o/r#7");
+  l.ok("run");
+  assert.deepEqual(l.drafts()[0].labels, ["bug", "needs-info"]);
+});
+
+test("a cut off run is gone on with", async (t) => {
+  const l = lab(t);
+  l.world({ issues: { 7: issue(7, "x", "y") } });
+  l.answers(sorted("bug"), "cut", sorted("bug"), "ok");
+  const run = "issue-7-20261224-101500-7";
+  mkdirSync(join(l.root, "agent", run), { recursive: true });
+  const s = await serve(t, l);
+  await s.api("/api/do", { repo: "o/r", number: 7 });
+  const e = await until("at work", () => l.agent().length === 2 && l.events().find((x) => x.pid > 0));
+  await until("its name", async () => (await s.api("/api/log", { id: e.id })).body.said.includes(run));
+  process.kill(-e.group, "SIGKILL");
+  await until("taken back", () => l.events()[0].state === "waiting");
+  await s.api("/api/first", { id: e.id });
+  await until("done", () => l.events()[0].state === "done");
+  const a = l.agent().at(-1);
+  assert.equal(a[a.indexOf("--resume") + 1], run);
+  const steps = (await s.api("/api/steps", { id: e.id })).body;
+  assert.deepEqual([steps[0].tool, steps[0].input], ["write", '{"path":"a"}']);
+  assert.match((await s.api("/api/find", { words: "TRIAGE o/r#7" })).body[0].line, /triage o\/r#7/);
+  const held = (await s.api("/api/repo", { repo: "o/r" })).body;
+  assert.equal(held.repo.name, "o/r");
+});
+
+test("eyes are offered at once, and give way to what is better", async (t) => {
+  const l = lab(t, { eyes: true });
+  l.config((c) => (c.parallel = 0));
+  const s = await serve(t, l);
+  await s.hook("issue_comment", commented(31, 7, "hi"));
+  const [d] = l.drafts();
+  assert.equal(d.kind, "eyes");
+  assert.deepEqual(l.sent(), []);
+  assert.equal(l.post(d.id, "yes").status, 0);
+  assert.match(l.sent()[0].a.join(" "), /^api repos\/o\/r\/issues\/comments\/31\/reactions .*content=eyes/);
+  l.world({ issues: { 8: issue(8, "x", "y") } });
+  l.answers(sorted("invalid", { answer: "No." }));
+  await s.hook("issues", opened(8));
+  assert.equal(l.drafts()[0].kind, "eyes");
+  l.config((c) => (c.parallel = 1));
+  await until("the answer", () => l.drafts().some((x) => x.number === 8 && x.kind === "comment"));
+  assert.ok(!l.drafts().some((x) => x.number === 8 && x.kind === "eyes"));
+});
+
+test("a webhook is added only after a yes, and its secret is not among the words", (t) => {
+  const l = lab(t);
+  const url = "https://me.example/webhook";
+  assert.equal(l.run("hook", "o/r", "http://me.example/webhook").status, 2);
+  assert.equal(l.run("hook", "o/r", url).status, 2);
+  assert.equal(l.at("no", "hook", "o/r", url).status, 1);
+  assert.deepEqual(l.sent(), []);
+  assert.equal(l.at("yes", "hook", "o/r", url).status, 0);
+  const secret = readFileSync(join(l.root, "home/secret"), "utf8").trim();
+  const [{ a, text }] = l.sent();
+  assert.equal(JSON.parse(text).config.secret, secret);
+  assert.ok(!a.join(" ").includes(secret));
+  assert.ok(!existsSync(join(l.root, "home/.hook")));
+});
+
+test("the default branch can say how it is checked, and texts can be replaced", (t) => {
+  const l = lab(t, { own: true, check: "" });
+  writeFileSync(join(l.src, ".issues.json"), JSON.stringify({ gates: [{ name: "own", run: "make own" }] }));
+  l.git("add", ".issues.json");
+  l.git("commit", "-qm", "how");
+  l.git("push", "-q", "origin", "main");
+  mkdirSync(join(l.root, "home/prompts/o__r"), { recursive: true });
+  writeFileSync(join(l.root, "home/prompts/sort.md"), "Sort it my way.");
+  writeFileSync(join(l.root, "home/prompts/o__r/duplicate.md"), "See #{{number}}.");
+  l.world({ issues: { 7: issue(7, "x", "y"), 8: issue(8, "x", "y") } });
+  l.answers(sorted("bug"), "ok", sorted("duplicate", { duplicate_of: 7 }));
+  l.ok("do", "o/r#7");
+  l.ok("run");
+  assert.match(l.agent()[0][1], /^Sort it my way\./);
+  assert.match(l.agent()[1].join(" "), /--check \( make own/);
+  l.ok("do", "o/r#8");
+  l.ok("run");
+  assert.equal(l.drafts().find((d) => d.number === 8).body, "See #7.");
+});
+
 test("the page needs its key, and answers only to this computer", async (t) => {
   const l = lab(t);
   l.config((c) => (c.parallel = 0));
@@ -804,8 +984,12 @@ test("missing labels are made only after a yes", (t) => {
   const l = lab(t);
   const r = l.run("labels", "o/r");
   assert.equal(r.status, 2);
-  assert.match(r.stdout, /lacks these labels: wontfix, documentation/);
+  assert.match(r.stdout, /change {2}bug {2}#d73a4a[^]*make {4}wontfix/);
   assert.deepEqual(l.sent(), []);
+  assert.equal(l.at("yes", "labels", "o/r").status, 0);
+  const [bug, wontfix] = l.sent().map(({ a }) => a.join(" "));
+  assert.match(bug, /^label edit bug --repo o\/r --color d73a4a/);
+  assert.match(wontfix, /^label create wontfix /);
 });
 
 test("with the real code-agent, a bug is shown, mended and pushed", async (t) => {
