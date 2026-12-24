@@ -3,7 +3,7 @@ namespace agent
 /// Why something could not be done, for the model or the person to read.
 pub struct Failed { pub why: str }
 
-pub bundle Machine = { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt, Person }
+pub bundle Machine = { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt, Person, Addons }
 
 /// Whether the person wants what is going on to stop. Only a chat has someone
 /// there to ask for it.

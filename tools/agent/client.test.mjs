@@ -209,3 +209,24 @@ print(json.dumps(out))
   assert.equal(tool.content, '{"left": 3}');
   assert.ok(existsSync(l.src));
 });
+
+test("extensions hear a program that drives the chat as they hear a person", async (t) => {
+  const l = await lab(t, [{ say: "fine" }]);
+  const log = join(l.root, "log");
+  const file = join(l.root, "one.mjs");
+  writeFileSync(
+    file,
+    `import { appendFileSync } from "node:fs";
+export default (pi) => {
+  const note = (w) => appendFileSync(${JSON.stringify(log)}, w + "\\n");
+  pi.on("session_start", () => note("start"));
+  pi.on("session_shutdown", () => note("end"));
+  pi.on("input", (e) => e.text === "mine" ? { handled: true } : { text: e.text + " please" });
+};`,
+  );
+  const r = await l.pipe('{"id":1,"say":"mine"}\n{"id":2,"say":"look"}\n', "--json", "-e", file);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(l.asked.length, 1, "the first was dealt with by the extension");
+  assert.match(l.asked[0].body.messages.at(-1).content, /look please/);
+  assert.equal(readFileSync(log, "utf8"), "start\nend\n");
+});

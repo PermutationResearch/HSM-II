@@ -227,6 +227,10 @@ priv enum Command {
         json: bool = false,
         @cli.Command(help: "Serve an editor, over stdio (Agent Client Protocol)")
         acp: bool = false,
+        @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
+        extension: Vec<str> = [],
+        @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
+        flag: Vec<str> = [],
     },
     /// The MCP servers for every chat: list, add, remove, on, off, test, login.
     Mcp {
@@ -672,7 +676,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
         },
-        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
+        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag } => {
             if !worktree.is_empty() && !(resume.is_empty() && from.is_empty() && !restore) { fail Failed { why: "--worktree starts a new chat" } }
             let dir = if worktree.is_empty() { dir.clone() } else { own_copy(dir, worktree, "", [])? }
             let set = settings(std.sys.Fs.resolve(dir)?, profile)?
@@ -681,7 +685,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
             let w = Wish {
                 dir: dir.clone(), restore, resume: if restore { cut_off(std.sys.Fs.resolve(dir)?)? } else if from.is_empty() { resume.clone() } else { fork(meant(std.sys.Fs.resolve(dir)?, from)?)? }, network: network_of(set.word(network, "chat", "network", "none"))?, engine: engine_of(set.word(engine, "chat", "engine", "local"))?,
                 model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: set.word(url, "chat", "url", ""), budget: set.number(budget, "chat", "budget", 5.0), warn: set.number(warn, "chat", "warn", 0.0), minutes: set.number(minutes, "chat", "minutes", 0.0).to_u64(), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
-                servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set,
+                servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set, extensions: extension.clone(), flags: flag.clone(),
             }
             if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
         },
@@ -759,7 +763,7 @@ priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, Person.Nobody, std.os.Libc } { try { stoppable(cli.parse<Cli>(std.os.args())?, me)? } catch {
+    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { stoppable(cli.parse<Cli>(std.os.args())?, me)? } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

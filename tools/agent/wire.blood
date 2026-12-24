@@ -132,7 +132,9 @@ pub fn chat_far(w: Wish, kind: Wire) -> u8 needs { Machine, std.sys.Stdio, std.s
     defer std.sync.Shared.release_atomic(move wanted)
     let folder: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
     defer std.sync.Shared.release_mutex(move folder)
-    provide { Halt.Wire(wanted, mail) } { provide { Person.Wire(kind, folder, mail) } { if kind is .Acp { editor(w, mail)? } else { lines(w, mail)? } } }
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host), Halt.Wire(wanted, mail) } { provide { Person.Wire(kind, folder, mail) } { if kind is .Acp { editor(w, mail)? } else { lines(w, mail)? } } }
 }
 
 /// The next message; none when the other program is gone.
@@ -161,8 +163,10 @@ priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs 
         v.event("chat", t.name, "")?
         if !(asked is .Null) { v.event("reply", "", ",\"id\":${asked.encode()},\"ok\":true,\"data\":null")? }
         asked = .Null
+        t.ext_begin(mut v)?
         let to = Way {}
         while true {
+            t.ext_settle(mut v)?
             let id = std.json.Value.Null
             let text = t.first.clone()
             t.first = ""
@@ -189,6 +193,10 @@ priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs 
                 if !order.is_empty() { text = order } else { match (try t.pictures_of(m)) { .Ok(more) => text.push(more), .Err(e) => { v.event("done", "", ",\"ok\":false,\"cost\":0,\"why\":${std.json.encode(e.why)}${if id is .Null { "" } else { ",\"id\":${id.encode()}" }}")?; continue } } }
             }
             let tag = if id is .Null { "" } else { ",\"id\":${id.encode()}" }
+            match t.ext_input(text, v)? {
+                .Some(new) => { text = new.clone() },
+                .None => { v.event("done", "", ",\"ok\":true,\"cost\":0$tag")?; continue },
+            }
             if text.starts_with("/") && !text.contains("\n") {
                 let at = std.text.find(text, " ") ?? text.len()
                 let had = exchanges(t.name).len()
@@ -212,6 +220,7 @@ priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs 
             v.event("done", v.last, ",\"ok\":${!t.broke},\"cost\":${std.text.fmt_f64_fixed(t.spent - had, 4)}$tag")?
         }
         let bad = t.broke
+        if to.nowhere() { t.ext_over(v)? }
         let _ = t.end_live()
         let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
         t.shop.end_jobs()
@@ -248,11 +257,11 @@ priv fn editor(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs
         let said = match went { .Ok(r) => "\"result\":$r", .Err(e) => "\"error\":{\"code\":-32000,\"message\":${std.json.encode(e.why)}}" }
         std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},$said}\n")?
     }
-    for t in open { t.shop.end_jobs(); let _ = try std.sys.Fs.remove_tree(t.shop.scratch) }
+    for t in open { t.ext_over(View { screen: false, wire: .Acp, session: t.name.clone() })?; t.shop.end_jobs(); let _ = try std.sys.Fs.remove_tree(t.shop.scratch) }
     0
 }
 
-priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Talk>) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Talk>) -> str needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match method {
         "initialize" => "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[]}",
         "session/new" | "session/load" => {
@@ -267,6 +276,8 @@ priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Tal
                 let v = View { screen: false, wire: .Acp, session: name.clone() }
                 for x in exchanges(name) { v.event("text", "› ${x.asked}\n\n${x.said}\n\n", "")? }
             }
+            let v = View { screen: false, wire: .Acp, session: name.clone() }
+            t.ext_begin(mut v)?
             open.push(t)
             "{\"sessionId\":${std.json.encode(name)}}"
         },
@@ -276,7 +287,8 @@ priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Tal
                 if open[k].name != name { continue }
                 let v = View { screen: false, wire: .Acp, session: name.clone() }
                 Person.at(open[k].mind.desk)
-                open[k].turn(prompt_of(dig(p, ["prompt"])), mut v)?
+                let text = open[k].ext_input(prompt_of(dig(p, ["prompt"])), v)? ?? return "{\"stopReason\":\"end_turn\"}"
+                open[k].turn(text, mut v)?
                 if open[k].broke && !Halt.asked() { fail Failed { why: v.trouble.clone() } }
                 return "{\"stopReason\":\"${if open[k].broke { "cancelled" } else { "end_turn" }}\"}"
             }

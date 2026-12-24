@@ -27,16 +27,24 @@ priv fn given<T: std.Json>(name: str, input: str) -> T fails { Failed } {
 /// Does one action, with leave and on the record.
 pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let started = std.sys.Clock.wall()
-    if !s.may_use(name) { fail Failed { why: "there is no tool $name" } }
-    let input = s.hooks("before", name, asked, "")?
+    let desk = s.desk()
+    if !s.may_use(name) || !ext_active(desk, name) { fail Failed { why: "there is no tool $name" } }
+    let input = ext_before(desk, id, name, s.hooks("before", name, asked, "")?)?
     s.permit(name, input)?
     wait_if_paused()?
     let leave = s.ask(id, name, input)?
-    let went = try s.perform(name, input, mut far)
+    let theirs = ext_has_tool(desk, name)
+    if theirs && s.looking { fail Failed { why: "this is plan mode: the tools of extensions are off" } }
+    let went = try { if theirs { ext_tool(desk, id, name, input)? } else { s.perform(name, input, mut far)? } }
     let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
     let picture = said.starts_with(PICTURE)
     let text = if picture { said } else { hidden(said) }
     let bad = went is .Err(_)
+    if !picture {
+        let (said_now, bad_now) = ext_after(desk, id, name, input, text, bad)?
+        text = said_now
+        bad = bad_now
+    }
     let brief = if picture { "[a picture]" } else { text.clone() }
     let took = (std.sys.Clock.wall().ns - started.ns) / 1_000_000
     let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(brief, 2_000))}}\n"

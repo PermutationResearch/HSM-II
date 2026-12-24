@@ -88,6 +88,7 @@ priv const COMMIT: str = "Commit what has changed here. Look at `git status`, `g
 pub enum Then { Stay, Leave, Go { way: Way } }
 
 pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !t.ext_lets(word, rest, v)? { return .Stay }
     match word {
         "/quit" | "/exit" => return .Leave,
         "/help" => t.help(v)?,
@@ -160,6 +161,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "todo.json"))
             t.settle()?
             t.shop.keep_file("forgotten", "${exchanges(t.name).len()}")?
+            let _ = ext_emit(t.mind.desk, "session_switch", "{\"reason\":\"new\"}")?
             // Who has the old link does not see the new talk.
             if t.end_live() {
                 v.feed = ""
@@ -380,10 +382,14 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/trust" => {
             t.offer_servers(true)?
             t.shop.servers = servers_in(t.mind.desk)
+            if ext_trust(t.kept.root)? { Addons.note("sign", ""); return .Go { way: Way { name: t.name.clone() } } }
         },
-        "/pack" | "/marketplace" | "/plugins" => if t.packs(rest, v)? { return .Go { way: Way { name: t.name.clone() } } },
-        "/restart" => return .Go { way: Way { name: t.name.clone() } },
+        "/pack" | "/marketplace" | "/plugins" => if t.packs(rest, v)? { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
+        "/restart" => { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
         _ => {
+            t.ext_note(v.screen, true)
+            let ran = if word == "/shortcut" { ext_command(t.mind.desk, "", "", rest)? } else { ext_command(t.mind.desk, word[1..word.len()], rest, "")? }
+            if ran { t.ext_settle(mut v)?; return .Stay }
             for s in knows_of(t.kept.root).sayings() { if word == "/${s.name}" { t.turn(s.with(rest), mut v)?; t.follow(mut v)?; return .Stay } }
             for s in t.skills {
                 if word == "/${s.name}" { t.turn("${if s.own { "Read the skill ${s.name} with the `skill` tool" } else { "Read ${s.path}" }} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; return .Stay }
@@ -394,8 +400,9 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
     .Stay
 }
 
-pub fn Talk.help(t: Talk, v: View) needs { std.sys.Stdio } fails { Failed } {
+pub fn Talk.help(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     for c in ORDERS { v.say("${padded(c.0, 14)}$DIM${c.1}$OFF\n")? }
+    for c in ext_named(t.mind.desk, "commands") { v.say("${padded("/${text_at(c, "name")}", 14)}$DIM${plain(text_at(c, "about"))}$OFF\n")? }
     v.say("!COMMAND   ${DIM}run a command yourself, such as !git diff$OFF\n@FILE      ${DIM}in a question, gives the model that file, folder or picture$OFF\n")?
     if !t.skills.is_empty() { v.say("/SKILL     ${DIM}work by one of the ${t.skills.len()} skills, such as /${t.skills[0].name}$OFF\n")? }
     v.say("\n${DIM}Ctrl-J or Alt-Enter starts a new line, Up and Down bring back what you sent, Tab\ncompletes. What you send while the model works steers it. Ctrl-C stops it.$OFF\n")?
