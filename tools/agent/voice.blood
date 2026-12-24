@@ -38,12 +38,19 @@ pub fn with_env(line: str, more: [(str, str)]) -> std.sys.Command needs { std.sy
     cmd
 }
 
+/// The microphone of a live call, filtered where the settings ask.
+pub fn live_recorder(set: Settings, rate: u64) -> std.sys.Command needs { Machine } fails { Failed } {
+    if filtered_recorder(set) is .Some(line) { return with_env(line, [("RATE", "$rate")]) }
+    recorder_at(set, rate)?
+}
+
 pub fn recorder_at(set: Settings, rate: u64) -> std.sys.Command needs { Machine } fails { Failed } {
     let line = recording_command(set) ?? fail Failed { why: "nothing here can record: install ffmpeg or sox, or set voice.record to a command that writes 16-bit samples at $$RATE" }
     with_env(line, [("RATE", "$rate")])
 }
 
 pub fn player_at(set: Settings, rate: u64) -> std.sys.Command needs { Machine } fails { Failed } {
+    if speaker_command(set) is .Some(line) { return with_env(line, [("RATE", "$rate")]) }
     let line = playing_command(set) ?? fail Failed { why: "nothing here can play sound: install ffmpeg or sox, or set voice.play to a command that reads 16-bit samples at $$RATE" }
     with_env(line, [("RATE", "$rate")])
 }
@@ -370,7 +377,7 @@ pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) nee
     let pace = std.text.fmt_f64_fixed(speed, 2)
     let rate = "${(175.0 * speed).to_u64()}"
     let own = set.word("", "voice", "say", "")
-    let word = set.word("", "voice", "speaker", "")
+    let word = speaking_model(set)
     let input: str = ""
     let cmd = if !own.is_empty() { with_env(own, [("TEXT_FILE", text.clone()), ("OUT", out.clone()), ("VOICE", who.clone()), ("SPEED", pace)]) } else if word.contains("/") {
         let c = choose(word, "")?
@@ -456,12 +463,13 @@ pub fn to_read_out(text: str) -> str {
 }
 
 /// Reads the answer aloud beside the chat, if the person wants that.
-pub fn Talk.read_out(t: Talk, v: View) needs { Machine } {
+pub fn Talk.read_out(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
     if !(t.said_on ?? t.set.yes("voice", "aloud")) { return }
     // `speech.mode`: `yield` is the last message of the turn alone, `assistant`
     // all of them, and `all` its thoughts as well.
-    let words = to_read_out(if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last } else { v.all_said })
-    if words.is_empty() { return }
+    let plainly = to_read_out(if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last } else { v.all_said })
+    if plainly.is_empty() { return }
+    let words = t.spoken_prose(plainly, v)
     if (try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "aloud"), words)) is .Ok(_) { memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"]) }
 }
 

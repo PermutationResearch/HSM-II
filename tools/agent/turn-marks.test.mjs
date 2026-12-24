@@ -109,3 +109,15 @@ test("display.toolActivity hidden shows no card of a call", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.doesNotMatch(r.out, /● bash/);
 });
+
+test("display.cacheMissMarker says when a request found nothing cached", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two", cached: 0 }]);
+  config(l, { display: { cacheMissMarker: true } });
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["one", "again\r", 0.8],
+    ["two", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /prompt cache missed/);
+});

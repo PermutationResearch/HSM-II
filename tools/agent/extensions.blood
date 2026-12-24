@@ -304,7 +304,10 @@ priv fn ext_ask(desk: str, body: str, most_ms: i64) -> Option<std.json.Value> ne
 /// Tells the modules that listen for `name`; what they want of it, or null.
 pub fn ext_emit(desk: str, name: str, event: str) -> std.json.Value needs { Machine } fails { Failed } {
     if !ext_hears(desk, name) { return std.json.Value.Null }
-    let got = ext_ask(desk, "\"type\":\"event\",\"name\":\"$name\",\"event\":$event", budget_ms() + 10_000)?
+    // A guard may be given longer than the rest, and is waited for as long.
+    let asked = (std.num.parse_u64(Addons.noted("tool_call_ms")) ?? 0).to_i64()
+    let most: i64 = if name == "tool_call" { std.num.max(asked, budget_ms()) } else { budget_ms() }
+    let got = ext_ask(desk, "\"type\":\"event\",\"name\":\"$name\",\"event\":$event", most + 10_000)?
     match got {
         .Some(v) => v.clone(),
         .None => {
@@ -488,10 +491,22 @@ priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine }
 
 /// Every module to load: `-e`, the settings, the person's folder, their packs,
 /// and the project's if they trust it.
-/// The names of `disabledExtensions`, for the host to leave out.
+/// `extensionHandlers.toolCallTimeoutMs`: how long a `tool_call` handler may
+/// work; the usual budget where it says nothing that can be.
+priv fn tool_call_ms(root: str) -> i64 needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let n = settings(root, "")?.number(-1.0, "extensionHandlers", "toolCallTimeoutMs", 0.0)
+    if n >= 1.0 { n.to_i64() } else { budget_ms() }
+}
+
+/// The names of `disabledExtensions`, for the host to leave out; one that
+/// `enabledExtensions` names stays.
 priv fn names_off(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let set = settings(root, "")?
+    let kept = set.list("chat", "enabledExtensions")
     let out: Vec<str> = []
-    for e in settings(root, "")?.list("chat", "disabledExtensions") { out.push(std.json.encode(std.text.replace(e, "extension-module:", ""))) }
+    for e in set.list("chat", "disabledExtensions") {
+        if !one_of(kept, e) { out.push(std.json.encode(std.text.replace(e, "extension-module:", ""))) }
+    }
     "[${std.text.join(out, ",")}]"
 }
 
@@ -587,7 +602,9 @@ priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: b
     // Before they load, so that `ctx` answers from the start.
     if desk_file(desk, "ext-state.json").is_empty() { put_desk(desk, "ext-state.json", "{\"cwd\":${std.json.encode(root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":true}") }
     let who = if agent.is_empty() { "" } else { ",\"agent\":{\"kind\":\"sub\",\"id\":${std.json.encode(agent)},\"name\":${std.json.encode(agent)},\"depth\":1}" }
-    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)}", budget_ms() + 15_000)?
+    let guard_ms = tool_call_ms(root)?
+    Addons.note("tool_call_ms", "$guard_ms")
+    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)},\"toolCallMs\":$guard_ms", budget_ms() + 15_000)?
     let reg = match got { .Some(v) => v.encode(), .None => fail Failed { why: "the extensions did not load" } }
     put_desk(desk, "ext.json", reg)
     Addons.note("providers", dig(std.json.Value.parse(reg) ?? std.json.Value.Null, ["providers"]).encode())

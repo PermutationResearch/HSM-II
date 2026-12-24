@@ -1,0 +1,88 @@
+namespace agent
+
+// `tui.renderSvg` and `tui.renderEmbeds`: the model is told that the terminal
+// shows pictures, and what it gives is drawn under its answer. Only what is on
+// this machine, inside the checkout, is read; nothing is fetched.
+
+priv const EMBED_MOST: u64 = 4_194_304
+
+priv fn embeds_wanted(s: Settings, key: str) -> bool needs { std.sys.Fs } {
+    match s.value("tui", key) { .Some(v) => v.as_bool() ?? true, .None => true }
+}
+
+/// What the model is told at the start of a chat on a terminal with pictures.
+pub fn picture_invitations(s: Settings) -> str needs { Machine } {
+    if graphics_kind().is_empty() || !picture_look(s, "").on { return "" }
+    let out: str = ""
+    if embeds_wanted(s, "renderSvg") { out.push("\n\n[This terminal shows pictures. Where a diagram or chart helps, give it as SVG in a ```svg block and it is drawn.]") }
+    if embeds_wanted(s, "renderEmbeds") { out.push("\n\n[To show a picture file of this checkout, write <img src=\"PATH\"> on a line of its own.]") }
+    out
+}
+
+/// An SVG that reaches for nothing outside itself.
+priv fn closed_svg(text: str) -> bool {
+    let low = std.text.lower(text)
+    for bad in ["<!doctype", "<!entity", "<?xml-stylesheet", "@import", "file:", "http:/", "https:/"] {
+        // The names of the namespaces are addresses, and are never fetched.
+        if std.text.replace(low, "http://www.w3.org/", "").contains(bad) { return false }
+    }
+    for opening in ["href=\"", "href='", "url("] {
+        let parts = std.text.split(low, opening)
+        for k in 1..parts.len() {
+            let to = std.text.trim_matches(std.text.trim_matches(parts[k].clone(), "\""), "'")
+            if !to.starts_with("#") && !to.starts_with("data:image/png") { return false }
+        }
+    }
+    true
+}
+
+/// The path of `<img src="…">` or `![…](…)` on a line.
+priv fn picture_named(line: str) -> Option<str> {
+    let t = std.text.trim(line)
+    if t.starts_with("<img ") {
+        let parts = std.text.split(t, "src=\"")
+        if parts.len() < 2 { return .None }
+        return .Some(std.text.split(parts[1], "\"")[0].clone())
+    }
+    if t.starts_with("![") && t.ends_with(")") {
+        let parts = std.text.split(t, "](")
+        if parts.len() == 2 { return .Some(parts[1][0..parts[1].len() - 1].clone()) }
+    }
+    .None
+}
+
+/// Draws the SVG blocks and local pictures of the answer just given.
+pub fn View.show_embeds(mut v: View, s: Settings, root: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.screen || !(v.wire is .None) || graphics_kind().is_empty() || !v.gallery.on { return }
+    let svg = embeds_wanted(s, "renderSvg")
+    let images = embeds_wanted(s, "renderEmbeds")
+    let block: Option<str> = .None
+    for line in std.text.lines(v.last) {
+        let t = std.text.trim(line)
+        match block {
+            .Some(b) => if t.starts_with("```") {
+                let whole = b.clone()
+                block = .None
+                if svg && whole.len() < EMBED_MOST && closed_svg(whole) { v.show_picture("image/svg+xml", std.enc.base64_str(whole, .Standard))? }
+            } else {
+                block = .Some("$b$line\n")
+            },
+            .None => if t == "```svg" {
+                block = .Some("")
+            } else if images && picture_named(t) is .Some(path) {
+                v.show_file(root, path)?
+            },
+        }
+    }
+}
+
+priv fn View.show_file(mut v: View, root: str, path: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let kind: str = if path.ends_with(".png") { "image/png" } else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" } else if path.ends_with(".gif") { "image/gif" } else { "" }
+    if kind.is_empty() || path.contains("://") { return }
+    // Where the path leads in the end, so no link or `..` leads out.
+    let at: str = std.sys.Fs.resolve(if path.starts_with("/") { path.clone() } else { std.path.join(root, path) }) ?? return
+    let home: str = std.sys.Fs.resolve(root) ?? return
+    if !at.starts_with("$home/") { return }
+    let bytes = std.sys.Fs.read(at) ?? return
+    if bytes.len() < EMBED_MOST { v.show_picture(kind, std.enc.base64_str(bytes, .Standard))? }
+}
