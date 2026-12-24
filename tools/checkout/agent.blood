@@ -95,12 +95,16 @@ struct Agent {
     pub ports: Map<str, u16>
     /// Where a member is reached without the relay.
     pub direct: Map<str, str>
+    /// Members a direct way could not be punched to, and until when not to try.
+    pub closed: Map<str, i64>
     /// The list the doors were last made for.
     pub seen: str
 }
 
-priv fn Agent.dial_relay(a: Agent, line: str) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
-    let fd = std.sys.Net.connect(address(a.me.relay)?, .None)?
+priv fn Agent.dial_relay(a: Agent, line: str) -> std.os.Fd needs { Disk, std.os.Libc } fails { Refused, std.sys.IoError } {
+    let relay = address(a.me.relay)?
+    let got = try dial_shared(relay)
+    let fd = match got { .Ok(fd) => fd, .Err(e) => fail std.sys.io(std.sys.IoKind.Other(e.code), "relay") }
     let sent = try std.sys.Net.send(fd, "$line\n")
     if sent is .Err(e) {
         std.sys.Net.close_quiet(move fd)
@@ -161,7 +165,7 @@ priv fn Places.doors(p: Places, mut a: Agent, mut poll: std.sys.Poller) needs { 
 
 /// A connection to a member: to the address it gave, and if it gave none or
 /// does not answer there, by the relay.
-priv fn Agent.reach(a: Agent, name: str) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
+priv fn Agent.reach(mut a: Agent, name: str) -> std.os.Fd needs { Disk, std.os.Libc, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if a.direct.get_view(name) is .Some(at) {
         let got = try std.sys.Net.connect(address(at.to_owned())?, .Some(std.os.Timespec { sec: 1, nsec: 0 }))
         match got {
@@ -170,7 +174,39 @@ priv fn Agent.reach(a: Agent, name: str) -> std.os.Fd needs { Disk } fails { Ref
         }
     }
     if a.me.relay == OFF { fail Refused { why: "$name gave no address, and there is no relay" } }
-    a.dial_relay("dial ${a.me.id} $name")?
+    if (a.closed.lookup(name) ?? 0) > std.sys.Clock.wall().ns { return a.dial_relay("dial ${a.me.id} $name")? }
+    a.meet(name)?
+}
+
+/// Asks the relay where `name` is and tries to reach it directly; if that does
+/// not work, what passes goes through the relay, on the same connection.
+priv fn Agent.meet(mut a: Agent, name: str) -> std.os.Fd needs { Disk, std.os.Libc, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let raw = std.os.into_raw(a.dial_relay("punch ${a.me.id} $name")?)
+    let told = line_from(raw, 5000) ?? ""
+    if !told.starts_with("at ") {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        return a.dial_relay("dial ${a.me.id} $name")?
+    }
+    let got = punch_from(raw, told[3..told.len()].clone())
+    let fd = std.os.from_raw(raw)
+    match got {
+        .Some(direct) => {
+            let _ = try std.sys.Net.send(fd, "direct\n")
+            std.sys.Net.close_quiet(move fd)
+            std.sys.Stdio.eprintln("reached $name directly")
+            direct
+        },
+        .None => {
+            a.closed.insert(name.clone(), std.sys.Clock.wall().ns + 600_000_000_000)
+            let sent = try std.sys.Net.send(fd, "relay\n")
+            if sent is .Err(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail e.clone()
+            }
+            std.sys.Stdio.eprintln("reaching $name through the relay")
+            fd
+        },
+    }
 }
 
 /// Someone here connected to a member's door.
@@ -193,18 +229,61 @@ priv fn Agent.outward(mut a: Agent, door: i32, mut poll: std.sys.Poller) needs {
 }
 
 /// Something came from the relay on a waiting connection.
-priv fn Agent.inward(mut a: Agent, fd: i32, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll, std.sys.Stdio } {
+priv fn Agent.inward(mut a: Agent, fd: i32, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
     let line = a.waiting.shift_remove(fd) ?? return
     let state = take(fd, mut line)
     if !state.0 || state.1 { drop_side(fd, mut poll, mut a.sides); return }
-    if line.len() < 3 { a.waiting.insert(fd, line); return }
-    // `go`: somebody dialled. What follows is theirs.
-    line.consume(3)
+    let end: Option<u64> = .None
+    for k in 0..line.len() { if line.view_of()[k] == '\n' { end = .Some(k); break } }
+    let .Some(k) = end else {
+        if line.len() > 128 { drop_side(fd, mut poll, mut a.sides) } else { a.waiting.insert(fd, line) }
+        return
+    }
+    // `go`, or `go ADDRESS:PORT` to try there first: somebody dialled.
+    let said = std.text.from_utf8_slice(line.view_of()[0..k]) catch { std.Malformed { .. } => "" }
+    line.consume(k + 1)
+    if said.starts_with("go ") { a.answer_punch(fd, said[3..said.len()].clone(), mut line, mut poll) }
+    else if said == "go" { a.let_in(fd, line, mut poll) }
+    else { drop_side(fd, mut poll, mut a.sides) }
+}
+
+/// Joins a connection from another member to our `sshd`. `early` is what it
+/// sent already.
+priv fn Agent.let_in(mut a: Agent, fd: i32, early: std.bytes.Bytes, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll, std.sys.Stdio } {
     let got: Option<()> = try {
         let inner = adopt(std.sys.Net.connect(loopback(a.sshd_port), .None)?, mut poll, mut a.sides)?
-        join_sides(fd, inner, line, mut poll, mut a.sides)?
+        join_sides(fd, inner, early, mut poll, mut a.sides)?
     }
     if got is .None { std.sys.Stdio.eprintln("our sshd did not answer"); drop_side(fd, mut poll, mut a.sides) }
+}
+
+/// The other side of `meet`: connects to where the dialler was seen, then does
+/// what the dialler says came of it.
+priv fn Agent.answer_punch(mut a: Agent, fd: i32, at: str, mut early: std.bytes.Bytes, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
+    let direct = punch_from(fd, at)
+    // The word may be here already.
+    let word: str = ""
+    let seen: str = early.view_of().to_str() catch { std.Malformed { .. } => "" }
+    if seen.contains("\n") {
+        word = std.text.split(seen, "\n")[0].clone()
+        early.consume(word.len() + 1)
+    } else {
+        word = "$seen${line_from(fd, 5000) ?? ""}"
+        early.consume(early.len())
+    }
+    match direct {
+        .Some(found) => {
+            if word == "direct" {
+                drop_side(fd, mut poll, mut a.sides)
+                let adopted: Option<i32> = try adopt(move found, mut poll, mut a.sides)
+                if adopted is .Some(outer) { a.let_in(outer, std.bytes.Bytes.new(), mut poll) }
+                return
+            }
+            std.sys.Net.close_quiet(move found)
+        },
+        .None => {},
+    }
+    if word == "relay" { a.let_in(fd, early, mut poll) } else { drop_side(fd, mut poll, mut a.sides) }
 }
 
 /// `checkout mesh run`: serves until told to stop.
@@ -225,7 +304,7 @@ pub fn Places.mesh_run(p: Places) needs { Disk, std.sys.Poll, std.sys.Stdio } fa
     defer { let _ = try std.sys.Poll.close(mut poll) }
     let door: u64 = 1000000001
     std.sys.Poll.register_fd(mut poll, control_fd, std.sys.Token { raw: door }, std.sys.Interest.of(.Readable))?
-    let a = Agent { me: me.clone(), sshd_port: port, sides: Map.new(), waiting: Map.new(), doors: Map.new(), ports: Map.new(), seen: "", direct: Map.new() }
+    let a = Agent { me: me.clone(), sshd_port: port, sides: Map.new(), waiting: Map.new(), doors: Map.new(), ports: Map.new(), seen: "", direct: Map.new(), closed: Map.new() }
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let asked: i64 = 0
     let running = true

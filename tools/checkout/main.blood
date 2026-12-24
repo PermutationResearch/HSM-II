@@ -30,17 +30,38 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
         return 0
     }
+    if c.command is .Help { verb } {
+        let cmd = std.sys.command(program()?)
+        if verb is .Some(name) {
+            if name.starts_with("-") { fail Refused { why: "not a verb: $name" } }
+            std.sys.arg(mut cmd, name.clone())
+        }
+        std.sys.arg(mut cmd, "--help")
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let done = std.sys.Process.run_status(cmd)?
+        return if done.status is .Code(code) && code == 0 { 0 } else { 2 }
+    }
     // Git runs this from inside a server that is waiting for its answer, so it
     // must not ask the server anything.
     if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
     let p = places(c.mount, c.state)?
     // What the server holds of small writes has to be in the folders before
     // anything here reads them.
-    if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) { let _ = p.control("flush") }
+    if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) && p.control("flush") is .None {
+        // It died: what is mounted would answer nothing until it is back.
+        if !(c.command is .Stop) { p.revive()? }
+    }
     match c.command {
-        .Version => {},
+        .Version | .Help { .. } => {},
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory } => {
+        .Serve { action, memory, write_memory, listen, allow, proto } => {
+            if proto is .Some(chosen) { p.default_proto(chosen)? }
+            if listen is .Some(at) {
+                if action != "start" && action != "restart" && action != "run" { fail Refused { why: "--listen goes with serve start or restart" } }
+                p.listen = at.clone()
+                p.allow = std.text.join(allow, ",")
+            } else if !allow.is_empty() { fail Refused { why: "--allow goes with --listen" } }
             let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
             if write_memory is .Some(m) { p.write_memory = size_of(m)? }
             return p.serve_command(action, limit, c.json)?
@@ -49,10 +70,19 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Start => { return p.serve_command("start", p.memory, c.json)? },
         .Stop => { return p.serve_command("stop", p.memory, c.json)? },
         .Restart => { return p.serve_command("restart", p.memory, c.json)? },
-        .Ctl { op, arg } => say(p.ctl(op, arg)?)?,
+        .Ctl { op, arg } => {
+            // The four requests of this server take a word; all else is JSON.
+            let plain = (op == "status" || op == "limit" || op == "drop" || op == "stop") && !(arg is .Some(a) && a.starts_with("{"))
+            if plain { say(p.ctl(op, arg)?)? } else {
+                let done = p.admin(op, arg ?? "{}")?
+                say(done.0)?
+                return done.1
+            }
+        },
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
         .Smb { what, listen } => p.smb(what, listen)?,
         .Unmount { dir } => p.unmount(dir)?,
+        .Ticket { what } => say(p.client_command(what)?)?,
         .Subscribe => p.subscribe()?,
         .Share { checkout, to, rw } => {
             let _ = p.record(checkout)?
@@ -95,7 +125,11 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .LinkPipe { .. } => {},
         .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
         .Fill { name } => p.fetch_rest(name)?,
-        .Receive { name, source, socket, tree, listing } => p.receive(name, source, socket, tree, listing)?,
+        .Receive { name, source, socket, tree, listing, url, commit } => {
+            let upstream: Option<(str, str)> = if url is .Some(u) && commit is .Some(id) { .Some((u.clone(), id.clone())) } else { .None }
+            p.receive(name, source, socket, tree, listing, upstream)?
+        },
+        .Warm { name, url, commit } => p.warm(name, url, commit)?,
         .Tree { name } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?

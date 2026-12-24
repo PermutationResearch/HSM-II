@@ -7,6 +7,10 @@ pub struct Places {
     pub memory: u64
     /// Most bytes of small writes it holds before writing them; 0 holds none.
     pub write_memory: u64
+    /// Where the server answers other machines too; empty is nowhere.
+    pub listen: str
+    /// The addresses of those machines, with commas between.
+    pub allow: str
 }
 
 /// Where checkouts and our records are kept. An option wins over the
@@ -19,6 +23,8 @@ pub fn places(mount: Option<str>, records: Option<str>) -> Places needs { Disk }
     let memory = match env_or("CHECKOUTS_MEMORY", set.memory) { .Some(text) => size_of(text)?, .None => 268435456 }
     let write_memory = match env_or("CHECKOUTS_WRITE_MEMORY", set.write_memory) { .Some(text) => size_of(text)?, .None => 0 }
     let p = Places {
+        listen: "",
+        allow: "",
         write_memory,
         memory,
         work: match mount { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_DIR") ?? set.mount ?? std.path.join(home, "agent-checkouts") },
@@ -26,7 +32,7 @@ pub fn places(mount: Option<str>, records: Option<str>) -> Places needs { Disk }
     }
     folder(p.work)?
     folder(p.state)?
-    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)?, memory, write_memory } } catch {
+    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)?, memory, write_memory, listen: "", allow: "" } } catch {
         std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${p.work}: ${kind.message()}" },
     }
 }

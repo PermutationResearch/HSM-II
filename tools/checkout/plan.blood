@@ -21,7 +21,7 @@ priv struct Plan {
     upstream: Option<str>
     cache: Vec<PlanCache>
     local: Vec<str>
-    /// Changes when the rules or what the caches are declared to be change.
+    /// `ovnfs`'s lock hash: of the rules, the declared caches and `env`.
     lock: str
 }
 
@@ -42,7 +42,7 @@ priv fn PlanSet.add(mut s: PlanSet, path: str, bytes: u64) {
 /// A package or build folder: how to make it again, and what decides what is
 /// in it.
 @derive(std.Json)
-priv struct PlanCache {
+pub struct PlanCache {
     root: str
     rebuild: str
     key: Vec<str>
@@ -94,7 +94,7 @@ pub fn Places.plan(p: Places, within: str, given: Vec<str>, on: str, json: bool)
         if found.ends_with("/") && (is_cache(path) || declared.contains(path)) { plan.rebuild.push(path.clone()) } else { plan.leave.push(path.clone()) }
     }
     for root in plan.rebuild { plan.cache.push(cache_of(dir, root, declared)?) }
-    plan.lock = lock_of(rules, plan.cache)
+    plan.lock = lock_of(dir, rules)?
     if json { say(std.json.encode(plan))? } else {
         say("send     ${plan.files} files, ${plan.bytes} bytes")?
         match plan.upstream {
@@ -118,6 +118,8 @@ pub fn Places.plan(p: Places, within: str, given: Vec<str>, on: str, json: bool)
 /// The files that the upstream of the current branch has just as they are.
 priv struct Upstream {
     name: str
+    /// The last commit both sides have.
+    commit: str
     same: Map<str, bool>
 }
 
@@ -130,11 +132,33 @@ priv fn upstream_of(dir: str) -> Option<Upstream> needs { Disk } fails { Refused
     let same: Map<str, bool> = Map.new()
     for path in items(ask(dir, ["ls-tree", "-r", "-z", "--name-only", fetched.clone()])? ?? "") { same.insert(path.clone(), true) }
     for path in items(ask(dir, ["diff", "--name-only", "-z", "--relative", fetched.clone(), "--"])? ?? "") { let _ = same.remove(path) }
-    .Some(Upstream { name, same })
+    .Some(Upstream { name, commit: fetched, same })
+}
+
+/// An address without the name and password some carry in an `https` one.
+priv fn without_login(url: str) -> str {
+    for scheme in ["https://", "http://"] {
+        if !url.starts_with(scheme) { continue }
+        let rest = url[scheme.len()..url.len()].clone()
+        let host = std.text.split(rest, "/")[0].clone()
+        let parts = std.text.split(host, "@")
+        return "$scheme${parts[parts.len() - 1]}${rest[host.len()..rest.len()]}"
+    }
+    url.clone()
+}
+
+/// Where another machine can get what the upstream has too: its address, and
+/// the commit to ask for.
+pub fn upstream_source(dir: str) -> Option<(str, str)> needs { Disk } fails { Refused } {
+    let found = upstream_of(dir)? ?? return .None
+    let remote = std.text.split(found.name, "/")[0].clone()
+    let url = std.text.trim(ask(dir, ["remote", "get-url", "--", remote])? ?? return .None)
+    if url.is_empty() || url.starts_with("-") { return .None }
+    .Some((without_login(url), found.commit.clone()))
 }
 
 /// The `cache:` blocks of `~/.o2/ovnfs.yml`, then of the project's, which wins.
-priv fn declared_caches(dir: str) -> Map<str, PlanCache> needs { Disk } fails { Refused } {
+pub fn declared_caches(dir: str) -> Map<str, PlanCache> needs { Disk } fails { Refused } {
     let out: Map<str, PlanCache> = Map.new()
     let home = std.sys.Env.var("HOME") ?? ""
     for file in [std.path.join(home, ".o2/ovnfs.yml"), std.path.join(dir, ".o2/ovnfs.yml")] {
@@ -176,7 +200,7 @@ priv fn declared_caches(dir: str) -> Map<str, PlanCache> needs { Disk } fails { 
     out
 }
 
-priv fn unquoted(text: str) -> str { std.text.trim_matches(std.text.trim(text), "\"'") }
+pub fn unquoted(text: str) -> str { std.text.trim_matches(std.text.trim(text), "\"'") }
 
 /// What package managers write down of what they installed.
 priv const LOCKFILES: [str; 8] = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "uv.lock", "poetry.lock"]
@@ -208,11 +232,4 @@ priv fn cache_of(dir: str, root: str, declared: Map<str, PlanCache>) -> PlanCach
     }
     c.key_hash = "sha256:${hex(std.crypto.sha256(all.view_of())[0..32])}"
     c
-}
-
-priv fn lock_of(rules: Vec<Rule>, caches: Vec<PlanCache>) -> str {
-    let all = std.bytes.Bytes.new()
-    for r in rules { all.push_str("${r.class} ${r.pattern}\n") }
-    for c in caches { all.push_str(std.json.encode(c)); all.push_str("\n") }
-    "sha256:${hex(std.crypto.sha256(all.view_of())[0..32])}"
 }
