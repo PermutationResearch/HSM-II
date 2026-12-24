@@ -1,0 +1,148 @@
+namespace checkout
+
+// Linked machines: those whose checkouts can be listed and opened here. They
+// are reached with `ssh` and have `checkout` on their PATH. Opening one copies
+// no file: Git fetches each blob from there when it is first read.
+
+priv fn Places.links_file(p: Places) -> str { std.path.join(p.state, "links") }
+
+/// A linked machine and where `checkout` is on it.
+pub struct Link { pub host: str, pub program: str }
+
+pub fn Places.links(p: Places) -> Vec<Link> needs { Disk } fails { Refused } {
+    let file = p.links_file()
+    if kind_of(file) is .None { return [] }
+    let out: Vec<Link> = []
+    for line in std.text.lines(read(file)?) {
+        // `host`, a tab, the program.
+        let parts = std.text.split(line, "\t")
+        if parts.len() == 2 { out.push(Link { host: parts[0].clone(), program: parts[1].clone() }) }
+    }
+    out
+}
+
+priv fn Places.save_links(p: Places, links: Vec<Link>) needs { Disk } fails { Refused } {
+    write(p.links_file(), std.text.join(["${l.host}\t${l.program}\n" for l in links], ""))?
+}
+
+priv fn Places.link_of(p: Places, host: str) -> Option<Link> needs { Disk } fails { Refused } {
+    for l in p.links()? { if l.host == host { return .Some(l.clone()) } }
+    // A member of the mesh needs no linking.
+    for m in p.members()? { if m.name == host && p.me()?.is_some() { return .Some(Link { host: host.clone(), program: "checkout" }) } }
+    .None
+}
+
+/// What a command prints on the other machine.
+pub fn Places.answer(p: Places, host: str, script: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let file = std.path.join(p.state, "answer")
+    p.there(host, script, "/dev/null", file)?
+    let text = read(file)?
+    std.sys.Fs.remove(file)?
+    text
+}
+
+@derive(std.Json)
+priv struct Theirs { checkouts: Vec<Listed> }
+
+priv fn Places.there_now(p: Places, host: str, program: str) -> Vec<Listed> needs { Disk } fails { Refused, std.sys.IoError } {
+    let found = try std.json.decode<Theirs>(p.answer(host, "${quote(program)} --json ls")?)
+    match found { .Ok(t) => t.checkouts.clone(), .Err(_) => fail Refused { why: "$host did not answer as `checkout` does" } }
+}
+
+/// `checkout link [HOST]`: links a machine, or lists those linked and what
+/// they have open.
+pub fn Places.link(p: Places, host: Option<str>, program: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let links = p.links()?
+    if host is .Some(h) {
+        check_host(h)?
+        let _ = p.there_now(h, program)?
+        let kept = [Link { host: l.host.clone(), program: l.program.clone() } for l in links if l.host != h]
+        kept.push(Link { host: h.clone(), program: program.clone() })
+        p.save_links(kept)?
+        say("linked $h")?
+        return
+    }
+    for l in links {
+        say(l.host.clone())?
+        // One that is away must not hide the others.
+        try {
+            for c in p.there_now(l.host, l.program)? { say("  ${l.host}:${c.name}  ${if c.dirty { "changed" } else { "unchanged" }}  ${c.source}")? }
+        } catch {
+            Refused { why, .. } => say("  cannot be reached: $why")?,
+            e => fail e,
+        }
+    }
+}
+
+pub fn Places.unlink(p: Places, host: str) needs { Disk } fails { Refused } {
+    if p.link_of(host)? is .None { fail Refused { why: "$host is not linked", exit: 1 } }
+    p.save_links([Link { host: l.host.clone(), program: l.program.clone() } for l in p.links()? if l.host != host])?
+}
+
+/// The linked machine and checkout that `HOST:NAME` means, if it means one.
+pub fn Places.linked(p: Places, given: str) -> Option<(str, str)> needs { Disk } fails { Refused } {
+    let parts = std.text.split(given, ":")
+    if parts.len() != 2 || !is_name(parts[1]) || p.link_of(parts[0])? is .None { return .None }
+    .Some((parts[0].clone(), parts[1].clone()))
+}
+
+/// Git asks the other side for single blobs later, which it must allow.
+priv const UPLOAD: str = "git -c uploadpack.allowFilter=true -c uploadpack.allowAnySHA1InWant=true upload-pack"
+
+/// Where the listing of a tree from elsewhere is kept: it has the sizes, which
+/// Git cannot tell without fetching every file.
+pub fn Places.listing_file(p: Places, name: str) -> str { std.path.join(std.path.join(p.state, name), "listing") }
+
+/// Opens a lazy checkout of a checkout on a linked machine.
+pub fn Places.open_linked(p: Places, host: str, theirs: str, name: Option<str>) -> Record needs { Disk } fails { Refused, std.sys.IoError } {
+    let program = (p.link_of(host)? ?? fail Refused { why: "$host is not linked", exit: 1 }).program.clone()
+    let found = [l.clone() for l in p.there_now(host, program)? if l.name == theirs]
+    if found.is_empty() { fail Refused { why: "$host has no checkout $theirs", exit: 1 } }
+    let there_path = found[0].path.clone()
+    let tree_line = std.text.trim(p.answer(host, "${quote(program)} tree $theirs")?)
+    let cut = std.text.split(tree_line, " ")
+    if cut.len() < 2 { fail Refused { why: "$host did not say where the tree of $theirs is" } }
+    let tree = cut[cut.len() - 1].clone()
+    let their_store = tree_line[0..tree_line.len() - tree.len() - 1].clone()
+    let q = quote(their_store)
+    let git = "git --git-dir=$q"
+    // Fetch takes commits, so the tree gets one.
+    p.there(host, "set -e; c=$$($git -c user.name=checkout -c user.email=checkout@localhost commit-tree $tree -m linked); $git update-ref refs/linked \"$$c\"")?
+
+    let local = match name { .Some(n) => n.clone(), .None => p.unused(theirs)? }
+    if !is_name(local) { fail Refused { why: "a name has letters, digits, dots, dashes and underscores: $local" } }
+    let record = Record { name: local.clone(), path: std.path.join(p.work, local), source: "$host:$theirs", base: tree.clone(), below: tree.clone(), lazy: true, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    record.remotes = [Remote { host: host.clone(), path: there_path, tree: tree.clone() }]
+    let own = std.path.join(p.state, local)
+    if kind_of(own) is .Some(_) || kind_of(record.path) is .Some(_) { fail Refused { why: "there is a checkout $local already", exit: 1 } }
+    std.sys.Fs.create_dir_mode(own, 448)?
+    try {
+        p.there(host, "$git ls-tree -r -t -l -z --full-tree $tree", "/dev/null", p.listing_file(local))?
+        let upper = p.upper(local)
+        folder(upper)?
+        let store = p.store(local)
+        if ask(upper, ["init", "-q", "--bare", "--template=", store.clone()])? is .None { fail Refused { why: "git init failed in $store" } }
+        prepare(store, "", "._*\n")?
+        let repo = Repo { store: store.clone(), tree: upper.clone() }
+        repo.git(["config", "core.repositoryformatversion", "1"])?
+        repo.git(["config", "extensions.partialClone", "linked"])?
+        repo.git(["config", "remote.linked.url", "$host:$their_store"])?
+        let config = p.through(host)?
+        if !config.is_empty() { repo.git(["config", "core.sshCommand", "ssh -F ${quote(config)}"])? }
+        repo.git(["config", "remote.linked.promisor", "true"])?
+        repo.git(["config", "remote.linked.partialclonefilter", "blob:none"])?
+        repo.git(["config", "remote.linked.uploadpack", UPLOAD])?
+        repo.git(["fetch", "-q", "--filter=blob:none", "--no-tags", "linked", "refs/linked"])?
+        p.save(record)?
+        p.attach_lazy(record)?
+        p.note("new", local, record.source)?
+    } catch {
+        Refused { why, exit } => {
+            let _ = try std.sys.Fs.remove_tree(own)
+            let _ = try std.sys.Fs.remove_tree(record.path)
+            fail Refused { why, exit }
+        },
+        e => fail e,
+    }
+    record
+}
