@@ -46,7 +46,7 @@ pub fn start_enter(provider: str) -> str needs { Machine } fails { Failed } {
     let set = (try settings(".", ""))
     let .Ok(s) = set else { return "" }
     let most = dig(s.part("providers", "maxInFlightRequests") ?? std.json.Value.Null, [provider.clone()]).as_u64() ?? 0
-    if most == 0 || !room_name(provider) { return "" }
+    if most == 0 || provider.contains("/") || provider.starts_with(".") { return "" }
     let folder = std.path.join(std.path.parent(desk_of("x")) ?? ".", "inflight")
     try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $folder: ${kind.message()}" } }
     while true {

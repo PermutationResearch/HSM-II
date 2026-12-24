@@ -2,7 +2,7 @@
 // the skills the model is not told of.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
@@ -119,4 +119,78 @@ test("skills.manualSkills and hide: true keep a skill out of what the model is t
   await l.pipe("go\n");
   assert.ok(!told().includes("does manual-one"), told());
   assert.match(told(), /does shown-one/);
+});
+
+const until = async (what) => {
+  for (let k = 0; k < 400 && !what(); k++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(what());
+};
+
+test("update.channel takes the newest release, or the newest pre-release", async (t) => {
+  for (const [channel, subject] of [
+    ["stable", "RELEASED"],
+    ["prerelease", "CANDIDATE"],
+    [undefined, "UNTAGGED"],
+  ]) {
+    const l = await lab(t, []);
+    const { at, me } = source(l.root);
+    const up = join(l.root, "up");
+    for (const [word, tag] of [["RELEASED", "v1.2.0"], ["CANDIDATE", "v1.3.0-rc1"], ["UNTAGGED"]]) {
+      writeFileSync(join(up, word), "1\n");
+      git(up, "add", word);
+      git(up, "commit", "-qm", word);
+      if (tag) git(up, "tag", tag);
+    }
+    settings(l, { update: { channel } });
+    const env = { ...l.env, PATH: `${join(l.root, "bin")}:${l.env.PATH}` };
+    const r = spawnSync(me, ["update"], { env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(at, "log", "-1", "--format=%s").trim(), subject);
+  }
+});
+
+test("update.auto builds what is newer by itself when a chat opens", async (t) => {
+  const l = await lab(t, []);
+  const { at, me } = source(l.root);
+  settings(l, { update: { auto: true } });
+  const env = { ...l.env, PATH: `${join(l.root, "bin")}:${l.env.PATH}` };
+  const r = spawnSync(me, ["chat", l.src, "--model", "m", "--url", l.url], {
+    env,
+    input: "/quit\n",
+    encoding: "utf8",
+  });
+  assert.match(r.stdout, /installing 1 new commits/, r.stderr);
+  await until(() => git(at, "log", "--oneline").trim().split("\n").length === 2);
+});
+
+test("marketplace.autoUpdate off leaves the lists as they are; notify gets them anew", async (t) => {
+  const l = await lab(t, []);
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  const own = join(l.root, "own");
+  mkdirSync(join(own, ".claude-plugin"), { recursive: true });
+  writeFileSync(
+    join(own, ".claude-plugin/marketplace.json"),
+    JSON.stringify({ name: "shop", owner: { name: "A" }, plugins: [] }),
+  );
+  assert.equal(
+    spawnSync(BIN, ["pack", "market", "add", own], { env: l.env, cwd: l.src }).status,
+    0,
+  );
+  const lists = join(l.env.AGENT_CONFIG, "markets.json");
+  const age = () => JSON.parse(readFileSync(lists, "utf8")).shop.at;
+  const make_old = () => {
+    const all = JSON.parse(readFileSync(lists, "utf8"));
+    all.shop.at = 1;
+    writeFileSync(lists, JSON.stringify(all));
+  };
+  // The news is for a person, so it takes a terminal.
+  const chat = () => l.type([["/help", "/quit\r"]]);
+  make_old();
+  settings(l, { marketplace: { autoUpdate: "off" } });
+  await chat();
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(age(), 1);
+  settings(l, {});
+  await chat();
+  await until(() => age() > 1);
 });

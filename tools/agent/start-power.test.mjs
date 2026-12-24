@@ -1,10 +1,11 @@
 // Sleep held off, limits on requests at once, kept refusals and declined requests.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, PTY, lab } from "./chat-bench.mjs";
 
 const settings = (l, value) => {
   mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
@@ -46,9 +47,11 @@ test("providers.maxInFlightRequests lets one request at a time through", async (
   let most = 0;
   const step = {
     say: "ok",
-    meanwhile: () => {
+    // The answer waits, so that requests can overlap.
+    meanwhile: async () => {
       most = Math.max(most, ++open);
-      setTimeout(() => open--, 400);
+      await new Promise((done) => setTimeout(done, 700));
+      open--;
     },
   };
   for (const [limit, want] of [
@@ -62,12 +65,12 @@ test("providers.maxInFlightRequests lets one request at a time through", async (
     ]);
     settings(l, { providers: { stand: { url: l.url }, maxInFlightRequests: { stand: limit } } });
     const one = () => {
-      const child = spawn(BIN, ["chat", l.src, "--model", "stand/m"], {
-        env: l.env,
-        stdio: ["pipe", "ignore", "ignore"],
-      });
+      const child = spawn(BIN, ["chat", l.src, "--model", "stand/m"], { env: l.env });
+      let out = "";
+      for (const x of [child.stdout, child.stderr])
+        x.setEncoding("utf8").on("data", (d) => (out += d));
       child.stdin.end("go\n");
-      return new Promise((done) => child.on("close", done));
+      return new Promise((done) => child.on("close", (code) => done(`exit ${code}: ${out}`)));
     };
     const said = await Promise.all([one(), one()]);
     assert.equal(most, want, said.join("\n"));
@@ -114,4 +117,50 @@ test("providers.anthropic: a refusal is kept, and serverSideFallback false asks 
     "claude-opus-5-6",
   );
   assert.match(out, /request is kept in/);
+});
+
+test("providers.anthropic.cacheKeepalive asks again for the one-hour cache while idle", async (t) => {
+  const got = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
+    got.push(body);
+    const usage = { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 90 };
+    if (!body.stream)
+      return res.end(JSON.stringify({ content: [{ type: "text", text: "." }], usage }));
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const events = [
+      { type: "message_start", message: { usage } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Cached." } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage },
+      { type: "message_stop" },
+    ];
+    res.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const l = await lab(t, []);
+  const url = `http://127.0.0.1:${server.address().port}`;
+  settings(l, {
+    providers: { anthropic: { url, cacheKeepalive: true } },
+    cache: { warmEvery: 1 },
+  });
+  l.env.ANTHROPIC_API_KEY = "k";
+  const keys = JSON.stringify([
+    ["/help", "hello\r"],
+    ["Cached.", ""],
+  ]);
+  const words = ["chat", l.src, "--model", "anthropic/claude-sonnet-5"];
+  const child = spawn("python3", ["-c", PTY, keys, BIN, ...words], {
+    env: { ...l.env, TERM: "xterm-256color" },
+    stdio: "ignore",
+  });
+  t.after(() => child.kill());
+  for (let k = 0; k < 200 && got.length < 2; k++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(got.length >= 2, String(got.length));
+  assert.equal(got[0].cache_control.ttl, "1h");
+  assert.equal(got[1].max_tokens, 1);
+  assert.equal(got[1].stream, false);
+  assert.deepEqual(got[1].messages, got[0].messages);
 });

@@ -23,6 +23,19 @@ priv fn start_git_said(source: str, words: [str]) -> str needs { Machine } {
 /// The commit the source is at, or nothing.
 pub fn start_at(source: str) -> str needs { Machine } { start_git_said(source, ["rev-parse", "HEAD"]) }
 
+/// The tag `update.channel` asks for: the newest release for `stable`, the
+/// newest of releases and pre-releases for any other word, and none where the
+/// channel is not set, which follows the source branch.
+pub fn start_release(source: str) -> Option<str> needs { Machine } fails { Failed } {
+    let channel = settings(source, "")?.word("", "update", "channel", "")
+    if channel.is_empty() { return .None }
+    let _ = start_git_said(source, ["fetch", "--quiet", "--tags"])
+    for tag in std.text.lines(start_git_said(source, ["-c", "versionsort.suffix=-", "tag", "--list", "v[0-9]*", "--sort=-v:refname"])) {
+        if channel != "stable" || !tag.contains("-") { return .Some(tag.clone()) }
+    }
+    fail Failed { why: "the source has no release for the $channel channel: unset update.channel to follow its branch" }
+}
+
 /// What an update brought, as `startup.changelogMode` says: `summary` lists the
 /// commits, `full` gives their words too, `hidden` says nothing.
 pub fn start_notes(source: str, before: str) -> str needs { Machine } {

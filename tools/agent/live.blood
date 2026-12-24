@@ -32,6 +32,12 @@ pub struct Answer {
     first: i64 = 0
     /// Stopped for going round: 1 the same said again, 2 only planning.
     circled: u8 = 0
+    /// Typed while it came: what the model took in, and what it did not.
+    start_heard: Vec<str> = []
+    start_unheard: Vec<str> = []
+    /// How much of it extensions were told of, and loops were looked for in.
+    start_told: u64 = 0
+    start_looked: u64 = 0
 }
 
 /// Asks, shows the answer as it comes, does what the model asks for, and goes
@@ -123,6 +129,12 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             me.fell_to(me.model, 0)
             ext_tell(m.desk, "retry_fallback_succeeded", "{\"model\":${std.json.encode(me.model)},\"role\":\"default\"}")?
         }
+        // What was steered into this answer is said before it.
+        for x in a.start_heard {
+            append(kept, "$unsaved$x\n")?
+            unsaved = ""
+            messages.push(x.clone())
+        }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
         me.pay(a.usage)
         me.count_tokens(a.usage, a.first)
@@ -185,6 +197,14 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 late_note = "{\"role\":\"user\",\"content\":${std.json.encode("[A rule here was broken: ${w.say}\nKeep to it, and mend what broke it.]")}}"
             }
         }
+        // Typed while it came, and not taken into it: it is answered next.
+        if !a.halted && a.calls.is_empty() && !a.start_unheard.is_empty() {
+            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n${std.text.join(a.start_unheard, "\n")}"
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
         if !a.halted && a.calls.is_empty() && !late_note.is_empty() {
             let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n$late_note"
             late_note = ""
@@ -240,6 +260,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         for line in ext_said(m.desk) { v.rest()?; v.say("$DIM${plain(line)}$OFF\n")? }
         // What the person sent meanwhile steers it now, not after the end;
         // also from another terminal.
+        for x in a.start_unheard { more.push(x.clone()) }
         let answered = more.len()
         while next_post(m.desk) is .Some(line) {
             v.rest()?
@@ -379,7 +400,7 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
             .Ok(a) => {
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":true,\"attempt\":$tries}")? }
                 note_usage(c, a.usage, std.sys.Clock.wall().ns - from, if a.first > from { a.first - from } else { 0 })
-                if Addons.noted("warm") == "on" { warm_keep(m.desk, body, a.usage.prompt_tokens) }
+                if Addons.noted("warm") == "on" || Addons.noted("warm") == "claude" && c.place.tongue is .Claude { warm_keep(m.desk, body, a.usage.prompt_tokens) }
                 return a
             },
             .Err(e) => {
@@ -417,6 +438,7 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
 }
 
 priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if start_over_socket(c) && m.start_socket_once(c, body, key, mut v)? is .Some(a) { return a }
     let data = std.path.join(m.desk, "request.json")
     try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
@@ -459,9 +481,7 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
     let got = std.bytes.Bytes.new()
     let other: str = ""
     let heard = ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start")
-    let told: u64 = 0
     let by = if m.how.retry.first_seconds > 0 { std.sys.Clock.wall().ns + m.how.retry.first_seconds.to_i64() * 1_000_000_000 } else { 0 }
-    let looked: u64 = 0
     while !a.whole {
         let line = std.text.trim(next_by(mut child, mut got, mut v, if a.first == 0 { by } else { 0 })? ?? break)
         if !line.starts_with("data:") {
@@ -470,35 +490,41 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
         }
         let piece = std.text.trim(line[5..line.len()])
         if a.first == 0 && !(a.said.is_empty() && a.thought.is_empty() && a.calls.is_empty()) { a.first = std.sys.Clock.wall().ns }
-        if piece == "[DONE]" { a.whole = true } else if e.tongue is .Chat { a.add(piece, mut v)? } else {
-            for x in e.hear(mut a, piece) {
-                if x.1.is_empty() { continue }
-                if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? }
-            }
-        }
-        if heard && a.said.len() > told {
-            let delta: str = a.said[told..a.said.len()].clone()
-            let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
-            if told == 0 { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
-            ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(delta)}}}")?
-            told = a.said.len()
-        }
-        let c = m.how.circles
-        if c.on && a.said.len() + a.thought.len() > looked + 200 {
-            looked = a.said.len() + a.thought.len()
-            if going_round(a.thought) || c.answers && going_round(a.said) { a.circled = 1 } else if c.headers && e.tongue is .Gemini && a.calls.is_empty() && only_planning(a.thought) { a.circled = 2 }
-            if a.circled > 0 { a.whole = true; a.calls = [] }
-        }
-        // Looking once a line is enough, and at the end.
-        if !m.watch.is_empty() && (a.whole || piece.contains("\\n")) {
-            let all = a.said.clone()
-            for c in a.calls { all.push("\n${c.function.arguments}") }
-            for g in e.growing { all.push("\n${g.text}") }
-            let in_call = !a.calls.is_empty() || !e.growing.is_empty()
-            if m.how.heed.stops(in_call) && broken_rule(m.watch, all) is .Some(k) { a.broke = k + 1; a.whole = true; a.calls = [] }
-        }
+        m.start_take(mut a, mut e, piece, heard, mut v)?
     }
     other
+}
+
+/// Takes one event of an answer: shows it, tells extensions, and stops an
+/// answer that goes round or breaks a rule.
+pub fn Mind.start_take(m: Mind, mut a: Answer, mut e: Ear, piece: str, heard: bool, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if piece == "[DONE]" { a.whole = true } else if e.tongue is .Chat { a.add(piece, mut v)? } else {
+        for x in e.hear(mut a, piece) {
+            if x.1.is_empty() { continue }
+            if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? }
+        }
+    }
+    if heard && a.said.len() > a.start_told {
+        let delta: str = a.said[a.start_told..a.said.len()].clone()
+        let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
+        if a.start_told == 0 { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
+        ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(delta)}}}")?
+        a.start_told = a.said.len()
+    }
+    let c = m.how.circles
+    if c.on && a.said.len() + a.thought.len() > a.start_looked + 200 {
+        a.start_looked = a.said.len() + a.thought.len()
+        if going_round(a.thought) || c.answers && going_round(a.said) { a.circled = 1 } else if c.headers && e.tongue is .Gemini && a.calls.is_empty() && only_planning(a.thought) { a.circled = 2 }
+        if a.circled > 0 { a.whole = true; a.calls = [] }
+    }
+    // Looking once a line is enough, and at the end.
+    if !m.watch.is_empty() && (a.whole || piece.contains("\\n")) {
+        let all = a.said.clone()
+        for c in a.calls { all.push("\n${c.function.arguments}") }
+        for g in e.growing { all.push("\n${g.text}") }
+        let in_call = !a.calls.is_empty() || !e.growing.is_empty()
+        if m.how.heed.stops(in_call) && broken_rule(m.watch, all) is .Some(k) { a.broke = k + 1; a.whole = true; a.calls = [] }
+    }
 }
 
 /// Adds one piece of an answer and shows it.

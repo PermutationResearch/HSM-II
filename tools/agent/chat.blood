@@ -495,7 +495,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.mind.within()?
     let awake = start_awake(t.set)
     defer start_asleep(awake)
-    Addons.note("warm", if start_warms(t.set) { "on" } else { "" })
+    Addons.note("warm", if start_warms(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")

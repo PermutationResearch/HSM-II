@@ -28,13 +28,20 @@ priv fn start_camel(key: str) -> str {
 
 /// Whether an entry under `providers` is one of omp's settings and no server.
 pub fn start_not_a_provider(name: str, v: std.json.Value) -> bool {
-    if !(v is .Object { .. }) { return true }
+    // Limits by provider, not a provider.
+    if !(v is .Object { .. }) || name == "maxInFlightRequests" { return true }
     one_of(["antigravity-cli", "muse-code", "openai-codex", "ollama-cloud", "anthropic"], name) && text_at(v, "url").is_empty() && text_at(v, "key_env").is_empty() && text_at(v, "key_command").is_empty() && dig(v, ["accounts"]) is .Null && dig(v, ["headers"]) is .Null && text_at(v, "api").is_empty() && start_has_omp_key(v)
 }
 
 priv fn start_has_omp_key(v: std.json.Value) -> bool {
     for k in names_in(v) { if one_of(["serverSideFallback", "dumpRefusals", "cacheKeepalive", "slowMode", "maxConcurrency", "conversationSweep", "storeResponses", "daybreak"], k) { return true } }
     false
+}
+
+/// omp's `providers.anthropic.cacheKeepalive`: the one-hour cache, asked again
+/// before it ends. Off unless set, since each time costs tokens.
+pub fn start_keeps_alive(set: Settings) -> bool {
+    (set.part("providers", "anthropic.cacheKeepalive") ?? std.json.Value.Null).as_bool() ?? false
 }
 
 /// `cache.warm`, or omp's `providers.cacheWarming` = `idle`, which is when ours
