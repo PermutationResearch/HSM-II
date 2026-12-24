@@ -263,7 +263,7 @@ test("what was used is counted with its price", async (t) => {
   assert.equal(row.dollars, 0.00081);
   assert.match((await l.run(["stats"])).out, /it\/m1 .*60% cached/);
   const b = await l.run(["bench", "it/m1", "it/m2"]);
-  assert.match(b.out, /it\/m1 .*0\.00051/);
+  assert.match(b.out, /it\/m1 .*60% +0\.00081/);
 });
 
 test("the common key goes to the chosen server only", async (t) => {

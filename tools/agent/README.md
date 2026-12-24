@@ -222,7 +222,11 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
     agent stats [--days 7] [--json]  what was used, by model and day
-    agent bench MODEL...             the same small task for each
+    agent stats --serve              the same as a page on this computer
+    agent bench MODEL...             speed, cache and cost for each
+    agent if-bench MODEL...          how long each follows growing instructions
+    agent wm-bench MODEL...          how much each keeps in mind
+    agent size-bench MODEL...        what each knows by heart, beside a 1.5B model
     agent count FILE --model M       tokens, as the model's server counts them
 
 A key comes from the provider's own variable (`$ANTHROPIC_API_KEY`), its
@@ -400,10 +404,34 @@ with `--url`; Claude, codex and omp do not stop.
 
 ### For programs and editors
 
-`agent chat --json` takes `{"say": "..."}` a line and prints events: `text`,
-`thought`, `tool`, `result`, `note`, `question`, `done`. While it works,
-`{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer": "y"}`
-answers a question. `agent chat --acp` serves an editor that speaks the Agent
+[client/agent_client.ts](client/agent_client.ts) and
+[client/agent_client.py](client/agent_client.py) drive a chat from a program,
+each one file without dependencies:
+
+```ts
+const a = await Agent.start({ dir: "project", args: ["--model", "m"] });
+const { text } = await a.prompt("What does this do?");
+await a.command("/model other");
+await a.lend({ stock: { description: "How many are left", run: () => 7 } });
+```
+
+Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
+events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
+works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
+"y"}` answers a question. With an `id`, these are answered by a `reply` with the
+same `id`:
+
+| Line                                            | What it does                                                            |
+| ----------------------------------------------- | ----------------------------------------------------------------------- |
+| `{"do": "/model m"}`                            | a command of the chat; `/resume` and `/fork` go to the other chat       |
+| `{"get": "state"}`                              | also `talk`, `messages`, `models`, `chats`, `commands`, `tools`         |
+| `{"run": "git status"}`                         | runs it with the chat's limits; the model does not see it               |
+| `{"tools": [{"name", "description", "input"}]}` | tools the program does itself: a `call` event, answered like a question |
+
+`say` may have `images` as `[{"type": "image/png", "data": BASE64}]`. Lent tools
+are off in plan mode unless they have `"looks": true`.
+
+`agent chat --acp` serves an editor that speaks the Agent
 Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
 asking up to three times.
 
@@ -650,8 +678,11 @@ the login keychain (on Linux, in a file); `test`, `on`, `off`, `remove` and `lis
 
 These servers run with your rights and environment, outside the limits below, so
 name only those you trust. Every call is still on the record and passes the
-guard hook. They start again for each turn of a run and each prompt of a chat,
-and are left out in plan mode and for helpers and reviews. The file is copied
+guard hook. They start again for each turn of a run, and are left out in plan mode
+and for helpers and reviews. Chats in one folder share each server: it starts with
+the first call, keeps its state, and ends when the last of these chats closes.
+`"shared": false` beside a server's `command`, or `mcp.shared` in the settings,
+gives each prompt its own. The file is copied
 when the run or chat begins, so the agent cannot change which programs start.
 
 Ctrl-C or `kill` ends a run together with its models and helpers.

@@ -207,7 +207,7 @@ priv fn Caller.pass(mut c: Caller, move f: Far, pick: Choice, from: i64, count: 
     if !live && count {
         let text = f.rest()
         if f.status < 300 && (try whole_answer(pick.place.tongue, pick.model, text)) is .Ok(a) {
-            note_usage(pick, a.usage, std.sys.Clock.wall().ns - from)
+            note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0)
             if cost_of(pick, a.usage) is .Some(x) { heads.push("x-litellm-response-cost: ${std.text.fmt_f64_fixed(x, 6)}") }
         }
         heads.push("Content-Length: ${f.got.len()}")
@@ -238,7 +238,7 @@ priv fn Caller.pass(mut c: Caller, move f: Far, pick: Choice, from: i64, count: 
         }
         if !f.more() { break }
     }
-    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from) }
+    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0) }
     f.end()
 }
 
@@ -254,7 +254,7 @@ priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, li
         f.end()
         let read = try whole_answer(pick.place.tongue, pick.model, text)
         match read {
-            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from); c.answer(200, v.whole(a)) },
+            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0); c.answer(200, v.whole(a)) },
             .Err(x) => { v.end = early(x.why); c.answer(if v.end.is_empty() { 502 } else { 200 }, if v.end.is_empty() { trouble_as(t, 502, x.why) } else { v.whole(Answer {}) }) },
         }
         return
@@ -271,7 +271,7 @@ priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, li
     }
     f.end()
     e.finish(mut a, pick.model)
-    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from) }
+    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0) }
     if pick.place.tongue is .Chat { a.said = said }
     v.end = early(e.trouble)
     if v.end.is_empty() && (!e.trouble.is_empty() || !a.whole) {

@@ -359,10 +359,10 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
     while true {
         let from = std.sys.Clock.wall().ns
         let got = try m.post_once(c, body, keys[k], seconds)
-        if got is .Err(e) { if used_up(e.why) { tell_used_up(keys[k], e.why) } }
+        if got is .Err(e) { note_failure(c, std.sys.Clock.wall().ns - from); if used_up(e.why) { tell_used_up(keys[k], e.why) } }
         if got is .Err(e) && k + 1 < keys.len() && used_up(e.why) { k += 1; continue }
         let a = whole_answer(c.place.tongue, c.model, got?)?
-        note_usage(c, a.usage, std.sys.Clock.wall().ns - from)
+        note_usage(c, a.usage, std.sys.Clock.wall().ns - from, 0)
         return a
     }
     fail Failed { why: "no answer" }

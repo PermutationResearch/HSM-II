@@ -343,6 +343,12 @@ priv enum Command {
         @cli.Command(positional: true)
         what: str = "list",
     },
+    /// One MCP server for several chats. For our own use.
+    McpShare {
+        @cli.Command(positional: true)
+        key: str,
+        keep: bool = false,
+    },
     /// Keeps a chat's browser while it runs. For our own use.
     BrowserKeep {
         chrome: str,
@@ -465,13 +471,74 @@ priv enum Command {
     Stats {
         days: u64 = 30,
         json: bool = false,
+        @cli.Arg(help: "Show it as a page with charts, on --bind")
+        serve: bool = false,
+        bind: str = "127.0.0.1:3847",
     },
-    /// Give several models the same small task, and compare speed and cost.
+    /// How fast models answer: the first word, the pace, the cache, the cost.
     Bench {
         @cli.Command(positional: true, help: "Such as anthropic/claude-haiku-5-5 or ollama/qwen3")
         models: Vec<str>,
-        prompt: str = "Write a function that reverses the words of a sentence, in three languages.",
-        times: u64 = 1,
+        prompt: str = "",
+        @cli.Arg(help: "How often; 3 each if not said")
+        times: u64 = 0,
+        @cli.Arg(help: "chat, prefill (a long new text to read), generation (a long answer) or mix")
+        profile: str = "chat",
+        @cli.Arg(help: "How many requests at once")
+        par: u64 = 1,
+        @cli.Arg(help: "Alone, --par at once, and reading")
+        detailed: bool = false,
+        @cli.Arg(help: "Ask twice with the same long beginning")
+        cache: bool = false,
+        @cli.Arg(help: "How long the text of prefill and cache is, in bytes")
+        bytes: u64 = 32768,
+        @cli.Arg(help: "A file to take as the beginning for --cache")
+        prefix: str = "",
+        max_tokens: u64 = 0,
+        service_tier: str = "",
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// How long models follow: a row of letters to keep in mind, with more to do each turn.
+    IfBench {
+        @cli.Command(positional: true)
+        models: Vec<str>,
+        turns: u64 = 24,
+        @cli.Arg(help: "Letters in the row: even, 8 to 26")
+        length: u64 = 24,
+        @cli.Arg(help: "The longest cat's sound")
+        nya_max: u64 = 8,
+        seed: u64 = 1,
+        max_tokens: u64 = 0,
+        @cli.Arg(help: "How many models at once")
+        par: u64 = 4,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// How long a list models can filter and sort in one go.
+    WmBench {
+        @cli.Command(positional: true)
+        models: Vec<str>,
+        start: u64 = 8,
+        max: u64 = 6000,
+        @cli.Arg(help: "Steps between the last list that went well and the first that did not")
+        refine: u64 = 2,
+        seed: u64 = 1,
+        max_tokens: u64 = 0,
+        @cli.Arg(help: "How many models at once")
+        par: u64 = 4,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// How much models know by heart, and what that says of their size.
+    SizeBench {
+        @cli.Command(positional: true)
+        models: Vec<str>,
+        @cli.Arg(help: "Questions in all: 6 to 96, half on facts, half on books")
+        probes: u64 = 96,
+        @cli.Arg(help: "How many requests at once")
+        par: u64 = 12,
+        json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
     },
     /// Count the tokens of a file for a model. The model's server counts.
@@ -641,6 +708,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Shell { dir, network, looking, run: command } => shell_here(dir, network_of(network)?, command, looking)?,
         .Kinds { what } => manage_kinds(what)?,
         .Hand { folder } => run_hand(folder, me)?,
+        .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
@@ -657,8 +725,11 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
             hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word("", "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
         },
         .Usage { provider, json } => usage_left(provider, json)?,
-        .Stats { days, json } => stats(days, json)?,
-        .Bench { models, prompt, times, url } => bench(models, url, prompt, std.num.clamp(times, 1, 100), me)?,
+        .Stats { days, json, serve, bind } => if serve { stand("usage", bind, .Usage, false)?; 0 } else { stats(days, json)? },
+        .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, json, url } => bench(BenchWords { what: "speed", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
+        .IfBench { models, turns, length, nya_max, seed, max_tokens, par, json, url } => bench(BenchWords { what: "follow", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, turns: std.num.clamp(turns, 1, 200), length, sound: std.num.clamp(nya_max, 1, 100), seed })?,
+        .WmBench { models, start, max, refine, seed, max_tokens, par, json, url } => bench(BenchWords { what: "span", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, start, end: max, refine: std.num.min(refine, 10), seed })?,
+        .SizeBench { models, probes, par, json, url } => bench(BenchWords { what: "recall", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(par, 1, 64), probes: std.num.clamp(probes, 6, 96) })?,
         .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
         .Config { key, value, unset } => configure(key, value, unset)?,
         .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
@@ -678,7 +749,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Room { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .McpShare { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

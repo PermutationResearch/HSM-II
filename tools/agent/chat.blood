@@ -127,6 +127,7 @@ pub struct Talk {
 
 priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
     let root = std.sys.Fs.resolve(w.dir)?
+    if !((std.sys.Fs.stat(root) ?? fail Failed { why: "there is no folder ${w.dir}" }).kind is .Dir) { fail Failed { why: "${w.dir} is not a folder" } }
     let _ = think_word(w.think)?
     let again = !w.resume.is_empty()
     let name = if again { meant(root, w.resume)? } else { new_name() }
@@ -151,7 +152,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     if !again && w.servers.is_empty() { offered = with_project(kept.root, offered, false)? }
     // What an earlier part of the chat cost is not held against this one.
     let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
-    if !offered.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), offered)? }
+    keep_chat_servers(desk, if again && w.servers.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(k, w.system, skills)

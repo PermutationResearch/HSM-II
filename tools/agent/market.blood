@@ -526,7 +526,7 @@ pub fn packs_news(root: str, how: str, me: str) -> str needs { Machine } {
 /// Gives the chat the servers there are now, asking `again` about the project's.
 pub fn Talk.offer_servers(t: Talk, again: bool) needs { Machine } fails { Failed } {
     let all = with_project(t.kept.root, usual_servers(t.kept.root)?, again)?
-    if all.is_empty() { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "mcp.json")) } else { t.shop.keep_file("mcp.json", all)? }
+    keep_chat_servers(t.mind.desk, .Some(all), t.kept.root, t.mind.me)?
 }
 
 /// `/pack`: the same words as the command, or a list to choose from.

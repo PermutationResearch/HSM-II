@@ -1,7 +1,7 @@
 namespace agent
 
 @derive(std.Json)
-priv struct Server { command: str = "", args: Vec<str> = [], env: std.Map<str, str> = std.Map.new(), url: str = "", headers: std.Map<str, str> = std.Map.new(), disabled: bool = false }
+priv struct Server { command: str = "", cwd: str = "", args: Vec<str> = [], env: std.Map<str, str> = std.Map.new(), url: str = "", headers: std.Map<str, str> = std.Map.new(), disabled: bool = false }
 @derive(std.Json)
 priv struct Servers { mcpServers: std.Map<str, Server> }
 
@@ -58,7 +58,7 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
         if v.command.is_empty() { fail Failed { why: "MCP server $name has neither a command nor a url" } }
         let cmd = std.sys.command(v.command)
         for a in v.args { std.sys.arg(mut cmd, a) }
-        std.sys.in_dir(mut cmd, s.root)
+        std.sys.in_dir(mut cmd, if v.cwd.is_empty() { s.root.clone() } else { v.cwd.clone() })
         let env: Vec<str> = []
         for pair in std.sys.Env.vars() { if !v.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
         for key in v.env.keys() { env.push("$key=${v.env.get(key) ?? ""}") }

@@ -1,7 +1,7 @@
 namespace agent
 
 /// Dollars for a million tokens: in, out, and in again from the cache.
-priv const PRICES: [(str, f64, f64, f64); 11] = [
+priv const PRICES: [(str, f64, f64, f64); 12] = [
     ("claude-fable-5-2", 8.0, 40.0, 0.2),
     ("claude-fable-5-1", 10.0, 50.0, 0.25),
     ("claude-fable-5", 10.0, 50.0, 1.0),
@@ -12,6 +12,7 @@ priv const PRICES: [(str, f64, f64, f64); 11] = [
     ("claude-sonnet-5-5", 2.0, 10.0, 0.1),
     ("claude-sonnet-5", 2.0, 10.0, 0.2),
     ("claude-sonnet-4", 3.0, 15.0, 0.3),
+    ("claude-haiku-5-5", 0.1, 0.5, 0.01),
     ("claude-haiku-4-5", 1.0, 5.0, 0.1),
 ]
 
@@ -21,9 +22,11 @@ priv fn cost_of(c: Choice, u: Usage) -> Option<f64> {
     let p: Vec<f64> = c.place.price.clone()
     if p.len() < 2 && c.place.name == "anthropic" { for x in PRICES { if p.len() < 2 && c.model.starts_with(x.0) { p = [x.1, x.2, x.3] } } }
     if p.len() < 2 { return .None }
+    // Its long prompts cost five times as much.
+    let dear = if c.place.price.is_empty() && c.model.starts_with("claude-haiku-5-5") && u.prompt_tokens > 100_000 { c.dear * 5.0 } else { c.dear }
     let cached = std.num.min(u.prompt_cache_hit_tokens, u.prompt_tokens)
     let again = if p.len() > 2 { p[2] } else { p[0] }
-    .Some(((u.prompt_tokens - cached).to_f64() * p[0] + cached.to_f64() * again + u.completion_tokens.to_f64() * p[1]) * c.dear / 1_000_000.0)
+    .Some(((u.prompt_tokens - cached).to_f64() * p[0] + cached.to_f64() * again + u.completion_tokens.to_f64() * p[1]) * dear / 1_000_000.0)
 }
 
 pub fn Mind.money(m: Mind, u: Usage) -> str needs { Machine } {
@@ -32,17 +35,26 @@ pub fn Mind.money(m: Mind, u: Usage) -> str needs { Machine } {
 }
 
 @derive(std.Json)
-priv struct Spent { at: i64 = 0, place: str = "", model: str = "", sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, cost: f64 = 0.0, priced: bool = false, who: str = "" }
+priv struct Spent { at: i64 = 0, place: str = "", model: str = "", sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, cost: f64 = 0.0, priced: bool = false, who: str = "", first: f64 = 0.0, failed: bool = false, dir: str = "" }
 
 priv fn spent_file() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "usage.jsonl") }
 
-/// Remembers what one request used, never what was said.
-pub fn note_usage(c: Choice, u: Usage, ns: i64) needs { Machine } {
+/// Remembers what one request used, never what was said. `first`: how long the
+/// first word took, or 0 if nobody watched.
+pub fn note_usage(c: Choice, u: Usage, ns: i64, first: i64) needs { Machine } {
     let cost = cost_of(c, u)
-    let line = Spent { at: std.sys.Clock.wall().ns / 1_000_000_000, place: c.place.name.clone(), model: c.model.clone(), sent: u.prompt_tokens, cached: u.prompt_cache_hit_tokens, got: u.completion_tokens, seconds: ns.to_f64() / 1_000_000_000.0, cost: cost ?? 0.0, priced: cost is .Some(_), who: c.who.clone() }
+    let line = Spent { at: std.sys.Clock.wall().ns / 1_000_000_000, place: c.place.name.clone(), model: c.model.clone(), sent: u.prompt_tokens, cached: u.prompt_cache_hit_tokens, got: u.completion_tokens, seconds: ns.to_f64() / 1_000_000_000.0, cost: cost ?? 0.0, priced: cost is .Some(_), who: c.who.clone(), first: first.to_f64() / 1_000_000_000.0, dir: here_now() }
     let _ = try append(spent_file(), "${std.json.encode(line)}\n")
     tell_usage(line)
 }
+
+/// Remembers a request that came to nothing.
+pub fn note_failure(c: Choice, ns: i64) needs { Machine } {
+    let line = Spent { at: std.sys.Clock.wall().ns / 1_000_000_000, place: c.place.name.clone(), model: c.model.clone(), seconds: ns.to_f64() / 1_000_000_000.0, who: c.who.clone(), failed: true, dir: here_now() }
+    let _ = try append(spent_file(), "${std.json.encode(line)}\n")
+}
+
+priv fn here_now() -> str needs { Machine } { std.sys.Fs.resolve(".") ?? "" }
 
 priv fn day_of(at: i64) -> str {
     let d = std.time.civil_from_days(std.num.clamp(at / 86_400, 0, 100_000))
@@ -50,10 +62,11 @@ priv fn day_of(at: i64) -> str {
 }
 priv fn two(n: u8) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-priv struct Sum { name: str, times: u64 = 0, sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, cost: f64 = 0.0, priced: bool = false }
+priv struct Sum { name: str, times: u64 = 0, sent: u64 = 0, cached: u64 = 0, got: u64 = 0, seconds: f64 = 0.0, cost: f64 = 0.0, priced: bool = false, failed: u64 = 0 }
 
 priv fn put_in(mut sums: Vec<Sum>, name: str, x: Spent) {
     let k = std.Vec.find_index(sums) { s => s.name == name } ?? { sums.push(Sum { name: name.clone() }); sums.len() - 1 }
+    if x.failed { sums[k].failed += 1; return }
     sums[k].times += 1
     sums[k].sent += x.sent
     sums[k].cached += x.cached
@@ -84,7 +97,7 @@ priv fn spent_json(file: str, from: i64, short: bool) -> str needs { Machine } {
     for s in sums {
         let cut = std.text.find(s.name, "\n") ?? s.name.len()
         let who = s.name[cut + 1..s.name.len()].clone()
-        rows.push("{\"model\":${std.json.encode(s.name[0..cut])}${if who.is_empty() { "" } else { ",\"client\":${std.json.encode(who)}" }},\"requests\":${s.times},\"in\":${s.sent},\"cached\":${s.cached},\"out\":${s.got},\"seconds\":${std.text.fmt_f64_fixed(s.seconds, 1)},\"dollars\":${if s.priced { std.text.fmt_f64_fixed(s.cost, 6) } else { "null" }}}")
+        rows.push("{\"model\":${std.json.encode(s.name[0..cut])}${if who.is_empty() { "" } else { ",\"client\":${std.json.encode(who)}" }},\"requests\":${s.times},\"failed\":${s.failed},\"in\":${s.sent},\"cached\":${s.cached},\"out\":${s.got},\"seconds\":${std.text.fmt_f64_fixed(s.seconds, 1)},\"dollars\":${if s.priced { std.text.fmt_f64_fixed(s.cost, 6) } else { "null" }}}")
     }
     "[${std.text.join(rows, ",")}]"
 }
@@ -114,35 +127,6 @@ pub fn stats(days: u64, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails
         std.sys.Stdio.write_out("\n")?
     }
     0
-}
-
-/// `agent bench`: the same small task for several models, side by side in a table.
-pub fn bench(models: [str], url: str, prompt: str, times: u64, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    if models.is_empty() { fail Failed { why: "name one model or more, such as anthropic/claude-haiku-5-5" } }
-    let bad = false
-    std.sys.Stdio.write_out("${padded("model", 34)} seconds  tokens/s  in      out     dollars\n")?
-    for name in models {
-        let a = aside("bench", ".", .Local, name, url, me)?
-        let seconds: f64 = 0.0
-        let sum = Usage {}
-        let why: str = ""
-        for _ in 0..times {
-            let from = std.sys.Clock.wall().ns
-            let got = try a.mind.post(["{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"], "", 600)
-            match got {
-                .Ok(x) => { seconds += (std.sys.Clock.wall().ns - from).to_f64() / 1_000_000_000.0; sum = Usage { prompt_tokens: sum.prompt_tokens + x.usage.prompt_tokens, completion_tokens: sum.completion_tokens + x.usage.completion_tokens, prompt_cache_hit_tokens: sum.prompt_cache_hit_tokens + x.usage.prompt_cache_hit_tokens } },
-                .Err(e) => { why = e.why.clone(); break },
-            }
-        }
-        let c = try a.mind.choice()
-        a.end()
-        let _ = try std.sys.Fs.remove_tree(a.mind.desk)
-        if !why.is_empty() { bad = true; std.sys.Stdio.write_out("${padded(plain(name), 34)} failed: ${plain(one_line(why, 200))}\n")?; continue }
-        let n = times.to_f64()
-        let cost: Option<f64> = match c { .Ok(x) => cost_of(x, sum), .Err(_) => .None }
-        std.sys.Stdio.write_out("${padded(plain(name), 34)} ${padded(std.text.fmt_f64_fixed(seconds / n, 2), 8)} ${padded(std.text.fmt_f64_fixed(sum.completion_tokens.to_f64() / std.num.max(seconds, 0.001), 0), 9)} ${padded("${sum.prompt_tokens / times}", 7)} ${padded("${sum.completion_tokens / times}", 7)} ${match cost { .Some(x) => std.text.fmt_f64_fixed(x / n, 5), .None => "?" }}\n")?
-    }
-    if bad { 1 } else { 0 }
 }
 
 /// `agent count`: how many tokens a text is for a model. The server counts, as

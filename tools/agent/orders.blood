@@ -335,7 +335,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             if rest.starts_with("add ") {
                 let path = std.text.trim(rest[4..rest.len()])
                 let text = read_servers(if path.starts_with("/") { path } else { std.path.join(t.kept.root, path) })?
-                t.shop.keep_file("mcp.json", text)?
+                keep_chat_servers(t.mind.desk, .Some(text), t.kept.root, t.mind.me)?
                 t.shop.servers = servers_in(t.mind.desk)
             }
             let far = t.shop.outside()?
@@ -434,7 +434,7 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
     v.say("$DIM${if used == 0 { "nothing counted yet" } else { "$used tokens in the last request" }}; summed up beyond ${t.mind.room}$OFF\n")?
 }
 
-priv fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
+pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
 
 /// A model's name from a part of it, if only one fits.
 pub fn Talk.model_named(t: Talk, word: str) -> str needs { Machine } fails { Failed } {
